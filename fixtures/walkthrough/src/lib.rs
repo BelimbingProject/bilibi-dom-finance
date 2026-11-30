@@ -599,7 +599,7 @@ macro_rules! walkthrough_fixed_assets_roles {
                     "finance.fixed-assets.finance-asset-reverse", "finance.fixed-assets.finance-asset-dispose",
                     "finance.fixed-assets.finance-asset-void",
                 ] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "finance.fixed-assets.view",
                 ] },
             ],
