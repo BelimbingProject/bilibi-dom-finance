@@ -20,7 +20,7 @@ macro_rules! walkthrough_payroll_roles {
             domains: &[], verbs: &[], capabilities: &[], system_principals: &[],
             roles: &[
                 $crate::authz::RoleDefinition { code: "manager", name: "manager", description: "Walkthrough fixture role", grant_all: false, capabilities: &["finance.payroll.view", "finance.payroll.settings.manage", "finance.payroll.postings.post"] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &["finance.payroll.view"] },
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &["finance.payroll.view"] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &["finance.payroll.view"] },
             ],
         }) }

@@ -54,7 +54,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/reconciliation", pro
         C::tenant(MANAGE_RECONCILIATIONS), C::tenant(FINALISE_RECONCILIATIONS), C::tenant(POST_STATEMENT_LINES),
         C::tenant(MANAGE_STATEMENT_LINES),
     ],
-    roles: &[RoleDefinition {
+    roles: &[RoleDefinition::staff(&CAPABILITIES), RoleDefinition {
         code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly",
         grant_all: false, capabilities: &CAPABILITIES,
     }, RoleDefinition {

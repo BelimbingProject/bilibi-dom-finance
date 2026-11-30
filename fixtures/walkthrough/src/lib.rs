@@ -14,7 +14,7 @@
 //! fixture's roles hold ledger capabilities only through
 //! [`walkthrough_ledger_roles!`], which the expanding example declares beside
 //! the Platform fixture's two macros: the manager holds every ledger
-//! capability, staff view and maintain the chart, the viewer only views.
+//! capability, the clerk views and maintains the chart, the viewer only views.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::{
@@ -357,7 +357,7 @@ macro_rules! walkthrough_ledger_roles {
                     "finance.ledger.journals.approve", "finance.ledger.approval-exceptions.review",
                     "workflow.approvals.view",
                 ] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "finance.ledger.view", "finance.ledger.accounts.manage",
                 ] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
@@ -522,7 +522,7 @@ pub mod records {
 }
 
 /// What the Platform fixture's roles hold in the attachments module: the
-/// manager every capability, staff view and attach, the viewer only view.
+/// manager every capability, the clerk views and attaches, the viewer only view.
 /// Declared in the expanding example's own crate beside
 /// [`walkthrough_ledger_roles!`].
 #[macro_export]
@@ -537,7 +537,7 @@ macro_rules! walkthrough_attachments_roles {
                     "finance.attachments.view", "finance.attachments.create", "finance.attachments.delete",
                     "finance.attachments.retention.manage",
                 ] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "finance.attachments.view", "finance.attachments.create",
                 ] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
@@ -550,7 +550,7 @@ macro_rules! walkthrough_attachments_roles {
 }
 
 /// What the Platform fixture's roles hold in e-invoicing, declared beside
-/// [`walkthrough_ledger_roles!`]: the manager every capability, staff and the
+/// [`walkthrough_ledger_roles!`]: the manager every capability, the clerk and the
 /// viewer only the read.
 #[macro_export]
 macro_rules! walkthrough_einvoice_roles {
@@ -564,7 +564,7 @@ macro_rules! walkthrough_einvoice_roles {
                     "finance.einvoice.view", "finance.einvoice.documents.issue", "finance.einvoice.documents.submit",
                     "finance.einvoice.documents.cancel", "finance.einvoice.settings.manage",
                 ] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "finance.einvoice.view",
                 ] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
@@ -578,7 +578,7 @@ macro_rules! walkthrough_einvoice_roles {
 
 /// What the Platform fixture's roles hold in the reports module, declared
 /// beside [`walkthrough_ledger_roles!`]: the manager issues reports and
-/// exports the auditor pack; staff and the viewer read reports through the
+/// exports the auditor pack; the clerk and the viewer read reports through the
 /// ledger's view capability only.
 #[macro_export]
 macro_rules! walkthrough_reports_roles {
@@ -598,7 +598,7 @@ macro_rules! walkthrough_reports_roles {
 }
 
 /// What the Platform fixture's roles hold in the reconciliation module: the
-/// manager every capability, staff view and import statements, the viewer
+/// manager every capability, the clerk views and imports statements, the viewer
 /// only view. Declared in the expanding example's own crate beside
 /// [`walkthrough_ledger_roles!`].
 #[macro_export]
@@ -615,7 +615,7 @@ macro_rules! walkthrough_reconciliation_roles {
                     "finance.reconciliation.reconciliations.manage", "finance.reconciliation.reconciliations.finalise",
                     "finance.reconciliation.statement-lines.post", "finance.reconciliation.statement-lines.manage",
                 ] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "finance.reconciliation.view", "finance.reconciliation.statements.import",
                 ] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &[

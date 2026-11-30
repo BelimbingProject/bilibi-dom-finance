@@ -29,7 +29,7 @@ bilibi_finance_walkthrough_fixture::walkthrough_reports_roles!();
 // fiscal years being opened and closed without reach to another.
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_authz::VOCABULARY, "walkthrough.fixture.finance.accountant", bilibi_module_registry::Provenance { module: "finance/ledger", source: file!(), line: line!() }, &bilibi_authz::VocabularyContribution {
     domains: &[], verbs: &[], capabilities: &[], system_principals: &[],
-    roles: &[bilibi_authz::RoleDefinition { code: "manager", name: "manager", description: "Walkthrough fixture role", grant_all: false, capabilities: &["admin.currency.view", "admin.currency.manage"] }, bilibi_authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &["finance.ledger.periods.manage", "finance.ledger.entries.post"] }],
+    roles: &[bilibi_authz::RoleDefinition { code: "manager", name: "manager", description: "Walkthrough fixture role", grant_all: false, capabilities: &["admin.currency.view", "admin.currency.manage"] }, bilibi_authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &["finance.ledger.periods.manage", "finance.ledger.entries.post"] }],
 }) }
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
