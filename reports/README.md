@@ -4,15 +4,15 @@ Read management reports and retain copies of figures.
 
 ## Start here
 
-Open profit and loss or the balance sheet, follow a figure to its entries, and issue a snapshot when you need a fixed copy.
+Open profit and loss, the balance sheet, the cash flow statement or the statement of changes in equity, follow a figure to its entries, and issue a snapshot when you need a fixed copy.
 
 ## Keep in mind
 
-These are management reports, not statutory statements. An issued snapshot freezes the report, including its chart and layout.
+These remain management reports until notes to the accounts exist, even though all four primary financial statements are now implemented. An issued snapshot freezes the report, including its chart, sections and cash flow classifications.
 
 The sections below record the module’s detailed contracts, permissions and limits.
 
-Module ID: `finance/reports`, crate `bilibi-finance-reports`, ported from Bilimbi's `Bilimbi.Finance.Reports`. It reads a company's management reports from the general ledger and retains source-period conversion schedules. The reports cover profit and loss, the balance sheet, cash position, headline figures against a comparison period, and the entries behind any account's figure. It stores immutable issued snapshots; every report figure comes through `finance/ledger`'s facade, and it reads none of the ledger's tables.
+Module ID: `finance/reports`, crate `bilibi-finance-reports`, ported from Bilimbi's `Bilimbi.Finance.Reports`. It reads a company's reports from the general ledger and retains source-period conversion schedules. The reports cover profit and loss, the balance sheet, cash position, the indirect statement of cash flows (MFRS 107 / IAS 7), the statement of changes in equity, headline figures against a comparison period, and the entries behind any account's figure. It stores immutable issued snapshots; every report figure comes through `finance/ledger`'s facade, and it reads none of the ledger's tables.
 
 Reports (management reports) and account activity are available at `/finance/reports` and `/finance/reports/accounts/{account_id}` (NT2). Bookkeeping controls and Approval exceptions are also available (NT3), alongside auditor-pack generation and downloads (NT4).
 
@@ -20,9 +20,9 @@ Reports (management reports) and account activity are available at `/finance/rep
 
 **Finance home** (`/finance/setup`, menu Finance, Bookkeeping, first) shows daily work after the required setup steps are complete; until then it shows Finance setup. Setup remains available at `/finance/setup/details`. It is described under [Finance setup](#finance-setup) below; the two report routes follow.
 
-Both routes require `finance.ledger.view` and read the session's current company through the facade. Reports has four addressable views (`view=overview`, `profit-and-loss`, `balance-sheet`, `cash-position`), the shared period filter (the latest month with entries by default, see First report and layout), and comparison with the corresponding dates last year by default (`compare=previous` chooses the preceding period; `compare=none` turns it off except on Overview). This financial year and Year to date appear when the company has a current financial year; Last financial year also requires a consecutive previous year. Accounts read name first, code muted. Custom dates stay a draft until Apply range succeeds. The display policy and browser timezone decide the preset's calendar.
+Both routes require `finance.ledger.view` and read the session's current company through the facade. Reports has six addressable views (`view=overview`, `profit-and-loss`, `balance-sheet`, `cash-position`, `cash-flow`, `changes-in-equity`), the shared period filter (the latest month with entries by default, see First report and layout), and comparison with the corresponding dates last year by default (`compare=previous` chooses the preceding period; `compare=none` turns it off except on Overview). This financial year and Year to date appear when the company has a current financial year; Last financial year also requires a consecutive previous year. Accounts read name first, code muted. Custom dates stay a draft until Apply range succeeds. The display policy and browser timezone decide the preset's calendar.
 
-Print opens a PDF, Save a copy downloads it, and Export spreadsheet downloads CSV. Each uses the displayed dates, comparison and entry cutoff; the PDF is a file, not an issued report snapshot. Whole-month columns use headings such as “Nov 2026” on screen and in exports; other ranges show both dates, and balance columns show their as-of date. PDF generation uses Base Artifacts and requires its private storage and retention settings. A bookmarked `through` still pins the entry number and `Show latest figures` removes it. Every account-amount link carries its column's dates and the displayed cutoff, including `closing=excluded` for profit and loss. Account entries show whole-window debit and credit totals and 100 dated entries at a time, each number linking to the ledger entry and naming who posted it; the trial balance's balances open this page too; `Next entries` retains the cutoff and the `(after_date, after_id)` cursor. Activity does not subscribe to postings. Account entries keep that open from/to window: a figure's drill-down is one column's dates, not one of the shared period presets.
+Print opens a PDF, Save a copy downloads it, and Export spreadsheet downloads CSV. Each uses the displayed dates, comparison and entry cutoff; the PDF is a file, not an issued report snapshot. Holders of `finance.reports.issue` can also choose **Issue snapshot** on any statement view to freeze an immutable copy at the displayed cutoff and configuration. Whole-month columns use headings such as “Nov 2026” on screen and in exports; other ranges show both dates, and balance columns show their as-of date. PDF generation uses Base Artifacts and requires its private storage and retention settings. A bookmarked `through` still pins the entry number and `Show latest figures` removes it. Every account-amount link carries its column's dates and the displayed cutoff, including `closing=excluded` for flow figures (profit and loss, cash flow activities, other equity movements). Account entries show whole-window debit and credit totals and 100 dated entries at a time, each number linking to the ledger entry and naming who posted it; the trial balance's balances open this page too; `Next entries` retains the cutoff and the `(after_date, after_id)` cursor. Activity does not subscribe to postings. Account entries keep that open from/to window: a figure's drill-down is one column's dates, not one of the shared period presets.
 
 Reports subscribe before the mounted read. Commit notices and missed-notice refreshes invalidate unpinned figures; bursts coalesce, and pinned figures ignore them. Custom-range drafts and table arrangement survive a posting refresh. The relay task stops with the page. If the relay cannot start, a visible warning explains periodic-refresh fallback. As in Bilimbi, zero is not a positive URL cutoff, so an empty ledger cannot be pinned.
 
@@ -30,7 +30,7 @@ All tables use shared FlexTable and built-in ListColumns on ListState. There is 
 
 ## Management reports, not statutory statements
 
-Profit and loss, the balance sheet and the cash position are management reports for the company's own use, not statutory financial statements: there is no cash flow statement, no statement of changes in equity or other comprehensive income, no notes, no consolidation and no currency translation, and no layout a standard requires (MFRS, IFRS or another) is produced here. Every page and export that shows them must say so.
+Reports remain labelled as management reports until notes to the accounts are built. Profit and loss, the balance sheet, the cash position, the statement of cash flows (indirect method, MFRS 107 / IAS 7), and the statement of changes in equity are now complete, with comparative periods, drill-down, exports and immutable issued snapshots. What is still not covered: notes to the accounts, other comprehensive income, consolidation, currency translation, and restatement versioning. Every page and export keeps the management-reports notice until notes exist.
 
 ## Public API
 
@@ -41,15 +41,20 @@ Profit and loss, the balance sheet and the cash position are management reports 
 | `profit_and_loss` | Income and expense for one to four periods, by section, and `net_income` |
 | `balance_sheet` | Assets, liabilities and equity as of one to four dates, with `earnings`, `current_year_earnings`, `earlier_years_earnings` ([earnings split](#balance-sheet-earnings)), `total_assets`, `total_liabilities_and_equity` |
 | `cash_position` | The balances of the accounts the cash sections cover, as of one to four dates |
+| `cash_flow` | Indirect statement of cash flows (MFRS 107 / IAS 7) for one to four periods: profit or loss, non-cash adjustments, working capital changes, investing, financing, opening and closing cash, and any unexplained difference naming its accounts |
+| `cash_flow_classifications` | Every chart account and group with its effective and default cash flow classifications and unmatched codes |
+| `changes_in_equity` | Statement of changes in equity for one to four periods: opening equity, profit or loss, year-end closing transfers tied to closing entries, other movements, and closing equity |
 | `overview` | Headline figures for a period and `previous_year` of it |
 | `overview_compared` | Headline figures for a period and an explicit comparison period |
 | `account_activity` | One account's debits and credits over a window, and the entries behind them, paged |
 | `subscribe` | The ledger's posting notices (`Ledger::subscribe_postings`) |
-| `issue_report` | An immutable issued profit and loss, balance sheet, cash position or trial balance |
+| `issue_report` | An immutable issued profit and loss, balance sheet, cash position, cash flow, changes in equity or trial balance |
 | `conversion_report` | A conversion preview with its opening sources, target balances, reconciliations and explicit limits on one database snapshot |
 | `get_issued_report` | The stored copy, never recomputed |
 | `evidence_datasets`, `evidence_page` | Issued reports, immutable conversion sign-offs and retained source-period schedules and their corrections for the auditor's pack |
 | `previous_year`, `previous_period` | Calendar comparison helpers; see [Comparative periods](#comparative-periods) |
+
+The shared page and agent contracts also expose `finance.reports.cash_flow.get`, `finance.reports.changes_in_equity.get`, `finance.reports.cash_flow_classifications.get`, `finance.reports.cash_flow_classifications.set`, `finance.reports.issue`, `finance.reports.issued.list` and `finance.reports.issued.get`.
 
 Every amount is a list with one value per column, in the order the periods or dates were given; the first column is the reporting period and the rest its comparatives. Every management report takes `through_entry_number`. A conversion report captures its own ledger-entry boundary and each subledger's opening-batch and settlement boundaries.
 
@@ -71,6 +76,8 @@ Amounts are on the type's natural side: assets and expenses as debits less credi
 
 The cash position lists every account its sections cover, whatever its type and whether or not it has postings, as debits less credits, so an overdrawn bank account kept as a liability counts against the total. With no cash section configured, the accounts are the Bank reconciliation accounts (see First report and layout).
 
+The statement of cash flows starts from profit or loss (`exclude_closing`), adjusts for non-cash items and working capital changes, and adds investing and financing movements (all signed as credits less debits on non-closing flows). It reconciles `net_change_in_cash` against opening and closing `cash_position` totals; any non-zero `unexplained_difference` is reported prominently alongside the exact accounts and reasons behind it. The statement of changes in equity starts from opening equity and opening unclosed earnings, shows profit or loss, year-end closing transfers tied to closed fiscal years' closing entries, and other equity movements (`exclude_closing`), ending at closing equity equal to the balance sheet equity total.
+
 ## Configuration
 
 Section headings and account choices are a company's own data, never code. They are the `finance.reports.sections` setting (Base Settings, tenant or company scope, editor group Reports, edited by holders of `finance.ledger.accounts.manage` on the Report sections page): an ordered JSON array of sections, each with only these keys.
@@ -84,6 +91,8 @@ Section headings and account choices are a company's own data, never code. They 
 ```
 
 A listed account or account group brings everything under it in the chart, unless a row under it is listed itself: the nearest listed account decides, and within one report the first section that lists a code keeps it. Headings (at most 100 characters) and codes (at most 50) are trimmed. The setting's validator refuses any other shape on save; a stored value that is not valid (written before validation, or adopted) groups nothing rather than grouping wrongly. A report names, in `unmatched_codes`, any listed code the chart does not have.
+
+Per-account cash flow overrides live in the `finance.reports.cash_flow_classifications` setting (same scope and capability, edited on `/finance/reports/sections?tab=cash-flow` or through `finance.reports.cash_flow_classifications.set`): an array of unique `{"account": "<code>", "classification": "<kind>"}` objects where `<kind>` is `operating_working_capital`, `non_cash_adjustment`, `investing`, `financing`, `cash_and_cash_equivalents`, or `excluded`. Any account or group without an explicit override inherits from its nearest listed ancestor or falls back to sensible defaults derived from cash-position membership, account type, `finance/fixed_assets` credit postings (non-cash adjustments such as accumulated depreciation), and balance sheet section headings.
 
 ## Balance sheet earnings
 
@@ -99,7 +108,7 @@ A listed account or account group brings everything under it in the chart, unles
 
 ## Issued reports
 
-`issue_report(scope, company, &Issue, through_entry_number)` stores the figures (the live report's own JSON: string keys, exact decimal strings, ISO dates), the entry cutoff, the chart they were arranged by, the configured layout (`{"configured_sections": ...}`), each covered account's section with the effective sections and unmatched codes (`membership`, `{}` for a trial balance), the implementation version, the issuer and any impersonator, and a time the database stamps. The issuing transaction holds the company's lock, which every ledger write takes, so the figures, chart and book it reads through the ledger's facade describe one state of the ledger; the layout is read once and every grouping comes from that one read. `get_issued_report` returns that stored copy. PostgreSQL refuses update, delete and truncate of `finance_reports_issued`. An entry pin alone reproduces postings, not a complete report: issue one for a durable copy.
+`issue_report(scope, company, &Issue, through_entry_number)` stores the figures (the live report's own JSON: string keys, exact decimal strings, ISO dates), the entry cutoff, the chart they were arranged by, the configured layout (`{"configured_sections": ..., "cash_flow_classifications": ...}`), each covered account's section or classification (`membership`, `{}` for a trial balance), the implementation version, the issuer and any impersonator, and a time the database stamps. The issuing transaction holds the company's lock, which every ledger write takes, so the figures, chart and book it reads through the ledger's facade describe one state of the ledger; the layout and cash flow classifications are read once and every grouping comes from that one read. `get_issued_report` returns that stored copy. PostgreSQL refuses update, delete and truncate of `finance_reports_issued`. An entry pin alone reproduces postings, not a complete report: issue one for a durable copy.
 
 ## Performance
 
@@ -159,7 +168,7 @@ Reports opens on the latest calendar month with entries. An explicit period in t
 
 When no cash-position section is configured, cash uses exactly the ledger accounts mapped in Bank reconciliation, including an inactive bank account that still holds money. Descendant accounts are not included by that default. An explicit cash section, including one with no accounts, takes precedence. `Reconciliation::cash_account_ids` requires ledger view and returns only account identifiers, without bank details.
 
-Use **Report sections** (`/finance/reports/sections`) to arrange report headings and choose accounts. This form replaces the generic JSON editor. With no section yet it says so; each section's accounts are searchable comboboxes, name first; Back returns to Reports. Its `finance.reports.sections.get` and `finance.reports.sections.set` contracts serve pages and agents. Saving requires `finance.ledger.accounts.manage`; the shared transaction retains the layout review fence, audits the setting and refuses an archived company.
+Use **Report sections** (`/finance/reports/sections`) to arrange report headings, choose accounts, and override per-account cash flow classifications (`?tab=cash-flow`). This form replaces the generic JSON editor. With no section yet it says so; each section's accounts are searchable comboboxes, name first; Back returns to Reports. Its `finance.reports.sections.get`, `finance.reports.sections.set`, `finance.reports.cash_flow_classifications.get` and `finance.reports.cash_flow_classifications.set` contracts serve pages and agents. Saving requires `finance.ledger.accounts.manage`; the shared transaction retains the layout review fence, audits the setting and refuses an archived company.
 
 ## Source-period schedules
 

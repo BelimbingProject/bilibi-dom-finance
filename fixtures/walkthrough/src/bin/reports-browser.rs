@@ -6,6 +6,7 @@ bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_ledger_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_reports_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_fixed_assets_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_receivables_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_payables_roles!();
 
@@ -36,6 +37,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() != Some("serve") {
         bilibi_finance_walkthrough_fixture::reports::earnings_split(&db, &app.services).await?;
     }
+    bilibi_finance_walkthrough_fixture::reports::seed_statutory_scenario(&db, &app.services, true)
+        .await?;
     let listener = tokio::net::TcpListener::bind(std::env::var("BIND_ADDR")?).await?;
     println!("Reports UI listening at {origin}");
     axum::serve(listener, bilibi_web::staff_router(app)).await?;

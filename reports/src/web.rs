@@ -1,13 +1,18 @@
 //! Bilimbi Reports.Web.{ReportsLive,AccountActivityLive}, Finance 4abfaf82.
 //! Page state owns navigation and posting invalidation; figures remain in Reports.
+mod activity;
+mod classifications;
 mod figures;
 mod sections;
+mod statements;
 
+pub(crate) use self::activity::clear_flash;
+use self::activity::{period, period_event};
 use crate::{ActivityQuery, Reports, ReportsError};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{
-    filter::Outcome, Clock, DisplayContext, DisplayPolicy, FinancialYears, Period, PeriodFilter,
+    filter::Outcome, Clock, DisplayContext, DisplayPolicy, FinancialYears, PeriodFilter,
 };
 use bilibi_locale::Locales;
 use bilibi_tenancy::Scope;
@@ -30,11 +35,13 @@ use std::{
 };
 use tokio::{sync::broadcast, task::JoinHandle};
 
-const VIEWS: [(&str, &str); 4] = [
+const VIEWS: [(&str, &str); 6] = [
     ("overview", "Overview"),
     ("profit-and-loss", "Profit and loss"),
     ("balance-sheet", "Balance sheet"),
     ("cash-position", "Cash position"),
+    ("cash-flow", "Cash flow"),
+    ("changes-in-equity", "Changes in equity"),
 ];
 const PATH: &str = "/finance/reports";
 
@@ -70,6 +77,8 @@ struct State {
     notices_unavailable: bool,
     framed: bool,
     auditor_pack: Option<String>,
+    can_issue: bool,
+    issue_confirm: bool,
     flash: Option<(StatusKind, String)>,
 }
 
@@ -99,28 +108,8 @@ impl State {
         .shared()
         .map_err(|_| Error::Internal)?;
         let mut query = request.query.clone();
-        if !activity
-            && !["period", "from", "to"]
-                .iter()
-                .any(|key| query.contains_key(*key))
-        {
-            let book = pages
-                .contracts
-                .read(
-                    scope,
-                    "finance.ledger.book.get",
-                    &serde_json::json!({"company_id":company(scope)?}),
-                )
-                .await
-                .map_err(|_| Error::Internal)?;
-            if let Some(date) = book["result"]["latest_entry_date"]
-                .as_str()
-                .and_then(|s| s.parse::<jiff::civil::Date>().ok())
-            {
-                query.insert("period".into(), "custom".into());
-                query.insert("from".into(), date.first_of_month().to_string());
-                query.insert("to".into(), date.last_of_month().to_string());
-            }
+        if !activity {
+            activity::default_custom_period(&pages, scope, &mut query).await?;
         }
         let mut state = Self {
             pages,
@@ -145,6 +134,8 @@ impl State {
             notices_unavailable: false,
             framed: request.framed,
             auditor_pack: None,
+            can_issue: false,
+            issue_confirm: false,
             flash: None,
         };
         state.canonicalize();
@@ -200,6 +191,7 @@ impl State {
     async fn load(&mut self, scope: &Scope) -> Result<()> {
         // Clear before reading: a commit during the read schedules another pass.
         self.dirty.store(false, Ordering::SeqCst);
+        self.can_issue = self.may(scope, crate::ISSUE).await?;
         let company = company(scope)?;
         let through = self.pinned();
         let reports = &self.pages.reports;
@@ -279,6 +271,14 @@ impl State {
                                 .balance_sheet(scope, company, &dates, through)
                                 .await
                                 .map(figures::Report::Balance),
+                            "cash-flow" => reports
+                                .cash_flow(scope, company, &periods, through)
+                                .await
+                                .map(figures::Report::CashFlow),
+                            "changes-in-equity" => reports
+                                .changes_in_equity(scope, company, &periods, through)
+                                .await
+                                .map(figures::Report::Equity),
                             _ => reports
                                 .cash_position(scope, company, &dates, through)
                                 .await
@@ -291,7 +291,7 @@ impl State {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(&mut self, scope: &Scope, credential: &str, value: &Value) -> Result<()> {
         let kind = value["type"].as_str().unwrap_or_default();
         if kind == "clear-flash" {
             clear_flash(&mut self.flash, value);
@@ -309,11 +309,62 @@ impl State {
         if self.activity {
             return Ok(());
         }
+        if kind == "open_issue_snapshot" {
+            if self.view() == "overview" || !self.may(scope, crate::ISSUE).await? {
+                self.flash = Some((
+                    StatusKind::Error,
+                    "You do not have permission to do that.".into(),
+                ));
+                return Ok(());
+            }
+            self.issue_confirm = true;
+            return Ok(());
+        }
+        if kind == "cancel_issue_snapshot" {
+            self.issue_confirm = false;
+            return Ok(());
+        }
+        if kind == "confirm_issue_snapshot" {
+            self.issue_confirm = false;
+            if !self.may(scope, crate::ISSUE).await? {
+                self.flash = Some((
+                    StatusKind::Error,
+                    "You do not have permission to do that.".into(),
+                ));
+                return Ok(());
+            }
+            let current = crate::Period {
+                from: self.filter.period.from,
+                to: self.filter.period.to,
+            };
+            let through = self.pinned().or_else(|| {
+                self.loaded
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .and_then(figures::Report::header)
+                    .map(|h| h.through_entry_number)
+            });
+            if let Some(flash) = statements::submit_issue_snapshot(
+                &self.pages,
+                scope,
+                credential,
+                self.view(),
+                &self.query,
+                current,
+                through,
+                company(scope)?,
+            )
+            .await
+            {
+                self.flash = Some(flash);
+            }
+            return Ok(());
+        }
         if kind == "export_auditor_pack" {
             // A mounted control is never authority: every event asks again,
             // and a missing export grant gets Bilimbi's generic denial, not
             // the facade's auditor-access sentence about source modules.
-            if !self.may_export(scope).await? {
+            if !self.may(scope, crate::EXPORT).await? {
                 self.flash = Some((
                     StatusKind::Error,
                     "You do not have permission to do that.".into(),
@@ -447,6 +498,7 @@ impl State {
             self.pinned().is_some(),
             &export_query,
             self.auditor_pack.as_deref(),
+            self.can_issue,
         )?);
         if !self.activity {
             let addresses = VIEWS.map(|(view, _)| self.address(view));
@@ -475,6 +527,17 @@ impl State {
                 &self.display,
                 &self.names,
                 self.framed,
+            )?);
+        }
+        if self.issue_confirm {
+            let through = self.pinned().or_else(|| {
+                report
+                    .and_then(figures::Report::header)
+                    .map(|h| h.through_entry_number)
+            });
+            after.push(statements::issue_snapshot_dialog(
+                statements::view_label(self.view()),
+                through,
             )?);
         }
         let mut flash = NO_FLASH;
@@ -547,66 +610,11 @@ impl Pages {
         scope: &Scope,
         today: jiff::civil::Date,
     ) -> Result<Option<FinancialYears>> {
-        let mut after: Option<String> = None;
-        let mut previous: Option<(jiff::civil::Date, jiff::civil::Date)> = None;
-        loop {
-            let mut input = serde_json::json!({"company_id": company(scope)?, "page_size": 100});
-            if let Some(cursor) = &after {
-                input["after_start_date"] = cursor.clone().into();
-            }
-            let page = match self
-                .contracts
-                .read(scope, "finance.ledger.fiscal_year.list", &input)
-                .await
-            {
-                Ok(page) => page,
-                Err(
-                    bilibi_agent_api::Error::Forbidden
-                    | bilibi_agent_api::Error::Backend(Error::Forbidden),
-                ) => return Ok(None),
-                Err(_) => return Err(Error::Internal),
-            };
-            let records = page["result"]["records"]
-                .as_array()
-                .ok_or(Error::Internal)?;
-            for row in records {
-                let start = row["start_date"]
-                    .as_str()
-                    .and_then(|s| s.parse().ok())
-                    .ok_or(Error::Internal)?;
-                let end: jiff::civil::Date = row["end_date"]
-                    .as_str()
-                    .and_then(|s| s.parse().ok())
-                    .ok_or(Error::Internal)?;
-                if start <= today && today <= end {
-                    let next_start = end.tomorrow().map_err(|_| Error::Internal)?;
-                    let years = match previous {
-                        Some((prior_start, prior_end))
-                            if prior_end.tomorrow().ok() == Some(start) =>
-                        {
-                            FinancialYears::new(prior_start, start, next_start)
-                        }
-                        _ => FinancialYears::current(start, next_start),
-                    };
-                    return years.map(Some).map_err(|_| Error::Internal);
-                }
-                previous = Some((start, end));
-            }
-            after = page["result"]["next_after_start_date"]
-                .as_str()
-                .map(str::to_owned);
-            if after.is_none() {
-                return Ok(None);
-            }
-        }
+        activity::financial_years(self, scope, today).await
     }
 
     async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.reports.db.get().await?;
-        let locale = self.locales.resolve(&**client, scope, None).await?.locale;
-        self.display
-            .display(&**client, scope, scope.current_company(), locale)
-            .await
+        activity::display(self, scope).await
     }
 }
 
@@ -621,9 +629,12 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             if request.operation == "sections" {
-                let state =
-                    sections::State::new(self.clone(), request.scope.ok_or(Error::Unauthorized)?)
-                        .await?;
+                let state = sections::State::new(
+                    self.clone(),
+                    request.scope.ok_or(Error::Unauthorized)?,
+                    request.query,
+                )
+                .await?;
                 return Ok(PageBody {
                     html: state.body()?,
                     live: true,
@@ -645,8 +656,12 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             if request.operation == "sections" {
                 return Ok(Some(Box::new(
-                    sections::State::new(self.clone(), request.scope.ok_or(Error::Unauthorized)?)
-                        .await?,
+                    sections::State::new(
+                        self.clone(),
+                        request.scope.ok_or(Error::Unauthorized)?,
+                        request.query,
+                    )
+                    .await?,
                 ) as Box<dyn LiveState<Scope, Error>>));
             }
             let mut state = State::new(self.clone(), &request).await?;
@@ -693,6 +708,7 @@ impl LiveState<Scope, Error> for State {
                 LiveInput::Params(query) => {
                     // A patch keeps the flash, as Bilimbi's handle_params does.
                     self.auditor_pack = None;
+                    self.issue_confirm = false;
                     self.query = query.clone();
                     self.list = ListState::parse(query, self.list.spec().clone().into())
                         .map_err(|_| Error::Internal)?;
@@ -702,7 +718,9 @@ impl LiveState<Scope, Error> for State {
                     self.canonicalize();
                     self.load(request.scope).await?;
                 }
-                LiveInput::Event(value) => self.event(request.scope, value).await?,
+                LiveInput::Event(value) => {
+                    self.event(request.scope, request.credential, value).await?
+                }
                 LiveInput::Refresh => {
                     let dirty = self.dirty.swap(false, Ordering::SeqCst);
                     if self.loaded.is_none()
@@ -724,13 +742,12 @@ impl LiveState<Scope, Error> for State {
 }
 
 impl State {
-    async fn may_export(&self, scope: &Scope) -> Result<bool> {
+    async fn may(&self, scope: &Scope, capability: &str) -> Result<bool> {
         let Ok(company) = company(scope) else {
             return Ok(false);
         };
         let client = self.pages.reports.db.get().await?;
-        match bilibi_company::authorize_work_target(&**client, scope, company, crate::EXPORT).await
-        {
+        match bilibi_company::authorize_work_target(&**client, scope, company, capability).await {
             Ok(_) => Ok(true),
             Err(Error::Forbidden | Error::Unauthorized | Error::NotFound) => Ok(false),
             Err(error) => Err(error),
@@ -744,25 +761,7 @@ fn company(scope: &Scope) -> Result<i64> {
         .map(|id| id.get())
         .ok_or(Error::Forbidden)
 }
-fn period_event(kind: &str) -> bool {
-    matches!(
-        kind.split_once(':').map(|(name, _)| name).unwrap_or(kind),
-        "period_select" | "period_apply" | "period_cancel"
-    )
-}
 
-fn period(query: &HashMap<String, String>, clock: &Clock, years: Option<FinancialYears>) -> Period {
-    Period::parse_with_financial_years(
-        |k| {
-            query
-                .get(k)
-                .cloned()
-                .or_else(|| (k == "period").then(|| "this_month".into()))
-        },
-        clock.today,
-        years,
-    )
-}
 fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
@@ -777,14 +776,4 @@ struct PageView<'a> {
     compare: Option<Html>,
     timezone_request: &'a str,
     flash: FlashMap<'a>,
-}
-
-// The browser may dismiss an older success while a refusal is in flight.
-pub(super) fn clear_flash(flash: &mut Option<(StatusKind, String)>, value: &Value) {
-    if flash
-        .as_ref()
-        .is_some_and(|(kind, _)| value["key"].as_str() == Some(kind.name()))
-    {
-        *flash = None;
-    }
 }

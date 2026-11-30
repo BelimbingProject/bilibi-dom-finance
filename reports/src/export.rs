@@ -78,13 +78,16 @@ impl Sheet {
         );
         self.pdf_rows.push(row);
     }
+    fn heading(&mut self, title: &str, h: &Header) {
+        let mut row = vec![title.into()];
+        row.resize(h.columns.len() + 1, String::new());
+        self.pdf_rows.push(row.clone());
+        self.rows.push(row);
+    }
     fn sections(&mut self, sections: &[Section], h: &Header) {
         for section in sections {
             if let Some(name) = &section.name {
-                let mut row = vec![name.clone()];
-                row.resize(h.columns.len() + 1, String::new());
-                self.pdf_rows.push(row.clone());
-                self.rows.push(row);
+                self.heading(name, h);
             }
             for row in &section.rows {
                 self.line(&format!("{} · {}", row.name, row.code), &row.amounts, h);
@@ -279,6 +282,183 @@ impl Downloads {
                 let mut s = Sheet::new("Cash position", &r.header, &display);
                 s.sections(&r.sections, &r.header);
                 s.line("Total cash", &r.totals, &r.header);
+                Ok(s)
+            }
+            "cash-flow" => {
+                let r = self
+                    .reports
+                    .cash_flow(scope, company, &periods, through)
+                    .await
+                    .map_err(|_| Error::Forbidden)?;
+                let mut s = Sheet::new("Statement of cash flows", &r.header, &display);
+                s.heading("Operating activities", &r.header);
+                s.line("Profit or loss", &r.profit_or_loss, &r.header);
+                if !r.non_cash_adjustments.is_empty() {
+                    s.heading("Non-cash adjustments", &r.header);
+                    for row in &r.non_cash_adjustments {
+                        s.line(
+                            &format!("{} · {}", row.name, row.code),
+                            &row.amounts,
+                            &r.header,
+                        );
+                    }
+                    s.line(
+                        "Total non-cash adjustments",
+                        &r.non_cash_adjustments_totals,
+                        &r.header,
+                    );
+                }
+                if !r.working_capital_changes.is_empty() {
+                    s.heading("Changes in working capital", &r.header);
+                    for row in &r.working_capital_changes {
+                        s.line(
+                            &format!("{} · {}", row.name, row.code),
+                            &row.amounts,
+                            &r.header,
+                        );
+                    }
+                    s.line(
+                        "Total working capital changes",
+                        &r.working_capital_totals,
+                        &r.header,
+                    );
+                }
+                s.line(
+                    "Net cash from operating activities",
+                    &r.operating_totals,
+                    &r.header,
+                );
+                s.heading("Investing activities", &r.header);
+                for row in &r.investing_activities {
+                    s.line(
+                        &format!("{} · {}", row.name, row.code),
+                        &row.amounts,
+                        &r.header,
+                    );
+                }
+                s.line(
+                    "Net cash from investing activities",
+                    &r.investing_totals,
+                    &r.header,
+                );
+                s.heading("Financing activities", &r.header);
+                for row in &r.financing_activities {
+                    s.line(
+                        &format!("{} · {}", row.name, row.code),
+                        &row.amounts,
+                        &r.header,
+                    );
+                }
+                s.line(
+                    "Net cash from financing activities",
+                    &r.financing_totals,
+                    &r.header,
+                );
+                s.heading("Cash reconciliation", &r.header);
+                s.line(
+                    "Net change in cash and cash equivalents",
+                    &r.net_change_in_cash,
+                    &r.header,
+                );
+                s.line(
+                    "Opening cash and cash equivalents",
+                    &r.opening_cash,
+                    &r.header,
+                );
+                s.line(
+                    "Closing cash and cash equivalents",
+                    &r.closing_cash,
+                    &r.header,
+                );
+                if r.unexplained_difference.iter().any(|m| !m.is_zero()) {
+                    s.line(
+                        "Unexplained difference",
+                        &r.unexplained_difference,
+                        &r.header,
+                    );
+                    for diff in &r.unexplained_accounts {
+                        s.line(
+                            &format!("{} · {} ({})", diff.name, diff.code, diff.reason),
+                            &diff.amounts,
+                            &r.header,
+                        );
+                    }
+                }
+                Ok(s)
+            }
+            "changes-in-equity" => {
+                let r = self
+                    .reports
+                    .changes_in_equity(scope, company, &periods, through)
+                    .await
+                    .map_err(|_| Error::Forbidden)?;
+                let mut s = Sheet::new("Statement of changes in equity", &r.header, &display);
+                s.heading("Opening equity", &r.header);
+                for acct in &r.accounts {
+                    s.line(
+                        &format!("{} · {}", acct.name, acct.code),
+                        &acct.opening_balances,
+                        &r.header,
+                    );
+                }
+                s.line(
+                    "Unclosed earnings (opening)",
+                    &r.opening_unclosed_earnings,
+                    &r.header,
+                );
+                s.line("Total opening equity", &r.opening_total_equity, &r.header);
+                s.line(
+                    "Profit or loss for the period",
+                    &r.profit_or_loss,
+                    &r.header,
+                );
+                if r.closing_entry_transfers.iter().any(|m| !m.is_zero()) {
+                    s.heading("Year-end closing transfers", &r.header);
+                    for acct in &r.accounts {
+                        if acct.closing_entry_transfers.iter().any(|m| !m.is_zero()) {
+                            s.line(
+                                &format!("{} · {}", acct.name, acct.code),
+                                &acct.closing_entry_transfers,
+                                &r.header,
+                            );
+                        }
+                    }
+                    let unclosed_transfer: Vec<_> = r
+                        .closing_entry_transfers
+                        .iter()
+                        .map(|m| Money::ZERO - *m)
+                        .collect();
+                    s.line(
+                        "Transfer from unclosed earnings",
+                        &unclosed_transfer,
+                        &r.header,
+                    );
+                }
+                s.heading("Other movements in equity", &r.header);
+                for acct in &r.accounts {
+                    if acct.other_movements.iter().any(|m| !m.is_zero()) {
+                        s.line(
+                            &format!("{} · {}", acct.name, acct.code),
+                            &acct.other_movements,
+                            &r.header,
+                        );
+                    }
+                }
+                s.line("Total other movements", &r.total_other_movements, &r.header);
+                s.heading("Closing equity", &r.header);
+                for acct in &r.accounts {
+                    s.line(
+                        &format!("{} · {}", acct.name, acct.code),
+                        &acct.closing_balances,
+                        &r.header,
+                    );
+                }
+                s.line(
+                    "Unclosed earnings (closing)",
+                    &r.closing_unclosed_earnings,
+                    &r.header,
+                );
+                s.line("Total closing equity", &r.closing_total_equity, &r.header);
                 Ok(s)
             }
             "overview" => {

@@ -21,15 +21,21 @@ use std::{collections::HashMap, time::Duration};
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_ledger_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_reports_roles!();
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 type State = Box<dyn LiveState<Scope, Error>>;
+static CREDENTIALS: std::sync::OnceLock<HashMap<i64, String>> = std::sync::OnceLock::new();
 
 async fn update(state: &mut State, scope: &Scope, input: LiveInput<'_>) -> Outcome<LiveBody> {
     Ok(state
         .update(LiveRequest {
             scope,
-            credential: "",
+            credential: CREDENTIALS
+                .get()
+                .and_then(|tokens| tokens.get(&scope.user()))
+                .map(String::as_str)
+                .unwrap_or(""),
             input,
         })
         .await?)
@@ -135,7 +141,16 @@ async fn main() -> Outcome<()> {
     bilibi_web::verify_composition(&db).await?;
     bilibi_database::migrate(&db, &modules).await?;
     let services = bilibi_finance_walkthrough_fixture::services(&db, &modules)?;
+    bilibi_finance_walkthrough_fixture::without_step_up(&services)?;
     let installed = install(&db, &services).await?;
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(
+            "manager@example.test",
+            bilibi_finance_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let _ = CREDENTIALS.set(HashMap::from([(1, login.token)]));
     let manager = sign_in(&db, &services, 1, 1).await?;
     let admin = sign_in(&db, &services, 1, 4).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
@@ -396,7 +411,13 @@ async fn main() -> Outcome<()> {
     assert!(cell(&unpinned.html, "profit-and-loss-net-income").contains("1,121.25"));
     println!("NT2: mounted read hears commit; stale pin freezes clicked cutoff; pinned notices ignored; unpin latest; range draft/error and compact survive");
 
-    for view in ["overview", "balance-sheet", "cash-position"] {
+    for view in [
+        "overview",
+        "balance-sheet",
+        "cash-position",
+        "cash-flow",
+        "changes-in-equity",
+    ] {
         let mut params = q.clone();
         params.insert("view".into(), view.into());
         let page = update(&mut latest, &manager, LiveInput::Params(&params)).await?;
@@ -405,13 +426,88 @@ async fn main() -> Outcome<()> {
             match view {
                 "overview" => "overview-figure-net-income",
                 "balance-sheet" => "balance-sheet-earnings",
-                _ => "cash-position-cash-total",
+                "cash-position" => "cash-position-cash-total",
+                "cash-flow" => "cash-flow-closing-cash",
+                _ => "changes-in-equity-closing-total",
             },
         );
         if view == "overview" {
             assert!(cell(&page.html, "overview-figure-net-income").contains("1,121.25"));
         }
+        if view == "cash-flow" {
+            assert!(cell(&page.html, "cash-flow-net-change").contains("1,121.25"));
+            assert!(!page.html.contains("id=\"cash-flow-unexplained-alert\""));
+            has(&page, "id=\"issue-snapshot\"");
+            let opened = update(
+                &mut latest,
+                &manager,
+                LiveInput::Event(&json!({"type":"open_issue_snapshot"})),
+            )
+            .await?;
+            has(&opened, "id=\"issue-snapshot-modal\"");
+            let confirmed = update(
+                &mut latest,
+                &manager,
+                LiveInput::Event(&json!({"type":"confirm_issue_snapshot"})),
+            )
+            .await?;
+            has(&confirmed, "Issued snapshot #");
+        }
+        if view == "changes-in-equity" {
+            assert!(cell(&page.html, "changes-in-equity-closing-total").contains("2,371.25"));
+        }
     }
+    for (view, expected_text) in [
+        ("cash-flow", "Net cash from operating activities"),
+        ("changes-in-equity", "Total closing equity"),
+    ] {
+        let mut cf_export = export_query.clone();
+        cf_export.insert("view".into(), view.into());
+        cf_export.remove("through");
+        let csv = downloads
+            .0
+            .serve(bilibi_ui::download::DownloadRequest {
+                operation: "export",
+                scope: &manager,
+                path: &path,
+                query: &cf_export,
+            })
+            .await?;
+        let csv = String::from_utf8(csv.bytes)?;
+        assert!(csv.contains(expected_text));
+    }
+    // Exercise the cash flow classifications tab on /finance/reports/sections.
+    let pages = services.get::<PageService<Scope, Error>>("finance/reports.section-pages")?;
+    let cf_tab = HashMap::from([("tab".into(), "cash-flow".into())]);
+    let mut sec = pages
+        .0
+        .mount(PageRequest {
+            operation: "sections",
+            scope: Some(&manager),
+            path: &HashMap::new(),
+            query: &cf_tab,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .unwrap();
+    let sec_view = update(&mut sec, &manager, LiveInput::Refresh).await?;
+    has(&sec_view, "id=\"cash-flow-classifications\"");
+    let saved = update(
+        &mut sec,
+        &manager,
+        LiveInput::Event(
+            &json!({"type":"save_classification","id":"4000","value":"operating_working_capital"}),
+        ),
+    )
+    .await?;
+    has(&saved, "Saved");
+    update(
+        &mut sec,
+        &manager,
+        LiveInput::Event(&json!({"type":"save_classification","id":"4000","value":"default"})),
+    )
+    .await?;
     update(&mut latest, &manager, LiveInput::Params(&q)).await?;
     let single = update(
         &mut latest,

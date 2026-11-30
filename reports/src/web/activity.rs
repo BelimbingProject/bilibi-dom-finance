@@ -1,0 +1,308 @@
+//! Account entries drill-down view (`Bilimbi Reports.Web.AccountActivityLive`).
+use super::figures::{amount, render, row, table, text, EntryLink};
+use super::{company, Pages, PATH};
+use crate::AccountActivity;
+use askama::Template;
+use bilibi_database::{Error, Result};
+use bilibi_datetime::{Clock, DisplayContext, FinancialYears, Format, Period, Precision};
+use bilibi_finance_ledger::People;
+use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    params, Button, Card, EmptyState, Fact, Facts, Html, ListColumns, ListState, StatusKind,
+};
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Template)]
+#[template(path = "posted.html")]
+struct Posted<'a> {
+    id: &'a str,
+    instant: bilibi_ui::flex_table::Instant,
+    by: &'a str,
+    compact: bool,
+}
+
+pub(super) fn window(a: &AccountActivity) -> String {
+    match (a.from, a.to) {
+        (None, None) => "All entries".into(),
+        (None, Some(to)) => format!("Up to {}", bilibi_finance_ledger::dates::display(to)),
+        (Some(from), None) => format!("From {}", bilibi_finance_ledger::dates::display(from)),
+        (Some(from), Some(to)) => format!(
+            "{} – {}",
+            bilibi_finance_ledger::dates::display(from),
+            bilibi_finance_ledger::dates::display(to)
+        ),
+    }
+}
+
+pub(super) fn activity(
+    a: &AccountActivity,
+    columns: &mut HashMap<&'static str, ListColumns>,
+    list: &ListState,
+    query: &HashMap<String, String>,
+    display: &DisplayContext,
+    names: &People,
+) -> Result<Vec<Html>> {
+    let units = a.minor_units;
+    let totals = render(Facts {
+        id: "activity-totals",
+        items: vec![
+            Fact {
+                title: "Debits",
+                id: "activity-debits",
+                value: Html::text(&amount(a.debits, units)),
+            },
+            Fact {
+                title: "Credits",
+                id: "activity-credits",
+                value: Html::text(&amount(a.credits, units)),
+            },
+            Fact {
+                title: "Debits less credits",
+                id: "activity-net",
+                value: Html::text(&format!(
+                    "{} {}",
+                    amount(a.debits - a.credits, units),
+                    a.currency_code
+                )),
+            },
+        ],
+    })?;
+    let compact = columns
+        .get("activity-entries")
+        .is_some_and(|c| c.mode() == bilibi_ui::RowMode::Compact);
+    let mut rows = Vec::new();
+    for own in &a.entries {
+        let e = &own.entry;
+        let mut desc = e.description.clone();
+        if e.reverses_entry_id.is_some() {
+            desc.push_str(" · reversal");
+        }
+        if e.reversed_by_entry_id.is_some() {
+            desc.push_str(" · reversed");
+        }
+        let instant = display.render(e.posted_at, Format::DateTime, Precision::Minute);
+        let posted = render(Posted {
+            id: &format!("activity-entry-{}-posted", e.id),
+            instant: bilibi_ui::flex_table::Instant::new(
+                &instant.iso,
+                &instant.text,
+                &instant.company,
+                &instant.utc,
+                instant.mode.as_str(),
+            ),
+            by: &names.who(Some(e.posted_by_user_id), e.posted_by_impersonator_id),
+            compact,
+        })?;
+        rows.push(
+            row(&format!("activity-entry-{}", e.id))
+                .slot(
+                    "entry",
+                    render(EntryLink {
+                        id: e.id,
+                        number: e.entry_number,
+                    })?,
+                )
+                .slot(
+                    "date",
+                    Html::text(&bilibi_finance_ledger::dates::display(e.entry_date)),
+                )
+                .slot("description", Html::text(&desc))
+                .slot(
+                    "reference",
+                    Html::text(e.reference.as_deref().unwrap_or("")),
+                )
+                .slot("debit", text("", &amount(own.debit, units), false)?)
+                .slot("credit", text("", &amount(own.credit, units), false)?)
+                .slot("posted", posted),
+        );
+    }
+    let labels = [
+        ("entry", "Entry"),
+        ("date", "Date"),
+        ("description", "Description"),
+        ("reference", "Reference"),
+        ("debit", "Debit"),
+        ("credit", "Credit"),
+        ("posted", "Posted"),
+    ]
+    .map(|(k, v)| (k.into(), v.into()));
+    let t = table(
+        "activity-entries",
+        &labels,
+        rows,
+        "Entries",
+        Some(EmptyState::missing(
+            "No entries",
+            "No entry in this window posts to this account.",
+        )),
+        columns,
+        list,
+    )?;
+    let mut parts = vec![
+        totals,
+        render(Card {
+            id: "activity-entries-card",
+            class: "mt-4",
+            inner_class: "p-0",
+            body: t,
+            ..Card::default()
+        })?,
+    ];
+    if a.more {
+        if let Some(last) = a.entries.last() {
+            let mut q = HashMap::from([
+                ("through".into(), a.through_entry_number.to_string()),
+                ("after_date".into(), last.entry.entry_date.to_string()),
+                ("after_id".into(), last.entry.id.to_string()),
+            ]);
+            if let Some(d) = a.from {
+                q.insert("from".into(), d.to_string());
+            }
+            if let Some(d) = a.to {
+                q.insert("to".into(), d.to_string());
+            }
+            if query.get("closing").is_some_and(|v| v == "excluded") {
+                q.insert("closing".into(), "excluded".into());
+            }
+            parts.push(render(Button {
+                id: "activity-next",
+                href: &params::address(&format!("{PATH}/accounts/{}", a.account.id), &q),
+                body: Html::text("Next entries"),
+                ..Button::default()
+            })?);
+        }
+    }
+    Ok(parts)
+}
+
+pub(super) async fn financial_years(
+    pages: &Pages,
+    scope: &Scope,
+    today: jiff::civil::Date,
+) -> Result<Option<FinancialYears>> {
+    let mut after: Option<String> = None;
+    let mut previous: Option<(jiff::civil::Date, jiff::civil::Date)> = None;
+    loop {
+        let mut input = serde_json::json!({"company_id": company(scope)?, "page_size": 100});
+        if let Some(cursor) = &after {
+            input["after_start_date"] = cursor.clone().into();
+        }
+        let page = match pages
+            .contracts
+            .read(scope, "finance.ledger.fiscal_year.list", &input)
+            .await
+        {
+            Ok(page) => page,
+            Err(
+                bilibi_agent_api::Error::Forbidden
+                | bilibi_agent_api::Error::Backend(Error::Forbidden),
+            ) => return Ok(None),
+            Err(_) => return Err(Error::Internal),
+        };
+        let records = page["result"]["records"]
+            .as_array()
+            .ok_or(Error::Internal)?;
+        for row in records {
+            let start = row["start_date"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(Error::Internal)?;
+            let end: jiff::civil::Date = row["end_date"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(Error::Internal)?;
+            if start <= today && today <= end {
+                let next_start = end.tomorrow().map_err(|_| Error::Internal)?;
+                let years = match previous {
+                    Some((prior_start, prior_end)) if prior_end.tomorrow().ok() == Some(start) => {
+                        FinancialYears::new(prior_start, start, next_start)
+                    }
+                    _ => FinancialYears::current(start, next_start),
+                };
+                return years.map(Some).map_err(|_| Error::Internal);
+            }
+            previous = Some((start, end));
+        }
+        after = page["result"]["next_after_start_date"]
+            .as_str()
+            .map(str::to_owned);
+        if after.is_none() {
+            return Ok(None);
+        }
+    }
+}
+
+pub(super) async fn display(pages: &Pages, scope: &Scope) -> Result<DisplayContext> {
+    let client = pages.reports.db.get().await?;
+    let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
+    pages
+        .display
+        .display(&**client, scope, scope.current_company(), locale)
+        .await
+}
+
+pub(super) async fn default_custom_period(
+    pages: &Pages,
+    scope: &Scope,
+    query: &mut HashMap<String, String>,
+) -> Result<()> {
+    if ["period", "from", "to"]
+        .iter()
+        .any(|key| query.contains_key(*key))
+    {
+        return Ok(());
+    }
+    let book = pages
+        .contracts
+        .read(
+            scope,
+            "finance.ledger.book.get",
+            &serde_json::json!({"company_id": company(scope)?}),
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    if let Some(date) = book["result"]["latest_entry_date"]
+        .as_str()
+        .and_then(|s| s.parse::<jiff::civil::Date>().ok())
+    {
+        query.insert("period".into(), "custom".into());
+        query.insert("from".into(), date.first_of_month().to_string());
+        query.insert("to".into(), date.last_of_month().to_string());
+    }
+    Ok(())
+}
+
+pub(super) fn period_event(kind: &str) -> bool {
+    matches!(
+        kind.split_once(':').map(|(name, _)| name).unwrap_or(kind),
+        "period_select" | "period_apply" | "period_cancel"
+    )
+}
+
+pub(super) fn period(
+    query: &HashMap<String, String>,
+    clock: &Clock,
+    years: Option<FinancialYears>,
+) -> Period {
+    Period::parse_with_financial_years(
+        |k| {
+            query
+                .get(k)
+                .cloned()
+                .or_else(|| (k == "period").then(|| "this_month".into()))
+        },
+        clock.today,
+        years,
+    )
+}
+
+// The browser may dismiss an older success while a refusal is in flight.
+pub(crate) fn clear_flash(flash: &mut Option<(StatusKind, String)>, value: &Value) {
+    if flash
+        .as_ref()
+        .is_some_and(|(kind, _)| value["key"].as_str() == Some(kind.name()))
+    {
+        *flash = None;
+    }
+}

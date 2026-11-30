@@ -3,8 +3,12 @@
 //! section membership as durable JSON. PostgreSQL stamps `issued_at` and
 //! refuses update, delete and truncate. The evidence page exports the table
 //! for the auditor's pack, as the pack's `issued-reports.csv`.
-use crate::{ReportsError, Result};
-use bilibi_database::Error;
+use crate::{
+    authorize, refusal, Issue, Reports, ReportsError, Result, IMPLEMENTATION_VERSION, ISSUE,
+};
+use bilibi_company::WriteError;
+use bilibi_database::{Change, Error, MutationTransaction};
+use bilibi_tenancy::Scope;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio_postgres::{GenericClient, Row};
@@ -155,6 +159,46 @@ pub(crate) async fn find(
         .map(view))
 }
 
+pub(crate) async fn list_summaries(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    kind: Option<&str>,
+    after: i64,
+    excluded_kind: &str,
+) -> std::result::Result<(Vec<Value>, Option<i64>), Error> {
+    let rows = client
+        .query(
+            &format!(
+                "SELECT id,kind,implementation_version,through_entry_number,issued_by_user_id,\
+                 issued_by_impersonator_id,to_char(issued_at,'{ISO}') \
+                 FROM finance_reports_issued \
+                 WHERE tenant_id=$1 AND company_id=$2 AND kind <> $3 \
+                 AND ($4::text IS NULL OR kind = $4) AND id > $5 ORDER BY id LIMIT 100"
+            ),
+            &[&tenant, &company_id, &excluded_kind, &kind, &after],
+        )
+        .await?;
+    let records: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<_, i64>(0),
+                "kind": row.get::<_, String>(1),
+                "implementation_version": row.get::<_, String>(2),
+                "through_entry_number": row.get::<_, i64>(3),
+                "issued_by_user_id": row.get::<_, i64>(4),
+                "issued_by_impersonator_id": row.get::<_, Option<i64>>(5),
+                "issued_at": row.get::<_, String>(6),
+            })
+        })
+        .collect();
+    let next_after = (records.len() == 100)
+        .then(|| records.last().and_then(|r| r["id"].as_i64()))
+        .flatten();
+    Ok((records, next_after))
+}
+
 /// One evidence page: the explicit fields, the rows and the cursor of the next
 /// page (the last row's id when the page was full).
 #[derive(Clone, Debug, Serialize)]
@@ -289,4 +333,171 @@ pub(crate) async fn page(
     )
     .await?;
     selected_issued_page(client, tenant, company_id, selected).await
+}
+
+impl Reports {
+    pub(crate) async fn issue_report_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        issue: &Issue,
+        through_entry_number: Option<i64>,
+    ) -> Result<IssuedReport> {
+        authorize(tx.sql(), scope, company_id, ISSUE).await?;
+        bilibi_company::require_writable(tx.sql(), scope, company_id, true)
+            .await
+            .map_err(|error| match error {
+                WriteError::NotFound => ReportsError::CompanyNotFound,
+                WriteError::Archived => ReportsError::CompanyArchived,
+                WriteError::Access(error) => refusal(error),
+                WriteError::InUse | WriteError::Stale | WriteError::Invalid(_) => {
+                    ReportsError::Failed(Error::Internal)
+                }
+            })?;
+        let (content, chart, layout, classifications, membership, through) = match issue {
+            Issue::ProfitAndLoss(periods) => {
+                let (report, read, arranged) = self
+                    .profit_and_loss_read(
+                        tx.sql(),
+                        scope,
+                        company_id,
+                        periods,
+                        through_entry_number,
+                    )
+                    .await?;
+                let cls = self
+                    .classifications_setting(tx.sql(), scope, company_id)
+                    .await?;
+                (
+                    crate::json(&report)?,
+                    read.accounts,
+                    read.layout,
+                    cls,
+                    arranged.to_json(),
+                    read.through_entry_number,
+                )
+            }
+            Issue::BalanceSheet(dates) => {
+                let (report, read, arranged) = self
+                    .balance_sheet_read(tx.sql(), scope, company_id, dates, through_entry_number)
+                    .await?;
+                let cls = self
+                    .classifications_setting(tx.sql(), scope, company_id)
+                    .await?;
+                (
+                    crate::json(&report)?,
+                    read.accounts,
+                    read.layout,
+                    cls,
+                    arranged.to_json(),
+                    read.through_entry_number,
+                )
+            }
+            Issue::CashPosition(dates) => {
+                let (report, read, arranged) = self
+                    .cash_position_read(tx.sql(), scope, company_id, dates, through_entry_number)
+                    .await?;
+                let cls = self
+                    .classifications_setting(tx.sql(), scope, company_id)
+                    .await?;
+                (
+                    crate::json(&report)?,
+                    read.accounts,
+                    read.layout,
+                    cls,
+                    arranged.to_json(),
+                    read.through_entry_number,
+                )
+            }
+            Issue::CashFlow(periods) => {
+                let (report, read, cls, membership) = self
+                    .cash_flow_read(tx.sql(), scope, company_id, periods, through_entry_number)
+                    .await?;
+                (
+                    crate::json(&report)?,
+                    read.accounts,
+                    read.layout,
+                    cls,
+                    membership,
+                    read.through_entry_number,
+                )
+            }
+            Issue::ChangesInEquity(periods) => {
+                let (report, read, membership) = self
+                    .changes_in_equity_read(
+                        tx.sql(),
+                        scope,
+                        company_id,
+                        periods,
+                        through_entry_number,
+                    )
+                    .await?;
+                let cls = self
+                    .classifications_setting(tx.sql(), scope, company_id)
+                    .await?;
+                (
+                    crate::json(&report)?,
+                    read.accounts,
+                    read.layout,
+                    cls,
+                    membership,
+                    read.through_entry_number,
+                )
+            }
+            Issue::TrialBalance(as_of) => {
+                let report = self
+                    .ledger
+                    .trial_balance_on(tx.sql(), scope, company_id, *as_of, through_entry_number)
+                    .await?;
+                let chart = self
+                    .ledger
+                    .list_accounts_on(tx.sql(), scope, company_id)
+                    .await?;
+                let layout = self.layout(tx.sql(), scope, company_id).await?;
+                let cls = self
+                    .classifications_setting(tx.sql(), scope, company_id)
+                    .await?;
+                let through = report.through_entry_number;
+                (
+                    crate::json(&report)?,
+                    chart,
+                    layout,
+                    cls,
+                    json!({}),
+                    through,
+                )
+            }
+        };
+        let new = NewIssued {
+            tenant_id: scope.tenant(),
+            company_id,
+            kind: issue.kind(),
+            implementation_version: IMPLEMENTATION_VERSION,
+            through_entry_number: through,
+            content,
+            chart: crate::json(&chart)?,
+            layout: json!({
+                "configured_sections": layout,
+                "cash_flow_classifications": classifications,
+            }),
+            membership,
+            issued_by_user_id: scope.user(),
+            issued_by_impersonator_id: scope.impersonator().map(|operator| operator.user()),
+        };
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let stored = insert(sql, &new).await?;
+                let change = Change {
+                    kind: "finance.reports.issued".into(),
+                    id: stored.id,
+                    old: Value::Null,
+                    new: summary(&stored),
+                };
+                Ok((stored, vec![change]))
+            })
+        })
+        .await
+        .map_err(ReportsError::from)
+    }
 }

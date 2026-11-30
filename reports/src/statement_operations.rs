@@ -1,0 +1,640 @@
+//! Agent and page contracts for Cash Flow, Changes in Equity, Cash Flow
+//! Classifications, and Issuing Management Report Snapshots (ADR 01).
+use crate::{
+    authorize,
+    cash_flow::{self, CashFlowClassification},
+    issued, json as encode, Issue, Period, Reports, ReportsError, CASH_FLOW_CLASSIFICATIONS, ISSUE,
+    MODULE, VIEW,
+};
+use bilibi_agent_api::{
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
+    WriteHandler, DEFINITIONS,
+};
+use bilibi_database::{Error, MutationTransaction};
+use bilibi_finance_ledger::MANAGE_ACCOUNTS;
+use bilibi_module_registry::{Contribution, Provenance, RegistryError};
+use bilibi_party_ids::OrganisationId;
+use bilibi_settings::Target;
+use bilibi_tenancy::Scope;
+use jiff::civil::Date;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::{Arc, OnceLock},
+};
+
+static OWNER: OnceLock<Arc<Reports>> = OnceLock::new();
+
+pub(crate) fn bind(owner: Arc<Reports>) -> Result<(), RegistryError> {
+    OWNER
+        .set(owner)
+        .map_err(|_| RegistryError::Service("duplicate statement operations".into()))
+}
+
+fn owner() -> bilibi_agent_api::Result<&'static Reports> {
+    Ok(OWNER.get().ok_or(Error::Internal)?)
+}
+
+fn refusal(error: ReportsError) -> bilibi_agent_api::Error {
+    match error {
+        ReportsError::Unauthorized => bilibi_agent_api::Error::Forbidden,
+        ReportsError::CompanyNotFound
+        | ReportsError::ReportNotFound
+        | ReportsError::AccountNotFound => bilibi_agent_api::Error::NotFound,
+        ReportsError::Failed(err) => err.into(),
+        ReportsError::Ledger(bilibi_finance_ledger::LedgerError::Invalid(fields))
+            if !fields.is_empty() =>
+        {
+            let mut errors = bilibi_agent_api::schema::FieldErrors::new();
+            for field in fields {
+                errors
+                    .entry(field.field.to_owned())
+                    .or_default()
+                    .push(field.message);
+            }
+            bilibi_agent_api::Error::InvalidInput(errors)
+        }
+        other => bilibi_agent_api::invalid("base", other.to_string()),
+    }
+}
+
+fn company_id(input: &Value) -> bilibi_agent_api::Result<OrganisationId> {
+    input["company_id"]
+        .as_i64()
+        .and_then(|id| OrganisationId::new(id).ok())
+        .ok_or_else(|| bilibi_agent_api::invalid("company_id", "Choose a company."))
+}
+
+fn parse_periods(input: &Value) -> bilibi_agent_api::Result<Vec<Period>> {
+    let items = input["periods"]
+        .as_array()
+        .filter(|arr| (1..=4).contains(&arr.len()))
+        .ok_or_else(|| bilibi_agent_api::invalid("periods", "Choose 1 to 4 periods."))?;
+    let mut periods = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let from: Date = item["from"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| {
+                bilibi_agent_api::invalid(&format!("periods.{index}.from"), "Enter a start date.")
+            })?;
+        let to: Date = item["to"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| {
+                bilibi_agent_api::invalid(&format!("periods.{index}.to"), "Enter an end date.")
+            })?;
+        if from > to {
+            return Err(bilibi_agent_api::invalid(
+                &format!("periods.{index}.to"),
+                "End date must be on or after start date.",
+            ));
+        }
+        periods.push(Period { from, to });
+    }
+    Ok(periods)
+}
+
+fn parse_dates(input: &Value) -> bilibi_agent_api::Result<Vec<Date>> {
+    let items = input["dates"]
+        .as_array()
+        .filter(|arr| (1..=4).contains(&arr.len()))
+        .ok_or_else(|| bilibi_agent_api::invalid("dates", "Choose 1 to 4 dates."))?;
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            item.as_str().and_then(|s| s.parse().ok()).ok_or_else(|| {
+                bilibi_agent_api::invalid(&format!("dates.{index}"), "Enter a date.")
+            })
+        })
+        .collect()
+}
+
+fn through_entry(input: &Value) -> bilibi_agent_api::Result<Option<i64>> {
+    match &input["through_entry_number"] {
+        Value::Null => Ok(None),
+        Value::Number(n) => match n.as_i64() {
+            Some(v) if v >= 0 => Ok(Some(v)),
+            _ => Err(bilibi_agent_api::invalid(
+                "through_entry_number",
+                "Enter a non-negative entry number.",
+            )),
+        },
+        _ => Err(bilibi_agent_api::invalid(
+            "through_entry_number",
+            "Enter a non-negative entry number.",
+        )),
+    }
+}
+
+fn parse_issue(input: &Value) -> bilibi_agent_api::Result<Issue> {
+    match input["kind"].as_str() {
+        Some("profit_and_loss") => Ok(Issue::ProfitAndLoss(parse_periods(input)?)),
+        Some("balance_sheet") => Ok(Issue::BalanceSheet(parse_dates(input)?)),
+        Some("cash_position") => Ok(Issue::CashPosition(parse_dates(input)?)),
+        Some("cash_flow") => Ok(Issue::CashFlow(parse_periods(input)?)),
+        Some("changes_in_equity") => Ok(Issue::ChangesInEquity(parse_periods(input)?)),
+        Some("trial_balance") => {
+            let as_of: Date = input["as_of"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| bilibi_agent_api::invalid("as_of", "Enter an as-of date."))?;
+            Ok(Issue::TrialBalance(as_of))
+        }
+        _ => Err(bilibi_agent_api::invalid(
+            "kind",
+            "Choose a valid statement kind.",
+        )),
+    }
+}
+
+async fn fence(
+    client: &dyn OperationClient,
+    setting: &str,
+    review: &Value,
+    consume: bool,
+) -> bilibi_agent_api::Result<()> {
+    let encoded = review.to_string();
+    let row = client
+        .query_opt(
+            &format!(
+                "SELECT encode(sha256(convert_to($1,'UTF8')),'hex'), \
+                 COALESCE(NULLIF(current_setting('{setting}',true),''),'[]')::jsonb"
+            ),
+            &[&encoded],
+        )
+        .await?
+        .ok_or(Error::Internal)?;
+    let hash: String = row.get(0);
+    let mut pending: Vec<String> =
+        serde_json::from_value(row.get(1)).map_err(|_| Error::Internal)?;
+    if consume {
+        if pending.first() != Some(&hash) {
+            return Err(bilibi_agent_api::Error::Backend(
+                bilibi_database::Error::Conflict,
+            ));
+        }
+        pending.remove(0);
+    } else {
+        pending.push(hash);
+    }
+    client
+        .query_opt(
+            &format!("SELECT set_config('{setting}',$1,true)"),
+            &[&json!(pending).to_string()],
+        )
+        .await?;
+    Ok(())
+}
+
+struct CashFlowRead;
+impl ReadHandler for CashFlowRead {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = company_id(input)?;
+            let periods = parse_periods(input)?;
+            let through = through_entry(input)?;
+            let sql = client.sql_client().await?;
+            authorize(sql, scope, company.get(), VIEW)
+                .await
+                .map_err(refusal)?;
+            let (report, _, _, _) = owner()?
+                .cash_flow_read(sql, scope, company.get(), &periods, through)
+                .await
+                .map_err(refusal)?;
+            Ok(encode(&report).map_err(refusal)?.into())
+        })
+    }
+}
+
+struct EquityRead;
+impl ReadHandler for EquityRead {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = company_id(input)?;
+            let periods = parse_periods(input)?;
+            let through = through_entry(input)?;
+            let sql = client.sql_client().await?;
+            authorize(sql, scope, company.get(), VIEW)
+                .await
+                .map_err(refusal)?;
+            let (report, _, _) = owner()?
+                .changes_in_equity_read(sql, scope, company.get(), &periods, through)
+                .await
+                .map_err(refusal)?;
+            Ok(encode(&report).map_err(refusal)?.into())
+        })
+    }
+}
+
+struct Classifications;
+impl ReadHandler for Classifications {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = company_id(input)?;
+            let sql = client.sql_client().await?;
+            authorize(sql, scope, company.get(), VIEW)
+                .await
+                .map_err(refusal)?;
+            let (configured, accounts, unmatched_codes) = owner()?
+                .cash_flow_classifications_read(sql, scope, company.get())
+                .await
+                .map_err(refusal)?;
+            Ok(json!({
+                "configured": configured,
+                "accounts": accounts,
+                "unmatched_codes": unmatched_codes,
+            })
+            .into())
+        })
+    }
+}
+
+async fn review_classifications(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<(OrganisationId, Value, Value)> {
+    let company = company_id(input)?;
+    bilibi_company::authorize_work_target(client, scope, company.get(), MANAGE_ACCOUNTS).await?;
+    let row = client
+        .query_opt(
+            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT",
+            &[&scope.tenant(), &company.get()],
+        )
+        .await?
+        .ok_or(bilibi_agent_api::Error::NotFound)?;
+    if row.get::<_, String>(0) == "archived" {
+        return Err(bilibi_agent_api::invalid(
+            "base",
+            "This company is archived and read-only.",
+        ));
+    }
+    let before = owner()?
+        .settings
+        .get(
+            client,
+            scope,
+            Target::Company(company),
+            CASH_FLOW_CLASSIFICATIONS,
+        )
+        .await?
+        .value;
+    let items = input["classifications"].as_array().ok_or_else(|| {
+        bilibi_agent_api::invalid(
+            "classifications",
+            "Provide a list of account classifications.",
+        )
+    })?;
+    let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let code = item["account"].as_str().unwrap_or_default().trim();
+        if code.is_empty() || code.chars().count() > 50 {
+            errors
+                .entry(format!("classifications.{index}.account"))
+                .or_default()
+                .push("Enter an account code with 1 to 50 characters.".into());
+        } else if !seen.insert(code.to_owned()) {
+            errors
+                .entry(format!("classifications.{index}.account"))
+                .or_default()
+                .push("Each account can be classified only once.".into());
+        }
+        let class = item["classification"]
+            .as_str()
+            .and_then(CashFlowClassification::parse);
+        if class.is_none() {
+            errors
+                .entry(format!("classifications.{index}.classification"))
+                .or_default()
+                .push("Choose a valid cash flow classification.".into());
+        }
+        if let Some(class) = class {
+            normalized.push(json!({"account": code, "classification": class.as_str()}));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(bilibi_agent_api::Error::InvalidInput(errors));
+    }
+    let after = Value::Array(normalized);
+    if !cash_flow::valid_classifications(&after) {
+        return Err(bilibi_agent_api::invalid(
+            "classifications",
+            "Provide valid unique account classifications.",
+        ));
+    }
+    Ok((company, json!({"before": before, "after": after}), after))
+}
+
+impl WriteHandler for Classifications {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (_, review, _) = review_classifications(client, scope, input).await?;
+            fence(client, "finance.report_cash_flow_reviews", &review, false).await?;
+            Ok(review.into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (company, review, after) = review_classifications(tx.sql(), scope, input).await?;
+            fence(tx.sql(), "finance.report_cash_flow_reviews", &review, true).await?;
+            owner()?
+                .settings
+                .put(
+                    tx,
+                    scope,
+                    Target::Company(company),
+                    CASH_FLOW_CLASSIFICATIONS,
+                    after.clone(),
+                )
+                .await?;
+            Ok(json!({"classifications": after}).into())
+        })
+    }
+}
+
+struct IssueWrite;
+async fn review_issue(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<(i64, Issue, Option<i64>, Value)> {
+    let company = company_id(input)?.get();
+    let issue = parse_issue(input)?;
+    let through = through_entry(input)?;
+    let owner = owner()?;
+    authorize(sql, scope, company, ISSUE)
+        .await
+        .map_err(refusal)?;
+    bilibi_company::require_writable(sql, scope, company, false)
+        .await
+        .map_err(|error| match error {
+            bilibi_company::WriteError::NotFound => bilibi_agent_api::Error::NotFound,
+            bilibi_company::WriteError::Archived => {
+                bilibi_agent_api::invalid("base", "This company is archived and read-only.")
+            }
+            bilibi_company::WriteError::Access(e) => bilibi_agent_api::Error::Backend(e),
+            _ => bilibi_agent_api::Error::Backend(Error::Internal),
+        })?;
+    let through_resolved = match &issue {
+        Issue::ProfitAndLoss(periods) => {
+            owner
+                .profit_and_loss_read(sql, scope, company, periods, through)
+                .await
+                .map_err(refusal)?
+                .0
+                .header
+                .through_entry_number
+        }
+        Issue::BalanceSheet(dates) => {
+            owner
+                .balance_sheet_read(sql, scope, company, dates, through)
+                .await
+                .map_err(refusal)?
+                .0
+                .header
+                .through_entry_number
+        }
+        Issue::CashPosition(dates) => {
+            owner
+                .cash_position_read(sql, scope, company, dates, through)
+                .await
+                .map_err(refusal)?
+                .0
+                .header
+                .through_entry_number
+        }
+        Issue::CashFlow(periods) => {
+            owner
+                .cash_flow_read(sql, scope, company, periods, through)
+                .await
+                .map_err(refusal)?
+                .0
+                .header
+                .through_entry_number
+        }
+        Issue::ChangesInEquity(periods) => {
+            owner
+                .changes_in_equity_read(sql, scope, company, periods, through)
+                .await
+                .map_err(refusal)?
+                .0
+                .header
+                .through_entry_number
+        }
+        Issue::TrialBalance(as_of) => {
+            owner
+                .ledger
+                .trial_balance_on(sql, scope, company, *as_of, through)
+                .await
+                .map_err(|e| refusal(e.into()))?
+                .through_entry_number
+        }
+    };
+    let review = json!({
+        "company_id": company,
+        "kind": issue.kind(),
+        "through_entry_number": through_resolved,
+    });
+    Ok((company, issue, through, review))
+}
+
+impl WriteHandler for IssueWrite {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (_, _, _, review) = if let Some(tx) = client.transaction() {
+                review_issue(tx, scope, input).await?
+            } else {
+                let sql = client.sql_client().await?;
+                review_issue(sql, scope, input).await?
+            };
+            fence(client, "finance.report_issue_reviews", &review, false).await?;
+            Ok(review.into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (company, issue, through, review) = review_issue(tx.sql(), scope, input).await?;
+            fence(tx.sql(), "finance.report_issue_reviews", &review, true).await?;
+            let stored = owner()?
+                .issue_report_on(tx, scope, company, &issue, through)
+                .await
+                .map_err(refusal)?;
+            Ok(encode(&stored).map_err(refusal)?.into())
+        })
+    }
+}
+
+struct IssuedList;
+impl ReadHandler for IssuedList {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = company_id(input)?;
+            let after = input["after"].as_i64().unwrap_or(0);
+            if after < 0 {
+                return Err(bilibi_agent_api::invalid(
+                    "after",
+                    "Enter a non-negative id.",
+                ));
+            }
+            let kind = input["kind"].as_str().filter(|s| !s.trim().is_empty());
+            let sql = client.sql_client().await?;
+            authorize(sql, scope, company.get(), VIEW)
+                .await
+                .map_err(refusal)?;
+            let (records, next_after) = issued::list_summaries(
+                sql,
+                scope.tenant(),
+                company.get(),
+                kind,
+                after,
+                crate::conversion::KIND,
+            )
+            .await?;
+            Ok(json!({"records": records, "next_after": next_after}).into())
+        })
+    }
+}
+
+struct IssuedGet;
+impl ReadHandler for IssuedGet {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = company_id(input)?;
+            let report_id = input["report_id"]
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| bilibi_agent_api::invalid("report_id", "Choose a report."))?;
+            let sql = client.sql_client().await?;
+            let stored = owner()?
+                .get_issued_report_on(sql, scope, company.get(), report_id)
+                .await
+                .map_err(refusal)?;
+            Ok(encode(&stored).map_err(refusal)?.into())
+        })
+    }
+}
+
+fn company_schema() -> Value {
+    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
+}
+fn periods_schema() -> Value {
+    let mut s = company_schema();
+    s["required"] = json!(["company_id", "periods"]);
+    s["properties"]["periods"] = json!({"type":"array","items":{"type":"object","required":["from","to"],"properties":{"from":{"type":"string","format":"date"},"to":{"type":"string","format":"date"}}}});
+    s["properties"]["through_entry_number"] = json!({"type":"integer","minimum":0,"nullable":true});
+    s
+}
+fn set_classifications_schema() -> Value {
+    let mut s = company_schema();
+    s["required"] = json!(["company_id", "classifications"]);
+    s["properties"]["classifications"] = json!({"type":"array","items":{"type":"object","required":["account","classification"],"properties":{"account":{"type":"string","maxLength":50},"classification":{"type":"string","enum":["operating_working_capital","non_cash_adjustment","investing","financing","cash_and_cash_equivalents","excluded"]}}}});
+    s
+}
+fn issue_schema() -> Value {
+    let mut s = company_schema();
+    s["required"] = json!(["company_id", "kind"]);
+    s["properties"]["kind"] = json!({"type":"string","enum":["profit_and_loss","balance_sheet","cash_position","cash_flow","changes_in_equity","trial_balance"]});
+    s["properties"]["periods"] = json!({"type":"array","items":{"type":"object","required":["from","to"],"properties":{"from":{"type":"string","format":"date"},"to":{"type":"string","format":"date"}}}});
+    s["properties"]["dates"] = json!({"type":"array","items":{"type":"string","format":"date"}});
+    s["properties"]["as_of"] = json!({"type":"string","format":"date"});
+    s["properties"]["through_entry_number"] = json!({"type":"integer","minimum":0,"nullable":true});
+    s
+}
+fn issued_list_schema() -> Value {
+    let mut s = company_schema();
+    s["properties"]["kind"] = json!({"type":"string","nullable":true});
+    s["properties"]["after"] = json!({"type":"integer","minimum":0,"nullable":true});
+    s
+}
+fn issued_get_schema() -> Value {
+    let mut s = company_schema();
+    s["required"] = json!(["company_id", "report_id"]);
+    s["properties"]["report_id"] = json!({"type":"integer","minimum":1});
+    s
+}
+fn output() -> Value {
+    json!({"type":"object"})
+}
+
+inventory::submit! { Contribution::new(DEFINITIONS, "finance/reports.statement-operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
+    operations: &[
+        Operation { key: "finance.reports.cash_flow.get", title: "Read statement of cash flows", summary: "Read the indirect statement of cash flows (MFRS 107 / IAS 7) for 1 to 4 periods, reconciled to opening and closing cash.", keywords: &["cash flow", "mfrs 107", "ias 7"], capability: VIEW, input: periods_schema, output, handler: Handler::Read(&CashFlowRead), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.reports.changes_in_equity.get", title: "Read statement of changes in equity", summary: "Read opening equity, profit or loss, closing transfers, other movements and closing equity for 1 to 4 periods.", keywords: &["equity", "retained earnings"], capability: VIEW, input: periods_schema, output, handler: Handler::Read(&EquityRead), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.reports.cash_flow_classifications.get", title: "Read cash flow classifications", summary: "Read each chart account's effective and default cash flow classification.", keywords: &["cash flow", "classification"], capability: VIEW, input: company_schema, output, handler: Handler::Read(&Classifications), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.reports.cash_flow_classifications.set", title: "Set cash flow classifications", summary: "Replace the company's explicit cash flow classifications by account code.", keywords: &["cash flow", "classification"], capability: MANAGE_ACCOUNTS, input: set_classifications_schema, output, handler: Handler::SafeWrite(&Classifications), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.reports.issue", title: "Issue a report snapshot", summary: "Issue an immutable snapshot of profit and loss, balance sheet, cash position, cash flow, changes in equity or trial balance.", keywords: &["snapshot", "issue"], capability: ISSUE, input: issue_schema, output, handler: Handler::SafeWrite(&IssueWrite), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.reports.issued.list", title: "List issued reports", summary: "List issued management report snapshots for the company, 100 at a time.", keywords: &["snapshot"], capability: VIEW, input: issued_list_schema, output, handler: Handler::Read(&IssuedList), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.reports.issued.get", title: "Read an issued report", summary: "Read an immutable issued management report snapshot without recomputing it.", keywords: &["snapshot"], capability: VIEW, input: issued_get_schema, output, handler: Handler::Read(&IssuedGet), channels: Channels::Every, step_up: &[] },
+    ],
+    guides: &[],
+}) }

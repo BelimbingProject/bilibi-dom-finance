@@ -25,6 +25,7 @@ bilibi_finance_walkthrough_fixture::walkthrough_einvoice_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_payroll_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_receivables_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_reports_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_fixed_assets_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_reconciliation_roles!();
 
 /// An entry on one line: number, date, description, owner and `account:amount`
@@ -1310,5 +1311,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_finance_walkthrough_fixture::adopter_setup::reports(&db, &services).await?;
     bilibi_finance_walkthrough_fixture::charts::run(&db, &services).await?;
     bilibi_finance_walkthrough_fixture::chart_templates::run(&db, &services).await?;
+    bilibi_finance_walkthrough_fixture::reports::prove_closed_year_equity(&db, &services).await?;
     Ok(())
 }
