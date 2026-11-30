@@ -679,7 +679,11 @@ pub async fn run(
     let a = ar.create_customer(db, &manager, 1, &race_a).await;
     let b = competing.await?;
     assert_ne!(a.is_ok(), b.is_ok());
-    assert!(matches!(a.err().or(b.err()), Some(R::Invalid(_))));
+    let refused = a.err().or(b.err());
+    assert!(
+        matches!(refused, Some(R::Invalid(_))),
+        "concurrent customer creation must refuse a duplicate: {refused:?}"
+    );
     let client = db.get().await?;
     for sql in [
         "UPDATE finance_receivables_setup_changes SET new_value=1 WHERE tenant_id=1 AND company_id=1",

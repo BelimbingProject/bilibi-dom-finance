@@ -246,10 +246,12 @@ impl Receivables {
     ) -> Result<()> {
         self.authorize_on(client, scope, company, capability)
             .await?;
+        // Match Ledger::write's company lock. Account and desk proofs may
+        // hold KEY SHARE while their mutations wait for the company.
         let sql = if nowait {
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT"
+            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE NOWAIT"
         } else {
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE"
+            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE"
         };
         let row = client
             .query_opt(sql, &[&scope.tenant(), &company])
