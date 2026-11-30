@@ -26,7 +26,7 @@ macro_rules! walkthrough_payables_roles {
             domains:&[],verbs:&[],capabilities:&[],system_principals:&[],
             roles:&[
                 $crate::authz::RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&bilibi_finance_payables::CAPABILITIES},
-                $crate::authz::RoleDefinition {code:"staff",name:"staff",description:"Walkthrough fixture role",grant_all:false,capabilities:&["finance.payables.view"]},
+                $crate::authz::RoleDefinition {code:"clerk",name:"clerk",description:"Walkthrough fixture role",grant_all:false,capabilities:&["finance.payables.view"]},
             ],
         }) }
     };

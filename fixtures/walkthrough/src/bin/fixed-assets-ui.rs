@@ -24,7 +24,7 @@ bilibi_finance_walkthrough_fixture::walkthrough_payroll_roles!();
 inventory::submit! { Contribution::new(bilibi_authz::VOCABULARY,"walkthrough.fixture.finance.fixed-assets-ui",Provenance {module:"finance/fixed_assets",source:file!(),line:line!()},&bilibi_authz::VocabularyContribution {
     domains:&[],verbs:&[],capabilities:&[],system_principals:&[],roles:&[
         bilibi_authz::RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&CAPABILITIES},
-        bilibi_authz::RoleDefinition {code:"staff",name:"staff",description:"Walkthrough fixture role",grant_all:false,capabilities:&[bilibi_finance_fixed_assets::VIEW]},
+        bilibi_authz::RoleDefinition {code:"clerk",name:"clerk",description:"Walkthrough fixture role",grant_all:false,capabilities:&[bilibi_finance_fixed_assets::VIEW]},
     ],
 }) }
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;

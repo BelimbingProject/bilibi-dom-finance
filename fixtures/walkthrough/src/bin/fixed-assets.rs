@@ -27,7 +27,7 @@ inventory::submit! { Contribution::new(bilibi_authz::VOCABULARY,"walkthrough.fix
     domains:&[],verbs:&[],capabilities:&[],system_principals:&[],
     roles:&[
         bilibi_authz::RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&bilibi_finance_fixed_assets::CAPABILITIES},
-        bilibi_authz::RoleDefinition {code:"staff",name:"staff",description:"Walkthrough fixture role",grant_all:false,capabilities:&[bilibi_finance_fixed_assets::VIEW]},
+        bilibi_authz::RoleDefinition {code:"clerk",name:"clerk",description:"Walkthrough fixture role",grant_all:false,capabilities:&[bilibi_finance_fixed_assets::VIEW]},
     ],
 }) }
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
