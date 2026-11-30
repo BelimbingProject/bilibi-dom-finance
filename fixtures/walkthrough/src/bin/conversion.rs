@@ -793,7 +793,7 @@ async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Servic
         ),
     ] {
         let input = json!({"company_id":company,"kind":kind,"source_reference":format!("HISTORY-{kind}"),"source_system":"Source system","currency_code":"MYR","accounting_timezone":"Asia/Kuala_Lumpur","period_start":from,"period_end":to,"rows":rows});
-        let mut raw = db.get_mut().await?;
+        let raw = db.get_mut().await?;
         let mut tx = l
             .write(
                 raw,
@@ -880,7 +880,7 @@ async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Servic
     else {
         panic!("opening import must be reviewed");
     };
-    let mut raw = db.get_mut().await?;
+    let raw = db.get_mut().await?;
     let mut tx = l
         .write(
             raw,

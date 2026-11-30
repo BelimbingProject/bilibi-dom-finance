@@ -481,7 +481,7 @@ async fn main() -> Outcome<()> {
 async fn configure(db: &mut Db, services: &Services, scope: &Scope) -> Outcome<()> {
     let settings = services.get::<Settings>("base/settings.store")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
             client,

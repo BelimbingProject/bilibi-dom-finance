@@ -58,7 +58,7 @@ async fn save(
 ) -> Result<String, Box<dyn std::error::Error>> {
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
     let settings = services.get::<Settings>("base/settings.store")?;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
             client,

@@ -60,7 +60,7 @@ async fn main() -> Outcome<()> {
     bilibi_database::seeds::run(db, &modules, services.catalog()?, services).await?;
     let currencies = services.get::<bilibi_currency::Currencies>(bilibi_currency::SERVICE)?;
     let boundary = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
             client,

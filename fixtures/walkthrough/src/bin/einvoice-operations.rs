@@ -33,13 +33,10 @@ async fn setting(
     if ![1, 2].contains(&company) {
         return Err(Error::Invalid.into());
     }
-    let mut c = db.get_mut().await?;
+    let c = db.get_mut().await?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let mut tx = boundary
-        .begin(
-            &mut c,
-            scope.mutation_context("walkthrough.einvoice.profile"),
-        )
+        .begin(c, scope.mutation_context("walkthrough.einvoice.profile"))
         .await?;
     services
         .get::<Settings>("base/settings.store")?
@@ -80,12 +77,11 @@ async fn main() -> Outcome<()> {
     {
         return Err(Error::Invalid.into());
     }
-    drop(c);
-    let manager = sign_in(&db, &services, 1, 1).await?;
-    let approver = sign_in(&db, &services, 1, 7).await?;
+    let manager = sign_in(db, &services, 1, 1).await?;
+    let approver = sign_in(db, &services, 1, 7).await?;
     let args: Vec<_> = std::env::args().skip(1).collect();
     if !args.is_empty() {
-        let admin = sign_in(&db, &services, 1, 4).await?;
+        let admin = sign_in(db, &services, 1, 4).await?;
         match args
             .iter()
             .map(String::as_str)

@@ -34,7 +34,7 @@ async fn write(
         return Err("expected write".into());
     };
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(client, scope.mutation_context("walkthrough.order-invoices"))
         .await?;
@@ -433,7 +433,7 @@ async fn main() -> Result<()> {
             .await?;
     }
     let schedule = services.get::<bilibi_base::schedule::Schedule>("base/schedule.store")?;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     schedule
         .review(client, &admin, "finance/receivables-order-invoices", true)
         .await?;

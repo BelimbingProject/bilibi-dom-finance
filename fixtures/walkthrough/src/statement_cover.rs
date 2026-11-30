@@ -27,7 +27,7 @@ async fn change(
         panic!("{operation} must be a reviewed write");
     };
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(client, scope.mutation_context(operation))
         .await?;

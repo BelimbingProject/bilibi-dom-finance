@@ -47,7 +47,7 @@ async fn policy(
 ) -> Outcome<()> {
     let (expected, mut policy) = engine.approval_policy(db, scope, CASE, COMPANY).await?;
     policy.allow_preparer = allow;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let mut tx = ledger
         .write(
             client,
@@ -265,7 +265,7 @@ async fn main() -> Outcome<()> {
         "finance-journal-replay-proof",
     );
     for replay in [false, true] {
-        let mut client = db.get_mut().await?;
+        let client = db.get_mut().await?;
         let mut tx = ledger
             .write(
                 client,
@@ -323,7 +323,7 @@ async fn main() -> Outcome<()> {
         .iter()
         .any(|e| e.id == exception.id && !e.reviewable));
     {
-        let mut client = db.get_mut().await?;
+        let client = db.get_mut().await?;
         let mut tx = ledger
             .write(
                 client,
@@ -352,7 +352,7 @@ async fn main() -> Outcome<()> {
         .iter()
         .any(|e| e.action == "journal_approval"));
     {
-        let mut client = db.get_mut().await?;
+        let client = db.get_mut().await?;
         let mut tx = ledger
             .write(
                 client,
@@ -371,7 +371,7 @@ async fn main() -> Outcome<()> {
         tx.rollback().await?;
     }
     {
-        let mut client = db.get_mut().await?;
+        let client = db.get_mut().await?;
         let mut tx = ledger
             .write(
                 client,
@@ -408,7 +408,7 @@ async fn main() -> Outcome<()> {
             .required
     );
     {
-        let mut client = db.get_mut().await?;
+        let client = db.get_mut().await?;
         let mut tx = ledger
             .write(
                 client,

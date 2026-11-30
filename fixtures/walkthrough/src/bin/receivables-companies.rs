@@ -113,7 +113,7 @@ async fn main() -> Outcome<()> {
         let settings = app
             .services
             .get::<bilibi_settings::Settings>("base/settings.store")?;
-        let mut client = db.get_mut().await?;
+        let client = db.get_mut().await?;
         let mut tx = boundary
             .begin(client, admin.mutation_context("walkthrough.pdf_settings"))
             .await?;
@@ -178,7 +178,7 @@ async fn main() -> Outcome<()> {
     let create_key = "finance.receivables.customer.create";
     let create = handler(&registry, create_key);
     let input = json!({"company_id":1,"new_company":{"name":"Orchid Atelier","tax_id":"C909090","registration_number":"20269999","email":"finance@orchid.example.test","phone":"+6031234567"},"payment_terms_days":30});
-    let mut raw = db.get_mut().await?;
+    let raw = db.get_mut().await?;
     let mut tx = mutations
         .begin(raw, manager.mutation_context("walkthrough.customer"))
         .await?;
@@ -212,7 +212,7 @@ async fn main() -> Outcome<()> {
     let company = customer.party.id;
     let owner = PartyId::Organisation(OrganisationId::new(company)?);
     let source = OrganisationId::new(1)?;
-    let mut raw = db.get_mut().await?;
+    let raw = db.get_mut().await?;
     let role = bilibi_company::relationship_role_by_code(&**raw, &manager, "customer")
         .await?
         .unwrap();
@@ -370,7 +370,7 @@ async fn main() -> Outcome<()> {
     let issue_key = "finance.receivables.document.issue";
     let issue = handler(&registry, issue_key);
     let issue_input = json!({"company_id":1,"document_id":draft.id});
-    let mut raw = db.get_mut().await?;
+    let raw = db.get_mut().await?;
     let mut tx = mutations
         .begin(raw, manager.mutation_context("walkthrough.issue"))
         .await?;
@@ -452,7 +452,7 @@ async fn main() -> Outcome<()> {
     for role in roles {
         grants.assign_role(db, &admin, 3, role, false).await?;
     }
-    let mut raw = db.get_mut().await?;
+    let raw = db.get_mut().await?;
     let sales_role: i64 = raw
         .query_one(
             "SELECT id FROM roles WHERE tenant_id=1 AND code='sales_workflow'",
@@ -483,7 +483,7 @@ async fn main() -> Outcome<()> {
         ar.get_document(db, &sales, 1, draft.id).await?.status,
         "issued"
     );
-    let mut raw = db.get_mut().await?;
+    let raw = db.get_mut().await?;
     let mut tx = mutations
         .begin(raw, sales.mutation_context("walkthrough.sales_send"))
         .await?;
@@ -500,7 +500,7 @@ async fn main() -> Outcome<()> {
     let key = statement_cover::SEND;
     let statement = handler(&registry, key);
     let input = statement_cover::draft(db, &app.services, &admin, &manager, customer.id).await?;
-    let mut raw = db.get_mut().await?;
+    let raw = db.get_mut().await?;
     let mut tx = mutations
         .begin(raw, manager.mutation_context("walkthrough.statement"))
         .await?;
@@ -530,7 +530,7 @@ async fn main() -> Outcome<()> {
         "PASS: statement review names the open invoice and its balance; rollback leaves no email"
     );
     if std::env::var_os("BILIBI_PDF_CHROMIUM").is_some() {
-        let mut raw = db.get_mut().await?;
+        let raw = db.get_mut().await?;
         let mut tx = mutations.begin(raw, manager.mutation_context(key)).await?;
         let review = statement
             .preview(&PlanPreview(tx.sql()), &manager, &input)
@@ -560,7 +560,7 @@ async fn main() -> Outcome<()> {
         .create_draft(db, &manager, 1, &invoice("2026-08-31"))
         .await?;
     let stale_input = json!({"company_id":1,"document_id":stale_draft.id});
-    let mut raw = db.get_mut().await?;
+    let raw = db.get_mut().await?;
     let review_tx = mutations
         .begin(raw, manager.mutation_context("walkthrough.changed-billing"))
         .await?;
@@ -586,7 +586,7 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
-    let mut raw = db.get_mut().await?;
+    let raw = db.get_mut().await?;
     let mut review_tx = mutations
         .begin(
             raw,
