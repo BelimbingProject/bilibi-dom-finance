@@ -241,11 +241,14 @@ impl Receivables {
             ));
         let owner = Printable;
         let owned = self.artifacts.for_owner(scope, company_id, &owner);
-        let artifact = Box::pin(owned.render_inline_document(client, reference, inline, &options))
+        let artifact = Box::pin(owned.render_inline_document(db, reference, inline, &options))
             .await
             .map_err(|error| ReceivableError::Pdf(error.code()))?;
         let file = owned
-            .read(client, &artifact.document.id)
+            .read(
+                db.get_mut().await.map_err(Error::from)?,
+                &artifact.document.id,
+            )
             .await
             .map_err(|error| ReceivableError::Pdf(error.code()))?;
         let number = document

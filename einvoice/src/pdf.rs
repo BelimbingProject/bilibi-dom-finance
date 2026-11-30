@@ -258,19 +258,16 @@ impl Einvoice {
             .template_version(identity.template_version.clone())
             .data_version(identity.data_version.clone());
         let owned = self.artifacts.for_owner(scope, company, &ArtifactOwner);
-        let stored = Box::pin(owned.render_inline_document(
-            client,
-            reference(document_id),
-            inline,
-            &options,
-        ))
-        .await
-        .map_err(artifacts)?;
+        let stored =
+            Box::pin(owned.render_inline_document(db, reference(document_id), inline, &options))
+                .await
+                .map_err(artifacts)?;
         let artifact = PdfArtifact {
             artifact_id: stored.document.id,
             byte_size: stored.document.byte_size,
             sha256: stored.document.sha256,
         };
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .begin(
                 client,
@@ -491,10 +488,11 @@ impl Einvoice {
             Some(bytes) => bytes,
             None => self
                 .artifacts
-                .print_document(client, current.inline)
+                .print_document(db, current.inline)
                 .await
                 .map_err(artifacts)?,
         };
+        let client = db.get().await.map_err(Error::from)?;
         let latest = documents::events(&**client, scope.tenant(), company_id, document_id).await?;
         if source_sequence(&latest) != source_sequence(&view.events) {
             return Err(EinvoiceError::Artifacts("print_inputs_changed"));

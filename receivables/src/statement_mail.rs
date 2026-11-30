@@ -406,7 +406,7 @@ impl Receivables {
         };
         let owned = self.artifacts.for_owner(scope, company_id, &owner);
         let artifact = Box::pin(owned.render_inline(
-            client,
+            db,
             Reference {
                 subject: format!("mail-{id}"),
                 kind: "customer-statement".into(),
@@ -415,7 +415,7 @@ impl Receivables {
         ))
         .await
         .map_err(|e| ReceivableError::Pdf(e.code()))?;
-        let file = Box::pin(owned.read(client, &artifact.id))
+        let file = Box::pin(owned.read(db.get_mut().await.map_err(Error::from)?, &artifact.id))
             .await
             .map_err(|e| ReceivableError::Pdf(e.code()))?;
         Ok(PdfFile {
