@@ -16,6 +16,7 @@ impl Index {
     /// as an icon button, and the dated report they came from.
     pub(super) async fn register_rows(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         c: i64,
         units: Option<bilibi_finance_ledger::MinorUnits>,
@@ -25,6 +26,7 @@ impl Index {
         let report = self
             .pages
             .read::<RegisterReport>(
+                db,
                 s,
                 "finance.fixed_assets.register.get",
                 {
@@ -43,8 +45,8 @@ impl Index {
             )
             .await?;
         let (dispose, reverse) = (
-            self.pages.allowed(s, DISPOSE).await?,
-            self.pages.allowed(s, REVERSE).await?,
+            self.pages.allowed(db, s, DISPOSE).await?,
+            self.pages.allowed(db, s, REVERSE).await?,
         );
         for r in &report.rows {
             let a = &r.asset;

@@ -6,7 +6,7 @@ use crate::{
     ChartTemplateSection, FieldError, Ledger, LedgerError, Result, MANAGE_TEMPLATES, VIEW,
 };
 use bilibi_agent_api::OperationClient;
-use bilibi_database::{Change, Error, MutationTransaction};
+use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
@@ -211,8 +211,13 @@ pub(crate) async fn prepare(
 
 impl Ledger {
     /// Authorized discovery of the configured proposal. Never applies it.
-    pub async fn chart_template_proposal(&self, scope: &Scope, company: i64) -> Result<Value> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn chart_template_proposal(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Value> {
+        let client = db.get().await.map_err(Error::from)?;
         crate::authorize(&**client, scope, company, VIEW).await?;
         proposal(&**client, scope).await
     }
@@ -220,14 +225,15 @@ impl Ledger {
     /// with `finance.ledger.templates.manage`, independently of account editing.
     pub async fn save_chart_template(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         new: &NewChartTemplate,
     ) -> Result<ChartTemplate> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 &[MANAGE_TEMPLATES, VIEW],
@@ -268,14 +274,15 @@ impl Ledger {
     /// Set or clear this tenant's proposal. Existing books are never changed.
     pub async fn propose_chart_template(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         key: Option<&str>,
     ) -> Result<Value> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 &[MANAGE_TEMPLATES],

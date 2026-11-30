@@ -9,7 +9,7 @@
 //! app with a second bank account left unmatched and open for the browser.
 //! The fixture owns its records and storage; no product seed or route is
 //! added.
-use bilibi_database::{pool, Db, Error};
+use bilibi_database::{Db, Error};
 use bilibi_finance_attachments::NewFile;
 use bilibi_finance_ledger::{
     AccountType, Ledger, Money, NewAccount, NewEntry, NewLine, PostOptions,
@@ -37,16 +37,18 @@ type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 type State = Box<dyn LiveState<Scope, Error>>;
 
 async fn mount(
+    db: &mut bilibi_database::Db,
     pages: &PageService<Scope, Error>,
     scope: &Scope,
     operation: &'static str,
     id: i64,
 ) -> Outcome<(State, LiveBody)> {
-    mount_at(pages, scope, operation, id, HashMap::new()).await
+    mount_at(db, pages, scope, operation, id, HashMap::new()).await
 }
 
 /// The page as a person lands on it from an address with a query.
 async fn mount_at(
+    db: &mut bilibi_database::Db,
     pages: &PageService<Scope, Error>,
     scope: &Scope,
     operation: &'static str,
@@ -57,6 +59,7 @@ async fn mount_at(
     let mut state = pages
         .0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &path,
@@ -66,13 +69,18 @@ async fn mount_at(
         })
         .await?
         .ok_or(Error::Internal)?;
-    let body = refresh(&mut state, scope).await?;
+    let body = refresh(db, &mut state, scope).await?;
     Ok((state, body))
 }
 
-async fn refresh(state: &mut State, scope: &Scope) -> Outcome<LiveBody> {
+async fn refresh(
+    db: &mut bilibi_database::Db,
+    state: &mut State,
+    scope: &Scope,
+) -> Outcome<LiveBody> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Refresh,
@@ -80,9 +88,15 @@ async fn refresh(state: &mut State, scope: &Scope) -> Outcome<LiveBody> {
         .await?)
 }
 
-async fn event(state: &mut State, scope: &Scope, value: Value) -> Outcome<String> {
+async fn event(
+    db: &mut bilibi_database::Db,
+    state: &mut State,
+    scope: &Scope,
+    value: Value,
+) -> Outcome<String> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&value),
@@ -149,6 +163,7 @@ struct Setup {
 /// later, two counter receipts the statement shows as one batch, a cheque it
 /// does not show yet, and a bank fee and interest the books lack.
 async fn setup(
+    db: &mut bilibi_database::Db,
     services: &Services,
     manager: &Scope,
     code: &str,
@@ -157,20 +172,20 @@ async fn setup(
 ) -> Outcome<Setup> {
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let facade = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;
-    let units = ledger.get_book(manager, COMPANY).await?.minor_units;
+    let units = ledger.get_book(db, manager, COMPANY).await?.minor_units;
     let money = |text: &str| Money::parse(text, units).expect("fixture amount");
-    let mut chart = ledger.list_accounts(manager, COMPANY).await?;
+    let mut chart = ledger.list_accounts(db, manager, COMPANY).await?;
     for (code, name, kind) in [
         (code, name, AccountType::Asset),
         ("7000", "Interest income", AccountType::Income),
     ] {
         if chart.iter().all(|a| a.code != code) {
             ledger
-                .create_account(manager, COMPANY, &NewAccount::new(code, name, kind))
+                .create_account(db, manager, COMPANY, &NewAccount::new(code, name, kind))
                 .await?;
         }
     }
-    chart = ledger.list_accounts(manager, COMPANY).await?;
+    chart = ledger.list_accounts(db, manager, COMPANY).await?;
     let id = |code: &str| {
         chart
             .iter()
@@ -180,7 +195,7 @@ async fn setup(
     };
     let (bank, receivables, payables) = (id(code)?, id("1100")?, id("2000")?);
     let account = facade
-        .create_bank_account(
+        .create_bank_account(db,
             manager,
             COMPANY,
             &NewBankAccount {
@@ -250,7 +265,7 @@ async fn setup(
     ] {
         entries.push(
             ledger
-                .post_entry(manager, COMPANY, &new, &PostOptions::default())
+                .post_entry(db, manager, COMPANY, &new, &PostOptions::default())
                 .await?
                 .id,
         );
@@ -266,6 +281,7 @@ async fn setup(
     );
     facade
         .import_statement(
+            db,
             manager,
             COMPANY,
             account.id,
@@ -283,13 +299,14 @@ async fn setup(
 const OCTOBER_BALANCE: &str = "248.75";
 
 async fn line_id(
+    db: &bilibi_database::Db,
     facade: &Reconciliation,
     scope: &Scope,
     account: i64,
     reference: &str,
 ) -> Outcome<i64> {
     Ok(facade
-        .list_statement_lines(scope, COMPANY, account, None)
+        .list_statement_lines(db, scope, COMPANY, account, None)
         .await?
         .into_iter()
         .find(|l| l.line.reference.as_deref() == Some(reference))
@@ -315,22 +332,24 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN")?;
     let bind = std::env::var("BIND_ADDR")?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     let services = &app.services;
-    install(&db, services).await?;
-    affiliate(&db).await?;
+    install(db, services).await?;
+    affiliate(db).await?;
     let root = std::env::var("NC4_STORAGE_ROOT")?;
     std::fs::create_dir_all(&root)?;
     std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    let admin = sign_in(&db, services, 1, 4).await?;
-    configure_storage(&db, services, &admin, &root).await?;
-    let manager = sign_in(&db, services, 1, 1).await?;
-    let viewer = sign_in(&db, services, 1, 2).await?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    configure_storage(db, services, &admin, &root).await?;
+    let manager = sign_in(db, services, 1, 1).await?;
+    let viewer = sign_in(db, services, 1, 2).await?;
     // A clerk affiliated with the company who may finalise, so a reconciliation
     // the manager opened has someone else to finalise it.
     let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
@@ -340,6 +359,7 @@ async fn main() -> Outcome<()> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 3,
                 capability,
@@ -349,14 +369,15 @@ async fn main() -> Outcome<()> {
             )
             .await?;
     }
-    let staff = sign_in(&db, services, 1, 3).await?;
+    let staff = sign_in(db, services, 1, 3).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let facade = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;
     let pages = services.get::<PageService<Scope, Error>>("finance/reconciliation.pages")?;
-    let units = ledger.get_book(&manager, COMPANY).await?.minor_units;
+    let units = ledger.get_book(db, &manager, COMPANY).await?.minor_units;
 
     println!("\n== Matching page");
     let Setup { account, entries } = setup(
+        db,
         services,
         &manager,
         "1850",
@@ -364,7 +385,7 @@ async fn main() -> Outcome<()> {
         "october-clearing.csv",
     )
     .await?;
-    let (mut matching, body) = mount(&pages, &manager, "matching", account.id).await?;
+    let (mut matching, body) = mount(db, &pages, &manager, "matching", account.id).await?;
     shows(
         "manager opens matching",
         &body.html,
@@ -383,9 +404,10 @@ async fn main() -> Outcome<()> {
             "No matches yet",
         ],
     )?;
-    let receipt = line_id(&facade, &manager, account.id, "INV-301").await?;
-    let batch = line_id(&facade, &manager, account.id, "BATCH-3").await?;
+    let receipt = line_id(db, &facade, &manager, account.id, "INV-301").await?;
+    let batch = line_id(db, &facade, &manager, account.id, "BATCH-3").await?;
     let html = event(
+        db,
         &mut matching,
         &manager,
         json!({"type":"accept","line":receipt.to_string()}),
@@ -405,6 +427,7 @@ async fn main() -> Outcome<()> {
         &[&format!("id=\"line-{receipt}-select\"")],
     )?;
     let html = event(
+        db,
         &mut matching,
         &manager,
         json!({"type":"accept","line":receipt.to_string()}),
@@ -416,7 +439,7 @@ async fn main() -> Outcome<()> {
         &["That suggestion is no longer available."],
     )?;
     let selection = json!({"type":"select","lines[]":[batch.to_string()],"entries[]":[entries[2].to_string(),entries[3].to_string()],"note":"Counter batch"});
-    let html = event(&mut matching, &manager, selection.clone()).await?;
+    let html = event(db, &mut matching, &manager, selection.clone()).await?;
     shows(
         "manager ticks the batch line and both counter receipts",
         &html,
@@ -430,7 +453,7 @@ async fn main() -> Outcome<()> {
         ],
     )?;
     let unbalanced = json!({"type":"match","lines[]":[batch.to_string()],"entries[]":[entries[2].to_string()],"note":""});
-    let html = event(&mut matching, &manager, unbalanced).await?;
+    let html = event(db, &mut matching, &manager, unbalanced).await?;
     shows(
         "matching 75.00 with 50.00",
         &html,
@@ -438,7 +461,7 @@ async fn main() -> Outcome<()> {
     )?;
     let mut matched = selection.clone();
     matched["type"] = json!("match");
-    let html = event(&mut matching, &manager, matched).await?;
+    let html = event(db, &mut matching, &manager, matched).await?;
     shows(
         "manager matches the selection",
         &html,
@@ -448,7 +471,7 @@ async fn main() -> Outcome<()> {
         ],
     )?;
     let standing = facade
-        .list_matches(&manager, COMPANY, account.id, &PageOptions::default())
+        .list_matches(db, &manager, COMPANY, account.id, &PageOptions::default())
         .await?;
     let batch_match = standing
         .iter()
@@ -456,6 +479,7 @@ async fn main() -> Outcome<()> {
         .ok_or("match 2")?
         .id;
     let html = event(
+        db,
         &mut matching,
         &manager,
         json!({"type":"unmatching","id":batch_match.to_string()}),
@@ -471,6 +495,7 @@ async fn main() -> Outcome<()> {
         ],
     )?;
     let html = event(
+        db,
         &mut matching,
         &manager,
         json!({"type":"unmatch","unmatch[reason]":""}),
@@ -482,6 +507,7 @@ async fn main() -> Outcome<()> {
         &["Refused: reason", "id=\"unmatch-modal\""],
     )?;
     let html = event(
+        db,
         &mut matching,
         &manager,
         json!({"type":"unmatch","unmatch[reason]":"Wrong batch"}),
@@ -495,14 +521,14 @@ async fn main() -> Outcome<()> {
     lacks("after unmatching", &html, &["id=\"unmatch-modal\""])?;
     let mut matched = selection;
     matched["type"] = json!("match");
-    let html = event(&mut matching, &manager, matched).await?;
+    let html = event(db, &mut matching, &manager, matched).await?;
     shows(
         "manager matches the batch again",
         &html,
         &["Match 3 made: 1 statement line with 2 entries."],
     )?;
 
-    let (mut read_only, body) = mount(&pages, &viewer, "matching", account.id).await?;
+    let (mut read_only, body) = mount(db, &pages, &viewer, "matching", account.id).await?;
     shows(
         "viewer opens matching",
         &body.html,
@@ -518,8 +544,8 @@ async fn main() -> Outcome<()> {
             "-unmatch\"",
         ],
     )?;
-    let forged = json!({"type":"match","lines[]":[line_id(&facade, &manager, account.id, "PAY-31").await?.to_string()],"entries[]":[entries[1].to_string()]});
-    let html = event(&mut read_only, &viewer, forged).await?;
+    let forged = json!({"type":"match","lines[]":[line_id(db, &facade, &manager, account.id, "PAY-31").await?.to_string()],"entries[]":[entries[1].to_string()]});
+    let html = event(db, &mut read_only, &viewer, forged).await?;
     shows(
         "viewer forges a match",
         &html,
@@ -527,7 +553,7 @@ async fn main() -> Outcome<()> {
     )?;
     assert_eq!(
         facade
-            .list_matches(&manager, COMPANY, account.id, &PageOptions::default())
+            .list_matches(db, &manager, COMPANY, account.id, &PageOptions::default())
             .await?
             .len(),
         3,
@@ -542,7 +568,7 @@ async fn main() -> Outcome<()> {
             NewLine::debit(account.ledger_account_id, Money::parse("10.00", units)?),
             NewLine::credit(
                 ledger
-                    .list_accounts(&manager, COMPANY)
+                    .list_accounts(db, &manager, COMPANY)
                     .await?
                     .iter()
                     .find(|a| a.code == "3000")
@@ -559,7 +585,7 @@ async fn main() -> Outcome<()> {
         async {
             transfer = Some(
                 ledger
-                    .post_entry(&manager, COMPANY, &manual, &PostOptions::default())
+                    .post_entry(db, &manager, COMPANY, &manual, &PostOptions::default())
                     .await?,
             );
             Ok(())
@@ -567,7 +593,7 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     let transfer = transfer.ok_or("transfer entry")?;
-    let body = refresh(&mut matching, &manager).await?;
+    let body = refresh(db, &mut matching, &manager).await?;
     shows(
         "the matching page reads again",
         &body.html,
@@ -577,6 +603,7 @@ async fn main() -> Outcome<()> {
     println!("\n== Reconciliation page");
     let opened = facade
         .open_reconciliation(
+            db,
             &manager,
             COMPANY,
             account.id,
@@ -586,7 +613,7 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
-    let (mut page, body) = mount(&pages, &manager, "reconciliation", opened.id).await?;
+    let (mut page, body) = mount(db, &pages, &manager, "reconciliation", opened.id).await?;
     shows(
         "manager opens reconciliation 1",
         &body.html,
@@ -609,9 +636,10 @@ async fn main() -> Outcome<()> {
     if finalise_disabled(&body.html) {
         return Err("the finalise button is disabled with no difference".into());
     }
-    let fee = line_id(&facade, &manager, account.id, "FEE-10").await?;
-    let interest = line_id(&facade, &manager, account.id, "INT-10").await?;
+    let fee = line_id(db, &facade, &manager, account.id, "FEE-10").await?;
+    let interest = line_id(db, &facade, &manager, account.id, "INT-10").await?;
     let html = event(
+        db,
         &mut page,
         &manager,
         json!({"type":"post_interest","line":fee.to_string()}),
@@ -623,6 +651,7 @@ async fn main() -> Outcome<()> {
         &["Money out cannot be posted as interest."],
     )?;
     let html = event(
+        db,
         &mut page,
         &manager,
         json!({"type":"post_charge","line":fee.to_string()}),
@@ -640,7 +669,7 @@ async fn main() -> Outcome<()> {
     )?;
 
     // Another session watching the same reconciliation follows the posting.
-    let (mut watcher, body) = mount(&pages, &staff, "reconciliation", opened.id).await?;
+    let (mut watcher, body) = mount(db, &pages, &staff, "reconciliation", opened.id).await?;
     shows("a clerk watches it", &body.html, &["Credit interest"])?;
     lacks(
         "the clerk's page",
@@ -652,6 +681,7 @@ async fn main() -> Outcome<()> {
         "the manager posts the interest from another session",
         async {
             event(
+                db,
                 &mut page,
                 &manager,
                 json!({"type":"post_interest","line":interest.to_string()}),
@@ -661,7 +691,7 @@ async fn main() -> Outcome<()> {
         },
     )
     .await?;
-    let body = refresh(&mut watcher, &staff).await?;
+    let body = refresh(db, &mut watcher, &staff).await?;
     shows(
         "the watching page reads again",
         &body.html,
@@ -680,6 +710,7 @@ async fn main() -> Outcome<()> {
     // reversing it, as a bookkeeper would correct a mistaken journal.
     ledger
         .reverse_entry(
+            db,
             &manager,
             COMPANY,
             transfer.id,
@@ -690,26 +721,27 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
-    let body = refresh(&mut page, &manager).await?;
+    let body = refresh(db, &mut page, &manager).await?;
     shows(
         "with the books explained",
         &body.html,
         &["1 statement line not in the books", "Cheque 3001"],
     )?;
-    let html = event(&mut page, &manager, json!({"type":"finalise"})).await?;
+    let html = event(db, &mut page, &manager, json!({"type":"finalise"})).await?;
     shows(
         "the manager who opened it finalises",
         &html,
         &["Someone else must finalise this because the company requires separation of duties"],
     )?;
     // The payment line was never matched: the clerk is asked why first.
-    let html = event(&mut watcher, &staff, json!({"type":"finalising"})).await?;
+    let html = event(db, &mut watcher, &staff, json!({"type":"finalising"})).await?;
     shows(
         "the clerk presses Finalise with a line left",
         &html,
         &["Finalise with 1 statement line not in the books?"],
     )?;
     let html = event(
+        db,
         &mut watcher,
         &staff,
         json!({"type":"finalise","finalise[reason]":"The payment clears in November"}),
@@ -734,6 +766,7 @@ async fn main() -> Outcome<()> {
         ],
     )?;
     let html = event(
+        db,
         &mut page,
         &manager,
         json!({"type":"abandon","abandon[reason]":"Too late"}),
@@ -745,7 +778,7 @@ async fn main() -> Outcome<()> {
         &["The reconciliation is finalised and cannot change."],
     )?;
 
-    let (_, body) = mount(&pages, &viewer, "reconciliation", opened.id).await?;
+    let (_, body) = mount(db, &pages, &viewer, "reconciliation", opened.id).await?;
     shows(
         "viewer opens it",
         &body.html,
@@ -756,6 +789,7 @@ async fn main() -> Outcome<()> {
     let Setup {
         account: reserve, ..
     } = setup(
+        db,
         services,
         &manager,
         "1860",
@@ -765,6 +799,7 @@ async fn main() -> Outcome<()> {
     .await?;
     let reserve_open = facade
         .open_reconciliation(
+            db,
             &manager,
             COMPANY,
             reserve.id,
@@ -775,7 +810,7 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     let (mut reserve_page, body) =
-        mount(&pages, &viewer, "reconciliation", reserve_open.id).await?;
+        mount(db, &pages, &viewer, "reconciliation", reserve_open.id).await?;
     shows(
         "viewer opens an open reconciliation",
         &body.html,
@@ -786,14 +821,14 @@ async fn main() -> Outcome<()> {
         &body.html,
         &["id=\"reconciliation-abandon\"", "Post as bank charge"],
     )?;
-    let html = event(&mut reserve_page, &viewer, json!({"type":"finalise"})).await?;
+    let html = event(db, &mut reserve_page, &viewer, json!({"type":"finalise"})).await?;
     shows(
         "viewer forges finalise",
         &html,
         &["You do not have permission to do that."],
     )?;
     let (mut reserve_page, body) =
-        mount(&pages, &manager, "reconciliation", reserve_open.id).await?;
+        mount(db, &pages, &manager, "reconciliation", reserve_open.id).await?;
     shows(
         "manager opens it, the statement balance mistyped",
         &body.html,
@@ -803,13 +838,20 @@ async fn main() -> Outcome<()> {
         return Err("the finalise button is enabled with a difference".into());
     }
     println!("manager opens it: Finalise is disabled while the difference is not zero");
-    let html = event(&mut reserve_page, &manager, json!({"type":"abandoning"})).await?;
+    let html = event(
+        db,
+        &mut reserve_page,
+        &manager,
+        json!({"type":"abandoning"}),
+    )
+    .await?;
     shows(
         "manager asks to abandon",
         &html,
         &["id=\"abandon-modal\"", "Abandon this reconciliation"],
     )?;
     let html = event(
+        db,
         &mut reserve_page,
         &manager,
         json!({"type":"abandon","abandon[reason]":"Mistyped balance"}),
@@ -830,6 +872,7 @@ async fn main() -> Outcome<()> {
         &["Balance per books", "id=\"reconciliation-items\""],
     )?;
     let html = event(
+        db,
         &mut reserve_page,
         &manager,
         json!({"type":"post_charge","line":"999999"}),
@@ -845,6 +888,7 @@ async fn main() -> Outcome<()> {
     let Setup {
         account: savings, ..
     } = setup(
+        db,
         services,
         &manager,
         "1890",
@@ -854,6 +898,7 @@ async fn main() -> Outcome<()> {
     .await?;
     let savings_open = facade
         .open_reconciliation(
+            db,
             &manager,
             COMPANY,
             savings.id,
@@ -863,7 +908,7 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
-    let (_, body) = mount(&pages, &manager, "reconciliation", savings_open.id).await?;
+    let (_, body) = mount(db, &pages, &manager, "reconciliation", savings_open.id).await?;
     lacks(
         "a manager who may not record receipts or request payments",
         &body.html,
@@ -875,6 +920,7 @@ async fn main() -> Outcome<()> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 capability,
@@ -884,7 +930,7 @@ async fn main() -> Outcome<()> {
             )
             .await?;
     }
-    let (_, body) = mount(&pages, &manager, "reconciliation", savings_open.id).await?;
+    let (_, body) = mount(db, &pages, &manager, "reconciliation", savings_open.id).await?;
     let back = format!(
         "return_to=%2Ffinance%2Freconciliation%2Freconciliations%2F{}%3Fline%3D",
         savings_open.id
@@ -906,7 +952,7 @@ async fn main() -> Outcome<()> {
         ],
     )?;
     lacks("an amount out as a receipt", &body.html, &["seen_amount=-"])?;
-    let (_, body) = mount(&pages, &staff, "reconciliation", savings_open.id).await?;
+    let (_, body) = mount(db, &pages, &staff, "reconciliation", savings_open.id).await?;
     lacks(
         "the clerk's page",
         &body.html,
@@ -914,7 +960,7 @@ async fn main() -> Outcome<()> {
     )?;
 
     // Coming back from recording a line names the line and the entry posted.
-    let chart = ledger.list_accounts(&manager, COMPANY).await?;
+    let chart = ledger.list_accounts(db, &manager, COMPANY).await?;
     let id = |code: &str| {
         chart
             .iter()
@@ -937,9 +983,9 @@ async fn main() -> Outcome<()> {
             ),
         ],
     };
-    let interest = line_id(&facade, &manager, savings.id, "INT-10").await?;
-    let receipt = line_id(&facade, &manager, savings.id, "INV-301").await?;
-    let batch = line_id(&facade, &manager, savings.id, "BATCH-3").await?;
+    let interest = line_id(db, &facade, &manager, savings.id, "INT-10").await?;
+    let receipt = line_id(db, &facade, &manager, savings.id, "INV-301").await?;
+    let batch = line_id(db, &facade, &manager, savings.id, "BATCH-3").await?;
     let returned = |line: i64, entry: i64| {
         HashMap::from([
             ("line".to_owned(), line.to_string()),
@@ -948,6 +994,7 @@ async fn main() -> Outcome<()> {
     };
     let mine = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &recorded(date(2026, 10, 30), "Receipt for the interest line", "1.25"),
@@ -955,6 +1002,7 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     let (_, body) = mount_at(
+        db,
         &pages,
         &manager,
         "reconciliation",
@@ -971,6 +1019,7 @@ async fn main() -> Outcome<()> {
         ],
     )?;
     let (_, body) = mount_at(
+        db,
         &pages,
         &manager,
         "reconciliation",
@@ -985,6 +1034,7 @@ async fn main() -> Outcome<()> {
     )?;
     let differs = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &recorded(date(2026, 10, 12), "Receipt of another amount", "70.00"),
@@ -992,6 +1042,7 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     let (_, body) = mount_at(
+        db,
         &pages,
         &manager,
         "reconciliation",
@@ -1010,6 +1061,7 @@ async fn main() -> Outcome<()> {
     // An address alone never matches an entry someone else posted.
     let theirs = ledger
         .post_entry(
+            db,
             &admin,
             COMPANY,
             &recorded(date(2026, 10, 2), "Receipt someone else posted", "300.00"),
@@ -1017,6 +1069,7 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     let (_, body) = mount_at(
+        db,
         &pages,
         &manager,
         "reconciliation",
@@ -1033,7 +1086,7 @@ async fn main() -> Outcome<()> {
 
     // Finalising while lines are not in the books: warned, asked why, never blocked.
     let refused = facade
-        .finalise_reconciliation(&staff, COMPANY, savings_open.id, None)
+        .finalise_reconciliation(db, &staff, COMPANY, savings_open.id, None)
         .await;
     match refused {
         Err(bilibi_finance_reconciliation::ReconciliationError::LinesNotInBooks(4)) => {
@@ -1041,11 +1094,11 @@ async fn main() -> Outcome<()> {
         }
         other => return Err(format!("finalising without a reason: {other:?}").into()),
     }
-    let (mut clerk, body) = mount(&pages, &staff, "reconciliation", savings_open.id).await?;
+    let (mut clerk, body) = mount(db, &pages, &staff, "reconciliation", savings_open.id).await?;
     if finalise_disabled(&body.html) {
         return Err("lines not in the books disabled Finalise".into());
     }
-    let html = event(&mut clerk, &staff, json!({"type":"finalising"})).await?;
+    let html = event(db, &mut clerk, &staff, json!({"type":"finalising"})).await?;
     shows(
         "the clerk presses Finalise",
         &html,
@@ -1058,6 +1111,7 @@ async fn main() -> Outcome<()> {
         ],
     )?;
     let html = event(
+        db,
         &mut clerk,
         &staff,
         json!({"type":"finalise","finalise[reason]":"  "}),
@@ -1071,13 +1125,14 @@ async fn main() -> Outcome<()> {
             "4 statement lines are not in the books. Say why to finalise without them.",
         ],
     )?;
-    let html = event(&mut clerk, &staff, json!({"type":"cancel_finalise"})).await?;
+    let html = event(db, &mut clerk, &staff, json!({"type":"cancel_finalise"})).await?;
     lacks("after Cancel", &html, &["id=\"finalise-modal\""])?;
     // The manager opened it: the dialog says someone else must finalise, and
     // links where a one-person company changes that, keeping Cancel.
-    let (mut opener, _) = mount(&pages, &manager, "reconciliation", savings_open.id).await?;
-    event(&mut opener, &manager, json!({"type":"finalising"})).await?;
+    let (mut opener, _) = mount(db, &pages, &manager, "reconciliation", savings_open.id).await?;
+    event(db, &mut opener, &manager, json!({"type":"finalising"})).await?;
     let html = event(
+        db,
         &mut opener,
         &manager,
         json!({"type":"finalise","finalise[reason]":"Receipts banked on 2 November"}),
@@ -1099,15 +1154,16 @@ async fn main() -> Outcome<()> {
         &html,
         &["/finance/reports/approval-exceptions"],
     )?;
-    let html = event(&mut opener, &manager, json!({"type":"cancel_finalise"})).await?;
+    let html = event(db, &mut opener, &manager, json!({"type":"cancel_finalise"})).await?;
     lacks("the opener cancels", &html, &["id=\"finalise-modal\""])?;
-    let html = event(&mut clerk, &staff, json!({"type":"finalise"})).await?;
+    let html = event(db, &mut clerk, &staff, json!({"type":"finalise"})).await?;
     shows(
         "a finalise sent without the dialog",
         &html,
         &["id=\"finalise-modal\""],
     )?;
     let html = event(
+        db,
         &mut clerk,
         &staff,
         json!({"type":"finalise","finalise[reason]":"Receipts banked on 2 November"}),
@@ -1132,6 +1188,7 @@ async fn main() -> Outcome<()> {
     let Setup {
         account: browse, ..
     } = setup(
+        db,
         services,
         &manager,
         "1870",
@@ -1141,6 +1198,7 @@ async fn main() -> Outcome<()> {
     .await?;
     let browse_open = facade
         .open_reconciliation(
+            db,
             &manager,
             COMPANY,
             browse.id,

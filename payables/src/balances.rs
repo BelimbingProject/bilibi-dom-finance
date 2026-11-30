@@ -1,5 +1,6 @@
 //! Bilimbi.Payables.Balances, TaxReport and TieOut; all figures share a posting fence.
 use crate::*;
+use bilibi_database::Db;
 use bilibi_finance_ledger::{MinorUnits, TotalsQuery};
 use std::collections::BTreeMap;
 
@@ -192,12 +193,13 @@ fn fence(through: Option<i64>) -> Result<()> {
 impl Payables {
     pub async fn aged_payables(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         as_of: Date,
         q: &AgingQuery,
     ) -> Result<AgedPayables> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let tx = c
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
@@ -343,8 +345,14 @@ impl Payables {
             exceptions,
         })
     }
-    pub async fn tax_totals(&self, s: &Scope, company: i64, q: &TaxQuery) -> Result<Vec<TaxTotal>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn tax_totals(
+        &self,
+        db: &Db,
+        s: &Scope,
+        company: i64,
+        q: &TaxQuery,
+    ) -> Result<Vec<TaxTotal>> {
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         fence(q.through_entry_number)?;
         if q.from.zip(q.to).is_some_and(|(f, t)| f > t) {
@@ -368,12 +376,13 @@ impl Payables {
     }
     pub async fn tie_out_control_accounts(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         as_of: Date,
         pins: &BalancePins,
     ) -> Result<TieOut> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let tx = client
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)

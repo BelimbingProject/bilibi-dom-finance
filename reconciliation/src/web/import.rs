@@ -101,6 +101,7 @@ impl Import {
     /// Handles one of the dialog's events.
     pub(super) async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
         account: i64,
@@ -108,7 +109,7 @@ impl Import {
         event: &str,
         value: &Value,
     ) -> Result<Outcome> {
-        if !pages.allowed(scope, IMPORT_STATEMENTS).await? {
+        if !pages.allowed(db, scope, IMPORT_STATEMENTS).await? {
             self.refusal = Some(super::DENIED.into());
             return Ok(Outcome::Stay);
         }
@@ -134,6 +135,7 @@ impl Import {
                     if let Some(file) = &self.file {
                         let preview = told(
                             r.preview_statement(
+                                db,
                                 scope,
                                 company,
                                 account,
@@ -166,11 +168,11 @@ impl Import {
                     bytes: file.bytes,
                 };
                 self.refusal = None;
-                let mapped = r.get_bank_account(scope, company, account).await;
+                let mapped = r.get_bank_account(db, scope, company, account).await;
                 let mapped = told(mapped)?.map(|a| a.import_mapping.is_some());
                 if mapped == Ok(true) && !self.check {
                     let result = r
-                        .import_statement(scope, company, account, &new_file(&held))
+                        .import_statement(db, scope, company, account, &new_file(&held))
                         .await;
                     match result {
                         Ok(done) => return Ok(Outcome::Imported(Box::new(done))),
@@ -181,7 +183,7 @@ impl Import {
                                 "This file has different columns from last time. Check them below."
                                     .into(),
                             );
-                            return self.columns(pages, scope, account, held, true).await;
+                            return self.columns(db, pages, scope, account, held, true).await;
                         }
                         Err(
                             e @ (ReconciliationError::InvalidLines(_)
@@ -196,7 +198,7 @@ impl Import {
                         }
                     }
                 }
-                return self.columns(pages, scope, account, held, false).await;
+                return self.columns(db, pages, scope, account, held, false).await;
             }
             "import_mapped" => {
                 // The draft is the server's: every change of the form sent it.
@@ -205,6 +207,7 @@ impl Import {
                 };
                 let result = r
                     .import_statement_mapped(
+                        db,
                         scope,
                         company,
                         account,
@@ -216,7 +219,9 @@ impl Import {
                     Ok(done) => return Ok(Outcome::Imported(Box::new(done))),
                     // Replacing saved columns is a change to the bank account.
                     Err(ReconciliationError::Unauthorized)
-                        if !pages.allowed(scope, crate::MANAGE_BANK_ACCOUNTS).await? =>
+                        if !pages
+                            .allowed(db, scope, crate::MANAGE_BANK_ACCOUNTS)
+                            .await? =>
                     {
                         self.refusal = Some("This account already has saved columns, and only someone who manages bank accounts can change them. Ask them to import this file, or choose a file with the saved columns.".into());
                     }
@@ -233,6 +238,7 @@ impl Import {
     /// guess when `fresh` (the saved ones no longer fit the file).
     async fn columns(
         &mut self,
+        db: &bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
         account: i64,
@@ -243,7 +249,14 @@ impl Import {
         let preview = told(
             pages
                 .reconciliation
-                .preview_statement(scope, company(scope)?, account, &held.bytes, guess.as_ref())
+                .preview_statement(
+                    db,
+                    scope,
+                    company(scope)?,
+                    account,
+                    &held.bytes,
+                    guess.as_ref(),
+                )
                 .await,
         )?;
         match preview {
@@ -259,6 +272,7 @@ impl Import {
     /// The dialog in its current step.
     pub(super) async fn modal(
         &self,
+        db: &bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
         account: &crate::BankAccount,
@@ -318,6 +332,7 @@ impl Import {
             pages
                 .reconciliation
                 .preview_statement(
+                    db,
                     scope,
                     company(scope)?,
                     account.id,

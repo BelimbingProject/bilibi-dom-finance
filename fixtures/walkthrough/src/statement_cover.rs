@@ -16,7 +16,7 @@ const DRAFT: &str = "finance.receivables.statement.draft";
 pub const SEND: &str = "finance.receivables.statement.send";
 
 async fn change(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     operation: &str,
@@ -27,9 +27,9 @@ async fn change(
         panic!("{operation} must be a reviewed write");
     };
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get().await?;
+    let mut client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(&mut client, scope.mutation_context(operation))
+        .begin(client, scope.mutation_context(operation))
         .await?;
     handler.preview(tx.sql(), scope, input).await?;
     let committed = handler
@@ -41,7 +41,7 @@ async fn change(
 }
 
 pub async fn draft(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     admin: &Scope,
     clerk: &Scope,
@@ -100,7 +100,6 @@ pub async fn draft(
         &[&admin.tenant(), &revision],
     ).await?.get(0);
     assert_eq!(audit, 1, "publish must be audited");
-    drop(client);
     println!(
         "PASS: company 1 publishes with audit; company 2 inherits; a stale publish is refused"
     );
@@ -117,15 +116,20 @@ pub async fn draft(
     }))
 }
 
-pub async fn delivered(db: &Db, services: &Services, input: &Value) -> Outcome<()> {
+pub async fn delivered(
+    pool: &bilibi_database_pool::Pool,
+    db: &Db,
+    services: &Services,
+    input: &Value,
+) -> Outcome<()> {
     bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
     let mailer = services.get::<mail::Mailer>(mail::SERVICE)?;
     let mailbox = mailer
         .dev_mailbox()
         .ok_or("statement proof needs the development mailbox")?;
     std::fs::create_dir_all(mailbox.dir())?;
-    let limits = mailer.parse_limits().await?;
-    let executor = queue::Executor::from_services(services, queue::Config::default())?;
+    let limits = mailer.parse_limits(db).await?;
+    let executor = queue::Executor::from_services(services, pool, queue::Config::default())?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(executor.run(stopped));
     let sent = tokio::time::timeout(Duration::from_secs(45), async {

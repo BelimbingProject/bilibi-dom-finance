@@ -120,6 +120,7 @@ impl Documents {
     /// `Ok(None)` when the event is not theirs.
     pub(super) async fn form_event(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         v: &Value,
@@ -138,14 +139,14 @@ impl Documents {
                     form.lines.event(v);
                 }
             }
-            "create_draft" => redirect = self.save_form(scope, credential, v).await?,
+            "create_draft" => redirect = self.save_form(db, scope, credential, v).await?,
             "issue" => {
                 let Some(issuing) = self.issuing.take() else {
                     return Ok(Some(None));
                 };
                 let id = issuing.id;
                 let written = issuing
-                    .commit(&self.pages, scope, credential, "issue")
+                    .commit(db, &self.pages, scope, credential, "issue")
                     .await?;
                 match written {
                     Written::Done(record) => {
@@ -180,6 +181,7 @@ impl Documents {
     /// Save draft, or Issue: the same draft, then the issue review.
     async fn save_form(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         v: &Value,
@@ -195,6 +197,7 @@ impl Documents {
         let written = self
             .pages
             .write(
+                db,
                 scope,
                 credential,
                 "create_draft",
@@ -219,11 +222,11 @@ impl Documents {
         self.create = None;
         let Some(id) = record["id"].as_i64() else {
             self.flash.set(StatusKind::Success, "Draft saved.");
-            self.load_page(scope).await?;
+            self.load_page(db, scope).await?;
             return Ok(None);
         };
         if issue {
-            match Issue::ask(&self.pages, scope, credential, "create_draft", id).await? {
+            match Issue::ask(db, &self.pages, scope, credential, "create_draft", id).await? {
                 Asked::Ready(issuing) => {
                     self.issuing = Some(issuing);
                     return Ok(None);

@@ -10,6 +10,7 @@ impl State {
     /// are saved together, so nothing half-set is kept.
     pub(super) async fn save_account(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         value: &Value,
@@ -34,7 +35,7 @@ impl State {
             return Ok(());
         };
         let payroll = self.pages.payroll.clone();
-        let configured = match payroll.get_settings(scope, company).await {
+        let configured = match payroll.get_settings(db, scope, company).await {
             Ok(_) => true,
             Err(PayrollError::PayrollNotConfigured) => false,
             Err(e) => {
@@ -73,7 +74,7 @@ impl State {
                 }
             }
         };
-        match payroll.put_settings(scope, company, &change).await {
+        match payroll.put_settings(db, scope, company, &change).await {
             Ok(_) => {
                 self.settings.clear();
                 for (other, _) in SETTINGS_ACCOUNTS {
@@ -112,6 +113,7 @@ impl State {
     /// its kind, code and direction stay as they were saved.
     pub(super) async fn save_mapping_account(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         value: &Value,
@@ -137,7 +139,7 @@ impl State {
             return Ok(());
         };
         let payroll = self.pages.payroll.clone();
-        let mapping = match payroll.list_mappings(scope, company).await {
+        let mapping = match payroll.list_mappings(db, scope, company).await {
             Ok(mappings) => mappings.into_iter().find(|m| m.id == id),
             Err(e) => {
                 self.statuses.put(key, CommitStatus::Error(e.to_string()));
@@ -167,7 +169,7 @@ impl State {
             },
             reason: None,
         };
-        let status = match payroll.put_mapping(scope, company, &change).await {
+        let status = match payroll.put_mapping(db, scope, company, &change).await {
             Ok(_) => CommitStatus::Saved,
             Err(PayrollError::Invalid(errors)) => {
                 let reasons: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
@@ -235,10 +237,14 @@ impl State {
         })
     }
 
-    pub(super) async fn setup_parts(&mut self, scope: &Scope) -> Result<Vec<Html>> {
+    pub(super) async fn setup_parts(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<Vec<Html>> {
         let payroll = self.pages.payroll.clone();
         let company = company(scope)?;
-        let settings = match payroll.get_settings(scope, company).await {
+        let settings = match payroll.get_settings(db, scope, company).await {
             Ok(s) => Some(s),
             Err(PayrollError::PayrollNotConfigured) => None,
             Err(_) => {
@@ -254,10 +260,10 @@ impl State {
         // Payroll-only readers still see their own records if Ledger is withheld.
         let accounts = payroll
             .ledger
-            .list_accounts(scope, company)
+            .list_accounts(db, scope, company)
             .await
             .unwrap_or_default();
-        let can_manage = self.allowed(scope, MANAGE_SETTINGS).await?;
+        let can_manage = self.allowed(db, scope, MANAGE_SETTINGS).await?;
         let liability = account_choices(&accounts, true);
         let expense = account_choices(&accounts, false);
         let mut current = Html::default();
@@ -324,7 +330,7 @@ impl State {
             current,
         )?];
         let mappings = payroll
-            .list_mappings(scope, company)
+            .list_mappings(db, scope, company)
             .await
             .unwrap_or_default();
         let mut rows = Vec::new();
@@ -416,7 +422,7 @@ impl State {
             parts.push(self.mapping_dialog(&expense, &liability)?);
         }
         let display = {
-            let client = payroll.db.get().await?;
+            let client = db.get().await?;
             let locale = self
                 .pages
                 .locales
@@ -429,16 +435,17 @@ impl State {
                 .await?
         };
         let settings_changes = payroll
-            .list_settings_changes(scope, company)
+            .list_settings_changes(db, scope, company)
             .await
             .unwrap_or_default();
         let mapping_changes = payroll
-            .list_mapping_changes(scope, company)
+            .list_mapping_changes(db, scope, company)
             .await
             .unwrap_or_default();
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 settings_changes
                     .iter()

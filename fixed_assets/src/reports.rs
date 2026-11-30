@@ -2,6 +2,7 @@
 //! Four independent immutable-stream pins reproduce backdated activity too.
 use crate::*;
 use activity::Activity;
+use bilibi_database::Db;
 use bilibi_finance_ledger::{AccountTotal, MinorUnits, OwnerTotal, TotalsQuery};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use store::{int, Table};
@@ -80,12 +81,13 @@ impl FixedAssets {
     /// Reproduce with the same date and all four returned boundaries.
     pub async fn register_report(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         date: Date,
         pins: &ReportPins,
     ) -> Result<RegisterReport> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let tx = c
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
@@ -99,12 +101,13 @@ impl FixedAssets {
     }
     pub async fn depreciation_schedule_report(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         date: Date,
         pins: &ReportPins,
     ) -> Result<RegisterReport> {
-        self.register_report(s, company, date, pins).await
+        self.register_report(db, s, company, date, pins).await
     }
     /// Register and reconciliation on the caller's snapshot.
     pub async fn register_report_on(

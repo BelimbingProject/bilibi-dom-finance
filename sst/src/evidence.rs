@@ -4,6 +4,7 @@
 //! reads it through [`Sst::evidence_page`] only. Dates are `YYYY-MM-DD`,
 //! instants ISO 8601 UTC and amounts and rates the column's exact text.
 use crate::*;
+use bilibi_database::Db;
 use serde_json::Value;
 
 /// Each dataset, its table and its fields, sorted by dataset name. Freeze a
@@ -206,13 +207,14 @@ impl Sst {
     /// option is `InvalidOption`, after authorization.
     pub async fn evidence_page(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         dataset: &str,
         limit: Option<i64>,
         after: Option<i64>,
     ) -> Result<EvidencePage> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         self.evidence_page_on(&**c, s, company, dataset, limit, after)
             .await
     }

@@ -26,16 +26,27 @@ use std::{
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 type State = Box<dyn LiveState<Scope, Error>>;
-async fn event(state: &mut State, scope: &Scope, value: serde_json::Value) -> Outcome<LiveBody> {
+async fn event(
+    db: &mut bilibi_database::Db,
+    state: &mut State,
+    scope: &Scope,
+    value: serde_json::Value,
+) -> Outcome<LiveBody> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&value),
         })
         .await?)
 }
-async fn mount(services: &Services, scope: &Scope, id: Option<i64>) -> Outcome<State> {
+async fn mount(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    scope: &Scope,
+    id: Option<i64>,
+) -> Outcome<State> {
     let pages = services.get::<PageService<Scope, Error>>("finance/einvoice.pages")?;
     let path = id
         .map(|id| HashMap::from([("id".into(), id.to_string())]))
@@ -43,6 +54,7 @@ async fn mount(services: &Services, scope: &Scope, id: Option<i64>) -> Outcome<S
     let mut state = pages
         .0
         .mount(PageRequest {
+            db,
             operation: if id.is_some() { "detail" } else { "index" },
             scope: Some(scope),
             path: &path,
@@ -54,6 +66,7 @@ async fn mount(services: &Services, scope: &Scope, id: Option<i64>) -> Outcome<S
         .unwrap();
     state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Refresh,
@@ -249,7 +262,11 @@ fn check_long_pdf(bytes: &[u8], malay: bool, expected: (f64, f64)) -> Outcome<()
     Ok(())
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Sender<bool>> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<tokio::sync::watch::Sender<bool>> {
     let manager = crate::sign_in(db, services, 1, 1).await?;
     let admin = crate::sign_in(db, services, 1, 4).await?;
     let other = crate::sign_in(db, services, 2, 5).await?;
@@ -262,7 +279,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
         let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
         for _ in crate::FISCAL_YEAR_START.year()..today.year() {
             ledger
-                .open_fiscal_year(&manager, 1, &NewFiscalYear::default())
+                .open_fiscal_year(db, &manager, 1, &NewFiscalYear::default())
                 .await?;
         }
     }
@@ -348,7 +365,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
             d.code_number = Some("NE5-100%_\\ <invoice>".into());
             d.buyer.as_mut().unwrap().name = Some("Buyer <one> & partners".into());
         }
-        ids.push(facade.issue_document(&manager, 1, &d).await?.document.id);
+        ids.push(
+            facade
+                .issue_document(db, &manager, 1, &d)
+                .await?
+                .document
+                .id,
+        );
     }
     assert_eq!(
         save(
@@ -369,9 +392,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     supplier.industry_code = Some("47111".into());
     supplier.business_activity = Some("Retail".into());
     d.supplier = Some(supplier);
-    let self_billed = facade.issue_document(&manager, 1, &d).await?.document.id;
+    let self_billed = facade
+        .issue_document(db, &manager, 1, &d)
+        .await?
+        .document
+        .id;
     let page = facade
-        .list_documents(&manager, 1, &DocumentQuery::default())
+        .list_documents(db, &manager, 1, &DocumentQuery::default())
         .await?;
     assert_eq!(
         (page.total_entries, page.entries.len(), page.total_pages),
@@ -380,6 +407,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     assert_eq!(page.entries[0].id, self_billed);
     let last = facade
         .list_documents(
+            db,
             &manager,
             1,
             &DocumentQuery {
@@ -392,6 +420,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     for search in ["%", "_", "\\", "BUYER <ONE>"] {
         let p = facade
             .list_documents(
+                db,
                 &manager,
                 1,
                 &DocumentQuery {
@@ -405,6 +434,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     }
     let p = facade
         .list_documents(
+            db,
             &manager,
             1,
             &DocumentQuery {
@@ -419,6 +449,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     assert_eq!(p.entries[0].id, self_billed);
     let empty = facade
         .list_documents(
+            db,
             &manager,
             1,
             &DocumentQuery {
@@ -434,12 +465,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     );
     assert!(matches!(
         facade
-            .list_documents(&other, 1, &DocumentQuery::default())
+            .list_documents(db, &other, 1, &DocumentQuery::default())
             .await,
         Err(EinvoiceError::CompanyNotFound | EinvoiceError::Unauthorized)
     ));
     assert!(facade
         .list_documents(
+            db,
             &manager,
             1,
             &DocumentQuery {
@@ -454,6 +486,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     );
     let executor = Executor::from_services(
         services,
+        pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),
@@ -463,13 +496,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     )?;
     let (stop, shutdown) = tokio::sync::watch::channel(false);
     tokio::spawn(executor.run(shutdown));
-    let mut detail = mount(services, &manager, Some(ids[0])).await?;
+    let mut detail = mount(db, services, &manager, Some(ids[0])).await?;
     has(
-        &event(&mut detail, &manager, json!({"type":"submit"})).await?,
+        &event(db, &mut detail, &manager, json!({"type":"submit"})).await?,
         "Submission queued.",
     );
     clearance::jobs_settle(&**db.get().await?).await?;
-    let refreshed = event(&mut detail, &manager, json!({"type":"refresh"})).await?;
+    let refreshed = event(db, &mut detail, &manager, json!({"type":"refresh"})).await?;
     has(&refreshed, "Status read from the authority: valid.");
     has(&refreshed, "Sandbox");
     has(&refreshed, "einvoice-document-qr");
@@ -492,16 +525,17 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
             "stored"
         );
     }
-    let posted = facade.retry_posting(&manager, 1, ids[0]).await?;
+    let posted = facade.retry_posting(db, &manager, 1, ids[0]).await?;
     assert!(posted.ledger_entry_id.is_some());
     assert!(posted.validated_at.is_none());
-    let pdf = event(&mut detail, &manager, json!({"type":"generate_pdf"})).await?;
+    let pdf = event(db, &mut detail, &manager, json!({"type":"generate_pdf"})).await?;
     has(&pdf, "PDF generated.");
-    let d = facade.get_document(&manager, 1, ids[0]).await?;
+    let d = facade.get_document(db, &manager, 1, ids[0]).await?;
     assert_eq!(d.status, "valid");
     assert_eq!(
         facade
             .list_documents(
+                db,
                 &manager,
                 1,
                 &DocumentQuery {
@@ -518,7 +552,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     assert_eq!(d.validation_url.as_deref(), Some(validation_url));
     let artifact = d.pdf_artifact_id.ok_or("no rendered e-invoice artifact")?;
     assert_eq!(
-        facade.generate_pdf(&manager, 1, ids[0]).await?.artifact_id,
+        facade
+            .generate_pdf(db, &manager, 1, ids[0])
+            .await?
+            .artifact_id,
         artifact
     );
     let downloads = services.get::<DownloadService<Scope, Error>>("finance/einvoice.files")?;
@@ -529,6 +566,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     let file = downloads
         .0
         .serve(DownloadRequest {
+            db,
             operation: "pdf",
             scope: &manager,
             path: &path,
@@ -543,9 +581,9 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     )?;
     check_long_pdf(&file.bytes, false, (595.28, 841.89))?;
     publish_malay_letter(db, services, &admin).await?;
-    let malay = facade.generate_pdf(&manager, 1, ids[0]).await?;
+    let malay = facade.generate_pdf(db, &manager, 1, ids[0]).await?;
     assert_ne!(malay.artifact_id, path["artifact_id"]);
-    let translated = facade.read_pdf(&manager, 1, &malay.artifact_id).await?;
+    let translated = facade.read_pdf(db, &manager, 1, &malay.artifact_id).await?;
     check_pdf(
         &translated.bytes,
         "Status dokumen",
@@ -556,6 +594,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     assert!(downloads
         .0
         .serve(DownloadRequest {
+            db,
             operation: "pdf",
             scope: &other,
             path: &path,
@@ -575,9 +614,11 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
         .await?,
         "stored"
     );
-    let updated = facade.generate_pdf(&manager, 1, ids[0]).await?;
+    let updated = facade.generate_pdf(db, &manager, 1, ids[0]).await?;
     assert_ne!(updated.artifact_id, malay.artifact_id);
-    let file = facade.read_pdf(&manager, 1, &updated.artifact_id).await?;
+    let file = facade
+        .read_pdf(db, &manager, 1, &updated.artifact_id)
+        .await?;
     check_pdf(
         &file.bytes,
         "Status dokumen",
@@ -596,19 +637,20 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
         .await?,
         "stored"
     );
-    let restored = event(&mut detail, &manager, json!({"type":"generate_pdf"})).await?;
+    let restored = event(db, &mut detail, &manager, json!({"type":"generate_pdf"})).await?;
     has(&restored, "PDF generated.");
     has(&restored, &format!("/pdf/{}", malay.artifact_id));
     assert!(!restored
         .html
         .contains(&format!("/pdf/{}", updated.artifact_id)));
     has(
-        &event(&mut detail, &manager, json!({"type":"open_cancel"})).await?,
+        &event(db, &mut detail, &manager, json!({"type":"open_cancel"})).await?,
         "einvoice-document-cancel-modal",
     );
     let reason = "Customer changed the order – 核对";
     has(
         &event(
+            db,
             &mut detail,
             &manager,
             json!({"type":"review_cancel", "cancel[reason]":reason}),
@@ -617,43 +659,60 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
         "einvoice-document-cancel-confirmation",
     );
     grants
-        .set_direct(&admin, 1, CANCEL, Some(bilibi_authz::grants::Direct::Deny))
+        .set_direct(
+            db,
+            &admin,
+            1,
+            CANCEL,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
         .await?;
     has(
-        &event(&mut detail, &manager, json!({"type":"cancel"})).await?,
+        &event(db, &mut detail, &manager, json!({"type":"cancel"})).await?,
         "You do not have permission to cancel documents.",
     );
     assert_eq!(
-        facade.get_document(&manager, 1, ids[0]).await?.status,
+        facade.get_document(db, &manager, 1, ids[0]).await?.status,
         "valid"
     );
-    grants.set_direct(&admin, 1, CANCEL, None).await?;
-    event(&mut detail, &manager, json!({"type":"open_cancel"})).await?;
+    grants.set_direct(db, &admin, 1, CANCEL, None).await?;
+    event(db, &mut detail, &manager, json!({"type":"open_cancel"})).await?;
     event(
+        db,
         &mut detail,
         &manager,
         json!({"type":"review_cancel", "cancel[reason]":reason}),
     )
     .await?;
     let (entered, resume) = authority.pause_next_cancel();
-    let refresh_while_cancelling = async {
-        tokio::time::timeout(Duration::from_secs(10), entered).await??;
-        let refreshed = facade.refresh_status(&manager, 1, ids[0]).await?;
-        assert_eq!(refreshed.status, "valid");
-        assert_eq!(
-            refreshed.events.last().map(|event| event.event.as_str()),
-            Some("status_checked")
-        );
-        assert!(refreshed.validated_at.is_none());
-        resume
-            .send(())
-            .map_err(|_| "cancellation reply was not waiting")?;
-        Ok::<_, Box<dyn std::error::Error>>(())
+    let refresh_while_cancelling = {
+        let mut work = pool.open();
+        let facade = facade.clone();
+        let manager = manager.clone();
+        let document = ids[0];
+        tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(10), entered)
+                .await
+                .map_err(|_| Error::Internal)?
+                .map_err(|_| Error::Internal)?;
+            let refreshed = facade
+                .refresh_status(&mut work, &manager, 1, document)
+                .await
+                .map_err(|_| Error::Internal)?;
+            assert_eq!(refreshed.status, "valid");
+            assert_eq!(
+                refreshed.events.last().map(|event| event.event.as_str()),
+                Some("status_checked")
+            );
+            assert!(refreshed.validated_at.is_none());
+            resume.send(()).map_err(|_| Error::Internal)?;
+            Ok::<_, Error>(())
+        })
     };
-    let cancel = event(&mut detail, &manager, json!({"type":"cancel"}));
-    let (cancelled_body, ()) = tokio::try_join!(cancel, refresh_while_cancelling)?;
+    let cancelled_body = event(db, &mut detail, &manager, json!({"type":"cancel"})).await?;
+    refresh_while_cancelling.await??;
     has(&cancelled_body, "The authority cancelled the document.");
-    let cancelled_view = facade.get_document(&manager, 1, ids[0]).await?;
+    let cancelled_view = facade.get_document(db, &manager, 1, ids[0]).await?;
     assert_eq!(cancelled_view.status, "cancelled");
     assert_eq!(cancelled_view.ledger_entry_id, posted.ledger_entry_id);
     assert!(cancelled_view.reversal_entry_id.is_some());
@@ -666,12 +725,19 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
         .iter()
         .any(|e| e.event == "cancelled" && e.reason.as_deref() == Some(reason)));
     grants
-        .set_direct(&admin, 1, VIEW, Some(bilibi_authz::grants::Direct::Deny))
+        .set_direct(
+            db,
+            &admin,
+            1,
+            VIEW,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
         .await?;
     assert!(matches!(
         downloads
             .0
             .serve(DownloadRequest {
+                db,
                 operation: "pdf",
                 scope: &manager,
                 path: &path,
@@ -680,10 +746,11 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
             .await,
         Err(Error::Forbidden)
     ));
-    grants.set_direct(&admin, 1, VIEW, None).await?;
+    grants.set_direct(db, &admin, 1, VIEW, None).await?;
     let historical = downloads
         .0
         .serve(DownloadRequest {
+            db,
             operation: "pdf",
             scope: &manager,
             path: &path,
@@ -700,13 +767,18 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     let parallel_render = {
         let facade = facade.clone();
         let manager = manager.clone();
-        tokio::spawn(async move { facade.generate_pdf(&manager, 1, document_id).await })
+        let mut work = pool.open();
+        tokio::spawn(async move {
+            facade
+                .generate_pdf(&mut work, &manager, 1, document_id)
+                .await
+        })
     };
-    let cancelled = facade.generate_pdf(&manager, 1, document_id).await;
+    let cancelled = facade.generate_pdf(db, &manager, 1, document_id).await;
     let parallel = parallel_render.await??;
     let cancelled = cancelled?;
     assert_eq!(cancelled, parallel);
-    let current = facade.get_document(&manager, 1, ids[0]).await?;
+    let current = facade.get_document(db, &manager, 1, ids[0]).await?;
     assert_eq!(
         current
             .events
@@ -717,11 +789,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
         1
     );
     assert_ne!(cancelled.artifact_id, updated.artifact_id);
-    let file = facade.read_pdf(&manager, 1, &cancelled.artifact_id).await?;
+    let file = facade
+        .read_pdf(db, &manager, 1, &cancelled.artifact_id)
+        .await?;
     check_pdf(&file.bytes, "Status dokumen", "Dibatalkan", None)?;
     let saved_cancelled = downloads
         .0
         .serve(DownloadRequest {
+            db,
             operation: "pdf",
             scope: &manager,
             path: &path,
@@ -731,16 +806,18 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     assert_eq!(saved_cancelled.bytes, file.bytes);
     let code = "NE5-RECHECK";
     let invalid = facade
-        .issue_document(&manager, 1, &draft(code, None))
+        .issue_document(db, &manager, 1, &draft(code, None))
         .await?
         .document
         .id;
-    facade.submit_document(&manager, 1, invalid).await?;
+    facade.submit_document(db, &manager, 1, invalid).await?;
     clearance::jobs_settle(&**db.get().await?).await?;
-    let valid = facade.get_document(&manager, 1, invalid).await?;
+    let valid = facade.get_document(db, &manager, 1, invalid).await?;
     assert_eq!(valid.status, "valid");
-    let valid_pdf = facade.generate_pdf(&manager, 1, invalid).await?;
-    let file = facade.read_pdf(&manager, 1, &valid_pdf.artifact_id).await?;
+    let valid_pdf = facade.generate_pdf(db, &manager, 1, invalid).await?;
+    let file = facade
+        .read_pdf(db, &manager, 1, &valid_pdf.artifact_id)
+        .await?;
     check_pdf(
         &file.bytes,
         "Status dokumen",
@@ -750,15 +827,17 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     assert!(valid.validated_at.is_none());
     assert!(!pdf_text(&file.bytes)?.contains("Masa disahkan"));
     authority.reveal_validation_time(code);
-    let checked = facade.refresh_status(&manager, 1, invalid).await?;
+    let checked = facade.refresh_status(db, &manager, 1, invalid).await?;
     assert_eq!(checked.validated_at, Some("2026-11-06T09:13:00Z".parse()?));
-    let file = facade.read_pdf(&manager, 1, &valid_pdf.artifact_id).await?;
+    let file = facade
+        .read_pdf(db, &manager, 1, &valid_pdf.artifact_id)
+        .await?;
     assert_eq!(
         printed_field(&pdf_text(&file.bytes)?, "Masa disahkan"),
         "6 Nov 2026, 09:13 UTC"
     );
     authority.invalidate(code);
-    facade.refresh_status(&manager, 1, invalid).await?;
+    facade.refresh_status(db, &manager, 1, invalid).await?;
     let saved_path = HashMap::from([
         ("id".into(), invalid.to_string()),
         ("artifact_id".into(), valid_pdf.artifact_id),
@@ -766,6 +845,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     let saved = downloads
         .0
         .serve(DownloadRequest {
+            db,
             operation: "pdf",
             scope: &manager,
             path: &saved_path,
@@ -774,19 +854,19 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
         .await?;
     check_pdf(&saved.bytes, "Status dokumen", "Tidak sah", None)?;
     assert_eq!(
-        facade.get_document(&manager, 1, invalid).await?.status,
+        facade.get_document(db, &manager, 1, invalid).await?.status,
         "invalid"
     );
-    let invalid_pdf = facade.generate_pdf(&manager, 1, invalid).await?;
+    let invalid_pdf = facade.generate_pdf(db, &manager, 1, invalid).await?;
     let file = facade
-        .read_pdf(&manager, 1, &invalid_pdf.artifact_id)
+        .read_pdf(db, &manager, 1, &invalid_pdf.artifact_id)
         .await?;
     check_pdf(&file.bytes, "Status dokumen", "Tidak sah", None)?;
 
-    facade.submit_document(&manager, 1, invalid).await?;
+    facade.submit_document(db, &manager, 1, invalid).await?;
     let pending = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let view = facade.get_document(&manager, 1, invalid).await?;
+            let view = facade.get_document(db, &manager, 1, invalid).await?;
             if view.status == "submitted" {
                 break Ok::<_, EinvoiceError>(view);
             }
@@ -802,7 +882,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
             && pending.validation_url.is_none()
     );
     let file = facade
-        .read_pdf(&manager, 1, &invalid_pdf.artifact_id)
+        .read_pdf(db, &manager, 1, &invalid_pdf.artifact_id)
         .await?;
     check_pdf(&file.bytes, "Status dokumen", "Dihantar", None)?;
     let text = pdf_text(&file.bytes)?;
@@ -812,7 +892,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     authority.finish_retry(retry_uuid);
     clearance::jobs_settle(&**db.get().await?).await?;
     let file = facade
-        .read_pdf(&manager, 1, &invalid_pdf.artifact_id)
+        .read_pdf(db, &manager, 1, &invalid_pdf.artifact_id)
         .await?;
     check_pdf(
         &file.bytes,
@@ -820,29 +900,35 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
         "Disahkan",
         Some("https://example.test/DOCUMENT-0003/share/LONGID-0003-WALKTHROUGH"),
     )?;
-    let before = facade.get_document(&manager, 1, invalid).await?;
+    let before = facade.get_document(db, &manager, 1, invalid).await?;
     assert!(before.ledger_entry_id.is_some());
-    let saved_valid = facade.generate_pdf(&manager, 1, invalid).await?;
+    let saved_valid = facade.generate_pdf(db, &manager, 1, invalid).await?;
     let (entered, resume) = authority.pause_next_cancel();
-    let reject_while_cancelling = async {
-        tokio::time::timeout(Duration::from_secs(10), entered).await??;
-        authority.request_rejection(code);
-        let rejected = facade.refresh_status(&manager, 1, invalid).await?;
-        assert_eq!(rejected.status, "rejected");
-        resume
-            .send(())
-            .map_err(|_| "cancellation reply was not waiting")?;
-        Ok::<_, Box<dyn std::error::Error>>(())
+    let reject_while_cancelling = {
+        let mut work = pool.open();
+        let authority = authority.clone();
+        let facade = facade.clone();
+        let manager = manager.clone();
+        tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(10), entered)
+                .await
+                .map_err(|_| Error::Internal)?
+                .map_err(|_| Error::Internal)?;
+            authority.request_rejection(code);
+            let rejected = facade
+                .refresh_status(&mut work, &manager, 1, invalid)
+                .await
+                .map_err(|_| Error::Internal)?;
+            assert_eq!(rejected.status, "rejected");
+            resume.send(()).map_err(|_| Error::Internal)?;
+            Ok::<_, Error>(())
+        })
     };
-    let cancel_rejected = async {
-        Ok::<_, Box<dyn std::error::Error>>(
-            facade
-                .cancel_document(&manager, 1, invalid, "Buyer requested a correction")
-                .await?,
-        )
-    };
-    tokio::try_join!(cancel_rejected, reject_while_cancelling)?;
-    let after = facade.get_document(&manager, 1, invalid).await?;
+    facade
+        .cancel_document(db, &manager, 1, invalid, "Buyer requested a correction")
+        .await?;
+    reject_while_cancelling.await??;
+    let after = facade.get_document(db, &manager, 1, invalid).await?;
     assert_eq!(after.status, "cancelled");
     assert_eq!(after.ledger_entry_id, before.ledger_entry_id);
     assert!(after.reversal_entry_id.is_some());
@@ -853,6 +939,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     let saved = downloads
         .0
         .serve(DownloadRequest {
+            db,
             operation: "pdf",
             scope: &manager,
             path: &saved_path,
@@ -861,30 +948,43 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
         .await?;
     check_pdf(&saved.bytes, "Status dokumen", "Dibatalkan", None)?;
     grants
-        .set_direct(&admin, 1, SUBMIT, Some(bilibi_authz::grants::Direct::Deny))
+        .set_direct(
+            db,
+            &admin,
+            1,
+            SUBMIT,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
         .await?;
     has(
-        &event(&mut detail, &manager, json!({"type":"submit"})).await?,
+        &event(db, &mut detail, &manager, json!({"type":"submit"})).await?,
         "You do not have permission to submit documents.",
     );
-    grants.set_direct(&admin, 1, SUBMIT, None).await?;
+    grants.set_direct(db, &admin, 1, SUBMIT, None).await?;
     println!(
         "NE5 actions: real queue submit/poll/refresh; PDF bytes; latest status ignores PDF; pending cancel revoked and refused, Unicode reason accepted; revoked PDF download and forged submit refused"
     );
-    linked_print::prove(services, &manager, &admin).await?;
+    linked_print::prove(db, services, &manager, &admin).await?;
     linked_print::prove_payables(db, services, &manager, &admin).await?;
     // Leave a validated document and an issued document for the browser run.
-    facade.submit_document(&manager, 1, ids[1]).await?;
+    facade.submit_document(db, &manager, 1, ids[1]).await?;
     clearance::jobs_settle(&**db.get().await?).await?;
     // Cover two older sales with a consolidated document, without an extra UI.
     let mut covered = Vec::new();
     for n in 0..2 {
         let mut d = draft(&format!("NE5-SEPT-{n}"), None);
         d.issued_at = Some("2026-09-15T03:00:00Z".parse()?);
-        covered.push(facade.issue_document(&manager, 1, &d).await?.document.id);
+        covered.push(
+            facade
+                .issue_document(db, &manager, 1, &d)
+                .await?
+                .document
+                .id,
+        );
     }
     let consolidated = facade
         .issue_consolidated_document(
+            db,
             &manager,
             1,
             &ConsolidationRequest {
@@ -897,9 +997,9 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
         .await?;
     assert_eq!(consolidated.sources.len(), 2);
     let pdf = facade
-        .generate_pdf(&manager, 1, consolidated.document.id)
+        .generate_pdf(db, &manager, 1, consolidated.document.id)
         .await?;
-    let file = facade.read_pdf(&manager, 1, &pdf.artifact_id).await?;
+    let file = facade.read_pdf(db, &manager, 1, &pdf.artifact_id).await?;
     let text = pdf_text(&file.bytes)?;
     assert!(
         printed_field(&text, "Status dokumen") == "Dikeluarkan, menunggu penghantaran"
@@ -919,7 +1019,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<tokio::sync::watch::Se
     Ok(stop)
 }
 
-async fn publish_malay_letter(db: &Db, services: &Services, admin: &Scope) -> Outcome<()> {
+async fn publish_malay_letter(db: &mut Db, services: &Services, admin: &Scope) -> Outcome<()> {
     use bilibi_agent_api::{Handler, Registry};
     use bilibi_database::MutationBoundary;
     use bilibi_settings::Settings;
@@ -950,9 +1050,9 @@ async fn publish_malay_letter(db: &Db, services: &Services, admin: &Scope) -> Ou
     };
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let settings = services.get::<Settings>("base/settings.store")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(&mut client, admin.mutation_context(operation))
+        .begin(client, admin.mutation_context(operation))
         .await?;
     publish.preview(tx.sql(), admin, &input).await?;
     publish.commit(&mut tx, admin, &input).await?;

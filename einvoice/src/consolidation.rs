@@ -28,7 +28,7 @@ use crate::documents::{
     RELEASING,
 };
 use crate::{authorize, supplier_profile, Einvoice, EinvoiceError, Result, ISSUE, VIEW};
-use bilibi_database::{Change, Error, MutationTransaction};
+use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use jiff::Timestamp;
@@ -267,12 +267,13 @@ impl Einvoice {
     /// judged at `now` (pass the current instant).
     pub async fn consolidation_candidates(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         month: Date,
         now: Timestamp,
     ) -> Result<Candidates> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let authority = Self::authority();
         let window = authority.consolidation_window(month);
@@ -332,6 +333,7 @@ impl Einvoice {
     /// non-positive list, `CodeNumberTaken`, and `Invalid`.
     pub async fn issue_consolidated_document(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         request: &ConsolidationRequest,
@@ -346,10 +348,10 @@ impl Einvoice {
         }
         let authority = Self::authority();
         let now = Timestamp::from_second(now.as_second()).map_err(|_| Error::Internal)?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 ISSUE,
@@ -495,8 +497,7 @@ impl Einvoice {
         )
         .await?;
         tx.commit().await?;
-        drop(client);
-        self.view(scope, company_id, document_id).await
+        self.view(db, scope, company_id, document_id).await
     }
 }
 

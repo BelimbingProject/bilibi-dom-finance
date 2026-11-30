@@ -4,6 +4,7 @@
 //! permission to consume the tables: the bytes themselves stay in Base
 //! Artifacts and this index names each file, its hash and retain-until.
 use crate::{operations::authorize, store::ISO, AttachmentError, Attachments, Result, VIEW};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use serde::Serialize;
 use serde_json::Value;
@@ -126,13 +127,14 @@ impl Attachments {
     /// a consistent export; individual pages are live reads.
     pub async fn evidence_page(
         &self,
+        db: &Db,
         scope: &bilibi_tenancy::Scope,
         company_id: i64,
         dataset: &str,
         limit: Option<i64>,
         after: Option<i64>,
     ) -> Result<EvidencePage> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.evidence_page_on(&**client, scope, company_id, dataset, limit, after)
             .await
     }

@@ -103,10 +103,14 @@ impl Bill {
         })
     }
 
-    pub(super) async fn reload(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn reload(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         let historical = !self.balance_input["as_of"].is_null();
         self.document = None;
-        (self.units, self.accounts) = self.pages.account_context(scope).await?;
+        (self.units, self.accounts) = self.pages.account_context(db, scope).await?;
         if historical {
             let mut input = self.balance_input.clone();
             input["company_id"] = json!(company(scope).ok_or(Error::Unauthorized)?);
@@ -114,7 +118,7 @@ impl Bill {
             let answer = self
                 .pages
                 .contracts
-                .read(scope, "finance.payables.document.get", &input)
+                .read(db, scope, "finance.payables.document.get", &input)
                 .await
                 .map_err(|_| Error::Invalid)?;
             let mut result = answer["result"].clone();
@@ -130,7 +134,7 @@ impl Bill {
                 Some(c) => self
                     .pages
                     .payables
-                    .get_document(scope, c, self.id)
+                    .get_document(db, scope, c, self.id)
                     .await
                     .ok(),
                 None => None,
@@ -140,7 +144,7 @@ impl Bill {
         if let Some(d) = &self.document {
             if !historical {
                 self.credit_actions
-                    .load(&self.pages, scope, d.id, &d.document_type)
+                    .load(db, &self.pages, scope, d.id, &d.document_type)
                     .await?;
             }
             self.lines.load(&d.lines, |l| l.id.to_string());
@@ -153,10 +157,16 @@ impl Bill {
     }
 
     /// Opens the dialog an address asked for, as its menu item's link does.
-    pub(super) async fn open_requested(&mut self, scope: &Scope, credential: &str) -> Result<()> {
+    pub(super) async fn open_requested(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         if let Some(action) = self.requested.take() {
             if matches!(action.as_str(), "void" | "approve_exception") && self.document.is_some() {
                 self.event(
+                    db,
                     scope,
                     credential,
                     &json!({"type": "open_dialog", "dialog": action}),
@@ -182,7 +192,13 @@ impl Bill {
         })
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<bool> {
         let event = v["type"].as_str().ok_or(Error::Invalid)?;
         if self.balance_pins.is_object()
             && !matches!(
@@ -196,7 +212,7 @@ impl Bill {
             "ask_credit_apply" | "ask_credit_refund" | "ask_credit_reverse" | "cancel_credit"
             | "change_credit" | "preview_credit" | "commit_credit" | "credit_grid" => {
                 self.credit_actions
-                    .event(&self.pages, scope, credential, v, self.id)
+                    .event(db, &self.pages, scope, credential, v, self.id)
                     .await?;
                 return Ok(true);
             }
@@ -245,7 +261,7 @@ impl Bill {
             "approve_exception" => APPROVE_MATCH,
             _ => return Err(Error::Invalid),
         };
-        if !self.pages.allowed(scope, capability).await? {
+        if !self.pages.allowed(db, scope, capability).await? {
             self.flash = Some((
                 StatusKind::Error,
                 f::refusal(action, PayablesError::Unauthorized),
@@ -286,6 +302,7 @@ impl Bill {
                     self.pages
                         .payables
                         .approve_match_exception(
+                            db,
                             scope,
                             company,
                             self.id,
@@ -330,7 +347,7 @@ impl Bill {
         };
         let written = self
             .pages
-            .write(scope, credential, action, contract, input)
+            .write(db, scope, credential, action, contract, input)
             .await?;
         self.dialog = None;
         self.reason.clear();
@@ -339,7 +356,7 @@ impl Bill {
             Written::Done(answer) => {
                 // The page shows what the contract did, so read it back
                 // before wording the outcome (a post may be a hold).
-                self.reload(scope).await?;
+                self.reload(db, scope).await?;
                 reload = false;
                 let d = self.document.as_ref();
                 match action {
@@ -392,14 +409,14 @@ impl LiveState<Scope, Error> for Bill {
                     self.balance_pins = Value::Null;
                     true
                 }
-                LiveInput::Event(v) => self.event(r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
             };
             if reload {
-                self.reload(r.scope).await?;
+                self.reload(r.db, r.scope).await?;
             }
-            self.open_requested(r.scope, r.credential).await?;
+            self.open_requested(r.db, r.scope, r.credential).await?;
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 query: super::credits::balance_params(&self.balance_pins),
                 ..LiveBody::default()
             })

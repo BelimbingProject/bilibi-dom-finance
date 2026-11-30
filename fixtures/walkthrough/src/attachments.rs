@@ -133,7 +133,7 @@ async fn job_states(client: &Client) -> Outcome<String> {
 /// What an operator sets in Operator Settings before Base Artifacts keeps a
 /// file: the private storage root and a 30-day ordinary-document policy.
 pub async fn configure_storage(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     admin: &Scope,
     root: &str,
@@ -144,10 +144,10 @@ pub async fn configure_storage(
         ("artifacts.storage_root", json!(root)),
         ("artifacts.retention_days", json!(30)),
     ] {
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 admin.mutation_context("attachments.walkthrough.configure"),
             )
             .await?;
@@ -159,7 +159,11 @@ pub async fn configure_storage(
     Ok(())
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<()> {
     let attachments = services.get::<Attachments>(SERVICE)?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     // Only the manager is affiliated with Company 001; staff and the viewer
@@ -187,6 +191,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager attaches before an operator configured Base Artifacts' storage",
         attachments
             .attach(
+                db,
                 &manager,
                 COMPANY,
                 OPEN_SOURCE,
@@ -214,59 +219,65 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Retention setting");
     show(
         "default retention",
-        attachments.get_retention(&manager, COMPANY).await,
+        attachments.get_retention(db, &manager, COMPANY).await,
     );
     show(
         "viewer lengthens retention",
         attachments
-            .set_retention(&viewer, COMPANY, 10, "Group policy")
+            .set_retention(db, &viewer, COMPANY, 10, "Group policy")
             .await,
     );
     show(
         "manager sets 5 years (shorter than the default 7)",
         attachments
-            .set_retention(&manager, COMPANY, 5, "Shorter")
+            .set_retention(db, &manager, COMPANY, 5, "Shorter")
             .await,
     );
     show(
         "manager sets 0 years and a blank reason",
-        attachments.set_retention(&manager, COMPANY, 0, "  ").await,
+        attachments
+            .set_retention(db, &manager, COMPANY, 0, "  ")
+            .await,
     );
     show(
         "manager sets 101 years",
         attachments
-            .set_retention(&manager, COMPANY, 101, "Too long")
+            .set_retention(db, &manager, COMPANY, 101, "Too long")
             .await,
     );
     // Bilimbi lists the changeset's errors by field: reason, then years.
     show(
         "manager sets 101 years and a blank reason",
-        attachments.set_retention(&manager, COMPANY, 101, " ").await,
+        attachments
+            .set_retention(db, &manager, COMPANY, 101, " ")
+            .await,
     );
     show(
         "manager lengthens to 8 years",
         attachments
-            .set_retention(&manager, COMPANY, 8, "Group policy")
+            .set_retention(db, &manager, COMPANY, 8, "Group policy")
             .await,
     );
     show(
         "manager lengthens to 8 again",
         attachments
-            .set_retention(&manager, COMPANY, 8, "Again")
+            .set_retention(db, &manager, COMPANY, 8, "Again")
             .await,
     );
     show(
         "manager reads the other tenant's company 5",
-        attachments.get_retention(&manager, 5).await,
+        attachments.get_retention(db, &manager, 5).await,
     );
     show(
         "changes",
-        attachments.list_retention_changes(&staff, COMPANY).await,
+        attachments
+            .list_retention_changes(db, &staff, COMPANY)
+            .await,
     );
     show(
         "retain-until for a document dated 2026-03-15 (needs ledger view too)",
         attachments
-            .retain_until(&viewer, COMPANY, date(2026, 3, 15))
+            .retain_until(db, &viewer, COMPANY, date(2026, 3, 15))
             .await,
     );
     raw(
@@ -291,13 +302,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let first = show_attachment(
         "manager attaches an invoice scan",
         attachments
-            .attach(&manager, COMPANY, OPEN_SOURCE, draft, &pdf)
+            .attach(db, &manager, COMPANY, OPEN_SOURCE, draft, &pdf)
             .await,
     );
     let second = show_attachment(
         "staff attaches a remittance advice (no content type given)",
         attachments
             .attach(
+                db,
                 &staff,
                 COMPANY,
                 OPEN_SOURCE,
@@ -309,37 +321,38 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer attaches",
         attachments
-            .attach(&viewer, COMPANY, OPEN_SOURCE, draft, &pdf)
+            .attach(db, &viewer, COMPANY, OPEN_SOURCE, draft, &pdf)
             .await,
     );
     show(
         "other tenant attaches",
         attachments
-            .attach(&other, COMPANY, OPEN_SOURCE, draft, &pdf)
+            .attach(db, &other, COMPANY, OPEN_SOURCE, draft, &pdf)
             .await,
     );
     show(
         "unknown source",
         attachments
-            .attach(&manager, COMPANY, "finance/payables/bill", draft, &pdf)
+            .attach(db, &manager, COMPANY, "finance/payables/bill", draft, &pdf)
             .await,
     );
     show(
         "record that does not exist",
         attachments
-            .attach(&manager, COMPANY, OPEN_SOURCE, 9999, &pdf)
+            .attach(db, &manager, COMPANY, OPEN_SOURCE, 9999, &pdf)
             .await,
     );
     show(
         "record id 0",
         attachments
-            .attach(&manager, COMPANY, OPEN_SOURCE, 0, &pdf)
+            .attach(db, &manager, COMPANY, OPEN_SOURCE, 0, &pdf)
             .await,
     );
     show(
         "empty file",
         attachments
             .attach(
+                db,
                 &manager,
                 COMPANY,
                 OPEN_SOURCE,
@@ -352,6 +365,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "blank file name",
         attachments
             .attach(
+                db,
                 &manager,
                 COMPANY,
                 OPEN_SOURCE,
@@ -364,6 +378,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "content type with a space",
         attachments
             .attach(
+                db,
                 &manager,
                 COMPANY,
                 OPEN_SOURCE,
@@ -376,6 +391,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "file over 25 MiB",
         attachments
             .attach(
+                db,
                 &manager,
                 COMPANY,
                 OPEN_SOURCE,
@@ -388,13 +404,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "document dated 2015 (retention would already have passed)",
         attachments
-            .attach(&manager, COMPANY, OPEN_SOURCE, old, &pdf)
+            .attach(db, &manager, COMPANY, OPEN_SOURCE, old, &pdf)
             .await,
     );
     show(
         "attachments of the record, as the viewer reads them",
         attachments
-            .list_attachments(&viewer, COMPANY, OPEN_SOURCE, draft)
+            .list_attachments(db, &viewer, COMPANY, OPEN_SOURCE, draft)
             .await
             .map(|l| l.iter().map(brief).collect::<Vec<_>>()),
     );
@@ -404,12 +420,12 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             "get_attachment",
             attachments
-                .get_attachment(&viewer, COMPANY, first.id)
+                .get_attachment(db, &viewer, COMPANY, first.id)
                 .await
                 .map(|a| brief(&a)),
         );
         match attachments
-            .read_attachment(&viewer, COMPANY, first.id)
+            .read_attachment(db, &viewer, COMPANY, first.id)
             .await
         {
             Ok(f) => println!(
@@ -425,14 +441,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             "get an attachment of another company's number",
             attachments
-                .get_attachment(&manager, COMPANY, 9999)
+                .get_attachment(db, &manager, COMPANY, 9999)
                 .await
                 .map(|a| brief(&a)),
         );
         show(
             "other tenant reads it",
             attachments
-                .get_attachment(&other, COMPANY, first.id)
+                .get_attachment(db, &other, COMPANY, first.id)
                 .await
                 .map(|a| brief(&a)),
         );
@@ -451,6 +467,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager attaches to a restricted record",
         attachments
             .attach(
+                db,
                 &manager,
                 COMPANY,
                 RESTRICTED_SOURCE,
@@ -462,36 +479,37 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "staff lists the restricted record's attachments",
         attachments
-            .list_attachments(&staff, COMPANY, RESTRICTED_SOURCE, restricted)
+            .list_attachments(db, &staff, COMPANY, RESTRICTED_SOURCE, restricted)
             .await
             .map(|l| l.len()),
     );
     show(
         "staff lists the company's attachments (the restricted source is left out)",
         attachments
-            .list_company_attachments(&staff, COMPANY, &AttachmentQuery::default())
+            .list_company_attachments(db, &staff, COMPANY, &AttachmentQuery::default())
             .await
             .map(|l| l.iter().map(|a| a.attachment_number).collect::<Vec<_>>()),
     );
     show(
         "manager lists the company's attachments",
         attachments
-            .list_company_attachments(&manager, COMPANY, &AttachmentQuery::default())
+            .list_company_attachments(db, &manager, COMPANY, &AttachmentQuery::default())
             .await
             .map(|l| l.iter().map(|a| a.attachment_number).collect::<Vec<_>>()),
     );
     show(
         "kinds of record (staff)",
-        attachments.list_sources(&staff, COMPANY).await,
+        attachments.list_sources(db, &staff, COMPANY).await,
     );
     show(
         "kinds of record (manager)",
-        attachments.list_sources(&manager, COMPANY).await,
+        attachments.list_sources(db, &manager, COMPANY).await,
     );
     show(
         "limit 0",
         attachments
             .list_company_attachments(
+                db,
                 &manager,
                 COMPANY,
                 &AttachmentQuery {
@@ -506,6 +524,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "status 'bogus'",
         attachments
             .list_company_attachments(
+                db,
                 &manager,
                 COMPANY,
                 &AttachmentQuery {
@@ -520,6 +539,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "page of 2 after number 1",
         attachments
             .list_company_attachments(
+                db,
                 &manager,
                 COMPANY,
                 &AttachmentQuery {
@@ -534,7 +554,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer opens the restricted attachment directly",
         attachments
-            .get_attachment(&viewer, COMPANY, 3)
+            .get_attachment(db, &viewer, COMPANY, 3)
             .await
             .map(|a| brief(&a)),
     );
@@ -545,6 +565,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             "manager replaces the scan",
             attachments
                 .replace(
+                    db,
                     &manager,
                     COMPANY,
                     first.id,
@@ -559,7 +580,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             "replace the replaced one again",
             attachments
-                .replace(&manager, COMPANY, first.id, &pdf)
+                .replace(db, &manager, COMPANY, first.id, &pdf)
                 .await
                 .map(|a| brief(&a)),
         );
@@ -567,6 +588,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             "viewer replaces",
             attachments
                 .replace(
+                    db,
                     &viewer,
                     COMPANY,
                     replaced.as_ref().map_or(0, |a| a.id),
@@ -578,11 +600,11 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show_attachment(
             "the old scan after replacement",
             attachments
-                .get_attachment(&manager, COMPANY, first.id)
+                .get_attachment(db, &manager, COMPANY, first.id)
                 .await,
         );
         match attachments
-            .read_attachment(&manager, COMPANY, first.id)
+            .read_attachment(db, &manager, COMPANY, first.id)
             .await
         {
             Ok(f) => println!(
@@ -596,39 +618,45 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             "staff removes without the delete grant",
             attachments
-                .remove(&staff, COMPANY, second.id, "Duplicate")
+                .remove(db, &staff, COMPANY, second.id, "Duplicate")
                 .await
                 .map(|a| brief(&a)),
         );
         show(
             "manager removes with a blank reason",
             attachments
-                .remove(&manager, COMPANY, second.id, "  ")
+                .remove(db, &manager, COMPANY, second.id, "  ")
                 .await
                 .map(|a| brief(&a)),
         );
         show(
             "manager removes with a 501-character reason",
             attachments
-                .remove(&manager, COMPANY, second.id, &"x".repeat(501))
+                .remove(db, &manager, COMPANY, second.id, &"x".repeat(501))
                 .await
                 .map(|a| brief(&a)),
         );
         show_attachment(
             "manager removes the remittance",
             attachments
-                .remove(&manager, COMPANY, second.id, "Uploaded to the wrong bill")
+                .remove(
+                    db,
+                    &manager,
+                    COMPANY,
+                    second.id,
+                    "Uploaded to the wrong bill",
+                )
                 .await,
         );
         show(
             "remove it again",
             attachments
-                .remove(&manager, COMPANY, second.id, "Again")
+                .remove(db, &manager, COMPANY, second.id, "Again")
                 .await
                 .map(|a| brief(&a)),
         );
         match attachments
-            .read_attachment(&manager, COMPANY, second.id)
+            .read_attachment(db, &manager, COMPANY, second.id)
             .await
         {
             Ok(f) => println!(
@@ -641,7 +669,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "standing attachments of the bill",
         attachments
-            .list_attachments(&manager, COMPANY, OPEN_SOURCE, draft)
+            .list_attachments(db, &manager, COMPANY, OPEN_SOURCE, draft)
             .await
             .map(|l| l.iter().map(|a| a.attachment_number).collect::<Vec<_>>()),
     );
@@ -649,6 +677,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "replaced attachments of the company",
         attachments
             .list_company_attachments(
+                db,
                 &manager,
                 COMPANY,
                 &AttachmentQuery {
@@ -675,6 +704,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager attaches to a final record",
         attachments
             .attach(
+                db,
                 &manager,
                 COMPANY,
                 OPEN_SOURCE,
@@ -691,14 +721,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             "replace it",
             attachments
-                .replace(&manager, COMPANY, on_posted.id, &pdf)
+                .replace(db, &manager, COMPANY, on_posted.id, &pdf)
                 .await
                 .map(|a| brief(&a)),
         );
         show(
             "remove it",
             attachments
-                .remove(&manager, COMPANY, on_posted.id, "Wrong file")
+                .remove(db, &manager, COMPANY, on_posted.id, "Wrong file")
                 .await
                 .map(|a| brief(&a)),
         );
@@ -707,6 +737,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "another attachment is still added",
         attachments
             .attach(
+                db,
                 &staff,
                 COMPANY,
                 OPEN_SOURCE,
@@ -723,6 +754,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Capture before the record exists, attach inside the caller's transaction");
     let capture = attachments
         .capture_file(
+            db,
             &manager,
             COMPANY,
             OPEN_SOURCE,
@@ -735,10 +767,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     println!("captured: {capture:?}");
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("attachments.walkthrough.statement"),
         )
         .await?;
@@ -762,7 +794,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     tx.commit().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("attachments.walkthrough.statement"),
         )
         .await?;
@@ -794,7 +826,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show("the capture for another source", {
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 manager.mutation_context("attachments.walkthrough.statement"),
             )
             .await?;
@@ -813,27 +845,33 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         result
     });
 
-    drop(client);
     println!("\n== Retention of one attachment: extension and legal hold");
     if let Some(on_posted) = &on_posted {
         show(
             "staff extends (no retention grant)",
             attachments
-                .extend_retention(&staff, COMPANY, on_posted.id, date(2040, 1, 1), "Audit")
+                .extend_retention(db, &staff, COMPANY, on_posted.id, date(2040, 1, 1), "Audit")
                 .await
                 .map(|a| brief(&a)),
         );
         show(
             "manager extends with a blank reason",
             attachments
-                .extend_retention(&manager, COMPANY, on_posted.id, date(2040, 1, 1), " ")
+                .extend_retention(db, &manager, COMPANY, on_posted.id, date(2040, 1, 1), " ")
                 .await
                 .map(|a| brief(&a)),
         );
         show(
             "manager extends to an earlier date",
             attachments
-                .extend_retention(&manager, COMPANY, on_posted.id, date(2030, 1, 1), "Audit")
+                .extend_retention(
+                    db,
+                    &manager,
+                    COMPANY,
+                    on_posted.id,
+                    date(2030, 1, 1),
+                    "Audit",
+                )
                 .await
                 .map(|a| brief(&a)),
         );
@@ -841,6 +879,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             "manager extends to 2040-01-01",
             attachments
                 .extend_retention(
+                    db,
                     &manager,
                     COMPANY,
                     on_posted.id,
@@ -852,34 +891,41 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             "manager extends to the same date",
             attachments
-                .extend_retention(&manager, COMPANY, on_posted.id, date(2040, 1, 1), "Again")
+                .extend_retention(
+                    db,
+                    &manager,
+                    COMPANY,
+                    on_posted.id,
+                    date(2040, 1, 1),
+                    "Again",
+                )
                 .await
                 .map(|a| brief(&a)),
         );
         show(
             "release a hold that is not there",
             attachments
-                .release_hold(&manager, COMPANY, on_posted.id, "No hold")
+                .release_hold(db, &manager, COMPANY, on_posted.id, "No hold")
                 .await
                 .map(|a| brief(&a)),
         );
         show(
             "place a hold without a reason",
             attachments
-                .place_hold(&manager, COMPANY, on_posted.id, "")
+                .place_hold(db, &manager, COMPANY, on_posted.id, "")
                 .await
                 .map(|a| brief(&a)),
         );
         show_attachment(
             "manager places a legal hold",
             attachments
-                .place_hold(&manager, COMPANY, on_posted.id, "Case 12/2026")
+                .place_hold(db, &manager, COMPANY, on_posted.id, "Case 12/2026")
                 .await,
         );
         show(
             "a second hold",
             attachments
-                .place_hold(&manager, COMPANY, on_posted.id, "Again")
+                .place_hold(db, &manager, COMPANY, on_posted.id, "Again")
                 .await
                 .map(|a| brief(&a)),
         );
@@ -901,7 +947,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show_attachment(
             "manager releases the hold",
             attachments
-                .release_hold(&manager, COMPANY, on_posted.id, "Case closed")
+                .release_hold(db, &manager, COMPANY, on_posted.id, "Case closed")
                 .await,
         );
         println!(
@@ -921,7 +967,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show_attachment(
             "the next read brings the events up to Base",
             attachments
-                .get_attachment(&manager, COMPANY, on_posted.id)
+                .get_attachment(db, &manager, COMPANY, on_posted.id)
                 .await,
         );
         raw(
@@ -950,6 +996,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager attaches to a draft dated 2025-11-30",
         attachments
             .attach(
+                db,
                 &manager,
                 COMPANY,
                 OPEN_SOURCE,
@@ -970,6 +1017,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("jobs:\n  {}", job_states(&**db.get().await?).await?);
     let executor = Executor::from_services(
         services,
+        pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),
@@ -986,7 +1034,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants
-        .set_system(&admin, REFRESH_PRINCIPAL, MANAGE_RETENTION, Some(true))
+        .set_system(db, &admin, REFRESH_PRINCIPAL, MANAGE_RETENTION, Some(true))
         .await?;
     println!("tenant administrator granted {REFRESH_PRINCIPAL} {MANAGE_RETENTION}");
     show(
@@ -1003,7 +1051,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "the draft's scan now follows the final date 2026-10-01",
         attachments
-            .list_attachments(&manager, COMPANY, OPEN_SOURCE, moving)
+            .list_attachments(db, &manager, COMPANY, OPEN_SOURCE, moving)
             .await
             .map(|l| l.iter().map(brief).collect::<Vec<_>>()),
     );
@@ -1026,7 +1074,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "staff attaches after the deny",
         attachments
-            .attach(&staff, COMPANY, OPEN_SOURCE, draft, &pdf)
+            .attach(db, &staff, COMPANY, OPEN_SOURCE, draft, &pdf)
             .await
             .map(|a| brief(&a)),
     );
@@ -1044,7 +1092,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show_attachment(
         "administrator attaches to company 002 (Base Artifacts binds a person affiliated with Company 001 to it)",
         attachments
-            .attach(&admin, 2, OPEN_SOURCE, archived_record, &pdf)
+            .attach(db, &admin, 2, OPEN_SOURCE, archived_record, &pdf)
             .await,
     );
     raw(
@@ -1056,21 +1104,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "administrator attaches to the archived company",
         attachments
-            .attach(&admin, 2, OPEN_SOURCE, archived_record, &pdf)
+            .attach(db, &admin, 2, OPEN_SOURCE, archived_record, &pdf)
             .await
             .map(|a| brief(&a)),
     );
     show(
         "administrator sets its retention",
         attachments
-            .set_retention(&admin, 2, 12, "Group policy")
+            .set_retention(db, &admin, 2, 12, "Group policy")
             .await
             .map(|r| r.years),
     );
     show(
         "administrator still reads the archived company's attachments",
         attachments
-            .list_company_attachments(&admin, 2, &AttachmentQuery::default())
+            .list_company_attachments(db, &admin, 2, &AttachmentQuery::default())
             .await
             .map(|l| l.len()),
     );
@@ -1082,7 +1130,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     .await;
     for dataset in Attachments::evidence_datasets() {
         match attachments
-            .evidence_page(&manager, COMPANY, dataset, Some(2), None)
+            .evidence_page(db, &manager, COMPANY, dataset, Some(2), None)
             .await
         {
             Ok(page) => println!(
@@ -1098,7 +1146,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "evidence for staff leaves out the restricted source",
         attachments
-            .evidence_page(&staff, COMPANY, "attachment", None, None)
+            .evidence_page(db, &staff, COMPANY, "attachment", None, None)
             .await
             .map(|p| {
                 p.rows
@@ -1110,14 +1158,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "evidence of an unknown dataset",
         attachments
-            .evidence_page(&manager, COMPANY, "journal", None, None)
+            .evidence_page(db, &manager, COMPANY, "journal", None, None)
             .await
             .map(|p| p.rows.len()),
     );
     show(
         "evidence for the viewer's page after the last id",
         attachments
-            .evidence_page(&viewer, COMPANY, "retention_change", Some(1), Some(1))
+            .evidence_page(db, &viewer, COMPANY, "retention_change", Some(1), Some(1))
             .await
             .map(|p| (p.rows.len(), p.next)),
     );
@@ -1125,43 +1173,43 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== The database's own refusals");
     let raw_client = db.get().await?;
     raw(
-        &raw_client,
+        raw_client,
         "UPDATE of an attachment",
         "UPDATE finance_attachments SET file_name = 'edited'",
     )
     .await;
     raw(
-        &raw_client,
+        raw_client,
         "DELETE of an attachment",
         "DELETE FROM finance_attachments",
     )
     .await;
     raw(
-        &raw_client,
+        raw_client,
         "TRUNCATE of the events",
         "TRUNCATE finance_attachment_events",
     )
     .await;
     raw(
-        &raw_client,
+        raw_client,
         "DELETE of an event",
         "DELETE FROM finance_attachment_events",
     )
     .await;
     raw(
-        &raw_client,
+        raw_client,
         "a second removal of one attachment",
         "INSERT INTO finance_attachment_events(tenant_id,company_id,attachment_id,event,reason,actor_user_id,occurred_at) SELECT tenant_id,company_id,id,'removed','raw',1,NULL FROM finance_attachments WHERE id = (SELECT attachment_id FROM finance_attachment_events WHERE event='removed' LIMIT 1)",
     )
     .await;
     raw(
-        &raw_client,
+        raw_client,
         "an attachment replaced by one of another record",
         "INSERT INTO finance_attachment_events(tenant_id,company_id,attachment_id,event,replacement_id,actor_user_id,occurred_at) VALUES(1,1,(SELECT min(id) FROM finance_attachments WHERE document_id <> (SELECT document_id FROM finance_attachments ORDER BY id DESC LIMIT 1)),'replaced',(SELECT max(id) FROM finance_attachments),1,NULL)",
     )
     .await;
-    raw(&raw_client, "a hold event without a reason", "INSERT INTO finance_attachment_events(tenant_id,company_id,attachment_id,event,actor_user_id,occurred_at) VALUES(1,1,(SELECT min(id) FROM finance_attachments),'hold_placed',1,NULL)").await;
-    raw(&raw_client, "an attachment with a bad digest", "INSERT INTO finance_attachments(tenant_id,company_id,attachment_number,source,source_module,document_id,document_label,document_date,artifact_id,file_name,content_type,byte_size,sha256,retention_years,retain_until,captured_by_user_id,captured_at) VALUES(1,1,NULL,'s','m',1,'l',DATE '2026-01-01',gen_random_uuid(),'f','t/t',1,'xyz',7,TIMESTAMP '2040-01-01',1,NULL)").await;
+    raw(raw_client, "a hold event without a reason", "INSERT INTO finance_attachment_events(tenant_id,company_id,attachment_id,event,actor_user_id,occurred_at) VALUES(1,1,(SELECT min(id) FROM finance_attachments),'hold_placed',1,NULL)").await;
+    raw(raw_client, "an attachment with a bad digest", "INSERT INTO finance_attachments(tenant_id,company_id,attachment_number,source,source_module,document_id,document_label,document_date,artifact_id,file_name,content_type,byte_size,sha256,retention_years,retain_until,captured_by_user_id,captured_at) VALUES(1,1,NULL,'s','m',1,'l',DATE '2026-01-01',gen_random_uuid(),'f','t/t',1,'xyz',7,TIMESTAMP '2040-01-01',1,NULL)").await;
     let numbers = raw_client
         .query_one("SELECT count(*), max(attachment_number), count(DISTINCT attachment_number) FROM finance_attachments WHERE company_id = 1", &[])
         .await?;
@@ -1178,16 +1226,16 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
 /// What an owning module does when it finalises a record: queue the retention
 /// refresh inside the finalising transaction.
 async fn finalise(
-    db: &Db,
+    db: &mut Db,
     boundary: &MutationBoundary,
     attachments: &Attachments,
     scope: &Scope,
     record: i64,
 ) -> Outcome<Result<Refresh, AttachmentError>> {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             scope.mutation_context("attachments.walkthrough.finalise"),
         )
         .await?;

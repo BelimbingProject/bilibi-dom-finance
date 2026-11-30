@@ -5,7 +5,7 @@ use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Pla
 use bilibi_core::agent::{
     code_challenge, AgentAccess, AuthorizeParams, ClientRegistration, CodeExchange,
 };
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_ledger::{
     Journal, JournalStatus, Ledger, LedgerError, Money, NewEntry, NewLine, APPROVE_JOURNALS,
     MANAGE_DUTY_SEPARATION,
@@ -39,18 +39,18 @@ impl PlanAuthority for Browser<'_> {
     }
 }
 async fn policy(
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     ledger: &Ledger,
     engine: &Engine,
     scope: &Scope,
     allow: bool,
 ) -> Outcome<()> {
-    let (expected, mut policy) = engine.approval_policy(scope, CASE, COMPANY).await?;
+    let (expected, mut policy) = engine.approval_policy(db, scope, CASE, COMPANY).await?;
     policy.allow_preparer = allow;
-    let mut client = db.get().await?;
+    let mut client = db.get_mut().await?;
     let mut tx = ledger
         .write(
-            &mut client,
+            client,
             scope,
             COMPANY,
             &[MANAGE_DUTY_SEPARATION],
@@ -77,9 +77,15 @@ async fn policy(
     tx.commit().await?;
     Ok(())
 }
-async fn item(engine: &Engine, scope: &Scope, journal: &Journal) -> Outcome<ApprovalItem> {
+async fn item(
+    db: &mut bilibi_database::Db,
+    engine: &Engine,
+    scope: &Scope,
+    journal: &Journal,
+) -> Outcome<ApprovalItem> {
     engine
         .my_approvals(
+            db,
             scope,
             &ApprovalQuery {
                 case: Some(CASE.into()),
@@ -99,16 +105,21 @@ fn action(item: &ApprovalItem, key: &str) -> ActionRequest {
     action.payload = json!({"request":item.request.id,"version":item.request.version,"routing_version":item.request.routing_version,"stage":item.request.stages[item.request.stage_index].key,"seat":item.seats[0],"approve":true,"reason":"","input":{}});
     action
 }
-async fn pin(ledger: &Ledger, scope: &Scope) -> Outcome<i64> {
+async fn pin(db: &bilibi_database::Db, ledger: &Ledger, scope: &Scope) -> Outcome<i64> {
     Ok(ledger
-        .trial_balance(scope, COMPANY, date(2026, 12, 31), None)
+        .trial_balance(db, scope, COMPANY, date(2026, 12, 31), None)
         .await?
         .through_entry_number)
 }
-async fn agent(app: &bilibi_web::App, scope: &Scope, origin: &str) -> Outcome<Scope> {
+async fn agent(
+    db: &mut bilibi_database::Db,
+    app: &bilibi_web::App,
+    scope: &Scope,
+    origin: &str,
+) -> Outcome<Scope> {
     let access = app.services.get::<AgentAccess>("core/agent.grants")?;
     let callback = "https://example.test/journal-proof/callback";
-    let client=access.register_client(&serde_json::from_value::<ClientRegistration>(json!({"client_name":"Journal approval walkthrough","redirect_uris":[callback],"token_endpoint_auth_method":"none"}))?).await?;
+    let client=access.register_client(db, &serde_json::from_value::<ClientRegistration>(json!({"client_name":"Journal approval walkthrough","redirect_uris":[callback],"token_endpoint_auth_method":"none"}))?).await?;
     let resource = format!("{origin}/mcp");
     let verifier = "journal-approval-proof-verifier-with-at-least-forty-three-characters";
     let params = AuthorizeParams {
@@ -121,9 +132,10 @@ async fn agent(app: &bilibi_web::App, scope: &Scope, origin: &str) -> Outcome<Sc
         code_challenge_method: "S256".into(),
         state: None,
     };
-    let code = access.authorize(scope, &params, &resource).await?;
+    let code = access.authorize(db, scope, &params, &resource).await?;
     let token = access
         .exchange_code(
+            db,
             &CodeExchange {
                 code,
                 client_id: params.client_id,
@@ -135,10 +147,10 @@ async fn agent(app: &bilibi_web::App, scope: &Scope, origin: &str) -> Outcome<Sc
         )
         .await?;
     let claims = access
-        .authenticate(&token.access_token, Some(&resource))
+        .authenticate(db, &token.access_token, Some(&resource))
         .await?;
     Ok(access
-        .seal(&claims, "finance-journal-approval-proof", None)
+        .seal(db, &claims, "finance-journal-approval-proof", None)
         .await?)
 }
 
@@ -151,24 +163,27 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:43171".into());
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
-    let installed = install(&db, &app.services).await?;
+    let installed = install(db, &app.services).await?;
     // Disposable identity setup only. All business records below use facades.
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Approval Reviewer','human','admin@example.test') ON CONFLICT DO NOTHING; INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title) VALUES(3,1,4,1,'Reviewer') ON CONFLICT DO NOTHING; UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4 AND person_id IS NULL; INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT tenant_id,person_id,1 FROM users WHERE tenant_id=1 AND id=4 AND person_id IS NOT NULL ON CONFLICT DO NOTHING; SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons)); SELECT setval(pg_get_serial_sequence('person_affiliations','id'),(SELECT max(id) FROM person_affiliations));").await?;
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(5,1,'person_5','Approval Reader','human','viewer@example.test') ON CONFLICT DO NOTHING; INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title) VALUES(4,1,5,1,'Reader') ON CONFLICT DO NOTHING; UPDATE users SET person_id=5 WHERE tenant_id=1 AND id=2 AND person_id IS NULL; INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT tenant_id,person_id,1 FROM users WHERE tenant_id=1 AND id=2 AND person_id IS NOT NULL ON CONFLICT DO NOTHING; SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons)); SELECT setval(pg_get_serial_sequence('person_affiliations','id'),(SELECT max(id) FROM person_affiliations));").await?;
     let ledger = app.services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let engine = app.services.get::<Engine>(bilibi_workflow::SERVICE)?;
-    let manager = sign_in(&db, &app.services, 1, 1).await?;
-    let reviewer = sign_in(&db, &app.services, 1, 4).await?;
+    let manager = sign_in(db, &app.services, 1, 1).await?;
+    let reviewer = sign_in(db, &app.services, 1, 4).await?;
     let grants = app
         .services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
     grants
         .set_direct(
+            db,
             &reviewer,
             2,
             "workflow.approvals.view",
@@ -177,7 +192,7 @@ async fn main() -> Outcome<()> {
             )),
         )
         .await?;
-    let reader = sign_in(&db, &app.services, 1, 2).await?;
+    let reader = sign_in(db, &app.services, 1, 2).await?;
     let auth = app
         .services
         .get::<Authentication>("base/tenancy.authentication")?;
@@ -186,7 +201,7 @@ async fn main() -> Outcome<()> {
         auth.authenticate_session(&**c, 1, 1, Some(4), None, String::new())
             .await?
     };
-    let agent_manager = agent(&app, &manager, &origin).await?;
+    let agent_manager = agent(db, &app, &manager, &origin).await?;
     let account = |code: &str| {
         installed
             .accounts
@@ -207,28 +222,30 @@ async fn main() -> Outcome<()> {
     };
     let journal = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &entry("Independent approval proof", date(2026, 6, 1)),
         )
         .await?;
-    let before = pin(&ledger, &manager).await?;
+    let before = pin(db, &ledger, &manager).await?;
     for scope in [&manager, &impersonated, &agent_manager] {
         assert!(matches!(
-            ledger.approve_journal(scope, COMPANY, journal.id).await,
+            ledger.approve_journal(db, scope, COMPANY, journal.id).await,
             Err(LedgerError::ApprovalRefused(message))
                 if message.contains("cannot decide this journal")
                     && !message.contains("Waiting for my approval")
         ));
         assert_eq!(
             ledger
-                .get_journal(&manager, COMPANY, journal.id)
+                .get_journal(db, &manager, COMPANY, journal.id)
                 .await?
                 .status,
             JournalStatus::Submitted
         );
         assert!(!engine
             .my_approvals(
+                db,
                 scope,
                 &ApprovalQuery {
                     case: Some(CASE.into()),
@@ -241,17 +258,17 @@ async fn main() -> Outcome<()> {
             .iter()
             .any(|i| i.request.subject_id == journal.id));
     }
-    assert_eq!(before, pin(&ledger, &manager).await?);
+    assert_eq!(before, pin(db, &ledger, &manager).await?);
     println!("PASS: direct, impersonated and live agent self-approval refused; no entry or journal decision");
     let vote = action(
-        &item(&engine, &reviewer, &journal).await?,
+        &item(db, &engine, &reviewer, &journal).await?,
         "finance-journal-replay-proof",
     );
     for replay in [false, true] {
-        let mut client = db.get().await?;
+        let mut client = db.get_mut().await?;
         let mut tx = ledger
             .write(
-                &mut client,
+                client,
                 &reviewer,
                 COMPANY,
                 &[APPROVE_JOURNALS],
@@ -270,45 +287,46 @@ async fn main() -> Outcome<()> {
         assert_eq!(result.replayed, replay);
         tx.commit().await?;
     }
-    assert_eq!(pin(&ledger, &manager).await?, before + 1);
+    assert_eq!(pin(db, &ledger, &manager).await?, before + 1);
     assert_eq!(
         ledger
-            .get_journal(&manager, COMPANY, journal.id)
+            .get_journal(db, &manager, COMPANY, journal.id)
             .await?
             .status,
         JournalStatus::Approved
     );
     println!("PASS: independent approval and duplicate commit post exactly one entry");
 
-    policy(&db, &ledger, &engine, &manager, true).await?;
+    policy(db, &ledger, &engine, &manager, true).await?;
     let exceptional = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &entry("Permitted preparer approval", date(2026, 6, 2)),
         )
         .await?;
     ledger
-        .approve_journal(&manager, COMPANY, exceptional.id)
+        .approve_journal(db, &manager, COMPANY, exceptional.id)
         .await?;
     let (exceptions, _) = engine
-        .approval_exceptions(&reviewer, 0, 100, Some(COMPANY), Some(CASE), false)
+        .approval_exceptions(db, &reviewer, 0, 100, Some(COMPANY), Some(CASE), false)
         .await?;
     let exception = exceptions
         .iter()
         .find(|e| e.subject_id == exceptional.id)
         .ok_or("shared exception missing")?;
     let (visible, _) = engine
-        .approval_exceptions(&reader, 0, 100, Some(COMPANY), Some(CASE), false)
+        .approval_exceptions(db, &reader, 0, 100, Some(COMPANY), Some(CASE), false)
         .await?;
     assert!(visible
         .iter()
         .any(|e| e.id == exception.id && !e.reviewable));
     {
-        let mut client = db.get().await?;
+        let mut client = db.get_mut().await?;
         let mut tx = ledger
             .write(
-                &mut client,
+                client,
                 &reader,
                 COMPANY,
                 &[bilibi_finance_ledger::VIEW],
@@ -329,15 +347,15 @@ async fn main() -> Outcome<()> {
         "Temporary journal approval exception during leave"
     );
     assert!(!ledger
-        .list_approval_exceptions(&manager, COMPANY, &Default::default())
+        .list_approval_exceptions(db, &manager, COMPANY, &Default::default())
         .await?
         .iter()
         .any(|e| e.action == "journal_approval"));
     {
-        let mut client = db.get().await?;
+        let mut client = db.get_mut().await?;
         let mut tx = ledger
             .write(
-                &mut client,
+                client,
                 &manager,
                 COMPANY,
                 &[bilibi_finance_ledger::REVIEW_EXCEPTIONS],
@@ -353,10 +371,10 @@ async fn main() -> Outcome<()> {
         tx.rollback().await?;
     }
     {
-        let mut client = db.get().await?;
+        let mut client = db.get_mut().await?;
         let mut tx = ledger
             .write(
-                &mut client,
+                client,
                 &reviewer,
                 COMPANY,
                 &[bilibi_finance_ledger::REVIEW_EXCEPTIONS],
@@ -375,7 +393,7 @@ async fn main() -> Outcome<()> {
     }
     assert!(
         engine
-            .approval_exceptions(&reviewer, 0, 100, Some(COMPANY), Some(CASE), false)
+            .approval_exceptions(db, &reviewer, 0, 100, Some(COMPANY), Some(CASE), false)
             .await?
             .0
             .iter()
@@ -385,15 +403,15 @@ async fn main() -> Outcome<()> {
     );
     assert!(
         ledger
-            .get_duty_separation(&manager, COMPANY)
+            .get_duty_separation(db, &manager, COMPANY)
             .await?
             .required
     );
     {
-        let mut client = db.get().await?;
+        let mut client = db.get_mut().await?;
         let mut tx = ledger
             .write(
-                &mut client,
+                client,
                 &manager,
                 COMPANY,
                 &[bilibi_finance_ledger::VIEW],
@@ -424,37 +442,44 @@ async fn main() -> Outcome<()> {
     // Keep one unreviewed exception for the Finance page browser proof.
     let browser_exception = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &entry("Journal for independent exception review", date(2026, 6, 3)),
         )
         .await?;
     ledger
-        .approve_journal(&manager, COMPANY, browser_exception.id)
+        .approve_journal(db, &manager, COMPANY, browser_exception.id)
         .await?;
-    policy(&db, &ledger, &engine, &manager, false).await?;
+    policy(db, &ledger, &engine, &manager, false).await?;
 
     let recalled = ledger
-        .submit_journal(&manager, COMPANY, &entry("Recall proof", date(2026, 6, 4)))
+        .submit_journal(
+            db,
+            &manager,
+            COMPANY,
+            &entry("Recall proof", date(2026, 6, 4)),
+        )
         .await?;
     ledger
-        .withdraw_journal(&manager, COMPANY, recalled.id, None)
+        .withdraw_journal(db, &manager, COMPANY, recalled.id, None)
         .await?;
     assert_eq!(
         ledger
-            .get_journal(&manager, COMPANY, recalled.id)
+            .get_journal(db, &manager, COMPANY, recalled.id)
             .await?
             .status,
         JournalStatus::Withdrawn
     );
     assert!(matches!(
         ledger
-            .approve_journal(&reviewer, COMPANY, recalled.id)
+            .approve_journal(db, &reviewer, COMPANY, recalled.id)
             .await,
         Err(LedgerError::JournalDecided)
     ));
     let correction = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &entry("Correction proof", date(2026, 6, 5)),
@@ -463,18 +488,19 @@ async fn main() -> Outcome<()> {
     let mut invalid = entry("Unbalanced correction", date(2026, 6, 5));
     invalid.lines.pop();
     assert!(ledger
-        .replace_journal(&manager, COMPANY, correction.id, &invalid, None)
+        .replace_journal(db, &manager, COMPANY, correction.id, &invalid, None)
         .await
         .is_err());
     assert_eq!(
         ledger
-            .get_journal(&manager, COMPANY, correction.id)
+            .get_journal(db, &manager, COMPANY, correction.id)
             .await?
             .status,
         JournalStatus::Submitted
     );
     let replacement = ledger
         .replace_journal(
+            db,
             &manager,
             COMPANY,
             correction.id,
@@ -485,7 +511,7 @@ async fn main() -> Outcome<()> {
     assert_eq!(replacement.replaces_journal_id, Some(correction.id));
     assert_eq!(
         ledger
-            .get_journal(&manager, COMPANY, correction.id)
+            .get_journal(db, &manager, COMPANY, correction.id)
             .await?
             .status,
         JournalStatus::Withdrawn
@@ -494,41 +520,45 @@ async fn main() -> Outcome<()> {
 
     let january = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &entry("Closed period proof", date(2026, 1, 15)),
         )
         .await?;
-    let period = ledger.list_fiscal_years(&manager, COMPANY).await?[0].periods[0].id;
-    ledger.close_period(&manager, COMPANY, period, None).await?;
-    let before = pin(&ledger, &manager).await?;
+    let period = ledger.list_fiscal_years(db, &manager, COMPANY).await?[0].periods[0].id;
+    ledger
+        .close_period(db, &manager, COMPANY, period, None)
+        .await?;
+    let before = pin(db, &ledger, &manager).await?;
     assert!(ledger
-        .approve_journal(&reviewer, COMPANY, january.id)
+        .approve_journal(db, &reviewer, COMPANY, january.id)
         .await
         .is_err());
     assert_eq!(
         ledger
-            .get_journal(&manager, COMPANY, january.id)
+            .get_journal(db, &manager, COMPANY, january.id)
             .await?
             .status,
         JournalStatus::Submitted
     );
-    assert_eq!(pin(&ledger, &manager).await?, before);
+    assert_eq!(pin(db, &ledger, &manager).await?, before);
     assert_eq!(
-        item(&engine, &reviewer, &january).await?.request.state,
+        item(db, &engine, &reviewer, &january).await?.request.state,
         "awaiting"
     );
     println!("PASS: closed-period posting refusal leaves the approval waiting and posts nothing");
 
     let stale = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &entry("Stale plan proof", date(2026, 6, 6)),
         )
         .await?;
-    let login = app.user.login("admin@example.test", PASSWORD).await?;
-    let live = app.security.guard(&login.token).await?;
+    let login = app.user.login(db, "admin@example.test", PASSWORD).await?;
+    let live = app.security.guard(db, &login.token).await?;
     let browser = Browser {
         app: &app,
         token: &login.token,
@@ -538,28 +568,29 @@ async fn main() -> Outcome<()> {
         key: "finance.ledger.journal.approve".into(),
         input: json!({"company_id":COMPANY,"journal_id":stale.id}),
     }];
-    let preview = plans.preview(&browser, &ops).await?;
+    let preview = plans.preview(db, &browser, &ops).await?;
     assert_eq!(preview["valid"], true);
     ledger
-        .withdraw_journal(&manager, COMPANY, stale.id, None)
+        .withdraw_journal(db, &manager, COMPANY, stale.id, None)
         .await?;
     assert!(matches!(
-        plans.commit(&live, &browser, &ops).await,
+        plans.commit(db, &live, &browser, &ops).await,
         Err(bilibi_agent_api::Error::PlanRejected(_)
             | bilibi_agent_api::Error::Backend(bilibi_database::Error::Conflict))
     ));
     assert_eq!(
         ledger
-            .get_journal(&manager, COMPANY, stale.id)
+            .get_journal(db, &manager, COMPANY, stale.id)
             .await?
             .status,
         JournalStatus::Withdrawn
     );
-    assert_eq!(pin(&ledger, &manager).await?, before);
+    assert_eq!(pin(db, &ledger, &manager).await?, before);
     println!("PASS: the real reviewed journal contract refuses its stale preview with no posting");
 
     let waiting = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &entry(
@@ -569,7 +600,7 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     assert_eq!(
-        item(&engine, &reviewer, &waiting).await?.request.state,
+        item(db, &engine, &reviewer, &waiting).await?.request.state,
         "awaiting"
     );
     println!("Browser proof: journal={} exception_journal={} at {origin}; admin@example.test reviews, manager@example.test submitted",waiting.id,browser_exception.id);

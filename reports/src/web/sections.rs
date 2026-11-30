@@ -17,11 +17,11 @@ pub(super) struct State {
     errors: HashMap<String, Vec<String>>,
 }
 impl State {
-    pub(super) async fn new(pages: Pages, scope: &Scope) -> Result<Self> {
+    pub(super) async fn new(db: &mut Db, pages: Pages, scope: &Scope) -> Result<Self> {
         let input = json!({"company_id":company(scope)?});
         let value = pages
             .contracts
-            .read(scope, "finance.reports.sections.get", &input)
+            .read(db, scope, "finance.reports.sections.get", &input)
             .await
             .map_err(|_| Error::Internal)?;
         let sections = value["result"]["sections"]
@@ -33,7 +33,7 @@ impl State {
         loop {
             let page = pages
                 .contracts
-                .read(scope, "finance.ledger.account.list", &input)
+                .read(db, scope, "finance.ledger.account.list", &input)
                 .await
                 .map_err(|_| Error::Internal)?;
             for account in page["result"]["records"].as_array().into_iter().flatten() {
@@ -294,30 +294,32 @@ impl LiveState<Scope, Error> for State {
                             event: "save_sections",
                             contract: "finance.reports.sections.set",
                         };
-                        self.flash = Some(match self.pages.contracts.submit(&call, input).await {
-                            Ok(_) => {
-                                self.sections = sections;
-                                (StatusKind::Success, "Report sections saved.".into())
-                            }
-                            Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
-                                let text = fields
-                                    .values()
-                                    .flatten()
-                                    .cloned()
-                                    .collect::<Vec<_>>()
-                                    .join(" ");
-                                self.errors = fields.into_iter().collect();
-                                (StatusKind::Error, text)
-                            }
-                            Err(bilibi_agent_api::Error::Forbidden) => (
-                                StatusKind::Error,
-                                "You do not have permission to arrange reports.".into(),
-                            ),
-                            Err(_) => (
-                                StatusKind::Error,
-                                "Sections were not saved. Reload and try again.".into(),
-                            ),
-                        });
+                        self.flash = Some(
+                            match self.pages.contracts.submit(request.db, &call, input).await {
+                                Ok(_) => {
+                                    self.sections = sections;
+                                    (StatusKind::Success, "Report sections saved.".into())
+                                }
+                                Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+                                    let text = fields
+                                        .values()
+                                        .flatten()
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join(" ");
+                                    self.errors = fields.into_iter().collect();
+                                    (StatusKind::Error, text)
+                                }
+                                Err(bilibi_agent_api::Error::Forbidden) => (
+                                    StatusKind::Error,
+                                    "You do not have permission to arrange reports.".into(),
+                                ),
+                                Err(_) => (
+                                    StatusKind::Error,
+                                    "Sections were not saved. Reload and try again.".into(),
+                                ),
+                            },
+                        );
                     }
                     "clear-flash" => clear_flash(&mut self.flash, value),
                     _ => {}

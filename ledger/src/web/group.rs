@@ -57,12 +57,12 @@ impl Group {
         field
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
         if self.company.is_none() {
             return self.page("Account group", no_company("ledger-group-no-company")?);
         }
         let company = self.company.ok_or(Error::Invalid)?;
-        let chart = match self.pages.chart_in(scope, company).await? {
+        let chart = match self.pages.chart_in(db, scope, company).await? {
             Ok(chart) => chart,
             Err(refused) => {
                 return self.page(
@@ -78,8 +78,8 @@ impl Group {
         else {
             return self.page("Account group", super::groups::missing()?);
         };
-        let editable = self.pages.allowed(scope, MANAGE_ACCOUNTS).await?;
-        let figures = self.pages.chart_figures_in(scope, company).await?;
+        let editable = self.pages.allowed(db, scope, MANAGE_ACCOUNTS).await?;
+        let figures = self.pages.chart_figures_in(db, scope, company).await?;
         let units = figures.as_ref().map(|f| f.minor_units);
         let figure_of = |id: i64| {
             figures
@@ -277,7 +277,7 @@ impl Group {
             title: "Back to the account groups",
             ..BackLink::default()
         })?);
-        let company_name = self.pages.company_name_in(scope, company).await?;
+        let company_name = self.pages.company_name_in(db, scope, company).await?;
         let mut page = render(Header {
             title: account_name(&group)?,
             subtitle: &company_name,
@@ -315,7 +315,7 @@ impl Group {
         })
     }
 
-    async fn save_field(&mut self, r: &LiveRequest<'_, Scope>, value: &Value) -> Result<()> {
+    async fn save_field(&mut self, r: &mut LiveRequest<'_, Scope>, value: &Value) -> Result<()> {
         let field = value["field"].as_str().ok_or(Error::Invalid)?;
         let submitted = value["value"].as_str().ok_or(Error::Invalid)?;
         if !["name", "parent"].contains(&field)
@@ -335,6 +335,7 @@ impl Group {
         let status = match self
             .pages
             .submit_in(
+                r.db,
                 r.scope,
                 self.company.ok_or(Error::Invalid)?,
                 r.credential,
@@ -364,7 +365,7 @@ impl Group {
 }
 
 impl LiveState<Scope, Error> for Group {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Params(query) = r.input {
                 let company = super::target_company(query, Some(r.scope))?;
@@ -375,12 +376,12 @@ impl LiveState<Scope, Error> for Group {
             }
             if let LiveInput::Event(value) = r.input {
                 match event_type(value)? {
-                    "save_group_field" => self.save_field(&r, value).await?,
+                    "save_group_field" => self.save_field(&mut r, value).await?,
                     "clear-flash" => self.flash.dismiss(value),
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }

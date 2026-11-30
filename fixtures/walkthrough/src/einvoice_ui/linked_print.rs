@@ -11,7 +11,12 @@ use bilibi_ui::{download::*, page::*};
 use serde_json::json;
 use std::collections::HashMap;
 
-pub(super) async fn prove(services: &Services, manager: &Scope, admin: &Scope) -> Outcome<()> {
+pub(super) async fn prove(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    manager: &Scope,
+    admin: &Scope,
+) -> Outcome<()> {
     const FISCAL: &str = "NE5-LINKED-FISCAL";
     const SOURCE: &str = "NE5-SOURCE-001";
     const SOURCE_VIEW: &str = "finance.receivables.view";
@@ -19,6 +24,7 @@ pub(super) async fn prove(services: &Services, manager: &Scope, admin: &Scope) -
     let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
     let control = ledger
         .create_account(
+            db,
             admin,
             1,
             &NewAccount::new("NE5-control", "Receivables", AccountType::Asset),
@@ -26,28 +32,35 @@ pub(super) async fn prove(services: &Services, manager: &Scope, admin: &Scope) -
         .await?;
     let income = ledger
         .create_account(
+            db,
             admin,
             1,
             &NewAccount::new("NE5-income", "Sales", AccountType::Income),
         )
         .await?;
     ar.configure(
+        db,
         admin,
         1,
         &json!({"receivable_account_id": control.id, "income_account_id": income.id}),
     )
     .await?;
-    let series = ar.create_series(admin, 1, &json!({
+    let series = ar.create_series(db, admin, 1, &json!({
         "code":"NE5-SOURCE", "name":"NE5 source", "kind":"invoice", "prefix":"NE5-SOURCE-", "number_width":3,
     })).await?;
     let customer = ar
-        .create_customer(admin, 1, &json!({"record_kind":"company","record_id":20}))
+        .create_customer(
+            db,
+            admin,
+            1,
+            &json!({"record_kind":"company","record_id":20}),
+        )
         .await?;
-    let invoice = ar.create_draft(admin, 1, &json!({
+    let invoice = ar.create_draft(db, admin, 1, &json!({
         "kind":"invoice", "series_id":series.id, "customer_id":customer.id, "issue_date":"2026-09-01",
         "lines":[{"description":"Source sale","quantity":"1","unit_price":"275.60"}],
     })).await?;
-    let invoice = ar.issue_document(admin, 1, invoice.id).await?;
+    let invoice = ar.issue_document(db, admin, 1, invoice.id).await?;
     assert_eq!(invoice.document_reference.as_deref(), Some(SOURCE));
     let mut fiscal = draft(FISCAL, None);
     fiscal.billing_period_start = Some("2026-09-01".parse()?);
@@ -57,11 +70,11 @@ pub(super) async fn prove(services: &Services, manager: &Scope, admin: &Scope) -
         record: Some(format!("document:{}", invoice.id)),
         ledger_entry_id: invoice.ledger_entry_id,
     });
-    prove_link(services, manager, admin, &fiscal, SOURCE, SOURCE_VIEW).await
+    prove_link(db, services, manager, admin, &fiscal, SOURCE, SOURCE_VIEW).await
 }
 
 pub(super) async fn prove_payables(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     manager: &Scope,
     admin: &Scope,
@@ -77,7 +90,7 @@ pub(super) async fn prove_payables(
         "Distinct Supplier",
     )
     .await?;
-    let chart = ledger.list_accounts(manager, 1).await?;
+    let chart = ledger.list_accounts(db, manager, 1).await?;
     let account = |code: &str| {
         chart
             .iter()
@@ -85,9 +98,10 @@ pub(super) async fn prove_payables(
             .map(|account| account.id)
             .ok_or(Error::NotFound)
     };
-    let units = ledger.get_book(manager, 1).await?.minor_units;
+    let units = ledger.get_book(db, manager, 1).await?.minor_units;
     payables
         .put_settings(
+            db,
             manager,
             1,
             &SettingsInput {
@@ -102,6 +116,7 @@ pub(super) async fn prove_payables(
         .await?;
     let bill = payables
         .create_bill(
+            db,
             manager,
             1,
             &NewDocument {
@@ -123,7 +138,8 @@ pub(super) async fn prove_payables(
             },
         )
         .await?;
-    let bill = crate::payables::approve_then_post(&payables, admin, manager, 1, bill.id).await?;
+    let bill =
+        crate::payables::approve_then_post(db, &payables, admin, manager, 1, bill.id).await?;
     assert_eq!(bill.document_number, Some(1));
     let mut fiscal = draft("NE5-LINKED-SELF", None);
     fiscal.document_type = Some("11".into());
@@ -140,6 +156,7 @@ pub(super) async fn prove_payables(
         ledger_entry_id: bill.entry_id,
     });
     prove_link(
+        db,
         services,
         manager,
         admin,
@@ -151,6 +168,7 @@ pub(super) async fn prove_payables(
 }
 
 async fn prove_link(
+    db: &mut bilibi_database::Db,
     services: &Services,
     manager: &Scope,
     admin: &Scope,
@@ -166,12 +184,12 @@ async fn prove_link(
     let grants = services.get::<Grants>("base/authz.grants")?;
     let downloads = services.get::<DownloadService<Scope, Error>>("finance/einvoice.files")?;
     let id = einvoice
-        .issue_document(manager, 1, fiscal)
+        .issue_document(db, manager, 1, fiscal)
         .await?
         .document
         .id;
-    let named = einvoice.generate_pdf(manager, 1, id).await?.artifact_id;
-    let file = einvoice.read_pdf(manager, 1, &named).await?;
+    let named = einvoice.generate_pdf(db, manager, 1, id).await?.artifact_id;
+    let file = einvoice.read_pdf(db, manager, 1, &named).await?;
     let text = pdf_text(&file.bytes)?;
     assert!(
         text.contains(reference),
@@ -186,12 +204,14 @@ async fn prove_link(
         "{text}"
     );
     let named_path = format!("/finance/einvoice/documents/{id}/pdf/{named}");
-    assert!(detail(services, manager, id).await?.contains(&named_path));
+    assert!(detail(db, services, manager, id)
+        .await?
+        .contains(&named_path));
 
     grants
-        .set_direct(admin, 1, source_view, Some(Direct::Deny))
+        .set_direct(db, admin, 1, source_view, Some(Direct::Deny))
         .await?;
-    assert!(!detail(services, manager, id)
+    assert!(!detail(db, services, manager, id)
         .await?
         .contains("einvoice-document-download-pdf"));
     let path = HashMap::from([
@@ -202,6 +222,7 @@ async fn prove_link(
         downloads
             .0
             .serve(DownloadRequest {
+                db,
                 operation: "pdf",
                 scope: manager,
                 path: &path,
@@ -210,31 +231,39 @@ async fn prove_link(
             .await,
         Err(Error::Forbidden)
     ));
-    let masked = einvoice.generate_pdf(manager, 1, id).await?.artifact_id;
+    let masked = einvoice.generate_pdf(db, manager, 1, id).await?.artifact_id;
     assert_ne!(named, masked);
-    let file = einvoice.read_pdf(manager, 1, &masked).await?;
+    let file = einvoice.read_pdf(db, manager, 1, &masked).await?;
     let text = pdf_text(&file.bytes)?;
     assert!(
         text.contains(reference) && !text.contains(source) && !text.contains("document:"),
         "{text}"
     );
-    assert!(detail(services, manager, id)
+    assert!(detail(db, services, manager, id)
         .await?
         .contains(&format!("/finance/einvoice/documents/{id}/pdf/{masked}")));
 
-    grants.set_direct(admin, 1, source_view, None).await?;
-    assert!(detail(services, manager, id).await?.contains(&named_path));
+    grants.set_direct(db, admin, 1, source_view, None).await?;
+    assert!(detail(db, services, manager, id)
+        .await?
+        .contains(&named_path));
     assert_eq!(
-        einvoice.generate_pdf(manager, 1, id).await?.artifact_id,
+        einvoice.generate_pdf(db, manager, 1, id).await?.artifact_id,
         named
     );
     Ok(())
 }
 
-async fn detail(services: &Services, scope: &Scope, id: i64) -> Outcome<String> {
-    let mut page = mount(services, scope, Some(id)).await?;
+async fn detail(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    scope: &Scope,
+    id: i64,
+) -> Outcome<String> {
+    let mut page = mount(db, services, scope, Some(id)).await?;
     Ok(page
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Refresh,

@@ -8,7 +8,7 @@ mod conversion_lifecycle;
 mod conversion_report;
 use bilibi_agent_api::{Handler, Registry};
 use bilibi_authz::{RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{pool, Db};
+use bilibi_database::Db;
 use bilibi_finance_fixed_assets::{
     Assumptions, DisposalInput, EventInput, FixedAssets, Method, ReportPins, RevisionInput,
 };
@@ -60,7 +60,7 @@ async fn in_company(
         .authenticate_session(&**c, 1, user, None, Some(company), String::new())
         .await?)
 }
-async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
+async fn setup(db: &mut Db, services: &Services, company: i64) -> Outcome<Value> {
     let admin = sign_in(db, services, 1, 4).await?;
     // Workplace reach is explicit on the pinned Platform. Capability grants
     // alone do not let a fixture preparer or reviewer work in another company.
@@ -76,7 +76,7 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
             .await?
             .is_some();
         if !assigned {
-            users.set_desk(&admin, company, person, true).await?;
+            users.set_desk(db, &admin, company, person, true).await?;
         }
     }
     let admin = in_company(db, services, 4, company).await?;
@@ -87,8 +87,9 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
     let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
     let ap = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
     let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
-    if l.get_book(&admin, company).await.is_err() {
+    if l.get_book(db, &admin, company).await.is_err() {
         l.open_book(
+            db,
             &admin,
             company,
             &NewBook {
@@ -98,15 +99,15 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
         )
         .await?;
     }
-    let chart = l.list_accounts(&admin, company).await?;
+    let chart = l.list_accounts(db, &admin, company).await?;
     for (code, name, kind, retained) in bilibi_finance_walkthrough_fixture::CHART {
         if !chart.iter().any(|a| a.code == code) {
             let mut new = NewAccount::new(code, name, kind);
             new.retained_earnings = retained;
-            l.create_account(&admin, company, &new).await?;
+            l.create_account(db, &admin, company, &new).await?;
         }
     }
-    let chart = l.list_accounts(&admin, company).await?;
+    let chart = l.list_accounts(db, &admin, company).await?;
     for (code, name, kind) in [
         ("1200", "Asset cost", AccountType::Asset),
         ("1290", "Accumulated depreciation", AccountType::Asset),
@@ -114,7 +115,7 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
         ("4100", "Asset disposal gain", AccountType::Income),
     ] {
         if !chart.iter().any(|a| a.code == code) {
-            l.create_account(&admin, company, &NewAccount::new(code, name, kind))
+            l.create_account(db, &admin, company, &NewAccount::new(code, name, kind))
                 .await?;
         }
     }
@@ -124,7 +125,7 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
             ("2010", "Historical payables", AccountType::Liability),
         ] {
             if !chart.iter().any(|a| a.code == code) {
-                l.create_account(&admin, company, &NewAccount::new(code, name, kind))
+                l.create_account(db, &admin, company, &NewAccount::new(code, name, kind))
                     .await?;
             }
         }
@@ -134,12 +135,13 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
             ("1120", "Zero receivables control", AccountType::Asset),
             ("2020", "Zero payables control", AccountType::Liability),
         ] {
-            l.create_account(&admin, company, &NewAccount::new(code, name, kind))
+            l.create_account(db, &admin, company, &NewAccount::new(code, name, kind))
                 .await?;
         }
     }
-    if l.list_fiscal_years(&admin, company).await?.is_empty() {
+    if l.list_fiscal_years(db, &admin, company).await?.is_empty() {
         l.open_fiscal_year(
+            db,
             &admin,
             company,
             &NewFiscalYear {
@@ -149,7 +151,7 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
         )
         .await?;
     }
-    let chart = l.list_accounts(&admin, company).await?;
+    let chart = l.list_accounts(db, &admin, company).await?;
     let account = |code: &str| {
         chart
             .iter()
@@ -158,27 +160,29 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
             .id
     };
     ar.configure(
+        db,
         &admin,
         company,
         &json!({"receivable_account_id":account("1100"),"income_account_id":account("4000")}),
     )
     .await?;
-    let series = ar.list_series(&admin, company).await?;
+    let series = ar.list_series(db, &admin, company).await?;
     let invoice = if let Some(s) = series.iter().find(|s| s.code == "OPENING") {
         s.clone()
     } else {
-        ar.create_series(&admin,company,&json!({"code":"OPENING","name":"Opening invoices","kind":"invoice","prefix":"OPEN-","number_width":4})).await?
+        ar.create_series(db, &admin,company,&json!({"code":"OPENING","name":"Opening invoices","kind":"invoice","prefix":"OPEN-","number_width":4})).await?
     };
     let payment = if let Some(s) = series.iter().find(|s| s.code == "RECEIPT") {
         s.clone()
     } else {
-        ar.create_series(&admin,company,&json!({"code":"RECEIPT","name":"Receipts","kind":"payment","prefix":"REC-","number_width":4})).await?
+        ar.create_series(db, &admin,company,&json!({"code":"RECEIPT","name":"Receipts","kind":"payment","prefix":"REC-","number_width":4})).await?
     };
-    let customers = ar.list_customers(&admin, company).await?;
+    let customers = ar.list_customers(db, &admin, company).await?;
     let customer = if let Some(c) = customers.iter().find(|c| c.code == "company_010") {
         c.clone()
     } else {
         ar.create_customer(
+            db,
             &admin,
             company,
             &json!({"record_kind":"company","record_id":10,"payment_terms_days":30}),
@@ -186,6 +190,7 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
         .await?
     };
     ap.put_settings(
+        db,
         &admin,
         company,
         &SettingsInput {
@@ -198,11 +203,12 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
         },
     )
     .await?;
-    let vendors = ap.list_vendors(&admin, company, 0, 500).await?;
+    let vendors = ap.list_vendors(db, &admin, company, 0, 500).await?;
     let vendor = if let Some(vendor) = vendors.iter().find(|v| v.code == "company_010") {
         vendor.clone()
     } else {
         ap.create_vendor(
+            db,
             &admin,
             company,
             &VendorInput {
@@ -221,12 +227,14 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
     };
     if credit_controls {
         ar.create_customer(
+            db,
             &admin,
             company,
             &json!({"record_kind":"company","record_id":11,"payment_terms_days":30}),
         )
         .await?;
         ap.create_vendor(
+            db,
             &admin,
             company,
             &VendorInput {
@@ -243,12 +251,13 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
         )
         .await?;
     }
-    let categories = assets.list_categories(&admin, company).await?;
+    let categories = assets.list_categories(db, &admin, company).await?;
     let revision = if let Some(c) = categories.iter().find(|c| c.name == "Conversion assets") {
         c.revision.id
     } else {
         assets
             .create_category(
+                db,
                 &admin,
                 company,
                 "Conversion assets",
@@ -279,6 +288,7 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
     {
         let j = l
             .submit_opening_balances(
+                db,
                 &manager,
                 company,
                 &OpeningBalances {
@@ -299,14 +309,14 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
                 },
             )
             .await?;
-        l.approve_journal(&admin, company, j.id).await?;
+        l.approve_journal(db, &admin, company, j.id).await?;
     }
     let reconciliation = services.get::<bilibi_finance_reconciliation::Reconciliation>(
         bilibi_finance_reconciliation::SERVICE,
     )?;
-    let bank_account = match reconciliation.list_bank_accounts(&admin, company).await?.into_iter().find(|a| a.ledger_account_id == account("1000")) {
+    let bank_account = match reconciliation.list_bank_accounts(db, &admin, company).await?.into_iter().find(|a| a.ledger_account_id == account("1000")) {
         Some(a) => a,
-        None => reconciliation.create_bank_account(&admin, company, &bilibi_finance_reconciliation::NewBankAccount {
+        None => reconciliation.create_bank_account(db, &admin, company, &bilibi_finance_reconciliation::NewBankAccount {
             name: "Conversion bank".into(), ledger_account_id: account("1000"),
             import_mapping: json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount","balance":"Balance"}),
             charges_account_id: None, interest_account_id: None, match_window_days: None, active: None, reason: None,
@@ -337,7 +347,7 @@ async fn setup(db: &Db, services: &Services, company: i64) -> Outcome<Value> {
         json!({"company_id":company,"vendor_id":vendor.id,"vendor_key":format!("vendor:{}", vendor.id),"customer_id":customer.id,"invoice_series":invoice.id,"payment_series":payment.id,"bank":account("1000"),"bank_account_id":bank_account.id,"ar":if credit_controls { conversion_credits::csv(false,false) } else if multiple_controls { MULTI_AR.into() } else { AR.into() },"ap":if credit_controls { conversion_credits::csv(true,false) } else if multiple_controls { MULTI_AP.into() } else { AP.into() },"expense":account("5000"),"assets":asset_csv,"revision":revision,"opening_account_classifications":classifications,"historical_ar":if multiple_controls { json!(account("1110")) } else { Value::Null },"historical_ap":if multiple_controls { json!(account("2010")) } else { Value::Null }}),
     )
 }
-async fn prove_opening_invoice_page_scale(db: &Db, services: &Services) -> Outcome<()> {
+async fn prove_opening_invoice_page_scale(db: &mut Db, services: &Services) -> Outcome<()> {
     const HEADER: &str = "source_id,customer_code,document_reference,document_date,due_date,original_total,outstanding,control_account_code,party_kind,item_kind,source_kind,source_system,currency_code,source_tax_facts\n";
     let company = 5;
     let config = setup(db, services, company).await?;
@@ -359,6 +369,7 @@ async fn prove_opening_invoice_page_scale(db: &Db, services: &Services) -> Outco
     let part_count = rows.len().div_ceil(500);
     for (index, chunk) in rows.chunks(500).enumerate() {
         ar.stage_opening_import(
+            db,
             &manager,
             company,
             &json!({
@@ -382,13 +393,13 @@ async fn prove_opening_invoice_page_scale(db: &Db, services: &Services) -> Outco
         "staged":true,
     });
     assert!(ar
-        .import_opening_invoices(&manager, company, &reconciliation)
+        .import_opening_invoices(db, &manager, company, &reconciliation)
         .await
         .is_err());
-    ar.import_opening_invoices(&admin, company, &reconciliation)
+    ar.import_opening_invoices(db, &admin, company, &reconciliation)
         .await?;
     let ordinary = ar
-        .create_draft(
+        .create_draft(db,
             &manager,
             company,
             &json!({
@@ -401,9 +412,11 @@ async fn prove_opening_invoice_page_scale(db: &Db, services: &Services) -> Outco
             }),
         )
         .await?;
-    ar.issue_document(&manager, company, ordinary.id).await?;
+    ar.issue_document(db, &manager, company, ordinary.id)
+        .await?;
     let current_draft = ar
         .create_draft(
+            db,
             &manager,
             company,
             &json!({
@@ -414,10 +427,8 @@ async fn prove_opening_invoice_page_scale(db: &Db, services: &Services) -> Outco
             }),
         )
         .await?;
-    let mut client = db.get().await?;
     let page = registry
-        .call(
-            &mut **client,
+        .read(db,
             &admin,
             "finance.receivables.document.page",
             &json!({"company_id":company,"source":"opening","search":"SCALE-ROW","sort":"total","direction":"asc","page":999,"page_size":25}),
@@ -433,8 +444,7 @@ async fn prove_opening_invoice_page_scale(db: &Db, services: &Services) -> Outco
     assert_eq!(documents[0]["document_reference"], "OPEN-2102");
     assert_eq!(documents[0]["total"], "900");
     let snapshot_page = registry
-        .call(
-            &mut **client,
+        .read(db,
             &admin,
             "finance.receivables.document.page",
             &json!({"company_id":company,"source":"opening","search":"company_010","page":1,"page_size":25}),
@@ -445,8 +455,7 @@ async fn prove_opening_invoice_page_scale(db: &Db, services: &Services) -> Outco
         .as_array()
         .is_some_and(|rows| rows.iter().all(|row| row["party_code"] == "company_010")));
     let current_page = registry
-        .call(
-            &mut **client,
+        .read(db,
             &admin,
             "finance.receivables.document.page",
             &json!({"company_id":company,"source":"ordinary","status":"draft","search":"company_010","page":1,"page_size":25}),
@@ -469,8 +478,7 @@ async fn prove_opening_invoice_page_scale(db: &Db, services: &Services) -> Outco
     ] {
         pages.push(
             registry
-                .call(
-                    &mut **client,
+                .read(db,
                     &admin,
                     "finance.receivables.document.page",
                     &json!({"company_id":company,"status":status,"as_of":as_of,"page":1,"page_size":25}),
@@ -502,8 +510,8 @@ async fn prove_opening_invoice_page_scale(db: &Db, services: &Services) -> Outco
             .iter()
             .all(|row| row["payment_status"] == "paid" && row["days_overdue"].is_null())));
     let summary = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             &admin,
             "finance.receivables.document.summary",
             &json!({"company_id":company,"as_of":"2999-01-01"}),
@@ -519,8 +527,8 @@ async fn prove_opening_invoice_page_scale(db: &Db, services: &Services) -> Outco
         .as_i64()
         .is_some_and(|days| days > 0));
     let early = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             &admin,
             "finance.receivables.document.summary",
             &json!({"company_id":company,"as_of":"1900-01-01"}),
@@ -533,7 +541,7 @@ async fn prove_opening_invoice_page_scale(db: &Db, services: &Services) -> Outco
     println!("Invoice money status proof: unpaid, overdue and paid filters, payment_status, days_overdue and the list summary agree.");
     Ok(())
 }
-async fn prove(db: &Db, services: &Services) -> Outcome<()> {
+async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services) -> Outcome<()> {
     let company = 3;
     let config = setup(db, services, company).await?;
     let s = in_company(db, services, 4, company).await?;
@@ -543,33 +551,35 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
     let ap = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
     let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
-    let trial = l.trial_balance(&s, company, date(2026, 7, 1), None).await?;
+    let trial = l
+        .trial_balance(db, &s, company, date(2026, 7, 1), None)
+        .await?;
     assert_eq!(trial.total_debit.shown(trial.minor_units), "27000.00");
     let before_ar = ar
-        .aged_receivables(&s, company, date(2026, 7, 1), &Default::default())
+        .aged_receivables(db, &s, company, date(2026, 7, 1), &Default::default())
         .await?;
     let before_ap = ap
-        .aged_payables(&s, company, date(2026, 7, 1), &Default::default())
+        .aged_payables(db, &s, company, date(2026, 7, 1), &Default::default())
         .await?;
     let before_ar_pins = before_ar.pins();
     let before_ap_pins = before_ap.pins();
     let before_ar_tie = ar
-        .tie_out_control_accounts(&s, company, date(2026, 7, 1), &Default::default())
+        .tie_out_control_accounts(db, &s, company, date(2026, 7, 1), &Default::default())
         .await?;
     let before_ap_tie = ap
-        .tie_out_control_accounts(&s, company, date(2026, 7, 1), &Default::default())
+        .tie_out_control_accounts(db, &s, company, date(2026, 7, 1), &Default::default())
         .await?;
     let before_assets = assets
-        .register_report(&s, company, date(2026, 7, 1), &Default::default())
+        .register_report(db, &s, company, date(2026, 7, 1), &Default::default())
         .await?;
     let ar_input = json!({"source_reference":"AR-SOURCE","currency_code":"MYR","series_id":config["invoice_series"],"csv":AR,"opening_account_classifications":config["opening_account_classifications"]});
     let ap_input = json!({"source_reference":"AP-SOURCE","currency_code":"MYR","csv":AP,"opening_account_classifications":config["opening_account_classifications"]});
-    let defaults = assets.list_categories(&s, company).await?[0]
+    let defaults = assets.list_categories(db, &s, company).await?[0]
         .revision
         .defaults
         .clone();
     let zero_class = assets
-        .create_category(&s, company, "Fully depreciated source class", &defaults)
+        .create_category(db, &s, company, "Fully depreciated source class", &defaults)
         .await?;
     let mut asset_input = json!({"source_reference":"ASSET-SOURCE","currency_code":"MYR","csv":config["assets"].as_str().unwrap().replace(",12000,1800,96,0", ",11000,800,96,0") + &format!("asset-4,Fully depreciated,{revision},2024-06-01,2024-07-01,1000,1000,0,0\n", revision=zero_class.id)});
     asset_input["source_evidence"] = json!([{"source_id":"asset-3",
@@ -595,7 +605,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         let mut wrong = asset_input.clone();
         wrong["source_evidence"] = bad_evidence;
         let refusal = assets
-            .import_opening_register(&s, company, &wrong)
+            .import_opening_register(db, &s, company, &wrong)
             .await
             .unwrap_err();
         assert!(
@@ -609,13 +619,13 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     let mut wrong = ar_input.clone();
     wrong["csv"] = json!(AR.replace(",3000,1100", ",3001,1100"));
     assert!(ar
-        .import_opening_invoices(&s, company, &wrong)
+        .import_opening_invoices(db, &s, company, &wrong)
         .await
         .is_err());
     let mut wrong_ap = ap_input.clone();
     wrong_ap["csv"] = json!(AP.replace(",1500,2000", ",1501,2000"));
     assert!(ap
-        .import_opening_bills(&s, company, &wrong_ap)
+        .import_opening_bills(db, &s, company, &wrong_ap)
         .await
         .is_err());
     let mut wrong_asset = asset_input.clone();
@@ -624,15 +634,15 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .unwrap()
         .replace(",1000,1000,0,0", ",1000,999,0,0"));
     assert!(assets
-        .import_opening_register(&s, company, &wrong_asset)
+        .import_opening_register(db, &s, company, &wrong_asset)
         .await
         .is_err());
     assert!(ar
-        .import_opening_invoices(&manager, company, &ar_input)
+        .import_opening_invoices(db, &manager, company, &ar_input)
         .await
         .is_err());
     assert!(ar
-        .import_opening_invoices(&viewer, company, &ar_input)
+        .import_opening_invoices(db, &viewer, company, &ar_input)
         .await
         .is_err());
     // A blank, unknown or wrong-kind Core code is a refusal of its row, never a
@@ -655,7 +665,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         bad["csv"] = json!(csv);
         let refusal = format!(
             "{:?}",
-            ar.import_opening_invoices(&s, company, &bad)
+            ar.import_opening_invoices(db, &s, company, &bad)
                 .await
                 .unwrap_err()
         );
@@ -667,19 +677,28 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     ] {
         let mut bad = ap_input.clone();
         bad["csv"] = json!(csv);
-        assert!(ap.import_opening_bills(&s, company, &bad).await.is_err());
+        assert!(ap
+            .import_opening_bills(db, &s, company, &bad)
+            .await
+            .is_err());
     }
     println!("PASS: blank, unknown and wrong-kind Core codes refuse opening invoices and bills");
-    let a = ar.import_opening_invoices(&s, company, &ar_input).await?;
-    assert_eq!(a, ar.import_opening_invoices(&s, company, &ar_input).await?);
+    let a = ar
+        .import_opening_invoices(db, &s, company, &ar_input)
+        .await?;
+    assert_eq!(
+        a,
+        ar.import_opening_invoices(db, &s, company, &ar_input)
+            .await?
+    );
     let mut unknown_vendor = ap_input.clone();
     unknown_vendor["csv"] = json!(AP.replace("company_010", "MISSING-VENDOR"));
     assert!(ap
-        .import_opening_bills(&s, company, &unknown_vendor)
+        .import_opening_bills(db, &s, company, &unknown_vendor)
         .await
         .is_err());
     let vendor = ap
-        .get_vendor(&s, company, config["vendor_id"].as_i64().unwrap())
+        .get_vendor(db, &s, company, config["vendor_id"].as_i64().unwrap())
         .await?;
     let mut vendor_input = VendorInput {
         record_kind: Some("company".into()),
@@ -692,28 +711,32 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         tax_code_id: vendor.tax_code_id,
         active: false,
     };
-    ap.update_vendor(&s, company, vendor.id, &vendor_input)
+    ap.update_vendor(db, &s, company, vendor.id, &vendor_input)
         .await?;
-    match ap.import_opening_bills(&s, company, &ap_input).await {
+    match ap.import_opening_bills(db, &s, company, &ap_input).await {
         Err(PayablesError::Invalid(fields)) => assert!(fields.iter().all(|f| f.field == "csv")),
         other => panic!("inactive opening vendor was not refused at the CSV field: {other:?}"),
     }
     vendor_input.active = true;
-    ap.update_vendor(&s, company, vendor.id, &vendor_input)
+    ap.update_vendor(db, &s, company, vendor.id, &vendor_input)
         .await?;
-    let b = ap.import_opening_bills(&s, company, &ap_input).await?;
-    assert_eq!(b, ap.import_opening_bills(&s, company, &ap_input).await?);
+    let b = ap.import_opening_bills(db, &s, company, &ap_input).await?;
+    assert_eq!(
+        b,
+        ap.import_opening_bills(db, &s, company, &ap_input).await?
+    );
     // The residuals are opening balances, not source-period transactions.
     assert!(ar
-        .tax_totals(&s, company, &Default::default())
+        .tax_totals(db, &s, company, &Default::default())
         .await?
         .is_empty());
     assert!(ap
-        .tax_totals(&s, company, &Default::default())
+        .tax_totals(db, &s, company, &Default::default())
         .await?
         .is_empty());
     assert!(ar
         .received_tax_totals(
+            db,
             &s,
             company,
             &bilibi_finance_receivables::ReceivedTaxOptions::new(
@@ -724,16 +747,16 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .await?
         .is_empty());
     assert!(ar
-        .list_payments(&s, company, &Default::default())
+        .list_payments(db, &s, company, &Default::default())
         .await?
         .is_empty());
     assert!(ap
-        .list_payments(&s, company, &Default::default())
+        .list_payments(db, &s, company, &Default::default())
         .await?
         .is_empty());
     let sst = services.get::<bilibi_finance_sst::Sst>(bilibi_finance_sst::SERVICE)?;
     assert!(sst
-        .list_returns(&s, company, None, None, None)
+        .list_returns(db, &s, company, None, None, None)
         .await?
         .is_empty());
     // Retain source summaries through the shared reviewed operation. They are
@@ -770,10 +793,10 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         ),
     ] {
         let input = json!({"company_id":company,"kind":kind,"source_reference":format!("HISTORY-{kind}"),"source_system":"Source system","currency_code":"MYR","accounting_timezone":"Asia/Kuala_Lumpur","period_start":from,"period_end":to,"rows":rows});
-        let mut raw = db.get().await?;
+        let mut raw = db.get_mut().await?;
         let mut tx = l
             .write(
-                &mut raw,
+                raw,
                 &s,
                 company,
                 &[bilibi_finance_ledger::MANAGE_ACCOUNTS],
@@ -793,7 +816,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         tx.commit().await?;
         let tx = l
             .write(
-                &mut raw,
+                raw,
                 &s,
                 company,
                 &[bilibi_finance_ledger::MANAGE_ACCOUNTS],
@@ -805,18 +828,19 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     }
     assert_eq!(
         trial,
-        l.trial_balance(&s, company, date(2026, 7, 1), None).await?
+        l.trial_balance(db, &s, company, date(2026, 7, 1), None)
+            .await?
     );
     assert!(ar
-        .tax_totals(&s, company, &Default::default())
+        .tax_totals(db, &s, company, &Default::default())
         .await?
         .is_empty());
     assert!(ap
-        .tax_totals(&s, company, &Default::default())
+        .tax_totals(db, &s, company, &Default::default())
         .await?
         .is_empty());
     assert!(sst
-        .list_returns(&s, company, None, None, None)
+        .list_returns(db, &s, company, None, None, None)
         .await?
         .is_empty());
     // Independent staged approval carries each asset's evidence with its CSV.
@@ -830,23 +854,23 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
             staged["source_evidence"] = json!([]);
         }
         assets
-            .stage_opening_import(&manager, company, &staged)
+            .stage_opening_import(db, &manager, company, &staged)
             .await?;
         assets
-            .stage_opening_import(&manager, company, &staged)
+            .stage_opening_import(db, &manager, company, &staged)
             .await?;
         let mut changed = staged.clone();
         if part == 0 {
             changed["source_evidence"][0]["history"][0]["note"] = json!("Changed source bytes");
             assert!(assets
-                .stage_opening_import(&manager, company, &changed)
+                .stage_opening_import(db, &manager, company, &changed)
                 .await
                 .is_err());
         }
     }
     let reconcile = json!({"company_id":company,"source_reference":"ASSET-SOURCE","currency_code":"MYR","csv":"","staged":true});
     assert!(assets
-        .import_opening_register(&manager, company, &reconcile)
+        .import_opening_register(db, &manager, company, &reconcile)
         .await
         .is_err());
     let Handler::SafeWrite(asset_import) = registry.operations
@@ -856,10 +880,10 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     else {
         panic!("opening import must be reviewed");
     };
-    let mut raw = db.get().await?;
+    let mut raw = db.get_mut().await?;
     let mut tx = l
         .write(
-            &mut raw,
+            raw,
             &s,
             company,
             &[bilibi_finance_fixed_assets::ACQUIRE],
@@ -887,26 +911,26 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     );
     asset_import.commit(&mut tx, &s, &reconcile).await?;
     tx.commit().await?;
-    drop(raw);
     let asset_batch = assets
-        .import_opening_register(&s, company, &reconcile)
+        .import_opening_register(db, &s, company, &reconcile)
         .await?;
     let mut retry_input = asset_input.clone();
     retry_input["csv"] = asset_batch["source_csv"].clone();
     let mut changed = retry_input.clone();
     changed["source_evidence"][0]["history"][0]["note"] = json!("Different retained evidence");
     assert!(assets
-        .import_opening_register(&s, company, &changed)
+        .import_opening_register(db, &s, company, &changed)
         .await
         .is_err());
     assert_eq!(
         asset_batch,
         assets
-            .import_opening_register(&s, company, &retry_input)
+            .import_opening_register(db, &s, company, &retry_input)
             .await?
     );
     let reproduced_ar = ar
         .aged_receivables(
+            db,
             &s,
             company,
             date(2026, 7, 1),
@@ -924,6 +948,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     );
     let reproduced_ap = ap
         .aged_payables(
+            db,
             &s,
             company,
             date(2026, 7, 1),
@@ -941,18 +966,18 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     );
     assert_eq!(
         before_ar_tie.total_difference,
-        ar.tie_out_control_accounts(&s, company, date(2026, 7, 1), &before_ar_tie.pins())
+        ar.tie_out_control_accounts(db, &s, company, date(2026, 7, 1), &before_ar_tie.pins())
             .await?
             .total_difference
     );
     assert_eq!(
         before_ap_tie.total_difference,
-        ap.tie_out_control_accounts(&s, company, date(2026, 7, 1), &before_ap_tie.pins())
+        ap.tie_out_control_accounts(db, &s, company, date(2026, 7, 1), &before_ap_tie.pins())
             .await?
             .total_difference
     );
     let reproduced_assets = assets
-        .register_report(&s, company, date(2026, 7, 1), &before_assets.pins())
+        .register_report(db, &s, company, date(2026, 7, 1), &before_assets.pins())
         .await?;
     assert!(reproduced_assets.rows.is_empty());
     assert_eq!(
@@ -961,37 +986,38 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     );
     assert_eq!(
         trial,
-        l.trial_balance(&s, company, date(2026, 7, 1), None).await?
+        l.trial_balance(db, &s, company, date(2026, 7, 1), None)
+            .await?
     );
     assert_eq!(
-        ar.aged_receivables(&s, company, date(2026, 6, 30), &AgingOptions::default())
+        ar.aged_receivables(db, &s, company, date(2026, 6, 30), &AgingOptions::default())
             .await?
             .total,
         rust_decimal::Decimal::ZERO
     );
     assert_eq!(
-        ap.aged_payables(&s, company, date(2026, 6, 30), &Default::default())
+        ap.aged_payables(db, &s, company, date(2026, 6, 30), &Default::default())
             .await?
             .total,
         Money::ZERO
     );
     assert!(
-        ar.tie_out_control_accounts(&s, company, date(2026, 7, 1), &Default::default())
+        ar.tie_out_control_accounts(db, &s, company, date(2026, 7, 1), &Default::default())
             .await?
             .tied_out
     );
     assert!(
-        ap.tie_out_control_accounts(&s, company, date(2026, 7, 1), &Default::default())
+        ap.tie_out_control_accounts(db, &s, company, date(2026, 7, 1), &Default::default())
             .await?
             .tied_out
     );
     let aged = ar
-        .aged_receivables(&s, company, date(2026, 7, 1), &Default::default())
+        .aged_receivables(db, &s, company, date(2026, 7, 1), &Default::default())
         .await?;
     assert_eq!(aged.total.to_string(), "3000.0000");
     assert_eq!(aged.customers[0].documents[0].due_date, "2026-06-30");
     let register = assets
-        .register_report(&s, company, date(2026, 7, 1), &ReportPins::default())
+        .register_report(db, &s, company, date(2026, 7, 1), &ReportPins::default())
         .await?;
     assert!(register
         .reconciliation
@@ -1002,7 +1028,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         "800.00"
     );
     let retained = assets
-        .get_asset(&s, company, register.rows[0].asset.id)
+        .get_asset(db, &s, company, register.rows[0].asset.id)
         .await?;
     let evidence = &retained.opening.as_ref().unwrap()["source_evidence"];
     assert_eq!(evidence["history"].as_array().unwrap().len(), 5);
@@ -1013,7 +1039,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     );
     assert_eq!(
         assets
-            .evidence_page(&s, company, "opening_item", Some(500), None)
+            .evidence_page(db, &s, company, "opening_item", Some(500), None)
             .await?
             .rows
             .len(),
@@ -1028,10 +1054,10 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         register.rows[0].schedule[0].amount.shown(trial.minor_units),
         "106.25"
     );
-    let run = assets.depreciate(&s, company, date(2026, 7, 1)).await?;
+    let run = assets.depreciate(db, &s, company, date(2026, 7, 1)).await?;
     assert_eq!(run.total.shown(trial.minor_units), "106.25");
     let register = assets
-        .register_report(&s, company, date(2026, 7, 31), &ReportPins::default())
+        .register_report(db, &s, company, date(2026, 7, 31), &ReportPins::default())
         .await?;
     assert!(register
         .reconciliation
@@ -1044,6 +1070,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     let fully_depreciated = register.rows[1].asset.id;
     assets
         .dispose(
+            db,
             &s,
             company,
             fully_depreciated,
@@ -1058,7 +1085,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     let disposed = assets
-        .register_report(&s, company, date(2026, 7, 31), &ReportPins::default())
+        .register_report(db, &s, company, date(2026, 7, 31), &ReportPins::default())
         .await?;
     assert!(disposed.rows[1].disposed);
     assert!(disposed
@@ -1067,6 +1094,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .all(|r| r.difference.is_zero()));
     assets
         .reverse_disposal(
+            db,
             &s,
             company,
             fully_depreciated,
@@ -1077,7 +1105,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     let restored = assets
-        .register_report(&s, company, date(2026, 7, 31), &ReportPins::default())
+        .register_report(db, &s, company, date(2026, 7, 31), &ReportPins::default())
         .await?;
     assert!(!restored.rows[1].disposed);
     assert!(restored
@@ -1085,16 +1113,19 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .iter()
         .all(|r| r.difference.is_zero()));
     let pinned = assets
-        .register_report(&s, company, date(2026, 7, 31), &disposed.pins())
+        .register_report(db, &s, company, date(2026, 7, 31), &disposed.pins())
         .await?;
     assert!(pinned.rows[1].disposed);
     assert_eq!(pinned.reconciliation, disposed.reconciliation);
-    let docs = ar.list_documents(&s, company, &Default::default()).await?;
+    let docs = ar
+        .list_documents(db, &s, company, &Default::default())
+        .await?;
     let invoice = docs[0].id;
-    let payment=ar.record_payment(&s,company,&json!({"series_id":config["payment_series"],"customer_id":config["customer_id"],"payment_date":"2026-07-15","amount":"1000","deposit_account_id":config["bank"],"allocations":[{"document_id":invoice,"amount":"1000"}]})).await?;
+    let payment=ar.record_payment(db, &s,company,&json!({"series_id":config["payment_series"],"customer_id":config["customer_id"],"payment_date":"2026-07-15","amount":"1000","deposit_account_id":config["bank"],"allocations":[{"document_id":invoice,"amount":"1000"}]})).await?;
     // A later receipt of an opening residual also creates no source tax share.
     assert!(ar
         .received_tax_totals(
+            db,
             &s,
             company,
             &bilibi_finance_receivables::ReceivedTaxOptions::new(
@@ -1105,7 +1136,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .await?
         .is_empty());
     assert_eq!(
-        ar.get_document(&s, company, invoice)
+        ar.get_document(db, &s, company, invoice)
             .await?
             .outstanding
             .unwrap()
@@ -1113,6 +1144,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         "2000.00"
     );
     ar.reverse_payment(
+        db,
         &s,
         company,
         payment.id,
@@ -1120,7 +1152,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     assert_eq!(
-        ar.get_document(&s, company, invoice)
+        ar.get_document(db, &s, company, invoice)
             .await?
             .outstanding
             .unwrap()
@@ -1128,12 +1160,15 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         "3000.00"
     );
     assert!(
-        ar.tie_out_control_accounts(&s, company, date(2026, 7, 31), &Default::default())
+        ar.tie_out_control_accounts(db, &s, company, date(2026, 7, 31), &Default::default())
             .await?
             .tied_out
     );
-    let bill = ap.list_documents(&s, company, &Default::default()).await?[0].id;
-    let imported_bill = ap.get_document(&s, company, bill).await?;
+    let bill = ap
+        .list_documents(db, &s, company, &Default::default())
+        .await?[0]
+        .id;
+    let imported_bill = ap.get_document(db, &s, company, bill).await?;
     assert_eq!(imported_bill.vendor_id, config["vendor_id"].as_i64());
     assert_eq!(
         imported_bill.party.key,
@@ -1161,7 +1196,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         tax_lines: None,
     };
     match ap
-        .create_debit_note(&manager, company, bill, &note_on(date(2026, 6, 15)))
+        .create_debit_note(db, &manager, company, bill, &note_on(date(2026, 6, 15)))
         .await
     {
         Err(PayablesError::Invalid(fields)) => {
@@ -1175,18 +1210,19 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         other => panic!("debit note before conversion was not refused: {other:?}"),
     }
     assert!(matches!(
-        ap.create_debit_note(&manager, company, 0, &note_on(date(2026, 7, 15)))
+        ap.create_debit_note(db, &manager, company, 0, &note_on(date(2026, 7, 15)))
             .await,
         Err(PayablesError::DocumentNotFound)
     ));
     let note = ap
-        .create_debit_note(&manager, company, bill, &note_on(date(2026, 7, 15)))
+        .create_debit_note(db, &manager, company, bill, &note_on(date(2026, 7, 15)))
         .await?;
-    ap.void_document(&manager, company, note.id, "Conversion-date proof only")
+    ap.void_document(db, &manager, company, note.id, "Conversion-date proof only")
         .await?;
     let amount = Money::parse("500", trial.minor_units)?;
     let request = ap
         .submit_payment(
+            db,
             &manager,
             company,
             &bilibi_finance_payables::NewPayment {
@@ -1203,9 +1239,9 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
             },
         )
         .await?;
-    let paid = ap.approve_payment(&s, company, request.id).await?;
+    let paid = ap.approve_payment(db, &s, company, request.id).await?;
     assert_eq!(
-        ap.get_document(&s, company, bill)
+        ap.get_document(db, &s, company, bill)
             .await?
             .outstanding
             .unwrap()
@@ -1213,11 +1249,12 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         "1000.00"
     );
     assert!(
-        ap.tie_out_control_accounts(&s, company, date(2026, 7, 31), &Default::default())
+        ap.tie_out_control_accounts(db, &s, company, date(2026, 7, 31), &Default::default())
             .await?
             .tied_out
     );
     ap.reverse_payment(
+        db,
         &s,
         company,
         paid.id,
@@ -1226,7 +1263,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     assert_eq!(
-        ap.get_document(&s, company, bill)
+        ap.get_document(db, &s, company, bill)
             .await?
             .outstanding
             .unwrap()
@@ -1234,7 +1271,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         "1500.00"
     );
     assert!(
-        ap.tie_out_control_accounts(&s, company, date(2026, 7, 31), &Default::default())
+        ap.tie_out_control_accounts(db, &s, company, date(2026, 7, 31), &Default::default())
             .await?
             .tied_out
     );
@@ -1243,6 +1280,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     assert!(l
         .reverse_entry(
+            db,
             &s,
             company,
             context.entry.id,
@@ -1282,10 +1320,10 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     println!(
         "Conversion facade proof: exact source balances, partial residuals, all three mismatch refusals, corrected preview, identical retries, independent approval, pre-cutoff exclusion, aged dates, control tie-outs, source accumulation differing from historical projection, prospective 106.25 depreciation, receipt, supplier payment and their reversals, guarded opening reversal, audit evidence and retained rows passed."
     );
-    drop(c);
     if std::env::args().any(|arg| arg == "assets-evidence") {
         assets
             .reverse_run(
+                db,
                 &s,
                 company,
                 run.id,
@@ -1296,7 +1334,7 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
             )
             .await?;
         let corrected = assets
-            .register_report(&s, company, date(2026, 7, 31), &Default::default())
+            .register_report(db, &s, company, date(2026, 7, 31), &Default::default())
             .await?;
         assert_eq!(
             corrected.rows[0].accumulated.shown(trial.minor_units),
@@ -1307,16 +1345,16 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
             .iter()
             .all(|row| row.difference.is_zero()));
         let reproduced = assets
-            .register_report(&s, company, date(2026, 7, 31), &register.pins())
+            .register_report(db, &s, company, date(2026, 7, 31), &register.pins())
             .await?;
         assert_eq!(
             serde_json::to_value(&reproduced)?,
             serde_json::to_value(&register)?
         );
-        let next = assets.depreciate(&s, company, date(2026, 8, 1)).await?;
+        let next = assets.depreciate(db, &s, company, date(2026, 8, 1)).await?;
         assert_eq!(next.total.shown(trial.minor_units), "212.50");
         let report = assets
-            .register_report(&s, company, date(2026, 8, 31), &Default::default())
+            .register_report(db, &s, company, date(2026, 8, 31), &Default::default())
             .await?;
         assert!(report
             .reconciliation
@@ -1331,13 +1369,12 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         println!("Conversion report browser fixture ready on Company 003; bulk correction proof was not run.");
         return Ok(());
     }
-    conversion_lifecycle::prove(db, services, &config, [a, b, asset_batch], run.id).await?;
+    conversion_lifecycle::prove(pool, db, services, &config, [a, b, asset_batch], run.id).await?;
     conversion_report::after(db, services, report).await?;
     prove_opening_invoice_page_scale(db, services).await?;
-    let mut client = db.get().await?;
     let bills = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             &s,
             "finance.payables.document.page",
             &json!({"company_id":company,"source":"opening","page":1,"page_size":25}),
@@ -1353,13 +1390,13 @@ async fn prove(db: &Db, services: &Services) -> Outcome<()> {
 }
 /// The year-to-date bridge on its own company, so the conversion report's
 /// four retained schedules on Company 003 stay as they are.
-async fn prove_source_bridge(db: &Db, services: &Services) -> Outcome<()> {
+async fn prove_source_bridge(db: &mut Db, services: &Services) -> Outcome<()> {
     let company = 5;
     setup(db, services, company).await?;
     let s = in_company(db, services, 4, company).await?;
     bilibi_finance_walkthrough_fixture::source_bridge::prove(db, services, &s, company).await
 }
-async fn prove_historical_controls(db: &Db, services: &Services) -> Outcome<()> {
+async fn prove_historical_controls(db: &mut Db, services: &Services) -> Outcome<()> {
     let company = 4;
     let config = setup(db, services, company).await?;
     let reviewer = in_company(db, services, 4, company).await?;
@@ -1368,7 +1405,7 @@ async fn prove_historical_controls(db: &Db, services: &Services) -> Outcome<()> 
     let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
     let ap = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
     let trial = ledger
-        .trial_balance(&reviewer, company, date(2026, 7, 1), None)
+        .trial_balance(db, &reviewer, company, date(2026, 7, 1), None)
         .await?;
     let ar_input = json!({"source_reference":"MULTI-AR","currency_code":"MYR","series_id":config["invoice_series"],"csv":MULTI_AR,"opening_account_classifications":config["opening_account_classifications"]});
     let ap_input = json!({"source_reference":"MULTI-AP","currency_code":"MYR","csv":MULTI_AP,"opening_account_classifications":config["opening_account_classifications"]});
@@ -1378,7 +1415,7 @@ async fn prove_historical_controls(db: &Db, services: &Services) -> Outcome<()> 
         .expect("classifications")
         .remove(&config["historical_ar"].as_i64().unwrap().to_string());
     let refusal = ar
-        .import_opening_invoices(&reviewer, company, &incomplete)
+        .import_opening_invoices(db, &reviewer, company, &incomplete)
         .await
         .expect_err("an uncovered historical receivables control must be refused");
     let refusal = format!("{refusal:?}");
@@ -1389,7 +1426,7 @@ async fn prove_historical_controls(db: &Db, services: &Services) -> Outcome<()> 
         .expect("classifications")
         .remove(&config["historical_ap"].as_i64().unwrap().to_string());
     let refusal = ap
-        .import_opening_bills(&reviewer, company, &incomplete)
+        .import_opening_bills(db, &reviewer, company, &incomplete)
         .await
         .expect_err("an uncovered historical payables control must be refused");
     let refusal = format!("{refusal:?}");
@@ -1399,7 +1436,7 @@ async fn prove_historical_controls(db: &Db, services: &Services) -> Outcome<()> 
         .replace(",2500,1100", ",2400,1100")
         .replace(",500,1110", ",600,1110"));
     assert!(ar
-        .import_opening_invoices(&reviewer, company, &wrong)
+        .import_opening_invoices(db, &reviewer, company, &wrong)
         .await
         .is_err());
     let mut wrong = ap_input.clone();
@@ -1407,30 +1444,30 @@ async fn prove_historical_controls(db: &Db, services: &Services) -> Outcome<()> 
         .replace(",1200,2000", ",1100,2000")
         .replace(",300,2010", ",400,2010"));
     assert!(ap
-        .import_opening_bills(&reviewer, company, &wrong)
+        .import_opening_bills(db, &reviewer, company, &wrong)
         .await
         .is_err());
-    ar.import_opening_invoices(&reviewer, company, &ar_input)
+    ar.import_opening_invoices(db, &reviewer, company, &ar_input)
         .await?;
-    ap.import_opening_bills(&reviewer, company, &ap_input)
+    ap.import_opening_bills(db, &reviewer, company, &ap_input)
         .await?;
     assert_eq!(
         trial,
         ledger
-            .trial_balance(&reviewer, company, date(2026, 7, 1), None)
+            .trial_balance(db, &reviewer, company, date(2026, 7, 1), None)
             .await?
     );
-    let chart = ledger.list_accounts(&reviewer, company).await?;
+    let chart = ledger.list_accounts(db, &reviewer, company).await?;
     let account = |code: &str| chart.iter().find(|a| a.code == code).unwrap().id;
     let invoices = ar
-        .list_documents(&reviewer, company, &Default::default())
+        .list_documents(db, &reviewer, company, &Default::default())
         .await?;
     let invoice = invoices
         .iter()
         .find(|d| d.receivable_account_id == Some(account("1110")))
         .unwrap();
     let bills = ap
-        .list_documents(&reviewer, company, &Default::default())
+        .list_documents(db, &reviewer, company, &Default::default())
         .await?;
     let bill = bills
         .iter()
@@ -1439,17 +1476,30 @@ async fn prove_historical_controls(db: &Db, services: &Services) -> Outcome<()> 
     assert_eq!(invoice.due_date.as_deref(), Some("2026-05-31"));
     assert_eq!(bill.due_date.to_string(), "2026-05-15");
     assert!(
-        ar.tie_out_control_accounts(&reviewer, company, date(2026, 7, 1), &Default::default())
-            .await?
-            .tied_out
+        ar.tie_out_control_accounts(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 1),
+            &Default::default()
+        )
+        .await?
+        .tied_out
     );
     assert!(
-        ap.tie_out_control_accounts(&reviewer, company, date(2026, 7, 1), &Default::default())
-            .await?
-            .tied_out
+        ap.tie_out_control_accounts(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 1),
+            &Default::default()
+        )
+        .await?
+        .tied_out
     );
-    let receipt = ar.record_payment(&reviewer, company, &json!({"series_id":config["payment_series"],"customer_id":config["customer_id"],"payment_date":"2026-07-15","amount":"100","deposit_account_id":config["bank"],"allocations":[{"document_id":invoice.id,"amount":"100"}]})).await?;
+    let receipt = ar.record_payment(db, &reviewer, company, &json!({"series_id":config["payment_series"],"customer_id":config["customer_id"],"payment_date":"2026-07-15","amount":"100","deposit_account_id":config["bank"],"allocations":[{"document_id":invoice.id,"amount":"100"}]})).await?;
     ar.reverse_payment(
+        db,
         &reviewer,
         company,
         receipt.id,
@@ -1458,6 +1508,7 @@ async fn prove_historical_controls(db: &Db, services: &Services) -> Outcome<()> 
     .await?;
     let request = ap
         .submit_payment(
+            db,
             &manager,
             company,
             &bilibi_finance_payables::NewPayment {
@@ -1474,8 +1525,11 @@ async fn prove_historical_controls(db: &Db, services: &Services) -> Outcome<()> 
             },
         )
         .await?;
-    let payment = ap.approve_payment(&reviewer, company, request.id).await?;
+    let payment = ap
+        .approve_payment(db, &reviewer, company, request.id)
+        .await?;
     ap.reverse_payment(
+        db,
         &reviewer,
         company,
         payment.id,
@@ -1484,14 +1538,26 @@ async fn prove_historical_controls(db: &Db, services: &Services) -> Outcome<()> 
     )
     .await?;
     assert!(
-        ar.tie_out_control_accounts(&reviewer, company, date(2026, 7, 31), &Default::default())
-            .await?
-            .tied_out
+        ar.tie_out_control_accounts(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default()
+        )
+        .await?
+        .tied_out
     );
     assert!(
-        ap.tie_out_control_accounts(&reviewer, company, date(2026, 7, 31), &Default::default())
-            .await?
-            .tied_out
+        ap.tie_out_control_accounts(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default()
+        )
+        .await?
+        .tied_out
     );
     println!("PASS: historical controls refuse uncovered balances, reconcile per account, and settle and reverse on the saved controls");
     Ok(())
@@ -1502,17 +1568,19 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:8147".into());
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     if std::env::args().any(|s| s == "launcher-ordinary") {
-        launcher_ordinary(&db, &app.services).await?;
+        launcher_ordinary(db, &app.services).await?;
         return Ok(());
     }
     if std::env::args().any(|s| s == "launcher-credentials") {
-        launcher_credentials(&db, &app.services).await?;
+        launcher_credentials(db, &app.services).await?;
         return Ok(());
     }
     if std::env::args().any(|s| s == "launcher-asset-credentials") {
@@ -1533,7 +1601,7 @@ async fn main() -> Outcome<()> {
         INSERT INTO user_identities(kind,email,password_hash,last_tenant_id) SELECT 'staff','manager@example.test',i.password_hash,1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.id=6 AND i.email='ai@agent.my' ON CONFLICT DO NOTHING; INSERT INTO users(id,tenant_id,name,identity_id,person_id) SELECT 1,1,'Ada Manager',id,1 FROM user_identities WHERE kind='staff' AND lower(email)='manager@example.test' ON CONFLICT DO NOTHING;
         INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,1,1) ON CONFLICT DO NOTHING;").await?;
     }
-    install(&db, &app.services).await?;
+    install(db, &app.services).await?;
     // Identity-only fixture repair: the reviewer has a real Person affiliation,
     // so browser sessions can choose the current company. No business rows use SQL.
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Conversion reviewer','human','admin@example.test') ON CONFLICT DO NOTHING; INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title,work_email) VALUES(3,1,4,1,'Reviewer','admin@example.test') ON CONFLICT DO NOTHING; UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4 AND person_id IS NULL; INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT tenant_id,person_id,1 FROM users WHERE tenant_id=1 AND id=4 AND person_id IS NOT NULL ON CONFLICT DO NOTHING;").await?;
@@ -1544,7 +1612,7 @@ async fn main() -> Outcome<()> {
     INSERT INTO user_desks(tenant_id,person_id,company_id) VALUES(1,5,1),(1,6,1) ON CONFLICT DO NOTHING;
     SELECT setval(pg_get_serial_sequence('persons','id'),GREATEST((SELECT max(id) FROM persons),1));
     SELECT setval(pg_get_serial_sequence('person_affiliations','id'),GREATEST((SELECT max(id) FROM person_affiliations),1));").await?;
-    let admin = sign_in(&db, &app.services, 1, 4).await?;
+    let admin = sign_in(db, &app.services, 1, 4).await?;
     let storage_root = std::env::var("BILIBI_ATTACHMENTS_DEMO_ROOT").unwrap_or_else(|_| {
         std::env::temp_dir()
             .join(format!("bilibi-finance-conversion-{}", std::process::id()))
@@ -1557,7 +1625,7 @@ async fn main() -> Outcome<()> {
         std::os::unix::fs::PermissionsExt::from_mode(0o700),
     )?;
     bilibi_finance_walkthrough_fixture::attachments::configure_storage(
-        &db,
+        db,
         &app.services,
         &admin,
         &storage_root,
@@ -1568,6 +1636,7 @@ async fn main() -> Outcome<()> {
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             "admin.company.tenant-wide.manage",
@@ -1577,7 +1646,7 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     if std::env::args().any(|s| s == "launcher-asset-credentials") {
-        let operator = sign_in(&db, &app.services, 1, 6).await?;
+        let operator = sign_in(db, &app.services, 1, 6).await?;
         let assigned = db
             .get()
             .await?
@@ -1590,26 +1659,26 @@ async fn main() -> Outcome<()> {
         if !assigned {
             app.services
                 .get::<bilibi_core::user::UserService>("core/user.accounts")?
-                .set_desk(&operator, 1, 3, true)
+                .set_desk(db, &operator, 1, 3, true)
                 .await?;
         }
-        bilibi_finance_walkthrough_fixture::assets_lifecycle::credentials(&db, &app.services)
+        bilibi_finance_walkthrough_fixture::assets_lifecycle::credentials(db, &app.services)
             .await?;
         return Ok(());
     }
     if std::env::args().any(|s| s == "credits") {
-        conversion_credits::prove(&db, &app.services).await?;
+        conversion_credits::prove(&pool, db, &app.services).await?;
         return Ok(());
     }
     if std::env::args().any(|s| s == "opening-list-scale") {
-        prove_opening_invoice_page_scale(&db, &app.services).await?;
+        prove_opening_invoice_page_scale(db, &app.services).await?;
         return Ok(());
     }
     if std::env::args().any(|s| s == "prepare-credits-launcher") {
         db.get().await?.execute("UPDATE companies SET name=CASE id WHEN 10 THEN 'Opening credit proof counterparty' ELSE 'Other opening credit counterparty' END WHERE tenant_id=1 AND id IN(10,11) AND name='Company '||lpad(id::text,3,'0')",&[]).await?;
         let mut sources = Vec::new();
         for company in [8, 9] {
-            sources.push(setup(&db, &app.services, company).await?);
+            sources.push(setup(db, &app.services, company).await?);
         }
         std::fs::write(
             std::env::var("BILIBI_OPENING_PROOF_CONFIG")?,
@@ -1624,12 +1693,12 @@ async fn main() -> Outcome<()> {
         db.get().await?.execute("UPDATE companies SET name='Opening proof counterparty' WHERE tenant_id=1 AND id=10 AND name='Company 010'", &[]).await?;
         let mut sources = Vec::new();
         for company in [1, 2, 4] {
-            sources.push(setup(&db, &app.services, company).await?);
+            sources.push(setup(db, &app.services, company).await?);
         }
         bilibi_finance_walkthrough_fixture::source_bridge::seed(
-            &db,
+            db,
             &app.services,
-            &in_company(&db, &app.services, 4, 1).await?,
+            &in_company(db, &app.services, 4, 1).await?,
             1,
         )
         .await?;
@@ -1644,19 +1713,19 @@ async fn main() -> Outcome<()> {
         for company in [1, 2, 4] {
             println!(
                 "Disposable conversion source: {}",
-                setup(&db, &app.services, company).await?
+                setup(db, &app.services, company).await?
             );
         }
         // Monthly movements for the bridge on Company 001's Monthly movements tab.
         bilibi_finance_walkthrough_fixture::source_bridge::seed(
-            &db,
+            db,
             &app.services,
-            &in_company(&db, &app.services, 4, 1).await?,
+            &in_company(db, &app.services, 4, 1).await?,
             1,
         )
         .await?;
         if std::env::args().any(|s| s == "assets-lifecycle") {
-            bilibi_finance_walkthrough_fixture::assets_lifecycle::credentials(&db, &app.services)
+            bilibi_finance_walkthrough_fixture::assets_lifecycle::credentials(db, &app.services)
                 .await?;
         }
         println!(
@@ -1668,11 +1737,11 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     } else {
-        prove(&db, &app.services).await?;
+        prove(&pool, db, &app.services).await?;
         if !std::env::args().any(|arg| arg == "assets-evidence") {
-            prove_historical_controls(&db, &app.services).await?;
-            prove_source_bridge(&db, &app.services).await?;
-            conversion_credits::prove(&db, &app.services).await?;
+            prove_historical_controls(db, &app.services).await?;
+            prove_source_bridge(db, &app.services).await?;
+            conversion_credits::prove(&pool, db, &app.services).await?;
         }
     }
     Ok(())
@@ -1680,7 +1749,7 @@ async fn main() -> Outcome<()> {
 
 // One-door proof: keep the normal Platform launcher and its administrator.
 // This is called after launch-only retirement of the old walkthrough users.
-async fn launcher_credentials(db: &Db, services: &Services) -> Outcome<()> {
+async fn launcher_credentials(db: &mut Db, services: &Services) -> Outcome<()> {
     use bilibi_core::agent::{
         code_challenge, AgentAccess, AuthorizeParams, ClientRegistration, CodeExchange,
     };
@@ -1696,7 +1765,6 @@ async fn launcher_credentials(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     let (tenant, user): (i64, i64) = (row.get(0), row.get(1));
-    drop(client);
     let scope = sign_in(db, services, tenant, user).await?;
     if std::env::var("BILIBI_CREDITS_PROOF").as_deref() == Ok("disposable") {
         let person = scope
@@ -1713,17 +1781,16 @@ async fn launcher_credentials(db: &Db, services: &Services) -> Outcome<()> {
                 bilibi_party_ids::OrganisationId::new(company)?,
             )
             .await?;
-            drop(client);
             if !assigned {
-                users.set_desk(&scope, company, person, true).await?;
+                users.set_desk(db, &scope, company, person, true).await?;
             }
             services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?
-                .set_duty_separation(&scope,company,false,Some("Disposable single-person browser/MCP parity fixture; retain every same-person approval exception")).await?;
+                .set_duty_separation(db, &scope, company, false, Some("Disposable single-person browser/MCP parity fixture; retain every same-person approval exception")).await?;
         }
     }
     let access = services.get::<AgentAccess>("core/agent.grants")?;
     let callback = "https://example.test/opening-list-proof/callback";
-    let registration=access.register_client(&serde_json::from_value::<ClientRegistration>(json!({"client_name":"Opening list proof","redirect_uris":[callback],"token_endpoint_auth_method":"none"}))?).await?;
+    let registration=access.register_client(db, &serde_json::from_value::<ClientRegistration>(json!({"client_name":"Opening list proof","redirect_uris":[callback],"token_endpoint_auth_method":"none"}))?).await?;
     let client_id = registration["client_id"]
         .as_str()
         .ok_or("missing client ID")?;
@@ -1741,9 +1808,10 @@ async fn launcher_credentials(db: &Db, services: &Services) -> Outcome<()> {
         code_challenge_method: "S256".into(),
         state: None,
     };
-    let code = access.authorize(&scope, &params, &resource).await?;
+    let code = access.authorize(db, &scope, &params, &resource).await?;
     let token = access
         .exchange_code(
+            db,
             &CodeExchange {
                 code,
                 client_id: params.client_id,
@@ -1767,7 +1835,7 @@ async fn launcher_credentials(db: &Db, services: &Services) -> Outcome<()> {
 
 // Create a normal acquisition after the opening register was approved in the
 // browser. Both kinds must be visible together on the same record list.
-async fn launcher_ordinary(db: &Db, services: &Services) -> Outcome<()> {
+async fn launcher_ordinary(db: &mut Db, services: &Services) -> Outcome<()> {
     use bilibi_finance_ledger::{NewEntry, NewLine, PostOptions};
     if std::env::var("BILIBI_AGENT_PROOF").as_deref() != Ok("disposable") {
         return Err("disposable proof required".into());
@@ -1780,12 +1848,11 @@ async fn launcher_ordinary(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     let (tenant, user): (i64, i64) = (row.get(0), row.get(1));
-    drop(client);
     let scope = sign_in(db, services, tenant, user).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
-    let book = ledger.get_book(&scope, 1).await?;
-    let accounts = ledger.list_accounts(&scope, 1).await?;
+    let book = ledger.get_book(db, &scope, 1).await?;
+    let accounts = ledger.list_accounts(db, &scope, 1).await?;
     let account = |code| {
         accounts
             .iter()
@@ -1794,7 +1861,7 @@ async fn launcher_ordinary(db: &Db, services: &Services) -> Outcome<()> {
             .ok_or("proof account missing")
     };
     let category = assets
-        .list_categories(&scope, 1)
+        .list_categories(db, &scope, 1)
         .await?
         .into_iter()
         .find(|c| c.name == "Conversion assets")
@@ -1802,6 +1869,7 @@ async fn launcher_ordinary(db: &Db, services: &Services) -> Outcome<()> {
     let amount = Money::parse("500.00", book.minor_units)?;
     let entry = ledger
         .post_entry(
+            db,
             &scope,
             1,
             &NewEntry {
@@ -1818,6 +1886,7 @@ async fn launcher_ordinary(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     assets
         .acquire_from_entry(
+            db,
             &scope,
             1,
             entry.id,

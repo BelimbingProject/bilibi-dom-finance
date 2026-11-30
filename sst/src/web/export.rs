@@ -26,7 +26,7 @@ impl Download<Scope, Error> for Downloads {
             let company_id = company(request.scope).ok_or(Error::Forbidden)?;
             match self
                 .sst
-                .export_return(request.scope, company_id, id, format)
+                .export_return(request.db, request.scope, company_id, id, format)
                 .await
             {
                 Ok(export) => {

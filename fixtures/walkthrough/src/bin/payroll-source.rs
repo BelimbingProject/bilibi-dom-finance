@@ -2,7 +2,7 @@
 //! `prepare`, approve records in People, `post`, then unmount People and `absent`.
 //! No invented People events, provider stubs or People crate dependency.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_ledger::Ledger;
 use bilibi_finance_payroll::{MappingChange, Payroll, PayrollError, SettingsChange};
 use bilibi_finance_walkthrough_fixture::{install, sign_in};
@@ -26,22 +26,24 @@ async fn main() -> Outcome<()> {
     bilibi_domains::link();
     bilibi_extensions::link();
     let mode = std::env::args().nth(1).unwrap_or_else(|| "post".into());
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    let services = bilibi_finance_walkthrough_fixture::services(&db, &modules)?;
-    install(&db, &services).await?;
-    let manager = sign_in(&db, &services, 1, 1).await?;
-    let admin = sign_in(&db, &services, 1, 4).await?;
-    let viewer = sign_in(&db, &services, 1, 2).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    let services = bilibi_finance_walkthrough_fixture::services(&pool, &modules)?;
+    install(db, &services).await?;
+    let manager = sign_in(db, &services, 1, 1).await?;
+    let admin = sign_in(db, &services, 1, 4).await?;
+    let viewer = sign_in(db, &services, 1, 2).await?;
     let payroll = services.get::<Payroll>(bilibi_finance_payroll::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     if mode == "prepare" {
         if payroll.people_available() {
-            assert!(payroll.list_payroll_runs(&manager, 1).await?.is_empty());
-            assert!(payroll.list_claims(&manager, 1).await?.is_empty());
-            let html = page(&services, &manager, None).await?;
+            assert!(payroll.list_payroll_runs(db, &manager, 1).await?.is_empty());
+            assert!(payroll.list_claims(db, &manager, 1).await?.is_empty());
+            let html = page(db, &services, &manager, None).await?;
             assert!(html.contains("No payroll runs yet."));
             assert!(html.contains("No approved claims."));
         }
@@ -51,26 +53,26 @@ async fn main() -> Outcome<()> {
     if mode == "absent" {
         assert!(!payroll.people_available());
         assert!(matches!(
-            payroll.list_payroll_runs(&manager, 1).await,
+            payroll.list_payroll_runs(db, &manager, 1).await,
             Err(PayrollError::PeopleUnavailable)
         ));
         assert!(matches!(
-            payroll.list_claims(&manager, 1).await,
+            payroll.list_claims(db, &manager, 1).await,
             Err(PayrollError::PeopleUnavailable)
         ));
-        let postings = payroll.list_postings(&manager, 1).await?;
+        let postings = payroll.list_postings(db, &manager, 1).await?;
         assert!(postings.iter().any(|p| p.source_kind == "payroll_run"));
         assert!(postings.iter().any(|p| p.source_kind == "claim"));
-        let before = payroll.list_posting_events(&manager, 1).await?.len();
+        let before = payroll.list_posting_events(db, &manager, 1).await?.len();
         assert!(matches!(
-            payroll.post_claim(&manager, 1, 1).await,
+            payroll.post_claim(db, &manager, 1, 1).await,
             Err(PayrollError::PeopleUnavailable)
         ));
         assert_eq!(
             before,
-            payroll.list_posting_events(&manager, 1).await?.len()
+            payroll.list_posting_events(db, &manager, 1).await?.len()
         );
-        let html = page(&services, &manager, None).await?;
+        let html = page(db, &services, &manager, None).await?;
         assert!(html.contains("No payroll connected"));
         assert!(!html.contains("id=\"payroll-runs-table\""));
         assert!(html.contains("FY1"));
@@ -79,15 +81,15 @@ async fn main() -> Outcome<()> {
     }
     assert!(payroll.people_available());
     if mode == "retained" {
-        let runs = payroll.list_payroll_runs(&manager, 1).await?;
-        let claims = payroll.list_claims(&manager, 1).await?;
+        let runs = payroll.list_payroll_runs(db, &manager, 1).await?;
+        let claims = payroll.list_claims(db, &manager, 1).await?;
         assert!(runs
             .iter()
             .any(|r| r["reference"] == "FY1-run" && !r["posting"].is_null()));
         assert_eq!(claims.len(), 3);
-        let postings = payroll.list_postings(&manager, 1).await?;
+        let postings = payroll.list_postings(db, &manager, 1).await?;
         assert!(postings.len() >= 2);
-        let html = page(&services, &manager, None).await?;
+        let html = page(db, &services, &manager, None).await?;
         assert!(html.contains("id=\"payroll-runs-table\""));
         assert!(!html.contains("No payroll connected"));
         println!("FY1: People remounted; copied sources and original postings retained");
@@ -95,6 +97,7 @@ async fn main() -> Outcome<()> {
     }
     grants
         .set_system(
+            db,
             &admin,
             "domain-events",
             "events.delivery.deliver",
@@ -104,6 +107,7 @@ async fn main() -> Outcome<()> {
     let events = services.get::<bilibi_base::events::Events>(bilibi_base::events::SERVICE)?;
     events
         .replay(
+            db,
             &admin,
             "finance/payroll.people",
             bilibi_base::events::ReplayFrom::Event(1),
@@ -112,6 +116,7 @@ async fn main() -> Outcome<()> {
         .await?;
     let executor = Executor::from_services(
         &services,
+        &pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),
@@ -125,7 +130,6 @@ async fn main() -> Outcome<()> {
         loop {
             let c = db.get().await?;
             let pending = events.deliveries(&**c, &admin, 1, true, 500).await?;
-            drop(c);
             if !pending
                 .iter()
                 .any(|d| d.subscriber == "finance/payroll.people")
@@ -139,8 +143,8 @@ async fn main() -> Outcome<()> {
     let _ = stop.send(true);
     worker.await??;
     delivered??;
-    let runs = payroll.list_payroll_runs(&manager, 1).await?;
-    let claims = payroll.list_claims(&manager, 1).await?;
+    let runs = payroll.list_payroll_runs(db, &manager, 1).await?;
+    let claims = payroll.list_claims(db, &manager, 1).await?;
     let run = runs
         .iter()
         .find(|r| r["reference"] == "FY1-run")
@@ -148,7 +152,7 @@ async fn main() -> Outcome<()> {
     let claim = claims.first().ok_or("approve claims in People first")?;
     let run_id = run["id"].as_i64().ok_or(Error::Internal)?;
     let claim_id = claim["id"].as_i64().ok_or(Error::Internal)?;
-    let accounts = ledger.list_accounts(&manager, 1).await?;
+    let accounts = ledger.list_accounts(db, &manager, 1).await?;
     let account = |code: &str| {
         accounts
             .iter()
@@ -158,6 +162,7 @@ async fn main() -> Outcome<()> {
     };
     payroll
         .put_settings(
+            db,
             &manager,
             1,
             &SettingsChange {
@@ -168,22 +173,25 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     assert!(matches!(
-        payroll.post_payroll_run(&viewer, 1, run_id).await,
+        payroll.post_payroll_run(db, &viewer, 1, run_id).await,
         Err(PayrollError::Unauthorized)
     ));
     assert!(matches!(
-        payroll.list_claims(&manager, 100).await,
+        payroll.list_claims(db, &manager, 100).await,
         Err(PayrollError::CompanyNotFound)
     ));
-    assert!(payroll.post_payroll_run(&manager, 1, run_id).await.is_err());
     assert!(payroll
-        .list_payroll_runs(&manager, 1)
+        .post_payroll_run(db, &manager, 1, run_id)
+        .await
+        .is_err());
+    assert!(payroll
+        .list_payroll_runs(db, &manager, 1)
         .await?
         .iter()
         .any(|r| r["last_failure"]["reason"].as_str().is_some()));
     for dataset in ["source_component", "source_claim"] {
         for row in payroll
-            .evidence_page(&manager, 1, dataset, Some(500), None)
+            .evidence_page(db, &manager, 1, dataset, Some(500), None)
             .await?
             .rows
         {
@@ -195,6 +203,7 @@ async fn main() -> Outcome<()> {
             };
             payroll
                 .put_mapping(
+                    db,
                     &manager,
                     1,
                     &MappingChange {
@@ -220,32 +229,39 @@ async fn main() -> Outcome<()> {
         }
     }
     let components = payroll
-        .evidence_page(&manager, 1, "source_component", Some(1), None)
+        .evidence_page(db, &manager, 1, "source_component", Some(1), None)
         .await?;
     assert_eq!(components.rows[0]["amount"], "15.241566651426");
     assert!(payroll
-        .evidence_page(&manager, 1, "source_component", Some(1), components.next)
+        .evidence_page(
+            db,
+            &manager,
+            1,
+            "source_component",
+            Some(1),
+            components.next
+        )
         .await?
         .rows
         .is_empty());
     let claim_evidence = payroll
-        .evidence_page(&manager, 1, "source_claim", Some(500), None)
+        .evidence_page(db, &manager, 1, "source_claim", Some(500), None)
         .await?;
     assert_eq!(claim_evidence.rows.len(), 3);
     assert!(claim_evidence.rows.iter().any(|r| r["reimbursed"] == true));
-    let post = payroll.post_payroll_run(&manager, 1, run_id).await?;
+    let post = payroll.post_payroll_run(db, &manager, 1, run_id).await?;
     assert_eq!(post.total, "15.2400");
     assert!(matches!(
-        payroll.post_payroll_run(&manager, 1, run_id).await,
+        payroll.post_payroll_run(db, &manager, 1, run_id).await,
         Err(PayrollError::AlreadyPosted)
     ));
-    let claimed = payroll.post_claim(&manager, 1, claim_id).await?;
+    let claimed = payroll.post_claim(db, &manager, 1, claim_id).await?;
     assert_eq!(claimed.total, "80.0000");
-    let source = payroll.list_payroll_runs(&manager, 1).await?;
+    let source = payroll.list_payroll_runs(db, &manager, 1).await?;
     assert!(source
         .iter()
         .any(|r| r["posting"]["id"] == post.id && r["last_failure"].is_null()));
-    let html = page(&services, &manager, None).await?;
+    let html = page(db, &services, &manager, None).await?;
     for text in [
         "id=\"payroll-runs-table\"",
         "id=\"payroll-claims-table\"",
@@ -256,6 +272,7 @@ async fn main() -> Outcome<()> {
     assert!(!html.contains("No payroll connected"));
     grants
         .set_direct(
+            db,
             &admin,
             1,
             bilibi_finance_payroll::POST_POSTINGS,
@@ -263,6 +280,7 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     let refused = page(
+        db,
         &services,
         &manager,
         Some(json!({"type":"post_claim","id":claim_id.to_string()})),
@@ -270,17 +288,18 @@ async fn main() -> Outcome<()> {
     .await?;
     assert!(refused.contains("You do not have permission"));
     grants
-        .set_direct(&admin, 1, bilibi_finance_payroll::POST_POSTINGS, None)
+        .set_direct(db, &admin, 1, bilibi_finance_payroll::POST_POSTINGS, None)
         .await?;
     events
         .replay(
+            db,
             &admin,
             "finance/payroll.people",
             bilibi_base::events::ReplayFrom::Event(1),
             1000,
         )
         .await?;
-    assert_eq!(payroll.list_postings(&manager, 1).await?.len(), 2);
+    assert_eq!(payroll.list_postings(db, &manager, 1).await?.len(), 2);
     let c = db.get().await?;
     let audited:i64=c.query_one("SELECT count(*) FROM base_audit_mutations WHERE auditable_type LIKE 'finance.payroll.source_%'",&[]).await?.get(0);
     assert!(audited > 0);
@@ -289,12 +308,18 @@ async fn main() -> Outcome<()> {
     );
     Ok(())
 }
-async fn page(services: &Services, scope: &Scope, event: Option<Value>) -> Outcome<String> {
+async fn page(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    scope: &Scope,
+    event: Option<Value>,
+) -> Outcome<String> {
     let pages = services.get::<PageService<Scope, Error>>("finance/payroll.pages")?;
     let empty = HashMap::new();
     let mut state = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "postings",
             scope: Some(scope),
             path: &empty,
@@ -306,6 +331,7 @@ async fn page(services: &Services, scope: &Scope, event: Option<Value>) -> Outco
         .ok_or(Error::Internal)?;
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: match event.as_ref() {

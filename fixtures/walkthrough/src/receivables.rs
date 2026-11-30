@@ -40,7 +40,11 @@ fn field<T: Debug>(result: Result<T, R>, name: &str, message: &str) {
     println!("refused: {name} {message}");
 }
 
-pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n== Receivables NR1: setup and drafts");
     let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
@@ -51,15 +55,17 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             bilibi_finance_receivables::MANAGE_CUSTOMERS,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let stale_scope = ar.create_customer(&manager, 1, &json!({})).await;
+    let stale_scope = ar.create_customer(db, &manager, 1, &json!({})).await;
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             bilibi_finance_receivables::MANAGE_CUSTOMERS,
@@ -67,7 +73,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         )
         .await?;
     assert!(matches!(stale_scope, Err(R::Unauthorized)));
-    let chart = ledger.list_accounts(&manager, 1).await?;
+    let chart = ledger.list_accounts(db, &manager, 1).await?;
     let account = |code: &str| {
         chart
             .iter()
@@ -78,22 +84,23 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     let control = account("1100")?;
     let income = account("4000")?;
     let liability = account("2100")?;
-    let units = ledger.get_book(&manager, 1).await?.minor_units;
+    let units = ledger.get_book(db, &manager, 1).await?.minor_units;
     let money = |s| Money::parse(s, units).expect("fixture money");
     assert!(matches!(
-        ar.get_setup(&manager, 1).await,
+        ar.get_setup(db, &manager, 1).await,
         Err(R::NotConfigured)
     ));
     assert!(matches!(
-        ar.configure(&viewer, 1, &json!({})).await,
+        ar.configure(db, &viewer, 1, &json!({})).await,
         Err(R::Unauthorized)
     ));
     assert!(matches!(
-        ar.get_setup(&other, 1).await,
+        ar.get_setup(db, &other, 1).await,
         Err(R::CompanyNotFound) | Err(R::Unauthorized)
     ));
     field(
         ar.configure(
+            db,
             &manager,
             1,
             &json!({"receivable_account_id":income,"income_account_id":income}),
@@ -104,20 +111,24 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     );
     let setup = ar
         .configure(
+            db,
             &manager,
             1,
             &json!({"receivable_account_id":control,"income_account_id":income}),
         )
         .await?;
     assert_eq!(setup.income_account_id, income);
-    ar.configure(&manager, 1, &json!({})).await?;
-    let history = ar.list_setup_changes(&manager, 1, &Page::default()).await?;
+    ar.configure(db, &manager, 1, &json!({})).await?;
+    let history = ar
+        .list_setup_changes(db, &manager, 1, &Page::default())
+        .await?;
     assert_eq!(history.len(), 2);
     assert!(history
         .iter()
         .all(|h| h.old_value.is_none() && h.changed_by_user_id == 1 && !h.changed_at.is_empty()));
     let next = ar
         .list_setup_changes(
+            db,
             &manager,
             1,
             &Page {
@@ -129,9 +140,10 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     assert_eq!(next[0].id, history[1].id);
     println!("setup: two initial changes, no history for a no-op, exclusive paging");
 
-    let series = ar.create_series(&manager, 1, &json!({"code":" INV ","name":" Invoices ","kind":"invoice","prefix":"I-","number_width":4})).await?;
+    let series = ar.create_series(db, &manager, 1, &json!({"code":" INV ","name":" Invoices ","kind":"invoice","prefix":"I-","number_width":4})).await?;
     let credits = ar
         .create_series(
+            db,
             &manager,
             1,
             &json!({"code":"CR","name":"Credit notes","kind":"credit_note","prefix":"C-"}),
@@ -139,6 +151,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .await?;
     let payment = ar
         .create_series(
+            db,
             &manager,
             1,
             &json!({"code":"PAY","name":"Payments","kind":"payment","prefix":"P-"}),
@@ -146,6 +159,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .await?;
     field(
         ar.create_series(
+            db,
             &manager,
             1,
             &json!({"code":"DUP","name":"Duplicate prefix","kind":"invoice","prefix":"I-"}),
@@ -156,6 +170,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     );
     let unchanged = ar
         .update_series(
+            db,
             &manager,
             1,
             series.id,
@@ -170,9 +185,10 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         ),
         ("INV", "I-", 4)
     );
-    assert_eq!(ar.list_series(&manager, 1).await?.len(), 3);
+    assert_eq!(ar.list_series(db, &manager, 1).await?.len(), 3);
     let tax = ar
         .create_tax_code(
+            db,
             &manager,
             1,
             &json!({"code":"T10","name":"Tax 10","rate":"1e1","account_id":liability}),
@@ -180,6 +196,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .await?;
     field(
         ar.create_tax_code(
+            db,
             &manager,
             1,
             &json!({"code":"FINE","name":"Fine","rate":"0.00001","account_id":liability}),
@@ -190,6 +207,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     );
     field(
         ar.create_tax_code(
+            db,
             &manager,
             1,
             &json!({"code":"BAD","name":"Underscores","rate":"1_0","account_id":liability}),
@@ -200,6 +218,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     );
     let unchanged = ar
         .update_tax_code(
+            db,
             &manager,
             1,
             tax.id,
@@ -209,13 +228,14 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     assert_eq!(unchanged.rate.normalize().to_string(), "10");
     // Finance stores terms and availability; the immutable identity belongs to Core.
     field(
-        ar.create_customer(&manager, 1, &json!({})).await,
+        ar.create_customer(db, &manager, 1, &json!({})).await,
         "record_id",
         "choose one existing company or person, or create one",
     );
     for id in [1, 999_999, 100] {
         assert!(ar
             .create_customer(
+                db,
                 &manager,
                 1,
                 &json!({"record_kind":"company","record_id":id})
@@ -225,6 +245,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     }
     let customer = ar
         .create_customer(
+            db,
             &manager,
             1,
             &json!({"record_kind":"company","record_id":"10","payment_terms_days":"30"}),
@@ -238,19 +259,20 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     assert_eq!(customer.name, company.name);
     assert!(company.email.is_some() && company.tax_id.is_some());
     field(
-        ar.update_customer(&manager, 1, customer.id, &json!({"name":"New name"}))
+        ar.update_customer(db, &manager, 1, customer.id, &json!({"name":"New name"}))
             .await,
         "name",
         "is read from the linked Core party",
     );
     field(
-        ar.update_customer(&manager, 1, customer.id, &json!({"code":"OTHER"}))
+        ar.update_customer(db, &manager, 1, customer.id, &json!({"code":"OTHER"}))
             .await,
         "code",
         "is read from the Core party and cannot be supplied",
     );
     field(
         ar.update_customer(
+            db,
             &manager,
             1,
             customer.id,
@@ -262,6 +284,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     );
     field(
         ar.create_customer(
+            db,
             &manager,
             1,
             &json!({"record_kind":"company","record_id":10}),
@@ -270,10 +293,11 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         "record_id",
         "is already a customer of the current company",
     );
-    ar.update_customer(&manager, 1, customer.id, &json!({"active":false}))
+    ar.update_customer(db, &manager, 1, customer.id, &json!({"active":false}))
         .await?;
     let defaults = ar
         .update_customer(
+            db,
             &manager,
             1,
             customer.id,
@@ -282,13 +306,14 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .await?;
     assert!(defaults.active && defaults.payment_terms_days == 0);
     field(
-        ar.update_customer(&manager, 1, customer.id, &json!({"active":null}))
+        ar.update_customer(db, &manager, 1, customer.id, &json!({"active":null}))
             .await,
         "active",
         "can't be blank",
     );
     field(
         ar.update_customer(
+            db,
             &manager,
             1,
             customer.id,
@@ -299,18 +324,18 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         "can't be blank",
     );
     // A viewer with a desk in the company reads the customer but changes nothing.
-    assert!(ar.get_customer(&viewer, 1, customer.id).await.is_ok());
+    assert!(ar.get_customer(db, &viewer, 1, customer.id).await.is_ok());
     assert!(matches!(
-        ar.update_customer(&viewer, 1, customer.id, &json!({"active":true}))
+        ar.update_customer(db, &viewer, 1, customer.id, &json!({"active":true}))
             .await,
         Err(R::Unauthorized)
     ));
     assert_eq!(
-        ar.get_customer(&manager, 1, customer.id).await?.name,
+        ar.get_customer(db, &manager, 1, customer.id).await?.name,
         company.name
     );
-    assert_eq!(ar.list_customers(&manager, 1).await?.len(), 1);
-    assert_eq!(ar.list_tax_codes(&manager, 1).await?.len(), 1);
+    assert_eq!(ar.list_customers(db, &manager, 1).await?.len(), 1);
+    assert_eq!(ar.list_tax_codes(db, &manager, 1).await?.len(), 1);
     println!(
         "code lists: uniqueness, immutable identities, tax precision and flat customer addresses"
     );
@@ -318,6 +343,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     // A pending linked company cannot be invoiced until it is active.
     let pending = ar
         .create_customer(
+            db,
             &manager,
             1,
             &json!({"record_kind":"company","record_id":12}),
@@ -325,6 +351,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .await?;
     field(
         ar.create_draft(
+            db,
             &manager,
             1,
             &json!({"kind":"invoice","series_id":series.id,"customer_id":pending.id}),
@@ -336,16 +363,18 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     companies
         .activate_company(
+            db,
             &manager,
             12,
             Some("Walkthrough: pending customer activated"),
         )
         .await?;
     companies
-        .suspend_company(&manager, 12, Some("Walkthrough: suspended customer"))
+        .suspend_company(db, &manager, 12, Some("Walkthrough: suspended customer"))
         .await?;
     field(
         ar.create_draft(
+            db,
             &manager,
             1,
             &json!({"kind":"invoice","series_id":series.id,"customer_id":pending.id}),
@@ -355,22 +384,23 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         "This company is suspended, so it cannot be invoiced",
     );
     companies
-        .reactivate_company(&manager, 12, Some("Walkthrough: customer reactivated"))
+        .reactivate_company(db, &manager, 12, Some("Walkthrough: customer reactivated"))
         .await?;
     let reopened = ar
         .create_draft(
+            db,
             &manager,
             1,
             &json!({"kind":"invoice","series_id":series.id,"customer_id":pending.id}),
         )
         .await?;
-    ar.discard_draft(&manager, 1, reopened.id).await?;
+    ar.discard_draft(db, &manager, 1, reopened.id).await?;
     println!(
         "customers: linked to Core companies, pending and suspended companies refused for new invoices, permanent Core links"
     );
 
     let header = json!({"kind":"invoice","series_id":series.id,"customer_id":customer.id});
-    let empty = ar.create_draft(&manager, 1, &header).await?;
+    let empty = ar.create_draft(db, &manager, 1, &header).await?;
     assert!(
         empty.lines.is_empty()
             && empty.total.is_zero()
@@ -385,6 +415,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     };
     let draft = ar
         .create_draft(
+            db,
             &manager,
             1,
             &with_lines(json!([line.clone(), line.clone()])),
@@ -403,13 +434,13 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
             && draft.outstanding.is_none()
     );
     println!("rounding: 2 × (1 × 0.045 at 10%) = subtotal 0.10, tax 0.02, total 0.12");
-    let scientific = ar.update_draft(&manager, 1, empty.id, &json!({"lines":[{"description":"Scientific","quantity":"1e-4","unit_price":"5.e3","tax_code_id":tax.id}]})).await?;
+    let scientific = ar.update_draft(db, &manager, 1, empty.id, &json!({"lines":[{"description":"Scientific","quantity":"1e-4","unit_price":"5.e3","tax_code_id":tax.id}]})).await?;
     assert_eq!(scientific.subtotal, money("0.50"));
     assert_eq!(scientific.tax_total, money("0.05"));
     let exact: Value = serde_json::from_str(
         r#"{"lines":[{"description":"Exact JSON decimal","quantity":1,"unit_price":9007199254740991.01}]}"#,
     )?;
-    let exact = ar.update_draft(&manager, 1, empty.id, &exact).await?;
+    let exact = ar.update_draft(db, &manager, 1, empty.id, &exact).await?;
     assert_eq!(exact.total, money("9007199254740991.01"));
     for (lines, field_name, message) in [
         (
@@ -440,6 +471,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     ] {
         field(
             ar.update_draft(
+                db,
                 &manager,
                 1,
                 draft.id,
@@ -450,19 +482,20 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
             message,
         );
     }
-    assert_eq!(ar.get_document(&manager, 1, draft.id).await?, draft);
+    assert_eq!(ar.get_document(db, &manager, 1, draft.id).await?, draft);
     // A real capture failure after the SQL replacement must roll back header,
     // children and audit rows together. This trigger exists only in the proof DB.
     db.get().await?.batch_execute("CREATE FUNCTION nr1_refuse_capture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.auditable_type='finance.receivables.document_line' THEN RAISE EXCEPTION 'NR1 capture fault'; END IF; RETURN NEW; END $$; CREATE TRIGGER nr1_capture_fault BEFORE INSERT ON base_audit_mutations FOR EACH ROW EXECUTE FUNCTION nr1_refuse_capture()").await?;
-    let failed = ar.update_draft(&manager, 1, draft.id, &json!({"description":"capture must roll back","lines":[{"description":"Replacement","quantity":"2","unit_price":"7"}]})).await;
+    let failed = ar.update_draft(db, &manager, 1, draft.id, &json!({"description":"capture must roll back","lines":[{"description":"Replacement","quantity":"2","unit_price":"7"}]})).await;
     db.get().await?.batch_execute("DROP TRIGGER nr1_capture_fault ON base_audit_mutations; DROP FUNCTION nr1_refuse_capture()").await?;
     assert!(matches!(failed, Err(R::Failed(_))));
-    assert_eq!(ar.get_document(&manager, 1, draft.id).await?, draft);
+    assert_eq!(ar.get_document(db, &manager, 1, draft.id).await?, draft);
     println!(
         "stale scope refused after direct deny; capture fault rolled back header and child replacement"
     );
     field(
         ar.create_draft(
+            db,
             &manager,
             1,
             &json!({"kind":"invoice","series_id":payment.id,"customer_id":customer.id}),
@@ -471,9 +504,10 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         "series_id",
         "does not number invoice documents",
     );
-    field(ar.create_draft(&manager, 1, &json!({"kind":"credit_note","series_id":credits.id,"customer_id":customer.id,"credited_document_id":empty.id})).await, "credited_document_id", "is not an issued invoice of this customer");
+    field(ar.create_draft(db, &manager, 1, &json!({"kind":"credit_note","series_id":credits.id,"customer_id":customer.id,"credited_document_id":empty.id})).await, "credited_document_id", "is not an issued invoice of this customer");
     field(
         ar.update_draft(
+            db,
             &manager,
             1,
             draft.id,
@@ -486,16 +520,23 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
 
     let next_income = ledger
         .create_account(
+            db,
             &manager,
             1,
             &NewAccount::new("NR1-income", "Another income account", AccountType::Income),
         )
         .await?;
-    ar.configure(&manager, 1, &json!({"income_account_id":next_income.id}))
-        .await?;
+    ar.configure(
+        db,
+        &manager,
+        1,
+        &json!({"income_account_id":next_income.id}),
+    )
+    .await?;
     let old_ids: Value = db.get().await?.query_one("SELECT jsonb_agg(id ORDER BY id) FROM finance_receivables_document_lines WHERE tenant_id=1 AND company_id=1 AND document_id=$1", &[&draft.id]).await?.get(0);
     let kept = ar
         .update_draft(
+            db,
             &manager,
             1,
             draft.id,
@@ -506,7 +547,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     let new_ids: Value = db.get().await?.query_one("SELECT jsonb_agg(id ORDER BY id) FROM finance_receivables_document_lines WHERE tenant_id=1 AND company_id=1 AND document_id=$1", &[&draft.id]).await?.get(0);
     assert_eq!(old_ids, new_ids);
     let replaced = ar
-        .update_draft(&manager, 1, draft.id, &json!({"lines":line}))
+        .update_draft(db, &manager, 1, draft.id, &json!({"lines":line}))
         .await?;
     assert_eq!(replaced.lines.len(), 1);
     assert_eq!(replaced.lines[0].account_id, next_income.id);
@@ -519,14 +560,14 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         ),
         (6, 3, 2)
     );
-    let populated = ar.update_draft(&manager, 1, empty.id, &json!({"lines":[{"description":"Taxed before clear","quantity":"1","unit_price":"7.25","tax_code_id":tax.id}]})).await?;
+    let populated = ar.update_draft(db, &manager, 1, empty.id, &json!({"lines":[{"description":"Taxed before clear","quantity":"1","unit_price":"7.25","tax_code_id":tax.id}]})).await?;
     assert!(
         !populated.lines.is_empty()
             && !populated.tax_lines.is_empty()
             && !populated.total.is_zero()
     );
     let cleared = ar
-        .update_draft(&manager, 1, empty.id, &json!({"lines":[]}))
+        .update_draft(db, &manager, 1, empty.id, &json!({"lines":[]}))
         .await?;
     assert!(
         cleared.lines.is_empty()
@@ -538,6 +579,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     // Deactivation does not prevent renaming a tax code with its unchanged account.
     ledger
         .update_account(
+            db,
             &manager,
             1,
             liability,
@@ -548,6 +590,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         )
         .await?;
     ar.update_tax_code(
+        db,
         &manager,
         1,
         tax.id,
@@ -556,6 +599,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     .await?;
     ledger
         .update_account(
+            db,
             &manager,
             1,
             liability,
@@ -565,32 +609,32 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
             },
         )
         .await?;
-    ar.update_tax_code(&manager, 1, tax.id, &json!({"active":false}))
+    ar.update_tax_code(db, &manager, 1, tax.id, &json!({"active":false}))
         .await?;
-    field(ar.update_draft(&manager, 1, draft.id, &json!({"lines":[{"description":"Inactive tax","quantity":"1","unit_price":"1","tax_code_id":tax.id}]})).await, "tax_code_id", "is an inactive tax code");
-    ar.update_tax_code(&manager, 1, tax.id, &json!({"active":true}))
+    field(ar.update_draft(db, &manager, 1, draft.id, &json!({"lines":[{"description":"Inactive tax","quantity":"1","unit_price":"1","tax_code_id":tax.id}]})).await, "tax_code_id", "is an inactive tax code");
+    ar.update_tax_code(db, &manager, 1, tax.id, &json!({"active":true}))
         .await?;
-    ar.update_customer(&manager, 1, customer.id, &json!({"active":false}))
+    ar.update_customer(db, &manager, 1, customer.id, &json!({"active":false}))
         .await?;
     field(
-        ar.update_draft(&manager, 1, draft.id, &json!({})).await,
+        ar.update_draft(db, &manager, 1, draft.id, &json!({})).await,
         "customer_id",
         "This customer is inactive, so it cannot be invoiced",
     );
-    ar.update_customer(&manager, 1, customer.id, &json!({"active":true}))
+    ar.update_customer(db, &manager, 1, customer.id, &json!({"active":true}))
         .await?;
-    let discarded = ar.discard_draft(&manager, 1, draft.id).await?;
+    let discarded = ar.discard_draft(db, &manager, 1, draft.id).await?;
     assert_eq!(discarded.lines, replaced.lines);
     assert!(discarded.discarded_at.is_some() && discarded.document_number.is_none());
     assert!(matches!(
-        ar.update_draft(&manager, 1, draft.id, &json!({})).await,
+        ar.update_draft(db, &manager, 1, draft.id, &json!({})).await,
         Err(R::NotADraft)
     ));
     assert!(matches!(
-        ar.discard_draft(&manager, 1, draft.id).await,
+        ar.discard_draft(db, &manager, 1, draft.id).await,
         Err(R::NotADraft)
     ));
-    ar.configure(&manager, 1, &json!({"income_account_id":income}))
+    ar.configure(db, &manager, 1, &json!({"income_account_id":income}))
         .await?;
     println!(
         "drafts: invalid replacement rolled back; null preserves IDs/snapshots; replace, clear and kept discard"
@@ -605,11 +649,12 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         ..Default::default()
     };
     assert_eq!(
-        ar.list_documents(&manager, 1, &query).await?[0].id,
+        ar.list_documents(db, &manager, 1, &query).await?[0].id,
         draft.id
     );
     assert!(matches!(
         ar.list_documents(
+            db,
             &manager,
             1,
             &DocumentQuery {
@@ -628,9 +673,10 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     let competing = {
         let ar = ar.clone();
         let manager = manager.clone();
-        tokio::spawn(async move { ar.create_customer(&manager, 1, &race_b).await })
+        let mut work = pool.open();
+        tokio::spawn(async move { ar.create_customer(&mut work, &manager, 1, &race_b).await })
     };
-    let a = ar.create_customer(&manager, 1, &race_a).await;
+    let a = ar.create_customer(db, &manager, 1, &race_a).await;
     let b = competing.await?;
     assert_ne!(a.is_ok(), b.is_ok());
     assert!(matches!(a.err().or(b.err()), Some(R::Invalid(_))));
@@ -660,10 +706,14 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     println!(
         "receivables audit mutations: {audit}; concurrent duplicate serialized to one success and one field refusal"
     );
-    drop(client);
     // Uniqueness is per operating company, not per Core counterparty.
     let other_customer = ar
-        .create_customer(&admin, 3, &json!({"record_kind":"company","record_id":10}))
+        .create_customer(
+            db,
+            &admin,
+            3,
+            &json!({"record_kind":"company","record_id":10}),
+        )
         .await?;
     assert_eq!(Some(other_customer.party.id), Some(10));
     assert_ne!(other_customer.id, customer.id);
@@ -673,13 +723,23 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .batch_execute("UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=3")
         .await?;
     assert!(matches!(
-        ar.create_customer(&admin, 3, &json!({"record_kind":"company","record_id":10}))
-            .await,
+        ar.create_customer(
+            db,
+            &admin,
+            3,
+            &json!({"record_kind":"company","record_id":10})
+        )
+        .await,
         Err(R::CompanyArchived)
     ));
     field(
-        ar.create_customer(&manager, 1, &json!({"record_kind":"company","record_id":3}))
-            .await,
+        ar.create_customer(
+            db,
+            &manager,
+            1,
+            &json!({"record_kind":"company","record_id":3}),
+        )
+        .await,
         "record_id",
         "is an archived company",
     );

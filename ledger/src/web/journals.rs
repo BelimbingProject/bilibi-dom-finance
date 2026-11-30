@@ -590,15 +590,15 @@ impl Journals {
         self.list.filters.get(key).map_or("", String::as_str)
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let can_submit = self.pages.allowed(scope, SUBMIT_JOURNALS).await?;
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
+        let can_submit = self.pages.allowed(db, scope, SUBMIT_JOURNALS).await?;
         let mut body = Html::EMPTY;
         let mut actions = Html::EMPTY;
         let mut shown = 0;
         if Pages::company(scope).is_none() {
             body.push(&no_company("ledger-journals-no-company")?);
         } else {
-            match self.pages.book(scope).await? {
+            match self.pages.book(db, scope).await? {
                 Err(refused) => body.push(&unavailable(
                     "ledger-journals-refused",
                     "manual journals",
@@ -616,7 +616,7 @@ impl Journals {
                         if can_submit {
                             let opening = self
                                 .pages
-                                .read(scope, "finance.ledger.opening_balances.get", json!({}))
+                                .read(db, scope, "finance.ledger.opening_balances.get", json!({}))
                                 .await?;
                             if !matches!(opening, Read::Found(ref value) if value["opening"]["status"] == "approved")
                             {
@@ -636,7 +636,7 @@ impl Journals {
                                 ..CreateButton::default()
                             })?);
                         }
-                        shown = self.table(scope, book.minor_units, &mut body).await?;
+                        shown = self.table(db, scope, book.minor_units, &mut body).await?;
                     }
                 },
             }
@@ -649,7 +649,7 @@ impl Journals {
         })?;
         page.push(&body);
         if self.draft.is_some() && can_submit {
-            let accounts = self.pages.chart(scope).await?.unwrap_or_default();
+            let accounts = self.pages.chart(db, scope).await?.unwrap_or_default();
             let form = self.form(&accounts)?;
             // The line rule.
             let lines = "Total debits must equal total credits.";
@@ -690,8 +690,8 @@ impl Journals {
         })
     }
 
-    async fn clock(&self, scope: &Scope) -> Result<(Clock, bool)> {
-        let display = self.pages.display(scope).await?;
+    async fn clock(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<(Clock, bool)> {
+        let display = self.pages.display(db, scope).await?;
         let settled = display.mode != Mode::Local || self.browser_zone.is_some();
         Ok((
             display.clock(self.browser_zone.as_deref(), Timestamp::now()),
@@ -699,8 +699,14 @@ impl Journals {
         ))
     }
 
-    async fn table(&mut self, scope: &Scope, units: u8, body: &mut Html) -> Result<usize> {
-        let (clock, settled) = self.clock(scope).await?;
+    async fn table(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        units: u8,
+        body: &mut Html,
+    ) -> Result<usize> {
+        let (clock, settled) = self.clock(db, scope).await?;
         if let Some(period) = self.window.resolved(&clock) {
             if (self.window.from != Some(period.from) || self.window.to != Some(period.to))
                 && (settled || self.window.from.is_none())
@@ -748,7 +754,7 @@ impl Journals {
         }
         let value = match self
             .pages
-            .read(scope, "finance.ledger.journals.list", input)
+            .read(db, scope, "finance.ledger.journals.list", input)
             .await?
         {
             Read::Found(value) => value,
@@ -758,8 +764,8 @@ impl Journals {
             }
         };
         let records: Vec<ListRow> = view::parse(value["records"].clone()).unwrap_or_default();
-        let can_post = self.pages.allowed(scope, crate::POST_ENTRIES).await?;
-        let can_submit = self.pages.allowed(scope, SUBMIT_JOURNALS).await?;
+        let can_post = self.pages.allowed(db, scope, crate::POST_ENTRIES).await?;
+        let can_submit = self.pages.allowed(db, scope, SUBMIT_JOURNALS).await?;
         let mut sources = vec![
             Choice::new("All sources", ""),
             Choice::new("Manual", "manual"),
@@ -823,7 +829,7 @@ impl Journals {
         );
         toolbar.class = "w-full";
         let toolbar = render(toolbar)?;
-        let chart = self.pages.chart(scope).await?.unwrap_or_default();
+        let chart = self.pages.chart(db, scope).await?.unwrap_or_default();
         let account = filter_combobox(
             "ledger-journals-account",
             "account",
@@ -1286,7 +1292,7 @@ impl Journals {
         })
     }
 
-    async fn submit(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn submit(&mut self, r: &mut LiveRequest<'_, Scope>) -> Result<()> {
         let Some(draft) = &mut self.draft else {
             return Ok(());
         };
@@ -1298,7 +1304,7 @@ impl Journals {
         };
         match self
             .pages
-            .submit(r.scope, r.credential, event, contract, input)
+            .submit(r.db, r.scope, r.credential, event, contract, input)
             .await?
         {
             Ok(done) => {
@@ -1325,13 +1331,13 @@ impl Journals {
     }
 
     /// Opens the dialog for a new journal.
-    async fn open_new(&mut self, scope: &Scope) -> Result<()> {
-        if !self.pages.allowed(scope, SUBMIT_JOURNALS).await? {
+    async fn open_new(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        if !self.pages.allowed(db, scope, SUBMIT_JOURNALS).await? {
             return Ok(());
         }
-        match self.units(scope).await? {
+        match self.units(db, scope).await? {
             Ok(units) => {
-                let today = self.pages.today(scope).await?.to_string();
+                let today = self.pages.today(db, scope).await?.to_string();
                 self.draft = Some(Draft::new(today, units));
             }
             Err(text) => self.flash.error(text),
@@ -1343,11 +1349,16 @@ impl Journals {
     /// a correction of the person's own waiting journal, or a new journal
     /// started from a rejected one. The journal is read through its contract,
     /// so only what the person may see is copied.
-    async fn open_from(&mut self, scope: &Scope, opening: Opening) -> Result<()> {
-        if !self.pages.allowed(scope, SUBMIT_JOURNALS).await? {
+    async fn open_from(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        opening: Opening,
+    ) -> Result<()> {
+        if !self.pages.allowed(db, scope, SUBMIT_JOURNALS).await? {
             return Ok(());
         }
-        let units = match self.units(scope).await? {
+        let units = match self.units(db, scope).await? {
             Ok(units) => units,
             Err(text) => {
                 self.flash.error(text);
@@ -1357,6 +1368,7 @@ impl Journals {
         let journal: view::Journal = match self
             .pages
             .read(
+                db,
                 scope,
                 "finance.ledger.journal.get",
                 json!({"journal_id": opening.id}),
@@ -1409,7 +1421,7 @@ impl Journals {
             ));
             return Ok(());
         }
-        let accounts = self.pages.chart(scope).await?.unwrap_or_default();
+        let accounts = self.pages.chart(db, scope).await?.unwrap_or_default();
         self.draft = Some(Draft::from_journal(
             &journal,
             units,
@@ -1421,8 +1433,12 @@ impl Journals {
 
     /// The book's minor units, which decide the amounts the dialog can
     /// balance against; no book, no dialog.
-    async fn units(&self, scope: &Scope) -> Result<std::result::Result<crate::MinorUnits, String>> {
-        Ok(match self.pages.book(scope).await? {
+    async fn units(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<std::result::Result<crate::MinorUnits, String>> {
+        Ok(match self.pages.book(db, scope).await? {
             Ok(state) => state
                 .book
                 .and_then(|book| crate::MinorUnits::new(i64::from(book.minor_units)))
@@ -1539,10 +1555,10 @@ struct LaterLink {
 }
 
 impl LiveState<Scope, Error> for Journals {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let Some(opening) = self.opening.take() {
-                self.open_from(r.scope, opening).await?;
+                self.open_from(r.db, r.scope, opening).await?;
             }
             match r.input {
                 LiveInput::Refresh => {}
@@ -1553,7 +1569,7 @@ impl LiveState<Scope, Error> for Journals {
                 }
                 LiveInput::Event(value) => {
                     let kind = event_type(value)?;
-                    let (clock, _) = self.clock(r.scope).await?;
+                    let (clock, _) = self.clock(r.db, r.scope).await?;
                     if kind == clear_event() {
                         self.window.clear();
                         self.list.filters.insert("after".into(), String::new());
@@ -1585,7 +1601,7 @@ impl LiveState<Scope, Error> for Journals {
                                         .map_err(bilibi_database::Error::refused)?,
                                 ) {}
                             }
-                            "new" => self.open_new(r.scope).await?,
+                            "new" => self.open_new(r.db, r.scope).await?,
                             "close_modal" => self.draft = None,
                             "validate" => {
                                 if let Some(draft) = &mut self.draft {
@@ -1628,7 +1644,7 @@ impl LiveState<Scope, Error> for Journals {
                                     }
                                 }
                             }
-                            "submit_journal" | "replace_journal" => self.submit(&r).await?,
+                            "submit_journal" | "replace_journal" => self.submit(&mut r).await?,
                             "browser_timezone" => {
                                 self.browser_zone = value["timezone"]
                                     .as_str()
@@ -1642,7 +1658,7 @@ impl LiveState<Scope, Error> for Journals {
                     }
                 }
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }

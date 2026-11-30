@@ -146,6 +146,7 @@ impl Account {
     }
     async fn data(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
     ) -> Result<(Vec<Statement>, Vec<BankReconciliation>, HashMap<i64, i64>)> {
         let company = company(scope)?;
@@ -156,6 +157,7 @@ impl Account {
                 self.pages
                     .reconciliation
                     .list_statements(
+                        db,
                         scope,
                         company,
                         self.id,
@@ -178,7 +180,7 @@ impl Account {
         let reconciliations = told(
             self.pages
                 .reconciliation
-                .list_reconciliations(scope, company, self.id)
+                .list_reconciliations(db, scope, company, self.id)
                 .await,
         )?
         .unwrap_or_default();
@@ -190,6 +192,7 @@ impl Account {
                     .pages
                     .attachments
                     .list_company_attachments(
+                        db,
                         scope,
                         company,
                         &AttachmentQuery {
@@ -218,12 +221,12 @@ impl Account {
         }
         Ok((statements, reconciliations, files))
     }
-    async fn body(&mut self, scope: &Scope) -> Result<String> {
+    async fn body(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<String> {
         self.opening.clear_bridge();
         let account = told(
             self.pages
                 .reconciliation
-                .get_bank_account(scope, company(scope)?, self.id)
+                .get_bank_account(db, scope, company(scope)?, self.id)
                 .await,
         )?;
         let mut view = View {
@@ -248,18 +251,21 @@ impl Account {
                 return view.render().map_err(|_| Error::Internal);
             }
         };
-        let (statements, reconciliations, files) = self.data(scope).await?;
+        let (statements, reconciliations, files) = self.data(db, scope).await?;
         view.statement_count = Some(statements.len());
         view.reconciliation_count = Some(reconciliations.len());
-        let units = match self.pages.ledger.get_book(scope, company(scope)?).await {
+        let units = match self.pages.ledger.get_book(db, scope, company(scope)?).await {
             Ok(book) => book.minor_units.get(),
             Err(LedgerError::Failed(e)) => return Err(e),
             Err(_) => 2,
         };
         let minor = MinorUnits::new(i64::from(units));
-        let can_import = account.active && self.pages.allowed(scope, IMPORT_STATEMENTS).await?;
-        let can_reconcile =
-            account.active && self.pages.allowed(scope, MANAGE_RECONCILIATIONS).await?;
+        let can_import = account.active && self.pages.allowed(db, scope, IMPORT_STATEMENTS).await?;
+        let can_reconcile = account.active
+            && self
+                .pages
+                .allowed(db, scope, MANAGE_RECONCILIATIONS)
+                .await?;
         let open = reconciliations
             .iter()
             .find(|r| r.status == ReconciliationStatus::Open);
@@ -334,7 +340,7 @@ impl Account {
             actions,
         })?;
         if !account.active {
-            let manage = self.pages.allowed(scope, MANAGE_BANK_ACCOUNTS).await?;
+            let manage = self.pages.allowed(db, scope, MANAGE_BANK_ACCOUNTS).await?;
             let mut body =
                 Html::text("This bank account is turned off. Turn it on to import statements.");
             if manage {
@@ -354,10 +360,11 @@ impl Account {
             })?;
         }
 
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 statements.iter().map(|s| Some(s.imported_by_user_id)),
             )
@@ -506,10 +513,11 @@ impl Account {
         table.empty = Some(TableEmpty::State(empty));
         view.reconciliations = render(table)?;
 
-        view.opening = self.opening.body(&self.pages, scope).await?;
+        view.opening = self.opening.body(db, &self.pages, scope).await?;
         if let Some(dialog) = &self.import {
             view.dialog = dialog
                 .modal(
+                    db,
                     &self.pages,
                     scope,
                     &account,
@@ -590,6 +598,7 @@ impl Account {
 
     async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         value: &serde_json::Value,
@@ -602,7 +611,7 @@ impl Account {
             | "opening_grid") => {
                 if let Some(message) = self
                     .opening
-                    .event(&self.pages, scope, credential, event, value)
+                    .event(db, &self.pages, scope, credential, event, value)
                     .await?
                 {
                     self.flash = Some((StatusKind::Success, message));
@@ -622,7 +631,7 @@ impl Account {
                 );
             }
             "open_import" => {
-                if self.pages.allowed(scope, IMPORT_STATEMENTS).await? {
+                if self.pages.allowed(db, scope, IMPORT_STATEMENTS).await? {
                     self.reconciling = false;
                     self.import = Some(import::Import::new());
                 } else {
@@ -636,7 +645,15 @@ impl Account {
                     return Ok(None);
                 };
                 let outcome = dialog
-                    .event(&self.pages, scope, self.id, &mut self.uploads, event, value)
+                    .event(
+                        db,
+                        &self.pages,
+                        scope,
+                        self.id,
+                        &mut self.uploads,
+                        event,
+                        value,
+                    )
                     .await?;
                 if let import::Outcome::Imported(imported) = outcome {
                     self.import = None;
@@ -672,7 +689,7 @@ impl Account {
                 }
             }
             "activate" => {
-                if !self.pages.allowed(scope, MANAGE_BANK_ACCOUNTS).await? {
+                if !self.pages.allowed(db, scope, MANAGE_BANK_ACCOUNTS).await? {
                     self.flash = Some((StatusKind::Error, DENIED.into()));
                     return Ok(None);
                 }
@@ -683,7 +700,7 @@ impl Account {
                 let result = self
                     .pages
                     .reconciliation
-                    .update_bank_account(scope, company(scope)?, self.id, &edit)
+                    .update_bank_account(db, scope, company(scope)?, self.id, &edit)
                     .await;
                 self.flash = Some(match told(result)? {
                     Ok(a) => (StatusKind::Success, format!("{} is active.", a.name)),
@@ -691,7 +708,11 @@ impl Account {
                 });
             }
             "reconcile" => {
-                if self.pages.allowed(scope, MANAGE_RECONCILIATIONS).await? {
+                if self
+                    .pages
+                    .allowed(db, scope, MANAGE_RECONCILIATIONS)
+                    .await?
+                {
                     self.import = None;
                     self.reconciling = true;
                     self.reconcile_errors.clear();
@@ -709,7 +730,11 @@ impl Account {
                 self.draft =
                     params::form_values_checked(value, "reconciliation", params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?;
-                if !self.pages.allowed(scope, MANAGE_RECONCILIATIONS).await? {
+                if !self
+                    .pages
+                    .allowed(db, scope, MANAGE_RECONCILIATIONS)
+                    .await?
+                {
                     self.reconcile_errors = vec![DENIED.into()];
                     return Ok(None);
                 }
@@ -717,6 +742,7 @@ impl Account {
                     self.pages
                         .reconciliation
                         .open_reconciliation(
+                            db,
                             scope,
                             company(scope)?,
                             self.id,
@@ -776,11 +802,14 @@ impl LiveState<Scope, Error> for Account {
                     self.list = ListState::parse(v, SPEC.clone()).map_err(|_| Error::Invalid)?;
                     None
                 }
-                LiveInput::Event(v) => self.event(request.scope, request.credential, v).await?,
+                LiveInput::Event(v) => {
+                    self.event(request.db, request.scope, request.credential, v)
+                        .await?
+                }
             };
             let flash = redirect.as_ref().and(self.flash.clone());
             Ok(LiveBody {
-                html: self.body(request.scope).await?,
+                html: self.body(request.db, request.scope).await?,
                 query: self.list.to_params(),
                 redirect,
                 flash,

@@ -1,6 +1,7 @@
 //! Private issued invoices and credit notes rendered from the owner's facts.
 use crate::{authorize, print_layouts, print_values, ReceivableError, Receivables, Result, VIEW};
 use bilibi_artifacts::{Operation, Owner, PdfOptions, Reference};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_finance_ledger::Money;
 use bilibi_module_registry::{
@@ -10,7 +11,7 @@ use bilibi_module_registry::{
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
 use bilibi_templates::Origin;
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::download::{Download as DownloadHandler, DownloadFuture, DownloadRequest, FileBody};
 use std::sync::Arc;
 
@@ -32,7 +33,7 @@ impl Owner for Printable {
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -58,16 +59,22 @@ impl Owner for Printable {
 
 impl Receivables {
     /// Print the issued commercial copy. Both the download and mail use it.
-    pub async fn print_document(&self, scope: &Scope, company: i64, id: i64) -> Result<PdfFile> {
-        let document = self.get_document(scope, company, id).await?;
+    pub async fn print_document(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<PdfFile> {
+        let document = self.get_document(db, scope, company, id).await?;
         if document.status != "issued"
             || !matches!(document.kind.as_str(), "invoice" | "credit_note")
             || document.opening.is_some()
         {
             return Err(ReceivableError::NotIssued);
         }
-        let letterhead = self.get_setup(scope, company).await?.invoice_layout;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let letterhead = self.get_setup(db, scope, company).await?.invoice_layout;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         let company_id =
             OrganisationId::new(company).map_err(|_| ReceivableError::CompanyNotFound)?;
@@ -234,12 +241,11 @@ impl Receivables {
             ));
         let owner = Printable;
         let owned = self.artifacts.for_owner(scope, company_id, &owner);
-        let artifact =
-            Box::pin(owned.render_inline_document(&mut client, reference, inline, &options))
-                .await
-                .map_err(|error| ReceivableError::Pdf(error.code()))?;
+        let artifact = Box::pin(owned.render_inline_document(client, reference, inline, &options))
+            .await
+            .map_err(|error| ReceivableError::Pdf(error.code()))?;
         let file = owned
-            .read(&mut client, &artifact.document.id)
+            .read(client, &artifact.document.id)
             .await
             .map_err(|error| ReceivableError::Pdf(error.code()))?;
         let number = document
@@ -269,15 +275,18 @@ impl DownloadHandler<Scope, Error> for Downloads {
                 .get("id")
                 .and_then(|id| id.parse().ok())
                 .ok_or(Error::NotFound)?;
-            let file = Box::pin(self.receivables.print_document(request.scope, company, id))
-                .await
-                .map_err(|error| match error {
-                    ReceivableError::Unauthorized => Error::Forbidden,
-                    ReceivableError::DocumentNotFound | ReceivableError::NotIssued => {
-                        Error::NotFound
-                    }
-                    _ => Error::Internal,
-                })?;
+            let file = Box::pin(self.receivables.print_document(
+                request.db,
+                request.scope,
+                company,
+                id,
+            ))
+            .await
+            .map_err(|error| match error {
+                ReceivableError::Unauthorized => Error::Forbidden,
+                ReceivableError::DocumentNotFound | ReceivableError::NotIssued => Error::NotFound,
+                _ => Error::Internal,
+            })?;
             Ok(FileBody::inline(
                 file.bytes,
                 "application/pdf",

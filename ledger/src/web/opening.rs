@@ -129,11 +129,15 @@ impl Opening {
         })
     }
 
-    async fn progress(&self, scope: &Scope) -> Result<std::result::Result<Option<Progress>, Read>> {
+    async fn progress(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<std::result::Result<Option<Progress>, Read>> {
         Ok(
             match self
                 .pages
-                .read(scope, "finance.ledger.opening_balances.get", json!({}))
+                .read(db, scope, "finance.ledger.opening_balances.get", json!({}))
                 .await?
             {
                 Read::Found(value) => Ok(view::parse(value["opening"].clone())),
@@ -142,11 +146,17 @@ impl Opening {
         )
     }
 
-    async fn journal(&self, scope: &Scope, id: i64) -> Result<Option<view::Journal>> {
+    async fn journal(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<Option<view::Journal>> {
         Ok(
             match self
                 .pages
                 .read(
+                    db,
                     scope,
                     "finance.ledger.journal.get",
                     json!({"journal_id": id}),
@@ -182,18 +192,18 @@ impl Opening {
         }
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
         let mut body = Html::EMPTY;
         let mut actions = Html::EMPTY;
         let mut correcting = None;
-        let subtitle = self.pages.company_name(scope).await?;
+        let subtitle = self.pages.company_name(db, scope).await?;
         if let Some(company) = Pages::company(scope) {
-            match self.ready(scope, company).await? {
+            match self.ready(db, scope, company).await? {
                 Err(html) => body.push(&html),
                 Ok((book, accounts)) => {
                     let units =
                         MinorUnits::new(i64::from(book.minor_units)).ok_or(Error::Internal)?;
-                    match self.progress(scope).await? {
+                    match self.progress(db, scope).await? {
                         Err(refused) => body.push(&unavailable(
                             "opening-refused",
                             "opening balances",
@@ -201,7 +211,7 @@ impl Opening {
                         )?),
                         Ok(progress) => {
                             let journal = match &progress {
-                                Some(p) => self.journal(scope, p.journal_id).await?,
+                                Some(p) => self.journal(db, scope, p.journal_id).await?,
                                 None => None,
                             };
                             let stage =
@@ -214,7 +224,7 @@ impl Opening {
                                 correcting = progress.as_ref().map(|p| p.journal_id);
                             }
                             self.prefill(stage, journal.as_ref(), units);
-                            let can_submit = self.pages.allowed(scope, SUBMIT_JOURNALS).await?;
+                            let can_submit = self.pages.allowed(db, scope, SUBMIT_JOURNALS).await?;
                             if let (Stage::Waiting, Some(p), Some(j)) = (stage, &progress, &journal)
                             {
                                 if can_submit && j.submitted_by_user_id == scope.user() {
@@ -227,7 +237,7 @@ impl Opening {
                                 }
                             }
                             body.push(&self.checklist(stage, progress.as_ref())?);
-                            let display = self.pages.display(scope).await?;
+                            let display = self.pages.display(db, scope).await?;
                             body.push(&self.balances(
                                 stage,
                                 progress.as_ref(),
@@ -274,10 +284,11 @@ impl Opening {
     /// The book and its chart, or what the page shows instead.
     async fn ready(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
     ) -> Result<std::result::Result<(view::BookRow, Vec<view::Account>), Html>> {
-        let book = match self.pages.book(scope).await? {
+        let book = match self.pages.book(db, scope).await? {
             Err(refused) => {
                 return Ok(Err(unavailable(
                     "opening-book-refused",
@@ -304,7 +315,7 @@ impl Opening {
             })?);
             return Ok(Err(html));
         };
-        let accounts = match self.pages.chart(scope).await? {
+        let accounts = match self.pages.chart(db, scope).await? {
             Ok(accounts) => accounts,
             Err(refused) => {
                 return Ok(Err(unavailable(
@@ -389,19 +400,26 @@ impl Opening {
 
     async fn units_and_accounts(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
     ) -> Result<Option<(MinorUnits, String, Vec<view::Account>)>> {
         let Some(company) = Pages::company(scope) else {
             return Ok(None);
         };
-        Ok(match self.ready(scope, company).await? {
+        Ok(match self.ready(db, scope, company).await? {
             Ok((book, accounts)) => MinorUnits::new(i64::from(book.minor_units))
                 .map(|u| (u, book.currency_code, accounts)),
             Err(_) => None,
         })
     }
 
-    async fn event(&mut self, r: &LiveRequest<'_, Scope>, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        value: &Value,
+    ) -> Result<()> {
         let kind = event_type(value)?;
         match kind {
             "opening_change" => {
@@ -424,7 +442,7 @@ impl Opening {
                     self.paste = None;
                 } else if text != self.paste_text {
                     let codes = self
-                        .units_and_accounts(r.scope)
+                        .units_and_accounts(db, scope)
                         .await?
                         .map(|(_, _, accounts)| accounts.into_iter().map(|a| a.code).collect())
                         .unwrap_or_default();
@@ -451,7 +469,7 @@ impl Opening {
             }
             "fill_grid" => {
                 if let (Some(paste), Some((units, _, accounts))) =
-                    (self.paste.take(), self.units_and_accounts(r.scope).await?)
+                    (self.paste.take(), self.units_and_accounts(db, scope).await?)
                 {
                     let (filled, left) = paste.apply(&mut self.draft, &accounts, units);
                     self.paste_text.clear();
@@ -475,14 +493,14 @@ impl Opening {
                 self.review = None;
                 self.refusal = Refusal::default();
                 self.row_errors.clear();
-                let Some((units, currency, accounts)) = self.units_and_accounts(r.scope).await?
+                let Some((units, currency, accounts)) = self.units_and_accounts(db, scope).await?
                 else {
                     return Ok(());
                 };
                 let input = self.draft.input(&accounts, units, &currency, self.correct);
                 match self
                     .pages
-                    .review(r.scope, r.credential, "preview_opening", CONTRACT, input)
+                    .review(db, scope, credential, "preview_opening", CONTRACT, input)
                     .await?
                 {
                     Ok(review) => {
@@ -502,7 +520,7 @@ impl Opening {
                     let recorded = !review.facts["existing_journal"].is_null();
                     match self
                         .pages
-                        .commit(r.scope, r.credential, "submit_opening", CONTRACT, review)
+                        .commit(db, scope, credential, "submit_opening", CONTRACT, review)
                         .await?
                     {
                         Ok(done) => {
@@ -522,7 +540,7 @@ impl Opening {
                         }
                         Err(Failure::Refused(refusal)) => {
                             if let Some((units, _, accounts)) =
-                                self.units_and_accounts(r.scope).await?
+                                self.units_and_accounts(db, scope).await?
                             {
                                 self.refused(refusal, &accounts, units);
                             }
@@ -558,9 +576,9 @@ impl LiveState<Scope, Error> for Opening {
                         self.filled_from = None;
                     }
                 }
-                LiveInput::Event(value) => self.event(&r, value).await?,
+                LiveInput::Event(value) => self.event(r.db, r.scope, r.credential, value).await?,
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }

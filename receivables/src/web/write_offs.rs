@@ -53,12 +53,22 @@ impl Journals {
             )?,
         })
     }
-    pub(super) async fn load(&mut self, pages: &Pages, scope: &Scope) -> Result<()> {
-        self.can_submit = pages.allowed(scope, SUBMIT_WRITE_OFFS).await?;
-        self.can_approve = pages.allowed(scope, APPROVE_WRITE_OFFS).await?;
+    pub(super) async fn load(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        pages: &Pages,
+        scope: &Scope,
+    ) -> Result<()> {
+        self.can_submit = pages.allowed(db, scope, SUBMIT_WRITE_OFFS).await?;
+        self.can_approve = pages.allowed(db, scope, APPROVE_WRITE_OFFS).await?;
         self.eligible = if self.can_submit {
             pages
-                .read(scope, "finance.receivables.write_off.accounts", json!({}))
+                .read(
+                    db,
+                    scope,
+                    "finance.receivables.write_off.accounts",
+                    json!({}),
+                )
                 .await
                 .ok()
                 .and_then(|v| v["accounts"].as_array().cloned())
@@ -342,6 +352,7 @@ impl Journals {
     }
     pub(super) async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
@@ -370,7 +381,7 @@ impl Journals {
             } else {
                 APPROVE_WRITE_OFFS
             };
-            if !pages.allowed(scope, cap).await? {
+            if !pages.allowed(db, scope, cap).await? {
                 flash.set(
                     StatusKind::Error,
                     "You do not have permission for this bad-debt journal.",
@@ -378,10 +389,10 @@ impl Journals {
                 return Ok(());
             }
             let Some(record) = record else { return Ok(()) };
-            let figures = pages.figures(scope).await;
+            let figures = pages.figures(db, scope).await;
             let mut values = BTreeMap::new();
-            values.insert("entry_date".into(), pages.today(scope).await);
-            values.insert("reversal_date".into(), pages.today(scope).await);
+            values.insert("entry_date".into(), pages.today(db, scope).await);
+            values.insert("reversal_date".into(), pages.today(db, scope).await);
             values.insert(
                 "amount".into(),
                 record
@@ -454,7 +465,7 @@ impl Journals {
             _ => "finance.receivables.write_off.reverse",
         };
         match pages
-            .write(scope, credential, "save_write_off", contract, input)
+            .write(db, scope, credential, "save_write_off", contract, input)
             .await?
         {
             Written::Done(_) => {

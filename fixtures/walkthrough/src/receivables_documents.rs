@@ -30,7 +30,11 @@ fn field<T: Debug>(result: Result<T, R>, name: &str, message: &str) {
     assert!(found, "expected {name}: {message}; got {result:?}");
 }
 
-pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n== Receivables NR2: issue, settle, reproduce and export");
     let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
@@ -42,7 +46,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     let manager = sign_in(db, services, 1, 1).await?;
     let viewer = sign_in(db, services, 1, 2).await?;
     let other = sign_in(db, services, 2, 5).await?;
-    let units = ledger.get_book(&admin, 1).await?.minor_units;
+    let units = ledger.get_book(db, &admin, 1).await?.minor_units;
     let money = |s: &str| Money::parse(s, units).expect("exact fixture money");
     let mut accounts = Vec::new();
     for (code, kind) in [
@@ -54,7 +58,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     ] {
         accounts.push(
             ledger
-                .create_account(&admin, 1, &NewAccount::new(code, code, kind))
+                .create_account(db, &admin, 1, &NewAccount::new(code, code, kind))
                 .await?
                 .id,
         );
@@ -66,7 +70,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         accounts[3],
         accounts[4],
     );
-    ar.configure(
+    ar.configure(db,
         &admin,
         1,
         &json!({"receivable_account_id":control1,"income_account_id":income,"invoice_layout":{"address":"12 Market Way, Kuala Lumpur"}}),
@@ -78,17 +82,18 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         ("CREDIT", "credit_note"),
         ("PAY", "payment"),
     ] {
-        series.push(ar.create_series(&admin, 1, &json!({"code":format!("R2-{code}"),"name":format!("R2 {code}"),"kind":kind,"prefix":format!("R2-{code}-"),"number_width":3})).await?);
+        series.push(ar.create_series(db, &admin, 1, &json!({"code":format!("R2-{code}"),"name":format!("R2 {code}"),"kind":kind,"prefix":format!("R2-{code}-"),"number_width":3})).await?);
     }
     let customer = ar
         .create_customer(
+            db,
             &admin,
             1,
             &json!({"record_kind":"company","record_id":20,"payment_terms_days":30}),
         )
         .await?;
     let party = customer.party.clone();
-    let prefill = einvoice.prefill_party(&admin, 1, party.id).await?;
+    let prefill = einvoice.prefill_party(db, &admin, 1, party.id).await?;
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     let key = "finance.einvoice.party.prefill";
     let bilibi_agent_api::Handler::Read(prefill_handler) =
@@ -110,6 +115,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     assert!(prefill.address.is_none() && prefill.registration_type.is_none());
     let tax = ar
         .create_tax_code(
+            db,
             &admin,
             1,
             &json!({"code":"R2-T10","name":"R2 ten percent","rate":"10","account_id":tax_account}),
@@ -117,7 +123,9 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .await?;
     let invoice = |day: Option<&str>, price: &str| json!({"kind":"invoice","series_id":series[0].id,"customer_id":customer.id,"issue_date":day,"lines":[{"description":"R2 saved line","quantity":"1","unit_price":price,"tax_code_id":tax.id}]});
     let payment = |day: &str, amount: &str, allocations: Value| json!({"series_id":series[2].id,"customer_id":customer.id,"payment_date":day,"amount":amount,"deposit_account_id":bank,"allocations":allocations});
-    let draft = ar.create_draft(&admin, 1, &invoice(None, "100")).await?;
+    let draft = ar
+        .create_draft(db, &admin, 1, &invoice(None, "100"))
+        .await?;
     // A draft saved without an issue date is issued with today's date in the
     // company's time, and the review says so before anyone confirms. Only the
     // review is taken here; this draft is dated and issued further down. When
@@ -159,20 +167,21 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         Err(other) => panic!("undated draft review: {other:?}"),
     }
     assert!(ar
-        .get_document(&admin, 1, draft.id)
+        .get_document(db, &admin, 1, draft.id)
         .await?
         .issue_date
         .is_none());
     // A typed amount may carry thousands commas, as the pages show amounts; a
     // comma that is not a thousands separator is refused with what to type.
     let grouped = ar
-        .create_draft(&admin, 1, &invoice(None, "1,250.00"))
+        .create_draft(db, &admin, 1, &invoice(None, "1,250.00"))
         .await?;
     assert_eq!(grouped.subtotal, money("1250"));
     assert_eq!(money("1,250.00"), money("1250"));
     assert!(Money::parse("1,25", units).is_err() && Money::parse("12,3456", units).is_err());
     field(
         ar.update_draft(
+            db,
             &admin,
             1,
             grouped.id,
@@ -182,42 +191,54 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         "unit_price",
         "Enter the unit price as a number, like 1,250.00.",
     );
-    ar.update_draft(&admin, 1, grouped.id, &json!({"issue_date":"9 Nov 2026"}))
-        .await?;
+    ar.update_draft(
+        db,
+        &admin,
+        1,
+        grouped.id,
+        &json!({"issue_date":"9 Nov 2026"}),
+    )
+    .await?;
     assert_eq!(
-        ar.get_document(&admin, 1, grouped.id)
+        ar.get_document(db, &admin, 1, grouped.id)
             .await?
             .issue_date
             .as_deref(),
         Some("2026-11-09")
     );
     field(
-        ar.update_draft(&admin, 1, grouped.id, &json!({"issue_date":"next week"}))
-            .await,
+        ar.update_draft(
+            db,
+            &admin,
+            1,
+            grouped.id,
+            &json!({"issue_date":"next week"}),
+        )
+        .await,
         "issue_date",
         "Enter the issue date like 9 Nov 2026.",
     );
-    ar.discard_draft(&admin, 1, grouped.id).await?;
-    let empty = ar.create_draft(&admin, 1, &json!({"kind":"invoice","series_id":series[0].id,"customer_id":customer.id,"issue_date":"2026-08-31"})).await?;
+    ar.discard_draft(db, &admin, 1, grouped.id).await?;
+    let empty = ar.create_draft(db, &admin, 1, &json!({"kind":"invoice","series_id":series[0].id,"customer_id":customer.id,"issue_date":"2026-08-31"})).await?;
     field(
-        ar.issue_document(&admin, 1, empty.id).await,
+        ar.issue_document(db, &admin, 1, empty.id).await,
         "lines",
         "needs at least one line",
     );
     assert!(matches!(
-        ar.issue_document(&manager, 1, draft.id).await,
+        ar.issue_document(db, &manager, 1, draft.id).await,
         Err(R::Unauthorized)
     ));
     assert!(matches!(
-        ar.record_payment(&manager, 1, &json!({})).await,
+        ar.record_payment(db, &manager, 1, &json!({})).await,
         Err(R::Unauthorized)
     ));
     assert!(matches!(
-        ar.issue_document(&viewer, 1, draft.id).await,
+        ar.issue_document(db, &viewer, 1, draft.id).await,
         Err(R::Unauthorized)
     ));
     assert!(matches!(
-        ar.get_document(&other, 1, draft.id).await,
+        ar.get_document(db, &other, 1, draft.id).await,
         Err(R::Unauthorized) | Err(R::CompanyNotFound)
     ));
 
@@ -228,39 +249,46 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     };
     let source = "finance/receivables/document";
     let scan = attachments
-        .attach(&admin, 1, source, draft.id, &file)
+        .attach(db, &admin, 1, source, draft.id, &file)
         .await?;
     assert_eq!(scan.document_label, format!("Invoice (draft {})", draft.id));
-    let undated = ar.create_draft(&admin, 1, &invoice(None, "1")).await?;
+    let undated = ar.create_draft(db, &admin, 1, &invoice(None, "1")).await?;
     let undated_scan = attachments
-        .attach(&admin, 1, source, undated.id, &file)
+        .attach(db, &admin, 1, source, undated.id, &file)
         .await?;
-    ar.discard_draft(&admin, 1, undated.id).await?;
+    ar.discard_draft(db, &admin, 1, undated.id).await?;
     let retained = attachments
-        .get_attachment(&admin, 1, undated_scan.id)
+        .get_attachment(db, &admin, 1, undated_scan.id)
         .await?;
     assert_eq!(retained.retain_until, undated_scan.retain_until);
     assert_eq!(retained.document_date, undated_scan.document_date);
     let discarded_capture = attachments
-        .attach(&admin, 1, source, undated.id, &file)
+        .attach(db, &admin, 1, source, undated.id, &file)
         .await?;
     assert_eq!(discarded_capture.document_date, undated_scan.document_date);
     assert!(matches!(
         attachments
-            .remove(&admin, 1, undated_scan.id, "Discard is final")
+            .remove(db, &admin, 1, undated_scan.id, "Discard is final")
             .await,
         Err(AttachmentError::DocumentFinal)
     ));
-    ar.update_draft(&admin, 1, draft.id, &json!({"issue_date":"2026-08-31"}))
+    ar.update_draft(db, &admin, 1, draft.id, &json!({"issue_date":"2026-08-31"}))
         .await?;
-    ar.update_customer(&admin, 1, customer.id, &json!({"payment_terms_days":15}))
-        .await?;
+    ar.update_customer(
+        db,
+        &admin,
+        1,
+        customer.id,
+        &json!({"payment_terms_days":15}),
+    )
+    .await?;
     // Issuing asks only the customer's status, not Companies, but the issuer
     // copies the company's facts onto the invoice under their own Companies
     // view: without it, or with a fact restricted for them, the issue is
     // refused with what to do.
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             bilibi_company::VIEW,
@@ -268,7 +296,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         )
         .await?;
     assert!(matches!(
-        einvoice.prefill_party(&admin, 1, party.id).await,
+        einvoice.prefill_party(db, &admin, 1, party.id).await,
         Err(bilibi_finance_einvoice::EinvoiceError::Invalid(fields))
             if fields.iter().any(|f| f.field == "buyer" && (f.message.contains("Companies view permission") || f.message.contains("is restricted for you")))
     ));
@@ -277,47 +305,51 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         Err(bilibi_agent_api::Error::InvalidInput(fields)) if fields.contains_key("buyer"))
     );
     field(
-        ar.issue_document(&admin, 1, draft.id).await,
+        ar.issue_document(db, &admin, 1, draft.id).await,
         "customer_id",
         "needs Companies view permission to copy the company's tax ID onto the document",
     );
     grants
-        .set_direct(&admin, admin.user(), bilibi_company::VIEW, None)
+        .set_direct(db, &admin, admin.user(), bilibi_company::VIEW, None)
         .await?;
     db.get().await?.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) VALUES(1,4,'companies','tax_id') ON CONFLICT DO NOTHING", &[]).await?;
-    assert!(matches!(einvoice.prefill_party(&admin, 1, party.id).await,
-        Err(bilibi_finance_einvoice::EinvoiceError::Invalid(fields)) if fields.iter().any(|f| f.field == "buyer" && f.message.contains("tax ID is restricted"))));
+    assert!(
+        matches!(einvoice.prefill_party(db, &admin, 1, party.id).await,
+        Err(bilibi_finance_einvoice::EinvoiceError::Invalid(fields)) if fields.iter().any(|f| f.field == "buyer" && f.message.contains("tax ID is restricted")))
+    );
     assert!(
         matches!(prefill_handler.call(&**db.get().await?, &admin, &prefill_input).await,
         Err(bilibi_agent_api::Error::InvalidInput(fields)) if fields.contains_key("buyer"))
     );
     field(
-        ar.issue_document(&admin, 1, draft.id).await,
+        ar.issue_document(db, &admin, 1, draft.id).await,
         "customer_id",
         "the company's tax ID is restricted for you, so it cannot be copied onto the document; ask an administrator to lift the restriction",
     );
     assert_eq!(
-        ar.get_customer(&admin, 1, customer.id)
+        ar.get_customer(db, &admin, 1, customer.id)
             .await?
             .party
             .restricted,
         vec!["tax_id".to_owned()]
     );
     db.get().await?.execute("DELETE FROM field_restrictions WHERE tenant_id=1 AND role_id=4 AND table_id='companies' AND field_id='tax_id'", &[]).await?;
-    ar.update_tax_code(&admin, 1, tax.id, &json!({"name":"R2 renamed tax"}))
+    ar.update_tax_code(db, &admin, 1, tax.id, &json!({"name":"R2 renamed tax"}))
         .await?;
     // Direct denial must be checked again even on an already sealed owner scope.
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             bilibi_finance_receivables::ISSUE,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let denied = ar.issue_document(&admin, 1, draft.id).await;
+    let denied = ar.issue_document(db, &admin, 1, draft.id).await;
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             bilibi_finance_receivables::ISSUE,
@@ -329,9 +361,10 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         let ar = ar.clone();
         let admin = admin.clone();
         let draft_id = draft.id;
-        tokio::spawn(async move { ar.issue_document(&admin, 1, draft_id).await })
+        let mut work = pool.open();
+        tokio::spawn(async move { ar.issue_document(&mut work, &admin, 1, draft_id).await })
     };
-    let a = ar.issue_document(&admin, 1, draft.id).await;
+    let a = ar.issue_document(db, &admin, 1, draft.id).await;
     let b = competing.await?;
     assert_ne!(a.is_ok(), b.is_ok());
     let first = match (a, b) {
@@ -352,7 +385,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     assert_eq!(first.tax_lines, draft.tax_lines);
     assert_eq!(first.total, money("110"));
     let before_rename = ar
-        .aged_receivables(&admin, 1, date(2026, 9, 1), &AgingOptions::default())
+        .aged_receivables(db, &admin, 1, date(2026, 9, 1), &AgingOptions::default())
         .await?;
     let before_rename_pins = before_rename.pins();
     db.get()
@@ -363,14 +396,15 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         )
         .await?;
     assert_eq!(
-        ar.get_customer(&admin, 1, customer.id).await?.name,
+        ar.get_customer(db, &admin, 1, customer.id).await?.name,
         "R2 later party"
     );
-    let frozen = ar.get_document(&admin, 1, first.id).await?;
+    let frozen = ar.get_document(db, &admin, 1, first.id).await?;
     assert_eq!(frozen.party_name, first.party_name);
     assert_eq!(frozen.party_tax_identifier, first.party_tax_identifier);
     let after_rename = ar
         .aged_receivables(
+            db,
             &admin,
             1,
             date(2026, 9, 1),
@@ -407,42 +441,55 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .all(|d| d.party_name == first.party_name.as_deref().unwrap()));
     // Attachment labels are capture snapshots; a new capture reads the final source label.
     let final_scan = attachments
-        .attach(&admin, 1, source, first.id, &file)
+        .attach(db, &admin, 1, source, first.id, &file)
         .await?;
     assert_eq!(
         attachments
-            .get_attachment(&admin, 1, final_scan.id)
+            .get_attachment(db, &admin, 1, final_scan.id)
             .await?
             .document_label,
         "Invoice 1"
     );
     assert!(matches!(
-        attachments.remove(&admin, 1, scan.id, "Final").await,
+        attachments.remove(db, &admin, 1, scan.id, "Final").await,
         Err(AttachmentError::DocumentFinal)
     ));
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             bilibi_finance_receivables::VIEW,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let hidden = attachments.get_attachment(&admin, 1, scan.id).await;
+    let hidden = attachments.get_attachment(db, &admin, 1, scan.id).await;
     grants
-        .set_direct(&admin, admin.user(), bilibi_finance_receivables::VIEW, None)
+        .set_direct(
+            db,
+            &admin,
+            admin.user(),
+            bilibi_finance_receivables::VIEW,
+            None,
+        )
         .await?;
     assert!(matches!(hidden, Err(AttachmentError::Unauthorized)));
     assert!(matches!(
-        ar.update_draft(&admin, 1, first.id, &json!({"description":"not editable"}))
-            .await,
+        ar.update_draft(
+            db,
+            &admin,
+            1,
+            first.id,
+            &json!({"description":"not editable"})
+        )
+        .await,
         Err(R::NotADraft)
     ));
     println!(
         "issue: party/terms frozen at issue, saved lines/tax preserved; concurrent issue exactly once; live grants and attachment finality"
     );
 
-    ar.configure(&admin, 1, &json!({"receivable_account_id":control2}))
+    ar.configure(db, &admin, 1, &json!({"receivable_account_id":control2}))
         .await?;
     for deposit in [control1, control2] {
         let mut refused = payment(
@@ -452,7 +499,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         );
         refused["deposit_account_id"] = json!(deposit);
         field(
-            ar.record_payment(&admin, 1, &refused).await,
+            ar.record_payment(db, &admin, 1, &refused).await,
             "deposit_account_id",
             "is an account that records amounts customers owe; choose the bank or cash account receipts are paid into",
         );
@@ -462,6 +509,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     // real outstanding invoice on its inactive control without bypassing guards.
     let offset = ledger
         .post_entry(
+            db,
             &admin,
             1,
             &NewEntry {
@@ -478,6 +526,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .await?;
     ledger
         .update_account(
+            db,
             &admin,
             1,
             control1,
@@ -489,6 +538,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .await?;
     ledger
         .reverse_entry(
+            db,
             &admin,
             1,
             offset.id,
@@ -500,17 +550,17 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         )
         .await?;
     let second = ar
-        .create_draft(&admin, 1, &invoice(Some("2026-09-01"), "200"))
+        .create_draft(db, &admin, 1, &invoice(Some("2026-09-01"), "200"))
         .await?;
-    let second = ar.issue_document(&admin, 1, second.id).await?;
+    let second = ar.issue_document(db, &admin, 1, second.id).await?;
     assert_eq!(second.receivable_account_id, Some(control2));
     assert_eq!(second.document_number, Some(2));
     let credit = |day: &str, price: &str| json!({"kind":"credit_note","series_id":series[1].id,"customer_id":customer.id,"credited_document_id":first.id,"issue_date":day,"description":"Service adjustment","lines":[{"description":"R2 credit","quantity":"1","unit_price":price,"tax_code_id":tax.id}]});
     let excessive = ar
-        .create_draft(&admin, 1, &credit("2026-10-02", "101"))
+        .create_draft(db, &admin, 1, &credit("2026-10-02", "101"))
         .await?;
     field(
-        ar.issue_document(&admin, 1, excessive.id).await,
+        ar.issue_document(db, &admin, 1, excessive.id).await,
         "total",
         "exceeds what the credited invoice still owes",
     );
@@ -546,10 +596,15 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
             "owes less than the allocated amount",
         ),
     ] {
-        field(ar.record_payment(&admin, 1, &attrs).await, name, message);
+        field(
+            ar.record_payment(db, &admin, 1, &attrs).await,
+            name,
+            message,
+        );
     }
     assert!(matches!(
         ar.record_payment(
+            db,
             &admin,
             1,
             &payment(
@@ -564,11 +619,12 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     let mut malformed = valid.clone();
     malformed["payment_date"] = json!(false);
     assert!(matches!(
-        ar.record_payment(&admin, 1, &malformed).await,
+        ar.record_payment(db, &admin, 1, &malformed).await,
         Err(R::Invalid(_))
     ));
     ledger
         .update_account(
+            db,
             &admin,
             1,
             bank,
@@ -578,9 +634,10 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
             },
         )
         .await?;
-    let inactive = ar.record_payment(&admin, 1, &valid).await;
+    let inactive = ar.record_payment(db, &admin, 1, &valid).await;
     ledger
         .update_account(
+            db,
             &admin,
             1,
             bank,
@@ -594,30 +651,30 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
 
     // Close a real fiscal period: numbering, rows and audits must all roll back.
     let year = ledger
-        .list_fiscal_years(&admin, 1)
+        .list_fiscal_years(db, &admin, 1)
         .await?
         .into_iter()
         .find(|y| y.start_date == date(2026, 1, 1))
         .expect("2026 year");
     let january = year.periods[0].id;
     ledger
-        .close_period(&admin, 1, january, Some("R2 closed-period proof"))
+        .close_period(db, &admin, 1, january, Some("R2 closed-period proof"))
         .await?;
     let closed = ar
-        .create_draft(&admin, 1, &invoice(Some("2026-01-15"), "1"))
+        .create_draft(db, &admin, 1, &invoice(Some("2026-01-15"), "1"))
         .await?;
     let before: Value = db.get().await?.query_one("SELECT jsonb_build_array((SELECT count(*) FROM finance_receivables_payments),(SELECT count(*) FROM finance_ledger_entries),(SELECT count(*) FROM base_audit_mutations))", &[]).await?.get(0);
-    let issue_refusal = ar.issue_document(&admin, 1, closed.id).await;
+    let issue_refusal = ar.issue_document(db, &admin, 1, closed.id).await;
     let after: Value = db.get().await?.query_one("SELECT jsonb_build_array((SELECT count(*) FROM finance_receivables_payments),(SELECT count(*) FROM finance_ledger_entries),(SELECT count(*) FROM base_audit_mutations))", &[]).await?.get(0);
     assert_eq!(before, after);
     // A payment in a closed month needs a previously issued invoice in that month.
     // The invoice is backdated only after reopening, then the same period is closed.
     ledger
-        .reopen_period(&admin, 1, january, "R2 restore period")
+        .reopen_period(db, &admin, 1, january, "R2 restore period")
         .await?;
     assert!(matches!(issue_refusal, Err(R::Ledger(_))));
     assert!(ar
-        .get_document(&admin, 1, closed.id)
+        .get_document(db, &admin, 1, closed.id)
         .await?
         .document_number
         .is_none());
@@ -625,15 +682,22 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     // source authorization refusal is refresh metadata, not lost issuance.
     grants
         .set_direct(
+            db,
             &admin,
             admin.user(),
             bilibi_finance_receivables::VIEW,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let narrow_issue = ar.issue_document(&admin, 1, closed.id).await;
+    let narrow_issue = ar.issue_document(db, &admin, 1, closed.id).await;
     grants
-        .set_direct(&admin, admin.user(), bilibi_finance_receivables::VIEW, None)
+        .set_direct(
+            db,
+            &admin,
+            admin.user(),
+            bilibi_finance_receivables::VIEW,
+            None,
+        )
         .await?;
     let closed = narrow_issue?;
     assert_eq!(closed.document_number, Some(3));
@@ -642,15 +706,15 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         Some("error: unauthorized")
     );
     ledger
-        .close_period(&admin, 1, january, Some("R2 payment refusal"))
+        .close_period(db, &admin, 1, january, Some("R2 payment refusal"))
         .await?;
     // Bilimbi List.wrap accepts a single allocation object as well as arrays.
     let closed_payment = payment("2026-01-16", "1.10", allocation(closed.id, "1.10"));
     let before: Value = db.get().await?.query_one("SELECT jsonb_build_array((SELECT count(*) FROM finance_receivables_payments),(SELECT count(*) FROM finance_ledger_entries),(SELECT count(*) FROM base_audit_mutations))", &[]).await?.get(0);
-    let refused = ar.record_payment(&admin, 1, &closed_payment).await;
+    let refused = ar.record_payment(db, &admin, 1, &closed_payment).await;
     let after: Value = db.get().await?.query_one("SELECT jsonb_build_array((SELECT count(*) FROM finance_receivables_payments),(SELECT count(*) FROM finance_ledger_entries),(SELECT count(*) FROM base_audit_mutations))", &[]).await?.get(0);
     ledger
-        .reopen_period(&admin, 1, january, "R2 restore period")
+        .reopen_period(db, &admin, 1, january, "R2 restore period")
         .await?;
     assert!(matches!(refused, Err(R::Ledger(_))), "{refused:?}");
     assert_eq!(before, after);
@@ -658,22 +722,22 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     // capture must roll everything back, without consuming a series number.
     let before_capture: Value = db.get().await?.query_one("SELECT jsonb_build_array((SELECT count(*) FROM finance_receivables_payments),(SELECT count(*) FROM finance_ledger_entries),(SELECT count(*) FROM base_audit_mutations))", &[]).await?.get(0);
     db.get().await?.batch_execute("CREATE FUNCTION nr2_refuse_capture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.auditable_type='finance.receivables.allocation' THEN RAISE EXCEPTION 'NR2 capture fault'; END IF; RETURN NEW; END $$; CREATE TRIGGER nr2_capture_fault BEFORE INSERT ON base_audit_mutations FOR EACH ROW EXECUTE FUNCTION nr2_refuse_capture()").await?;
-    let failed_capture = ar.record_payment(&admin, 1, &closed_payment).await;
+    let failed_capture = ar.record_payment(db, &admin, 1, &closed_payment).await;
     db.get().await?.batch_execute("DROP TRIGGER nr2_capture_fault ON base_audit_mutations; DROP FUNCTION nr2_refuse_capture()").await?;
     let after_capture: Value = db.get().await?.query_one("SELECT jsonb_build_array((SELECT count(*) FROM finance_receivables_payments),(SELECT count(*) FROM finance_ledger_entries),(SELECT count(*) FROM base_audit_mutations))", &[]).await?.get(0);
     assert!(matches!(failed_capture, Err(R::Failed(_))));
     assert_eq!(after_capture, before_capture);
     // Settle the auxiliary January invoice, keeping its distinct tax out of later windows.
-    let jan_payment = ar.record_payment(&admin, 1, &closed_payment).await?;
+    let jan_payment = ar.record_payment(db, &admin, 1, &closed_payment).await?;
     assert_eq!(jan_payment.payment_number, 1);
     field(
-        ar.configure(&admin, 1, &json!({"receivable_account_id":bank}))
+        ar.configure(db, &admin, 1, &json!({"receivable_account_id":bank}))
             .await,
         "receivable_account_id",
         "is an account receipts are paid into (a bank or cash account); choose the account that records amounts customers owe",
     );
     let baseline = ar
-        .aged_receivables(&admin, 1, date(2026, 10, 6), &AgingOptions::default())
+        .aged_receivables(db, &admin, 1, date(2026, 10, 6), &AgingOptions::default())
         .await?;
     let baseline_customer = baseline
         .customers
@@ -685,17 +749,24 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     let pin = baseline.through_entry_number;
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     companies
-        .suspend_company(&admin, party.id, Some("Walkthrough: customer suspended"))
+        .suspend_company(
+            db,
+            &admin,
+            party.id,
+            Some("Walkthrough: customer suspended"),
+        )
         .await?;
     field(
-        ar.create_draft(&admin, 1, &invoice(Some("2026-09-10"), "1"))
+        ar.create_draft(db, &admin, 1, &invoice(Some("2026-09-10"), "1"))
             .await,
         "customer_id",
         "This company is suspended, so it cannot be invoiced",
     );
-    let paid = ar.record_payment(&admin, 1, &valid).await?;
+    let paid = ar.record_payment(db, &admin, 1, &valid).await?;
     assert_eq!(paid.payment_number, 2);
-    let entry = ledger.get_entry(&admin, 1, paid.ledger_entry_id).await?;
+    let entry = ledger
+        .get_entry(db, &admin, 1, paid.ledger_entry_id)
+        .await?;
     assert_eq!(entry.lines.len(), 3);
     assert!(entry
         .lines
@@ -706,12 +777,12 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .iter()
         .any(|l| l.account_id == control2 && l.credit == money("110")));
     let payment_scan = attachments
-        .attach(&admin, 1, "finance/receivables/payment", paid.id, &file)
+        .attach(db, &admin, 1, "finance/receivables/payment", paid.id, &file)
         .await?;
     assert_eq!(payment_scan.document_label, "Payment 2");
     assert!(matches!(
         attachments
-            .remove(&admin, 1, payment_scan.id, "Final payment")
+            .remove(db, &admin, 1, payment_scan.id, "Final payment")
             .await,
         Err(AttachmentError::DocumentFinal)
     ));
@@ -719,6 +790,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         assert!(matches!(
             ledger
                 .reverse_entry(
+                    db,
                     &admin,
                     1,
                     id,
@@ -734,6 +806,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     }
     field(
         ar.reverse_payment(
+            db,
             &admin,
             1,
             paid.id,
@@ -745,6 +818,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     );
     let reversed = ar
         .reverse_payment(
+            db,
             &admin,
             1,
             paid.id,
@@ -755,6 +829,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     assert_eq!(reversed.amount, paid.amount);
     assert!(matches!(
         ar.reverse_payment(
+            db,
             &admin,
             1,
             paid.id,
@@ -765,25 +840,28 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     ));
     let partial = ar
         .record_payment(
+            db,
             &admin,
             1,
             &payment("2026-09-25", "55", json!([allocation(first.id, "55")])),
         )
         .await?;
     ar.record_payment(
+        db,
         &admin,
         1,
         &payment("2026-10-01", "11", json!([allocation(first.id, "11")])),
     )
     .await?;
     let note = ar
-        .create_draft(&admin, 1, &credit("2026-10-02", "20"))
+        .create_draft(db, &admin, 1, &credit("2026-10-02", "20"))
         .await?;
-    let note = ar.issue_document(&admin, 1, note.id).await?;
+    let note = ar.issue_document(db, &admin, 1, note.id).await?;
     assert_eq!(note.document_number, Some(1));
     assert_eq!(note.receivable_account_id, Some(control1));
     assert_eq!(note.total, money("22"));
     ar.reverse_payment(
+        db,
         &admin,
         1,
         partial.id,
@@ -791,10 +869,16 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     )
     .await?;
     companies
-        .reactivate_company(&admin, party.id, Some("Walkthrough: customer reactivated"))
+        .reactivate_company(
+            db,
+            &admin,
+            party.id,
+            Some("Walkthrough: customer reactivated"),
+        )
         .await?;
     let reproduced = ar
         .aged_receivables(
+            db,
             &admin,
             1,
             date(2026, 10, 6),
@@ -820,7 +904,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         (date(2026, 10, 5), "297"),
     ] {
         let aged = ar
-            .aged_receivables(&admin, 1, day, &AgingOptions::default())
+            .aged_receivables(db, &admin, 1, day, &AgingOptions::default())
             .await?;
         assert_eq!(
             aged.customers
@@ -834,6 +918,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     }
     let taxes = ar
         .tax_totals(
+            db,
             &admin,
             1,
             &TaxOptions {
@@ -880,6 +965,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     ] {
         let rows = ar
             .received_tax_totals(
+                db,
                 &admin,
                 1,
                 &ReceivedTaxOptions {
@@ -908,6 +994,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     }
     let outside = ar
         .received_tax_totals(
+            db,
             &admin,
             1,
             &ReceivedTaxOptions {
@@ -924,6 +1011,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     );
     let settled = ar
         .record_payment(
+            db,
             &admin,
             1,
             &payment(
@@ -935,17 +1023,18 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .await?;
     assert_eq!(settled.payment_number, 5);
     assert_eq!(
-        ar.get_document(&admin, 1, first.id).await?.outstanding,
+        ar.get_document(db, &admin, 1, first.id).await?.outstanding,
         Some(Money::ZERO)
     );
     assert_eq!(
-        ar.get_document(&admin, 1, second.id).await?.outstanding,
+        ar.get_document(db, &admin, 1, second.id).await?.outstanding,
         Some(Money::ZERO)
     );
 
     // Equal and opposite differences must not net away across control accounts.
     let manual = ledger
         .post_entry(
+            db,
             &admin,
             1,
             &NewEntry {
@@ -964,7 +1053,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         )
         .await?;
     let tied = ar
-        .tie_out_control_accounts(&admin, 1, date(2026, 10, 7), &Default::default())
+        .tie_out_control_accounts(db, &admin, 1, date(2026, 10, 7), &Default::default())
         .await?;
     let one = tied
         .accounts
@@ -987,6 +1076,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     assert_eq!(tied.total_difference, money("0").amount());
     ledger
         .reverse_entry(
+            db,
             &admin,
             1,
             manual.id,
@@ -998,7 +1088,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         )
         .await?;
     let restored = ar
-        .tie_out_control_accounts(&admin, 1, date(2026, 10, 8), &Default::default())
+        .tie_out_control_accounts(db, &admin, 1, date(2026, 10, 8), &Default::default())
         .await?;
     assert!(restored
         .accounts
@@ -1012,7 +1102,9 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     let mut cursor = None;
     let mut issued = Vec::new();
     loop {
-        let page = ar.list_issued_documents(&admin, 1, Some(1), cursor).await?;
+        let page = ar
+            .list_issued_documents(db, &admin, 1, Some(1), cursor)
+            .await?;
         if page.is_empty() {
             break;
         }
@@ -1030,6 +1122,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     loop {
         let page = ar
             .list_payments(
+                db,
                 &admin,
                 1,
                 &PaymentQuery {
@@ -1050,21 +1143,23 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     }
     assert_eq!(payments, vec![1, 2, 3, 4, 5]);
     assert!(matches!(
-        ar.get_payment(&admin, 1, i64::MAX).await,
+        ar.get_payment(db, &admin, 1, i64::MAX).await,
         Err(R::PaymentNotFound)
     ));
     assert!(matches!(
-        ar.get_document(&admin, 1, i64::MAX).await,
+        ar.get_document(db, &admin, 1, i64::MAX).await,
         Err(R::DocumentNotFound)
     ));
-    assert!(ar.get_payment(&other, 1, paid.id).await.is_err());
+    assert!(ar.get_payment(db, &other, 1, paid.id).await.is_err());
     for limit in [0, 501] {
         assert!(matches!(
-            ar.list_issued_documents(&admin, 1, Some(limit), None).await,
+            ar.list_issued_documents(db, &admin, 1, Some(limit), None)
+                .await,
             Err(R::InvalidOption)
         ));
         assert!(matches!(
             ar.list_payments(
+                db,
                 &admin,
                 1,
                 &PaymentQuery {
@@ -1080,12 +1175,14 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         ));
     }
     assert!(matches!(
-        ar.list_issued_documents(&admin, 1, None, Some(-1)).await,
+        ar.list_issued_documents(db, &admin, 1, None, Some(-1))
+            .await,
         Err(R::InvalidOption)
     ));
     for buckets in [vec![], vec![0], vec![30, 30], vec![60, 30], vec![36501]] {
         assert!(matches!(
             ar.aged_receivables(
+                db,
                 &admin,
                 1,
                 date(2026, 10, 1),
@@ -1102,6 +1199,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     }
     assert!(matches!(
         ar.tax_totals(
+            db,
             &admin,
             1,
             &TaxOptions {
@@ -1115,6 +1213,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     ));
     assert!(matches!(
         ar.tax_totals(
+            db,
             &admin,
             1,
             &TaxOptions {
@@ -1128,6 +1227,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     for months in [0, 121] {
         assert!(matches!(
             ar.received_tax_totals(
+                db,
                 &admin,
                 1,
                 &ReceivedTaxOptions {
@@ -1143,6 +1243,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     }
     let pinned_tax = ar
         .tax_totals(
+            db,
             &admin,
             1,
             &TaxOptions {
@@ -1156,13 +1257,13 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     let mut pinned_receipts = ReceivedTaxOptions::new(date(2026, 9, 10), date(2026, 9, 30));
     pinned_receipts.through_entry_number = Some(pin);
     assert!(ar
-        .received_tax_totals(&admin, 1, &pinned_receipts)
+        .received_tax_totals(db, &admin, 1, &pinned_receipts)
         .await?
         .iter()
         .all(|r| r.tax_code_id != tax.id));
     for (day, bucket) in [(date(2026, 9, 15), 0), (date(2026, 9, 16), 1)] {
         let aging = ar
-            .aged_receivables(&admin, 1, day, &AgingOptions::default())
+            .aged_receivables(db, &admin, 1, day, &AgingOptions::default())
             .await?;
         let doc = aging
             .customers
@@ -1177,24 +1278,25 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     // Competing receipts cannot both consume the same outstanding balance;
     // competing reversals cannot restore it twice.
     let race = ar
-        .create_draft(&admin, 1, &invoice(Some("2026-11-01"), "10"))
+        .create_draft(db, &admin, 1, &invoice(Some("2026-11-01"), "10"))
         .await?;
-    let race = ar.issue_document(&admin, 1, race.id).await?;
+    let race = ar.issue_document(db, &admin, 1, race.id).await?;
     let receipt = payment("2026-11-02", "7", allocation(race.id, "7"));
     let competing = {
         let ar = ar.clone();
         let admin = admin.clone();
         let receipt = receipt.clone();
-        tokio::spawn(async move { ar.record_payment(&admin, 1, &receipt).await })
+        let mut work = pool.open();
+        tokio::spawn(async move { ar.record_payment(&mut work, &admin, 1, &receipt).await })
     };
-    let a = ar.record_payment(&admin, 1, &receipt).await;
+    let a = ar.record_payment(db, &admin, 1, &receipt).await;
     let b = competing.await?;
     let winner = match (a, b) {
         (Ok(p), Err(R::Invalid(_))) | (Err(R::Invalid(_)), Ok(p)) => p,
         other => panic!("competing settlements: {other:?}"),
     };
     assert_eq!(
-        ar.get_document(&admin, 1, race.id).await?.outstanding,
+        ar.get_document(db, &admin, 1, race.id).await?.outstanding,
         Some(money("4"))
     );
     let reversal = json!({"reversal_date":"2026-11-03", "reason":"R2 concurrent reversal"});
@@ -1203,24 +1305,31 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         let admin = admin.clone();
         let reversal = reversal.clone();
         let payment_id = winner.id;
-        tokio::spawn(async move { ar.reverse_payment(&admin, 1, payment_id, &reversal).await })
+        let mut work = pool.open();
+        tokio::spawn(async move {
+            ar.reverse_payment(&mut work, &admin, 1, payment_id, &reversal)
+                .await
+        })
     };
-    let a = ar.reverse_payment(&admin, 1, winner.id, &reversal).await;
+    let a = ar
+        .reverse_payment(db, &admin, 1, winner.id, &reversal)
+        .await;
     let b = competing.await?;
     assert!(matches!(
         (a, b),
         (Ok(_), Err(R::AlreadyReversed)) | (Err(R::AlreadyReversed), Ok(_))
     ));
     assert_eq!(
-        ar.get_document(&admin, 1, race.id).await?.outstanding,
+        ar.get_document(db, &admin, 1, race.id).await?.outstanding,
         Some(money("11"))
     );
 
     let fractional = ar
-        .create_draft(&admin, 1, &invoice(Some("2026-11-04"), "1"))
+        .create_draft(db, &admin, 1, &invoice(Some("2026-11-04"), "1"))
         .await?;
-    let fractional = ar.issue_document(&admin, 1, fractional.id).await?;
+    let fractional = ar.issue_document(db, &admin, 1, fractional.id).await?;
     ar.record_payment(
+        db,
         &admin,
         1,
         &payment("2026-11-05", "0.01", allocation(fractional.id, "0.01")),
@@ -1228,6 +1337,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     .await?;
     let fractions = ar
         .received_tax_totals(
+            db,
             &admin,
             1,
             &ReceivedTaxOptions::new(date(2026, 11, 5), date(2026, 11, 5)),
@@ -1254,7 +1364,9 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         let mut after = None;
         let mut count = 0;
         loop {
-            let page = ar.evidence_page(&admin, 1, dataset, Some(1), after).await?;
+            let page = ar
+                .evidence_page(db, &admin, 1, dataset, Some(1), after)
+                .await?;
             for row in &page.rows {
                 assert_eq!(row.len(), page.fields.len());
                 let id = row[0].as_i64().expect("evidence id");
@@ -1304,7 +1416,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         ("payment", 1, -1),
     ] {
         assert!(matches!(
-            ar.evidence_page(&admin, 1, dataset, Some(limit), Some(after))
+            ar.evidence_page(db, &admin, 1, dataset, Some(limit), Some(after))
                 .await,
             Err(R::InvalidOption)
         ));
@@ -1312,7 +1424,7 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
 
     // Every hostile statement lives in a transaction rolled back even if a
     // guard regresses: never let a proof corrupt the subsequent app fixture.
-    let mut raw = db.get().await?;
+    let raw = db.get_mut().await?;
     for (table, predicate, column) in [
         (
             "finance_receivables_payments",
@@ -1367,9 +1479,8 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         let missing:i64=raw.query_one(&format!("SELECT count(*) FROM {table} r WHERE r.tenant_id=1 AND r.company_id=1 AND NOT EXISTS (SELECT 1 FROM base_audit_mutations a WHERE a.tenant_id=r.tenant_id AND a.auditable_type=$1 AND a.auditable_id=r.id::text)"),&[&format!("finance.receivables.{kind}")]).await?.get(0);
         assert_eq!(missing, 0, "unaudited {table}");
     }
-    drop(raw);
     let waiting = ar
-        .create_draft(&admin, 1, &invoice(Some("2026-10-08"), "1"))
+        .create_draft(db, &admin, 1, &invoice(Some("2026-10-08"), "1"))
         .await?;
     // An archived invoicing company keeps its records readable and refuses
     // every write, issuing included.
@@ -1377,9 +1488,9 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
         .await?
         .batch_execute("UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=1")
         .await?;
-    let refused = ar.record_payment(&admin, 1, &valid).await;
-    let not_issued = ar.issue_document(&admin, 1, waiting.id).await;
-    let readable = ar.get_payment(&admin, 1, paid.id).await;
+    let refused = ar.record_payment(db, &admin, 1, &valid).await;
+    let not_issued = ar.issue_document(db, &admin, 1, waiting.id).await;
+    let readable = ar.get_payment(db, &admin, 1, paid.id).await;
     db.get()
         .await?
         .batch_execute("UPDATE companies SET status='active' WHERE tenant_id=1 AND id=1")
@@ -1391,14 +1502,15 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     );
     assert!(readable.is_ok());
     companies
-        .archive_company(&admin, party.id, Some("Walkthrough: customer archived"))
+        .archive_company(db, &admin, party.id, Some("Walkthrough: customer archived"))
         .await?;
     field(
-        ar.issue_document(&admin, 1, waiting.id).await,
+        ar.issue_document(db, &admin, 1, waiting.id).await,
         "customer_id",
         "This company is archived, so it cannot be invoiced",
     );
     ar.reverse_payment(
+        db,
         &admin,
         1,
         settled.id,
@@ -1407,16 +1519,18 @@ pub async fn run(db: &Db, services: &Services) -> Result<(), Box<dyn std::error:
     .await?;
     let archived_payment = ar
         .record_payment(
+            db,
             &admin,
             1,
             &payment("2026-10-09", "1", json!([allocation(first.id, "1")])),
         )
         .await?;
     let archived_credit = ar
-        .create_draft(&admin, 1, &credit("2026-10-10", "1"))
+        .create_draft(db, &admin, 1, &credit("2026-10-10", "1"))
         .await?;
-    ar.issue_document(&admin, 1, archived_credit.id).await?;
+    ar.issue_document(db, &admin, 1, archived_credit.id).await?;
     ar.reverse_payment(
+        db,
         &admin,
         1,
         archived_payment.id,

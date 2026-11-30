@@ -140,14 +140,18 @@ impl Books {
     /// will not read says so, apart from one whose book is simply not open.
     async fn row(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: &Company,
         current: Option<i64>,
         today: Date,
         currencies: &mut BTreeSet<String>,
     ) -> Result<Option<FlexRow>> {
-        let can_open = self.pages.allowed(scope, crate::MANAGE_ACCOUNTS).await?;
-        let book = match self.pages.book_in(scope, company.id).await? {
+        let can_open = self
+            .pages
+            .allowed(db, scope, crate::MANAGE_ACCOUNTS)
+            .await?;
+        let book = match self.pages.book_in(db, scope, company.id).await? {
             Ok(state) => match state.book {
                 Some(book) => Book::Open(book),
                 None => Book::NotOpen,
@@ -207,7 +211,7 @@ impl Books {
                             book.currency_code, book.minor_units
                         )),
                     );
-                match self.pages.years_in(scope, company.id).await? {
+                match self.pages.years_in(db, scope, company.id).await? {
                     Ok(years) if years.is_empty() => {
                         row = row
                             .slot(
@@ -340,9 +344,9 @@ impl Books {
         Ok((self.filter("year") == "all" || self.filter("year") == year_state).then_some(row))
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let companies = self.pages.companies(scope).await?;
-        let today = self.pages.today(scope).await?;
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
+        let companies = self.pages.companies(db, scope).await?;
+        let today = self.pages.today(db, scope).await?;
         let current = Pages::company(scope);
         let form = self.list.filters_form();
         let mut toolbar = FilterToolbar::new(
@@ -397,7 +401,7 @@ impl Books {
             let mut rows = Vec::new();
             for company in &companies {
                 if let Some(row) = self
-                    .row(scope, company, current, today, &mut currencies)
+                    .row(db, scope, company, current, today, &mut currencies)
                     .await?
                 {
                     rows.push(row);
@@ -440,7 +444,7 @@ impl Books {
         }
         // The currencies of the books on this page, named as Core Currency
         // names them, so the filter finds "ringgit" as well as "MYR".
-        let names = self.currency_names(scope).await?;
+        let names = self.currency_names(db, scope).await?;
         let filters = render(FilterRegion {
             toolbar,
             currency: filter_combobox(
@@ -477,7 +481,11 @@ impl Books {
 
 impl Books {
     /// Currency names by code, from the list a book is opened from.
-    async fn currency_names(&self, scope: &Scope) -> Result<BTreeMap<String, String>> {
+    async fn currency_names(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<BTreeMap<String, String>> {
         #[derive(Default, serde::Deserialize)]
         struct Options {
             #[serde(default)]
@@ -492,6 +500,7 @@ impl Books {
             match self
                 .pages
                 .read(
+                    db,
                     scope,
                     "finance.ledger.book.currencies",
                     serde_json::json!({}),
@@ -547,7 +556,7 @@ impl LiveState<Scope, Error> for Books {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }

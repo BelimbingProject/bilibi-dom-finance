@@ -29,7 +29,11 @@ fn handler(registry: &Registry, key: &str) -> Outcome<&'static dyn WriteHandler>
         _ => Err(Error::Invalid.into()),
     }
 }
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<()> {
     println!("\n== Reusable chart templates and proposal");
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let registry = services.get::<Registry>("base/agent_api.registry")?;
@@ -47,21 +51,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     ensure(
         matches!(
-            ledger.save_chart_template(&viewer, 1, &new).await,
+            ledger.save_chart_template(db, &viewer, 1, &new).await,
             Err(LedgerError::Unauthorized)
         ),
         "viewer cannot publish",
     )?;
     ensure(
         matches!(
-            ledger.save_chart_template(&staff, 1, &new).await,
+            ledger.save_chart_template(db, &staff, 1, &new).await,
             Err(LedgerError::Unauthorized)
         ),
         "account manager without publication permission cannot publish",
     )?;
     ensure(
         ledger
-            .save_chart_template(&outsider, 100, &new)
+            .save_chart_template(db, &outsider, 100, &new)
             .await
             .is_err(),
         "another tenant cannot publish the source chart",
@@ -72,17 +76,17 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     ensure(
         matches!(
-            ledger.save_chart_template(&manager, 100, &nested).await,
+            ledger.save_chart_template(db, &manager, 100, &nested).await,
             Err(LedgerError::Invalid(_))
         ),
         "nested optional branches are refused before mutation",
     )?;
     let input = json!({"company_id":100,"key":new.key,"name":new.name,"description":new.description,"optional_group_codes":new.optional_group_codes});
     let save = handler(&registry, "finance.ledger.chart_template.save")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("finance.walkthrough.template.rollback"),
         )
         .await?;
@@ -93,28 +97,26 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     save.commit(&mut tx, &manager, &input).await?;
     tx.rollback().await?;
-    drop(client);
     ensure(
         !ledger
-            .chart_templates(&manager, 100)
+            .chart_templates(db, &manager, 100)
             .await?
             .iter()
             .any(|t| t.key == "saved:practice-chart"),
         "a rolled-back publication is absent",
     )?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("finance.walkthrough.template.save"),
         )
         .await?;
     save.preview(tx.sql(), &manager, &input).await?;
     save.commit(&mut tx, &manager, &input).await?;
     tx.commit().await?;
-    drop(client);
     let account = ledger
-        .list_accounts(&manager, 100)
+        .list_accounts(db, &manager, 100)
         .await?
         .into_iter()
         .find(|a| a.postable())
@@ -124,10 +126,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         json!({"company_id":100,"account_id":account.id,"name":"Changed after template preview"});
     let mut stale_input = input.clone();
     stale_input["key"] = json!("stale-preview");
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("finance.walkthrough.template.stale"),
         )
         .await?;
@@ -144,17 +146,16 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "same-plan source edit refuses unreviewed publication",
     )?;
     tx.rollback().await?;
-    drop(client);
     ensure(
         ledger
-            .list_accounts(&manager, 100)
+            .list_accounts(db, &manager, 100)
             .await?
             .iter()
             .any(|a| a.id == account.id && a.name == account.name),
         "stale publication plan rolls back its earlier chart edit",
     )?;
     let template = ledger
-        .chart_templates(&manager, 100)
+        .chart_templates(db, &manager, 100)
         .await?
         .into_iter()
         .find(|t| t.key == "saved:practice-chart")
@@ -165,14 +166,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
     ensure(
         matches!(
-            ledger.save_chart_template(&manager, 100, &new).await,
+            ledger.save_chart_template(db, &manager, 100, &new).await,
             Err(LedgerError::Invalid(_))
         ),
         "duplicate publication is refused without overwriting",
     )?;
     ensure(
         ledger
-            .preview_chart_template(&outsider, 1, &template.key, &[])
+            .preview_chart_template(db, &outsider, 1, &template.key, &[])
             .await
             .is_err(),
         "published templates stay within the tenant",
@@ -180,7 +181,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     ensure(
         matches!(
             ledger
-                .propose_chart_template(&staff, 1, Some("my-small-business"))
+                .propose_chart_template(db, &staff, 1, Some("my-small-business"))
                 .await,
             Err(LedgerError::Unauthorized)
         ),
@@ -190,6 +191,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             bilibi_finance_ledger::MANAGE_TEMPLATES,
@@ -197,24 +199,24 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     ensure(
-        !ledger.list_accounts(&outsider, 1).await?.is_empty(),
+        !ledger.list_accounts(db, &outsider, 1).await?.is_empty(),
         "chart manager retains source read access while publication is denied",
     )?;
     ensure(
         matches!(
-            ledger.save_chart_template(&outsider, 1, &new).await,
+            ledger.save_chart_template(db, &outsider, 1, &new).await,
             Err(LedgerError::Unauthorized)
         ),
         "publication capability is checked independently of chart access",
     )?;
     grants
-        .set_direct(&admin, 1, bilibi_finance_ledger::MANAGE_TEMPLATES, None)
+        .set_direct(db, &admin, 1, bilibi_finance_ledger::MANAGE_TEMPLATES, None)
         .await?;
     let settings = services.get::<bilibi_settings::Settings>("base/settings.store")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             admin.mutation_context("finance.walkthrough.template.operator-default"),
         )
         .await?;
@@ -228,31 +230,30 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     tx.commit().await?;
-    drop(client);
     ensure(
-        ledger.chart_template_proposal(&manager, 100).await?["configured"]
+        ledger.chart_template_proposal(db, &manager, 100).await?["configured"]
             == json!("my-small-business"),
         "operator global default is proposed across tenants",
     )?;
     let propose = handler(&registry, "finance.ledger.chart_template.propose")?;
     let proposal = json!({"company_id":100,"template":template.key});
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("finance.walkthrough.template.propose"),
         )
         .await?;
     propose.preview(tx.sql(), &manager, &proposal).await?;
     propose.commit(&mut tx, &manager, &proposal).await?;
     tx.commit().await?;
-    drop(client);
     ensure(
-        ledger.chart_template_proposal(&manager, 100).await?["configured"] == json!(template.key),
+        ledger.chart_template_proposal(db, &manager, 100).await?["configured"]
+            == json!(template.key),
         "proposal round-trips through the contract",
     )?;
     ensure(
-        ledger.chart_template_proposal(&outsider, 1).await?["configured"]
+        ledger.chart_template_proposal(db, &outsider, 1).await?["configured"]
             == json!("my-small-business"),
         "tenant proposal leaves another tenant's inherited proposal unchanged",
     )?;
@@ -264,6 +265,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     ] {
         let company = match companies
             .create_company(
+                db,
                 &manager,
                 &NewCompany {
                     name: name.into(),
@@ -281,6 +283,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     for &company in &targets[..2] {
         ledger
             .open_book(
+                db,
                 &manager,
                 company,
                 &NewBook {
@@ -290,7 +293,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             )
             .await?;
         ensure(
-            ledger.list_accounts(&manager, company).await?.is_empty(),
+            ledger
+                .list_accounts(db, &manager, company)
+                .await?
+                .is_empty(),
             "opening with a configured proposal creates no accounts",
         )?;
         let sections = if company == targets[0] {
@@ -299,14 +305,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             vec![template.sections[0].key.clone()]
         };
         let preview = ledger
-            .preview_chart_template(&manager, company, &template.key, &sections)
+            .preview_chart_template(db, &manager, company, &template.key, &sections)
             .await?;
         let apply = handler(&registry, "finance.ledger.chart_template.apply")?;
         let input = json!({"company_id":company,"template":template.key,"sections":sections});
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 manager.mutation_context("finance.walkthrough.template.apply"),
             )
             .await?;
@@ -320,8 +326,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )?;
         apply.commit(&mut tx, &manager, &input).await?;
         tx.commit().await?;
-        drop(client);
-        let chart = ledger.list_accounts(&manager, company).await?;
+        let chart = ledger.list_accounts(db, &manager, company).await?;
         ensure(
             chart.len() == preview.template.rows.len(),
             "applied chart has exactly the reviewed rows",
@@ -332,7 +337,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )?;
         ensure(
             ledger
-                .trial_balance(&manager, company, date(2026, 12, 31), None)
+                .trial_balance(db, &manager, company, date(2026, 12, 31), None)
                 .await?
                 .rows
                 .is_empty(),
@@ -340,20 +345,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )?;
         ensure(
             ledger
-                .apply_chart_template(&manager, company, &template.key, &sections)
+                .apply_chart_template(db, &manager, company, &template.key, &sections)
                 .await
                 .is_err(),
             "retry cannot add duplicate accounts",
         )?;
     }
     let account = ledger
-        .list_accounts(&manager, targets[0])
+        .list_accounts(db, &manager, targets[0])
         .await?
         .into_iter()
         .find(|a| a.postable())
         .ok_or(Error::NotFound)?;
     ledger
         .update_account(
+            db,
             &manager,
             targets[0],
             account.id,
@@ -365,7 +371,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     ensure(
         ledger
-            .list_accounts(&manager, targets[1])
+            .list_accounts(db, &manager, targets[1])
             .await?
             .iter()
             .find(|a| a.code == account.code)
@@ -374,7 +380,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
     ensure(
         ledger
-            .chart_templates(&manager, 100)
+            .chart_templates(db, &manager, 100)
             .await?
             .into_iter()
             .find(|t| t.key == template.key)
@@ -383,13 +389,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
     ensure(
         !ledger
-            .preview_chart_template(&manager, 100, &template.key, &[])
+            .preview_chart_template(db, &manager, 100, &template.key, &[])
             .await?
             .applicable,
         "existing source chart cannot be reseeded",
     )?;
     let exported = ledger
-        .evidence_page(&manager, 100, "chart_template", Some(500), None)
+        .evidence_page(db, &manager, 100, "chart_template", Some(500), None)
         .await?;
     ensure(
         exported
@@ -409,9 +415,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         let manager = manager.clone();
         let racing = racing.clone();
         let target = targets[0];
-        tokio::spawn(async move { ledger.save_chart_template(&manager, target, &racing).await })
+        let mut work = pool.open();
+        tokio::spawn(async move {
+            ledger
+                .save_chart_template(&mut work, &manager, target, &racing)
+                .await
+        })
     };
-    let left = ledger.save_chart_template(&manager, 100, &racing).await;
+    let left = ledger.save_chart_template(db, &manager, 100, &racing).await;
     let right = competing.await?;
     ensure(
         matches!(
@@ -430,13 +441,15 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await
         .is_err();
     ensure(rejected, "database refuses editing a published snapshot")?;
-    ledger.propose_chart_template(&manager, 100, None).await?;
+    ledger
+        .propose_chart_template(db, &manager, 100, None)
+        .await?;
     ensure(
-        ledger.chart_template_proposal(&manager, 100).await?["proposed"].is_null(),
+        ledger.chart_template_proposal(db, &manager, 100).await?["proposed"].is_null(),
         "proposal can be cleared without changing charts",
     )?;
     ledger
-        .propose_chart_template(&manager, 100, Some(&template.key))
+        .propose_chart_template(db, &manager, 100, Some(&template.key))
         .await?;
     println!(
         "Browser setup company: {}; source company: 100; sign in as manager@other.example.test",

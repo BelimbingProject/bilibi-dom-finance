@@ -218,20 +218,20 @@ impl Index {
         Ok(row)
     }
 
-    async fn body(&self, scope: &Scope) -> Result<String> {
+    async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
         let company = company(scope)?;
         let accounts = told(
             self.pages
                 .reconciliation
-                .list_bank_accounts(scope, company)
+                .list_bank_accounts(db, scope, company)
                 .await,
         )?;
-        let chart = match self.pages.ledger.list_accounts(scope, company).await {
+        let chart = match self.pages.ledger.list_accounts(db, scope, company).await {
             Ok(v) => Some(v),
             Err(LedgerError::Failed(e)) => return Err(e),
             Err(_) => None,
         };
-        let manage = self.pages.allowed(scope, MANAGE_BANK_ACCOUNTS).await?;
+        let manage = self.pages.allowed(db, scope, MANAGE_BANK_ACCOUNTS).await?;
         let can_add = accounts.is_ok() && manage && chart.is_some();
         let add = |id: &'static str| -> Result<Html> {
             render(CreateButton {
@@ -308,7 +308,7 @@ impl Index {
                     errors,
                 } => {
                     let taken: Vec<i64> = accounts.iter().map(|a| a.ledger_account_id).collect();
-                    let company_name = self.pages.company_name(scope).await?;
+                    let company_name = self.pages.company_name(db, scope).await?;
                     dialogs::new_dialog(&company_name, chart, &taken, name, ledger, errors)?
                 }
                 Dialog::Edit {
@@ -356,7 +356,7 @@ impl Index {
         Ok(())
     }
 
-    async fn create(&mut self, scope: &Scope) -> Result<()> {
+    async fn create(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         let Some(Dialog::New {
             name,
             ledger,
@@ -376,6 +376,7 @@ impl Index {
             .pages
             .reconciliation
             .create_bank_account(
+                db,
                 scope,
                 company(scope)?,
                 &NewBankAccount {
@@ -414,7 +415,7 @@ impl Index {
         Ok(())
     }
 
-    async fn save(&mut self, scope: &Scope) -> Result<()> {
+    async fn save(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         let Some(Dialog::Edit {
             account,
             name,
@@ -431,6 +432,7 @@ impl Index {
             .pages
             .reconciliation
             .update_bank_account(
+                db,
                 scope,
                 company(scope)?,
                 account.id,
@@ -463,10 +465,15 @@ impl Index {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, value: &serde_json::Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        value: &serde_json::Value,
+    ) -> Result<()> {
         let event = event_type(value)?;
         if matches!(event, "new" | "edit" | "create" | "save" | "toggle_active")
-            && !self.pages.allowed(scope, MANAGE_BANK_ACCOUNTS).await?
+            && !self.pages.allowed(db, scope, MANAGE_BANK_ACCOUNTS).await?
         {
             self.flash = Some((StatusKind::Error, DENIED.into()));
             return Ok(());
@@ -490,11 +497,11 @@ impl Index {
             }
             "create" => {
                 self.keep(value)?;
-                self.create(scope).await?;
+                self.create(db, scope).await?;
             }
             "save" => {
                 self.keep(value)?;
-                self.save(scope).await?;
+                self.save(db, scope).await?;
             }
             "edit" => {
                 let Some(id) = record_id(value) else {
@@ -503,7 +510,7 @@ impl Index {
                 match told(
                     self.pages
                         .reconciliation
-                        .get_bank_account(scope, company(scope)?, id)
+                        .get_bank_account(db, scope, company(scope)?, id)
                         .await,
                 )? {
                     Ok(a) => {
@@ -527,13 +534,13 @@ impl Index {
                 };
                 let company = company(scope)?;
                 let r = &self.pages.reconciliation;
-                let toggled = match told(r.get_bank_account(scope, company, id).await)? {
+                let toggled = match told(r.get_bank_account(db, scope, company, id).await)? {
                     Ok(a) => {
                         let edit = BankAccountEdit {
                             active: Some(!a.active),
                             ..Default::default()
                         };
-                        told(r.update_bank_account(scope, company, a.id, &edit).await)?
+                        told(r.update_bank_account(db, scope, company, a.id, &edit).await)?
                     }
                     Err(e) => Err(e),
                 };
@@ -560,7 +567,7 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Params(v) => {
                     self.list = ListState::parse(v, SPEC.clone()).map_err(|_| Error::Invalid)?
                 }
-                LiveInput::Event(v) => self.event(request.scope, v).await?,
+                LiveInput::Event(v) => self.event(request.db, request.scope, v).await?,
             }
             if let Some(redirect) = self.redirect.take() {
                 return Ok(LiveBody {
@@ -570,7 +577,7 @@ impl LiveState<Scope, Error> for Index {
                 });
             }
             Ok(LiveBody {
-                html: self.body(request.scope).await?,
+                html: self.body(request.db, request.scope).await?,
                 query: self.list.to_params(),
                 ..Default::default()
             })

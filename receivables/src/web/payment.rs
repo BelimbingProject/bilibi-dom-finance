@@ -72,23 +72,31 @@ impl Payment {
             .map(|p| format!("Receipt {}", p.payment_reference))
     }
 
-    pub(super) async fn first(&mut self, scope: &Scope) -> Result<String> {
-        self.mounted(scope).await?;
-        self.body(scope).await
+    pub(super) async fn first(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<String> {
+        self.mounted(db, scope).await?;
+        self.body(db, scope).await
     }
 
     /// Load, then open the dialog the address asked for (`?do=reverse`).
-    pub(super) async fn mounted(&mut self, scope: &Scope) -> Result<()> {
-        self.load(scope).await?;
+    pub(super) async fn mounted(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
+        self.load(db, scope).await?;
         if self.requested.take().as_deref() == Some("reverse") {
-            self.ask_reverse(scope).await;
+            self.ask_reverse(db, scope).await;
         }
         Ok(())
     }
 
-    async fn ask_reverse(&mut self, scope: &Scope) {
+    async fn ask_reverse(&mut self, db: &bilibi_database::Db, scope: &Scope) {
         if self.can_post && self.record.as_ref().is_some_and(|p| p.reversal.is_none()) {
-            let today = self.pages.today(scope).await;
+            let today = self.pages.today(db, scope).await;
             self.reversing = Some((
                 HashMap::from([("reversal_date".to_owned(), today)]),
                 Errors::default(),
@@ -101,10 +109,11 @@ impl Payment {
         }
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.record = match self
             .pages
             .read(
+                db,
                 scope,
                 "finance.receivables.payment.get",
                 json!({"payment_id": self.id}),
@@ -115,14 +124,15 @@ impl Payment {
             Err(Error::NotFound) => None,
             Err(error) => return Err(error),
         };
-        self.can_post = self.pages.allowed(scope, POST_PAYMENTS).await?;
+        self.can_post = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         let Some(p) = &self.record else { return Ok(()) };
         let customer_id = p.customer_id;
-        self.figures = self.pages.figures(scope).await;
-        self.accounts = self.pages.accounts(scope).await;
+        self.figures = self.pages.figures(db, scope).await;
+        self.accounts = self.pages.accounts(db, scope).await;
         self.customer = self
             .pages
             .read(
+                db,
                 scope,
                 "finance.receivables.customer.get",
                 json!({"customer_id": customer_id}),
@@ -133,6 +143,7 @@ impl Payment {
         self.documents = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.document.list",
                 json!({"customer_id": customer_id, "kind": "invoice", "status": "issued"}),
@@ -143,7 +154,7 @@ impl Payment {
         Ok(())
     }
 
-    async fn body(&mut self, scope: &Scope) -> Result<String> {
+    async fn body(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
         let back = render(BackLink {
             href: RECEIPTS,
             id: "receivables-receipt-back",
@@ -165,10 +176,11 @@ impl Payment {
                 None,
             );
         };
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 [
                     Some(p.recorded_by_user_id),
@@ -485,7 +497,7 @@ impl LiveState<Scope, Error> for Payment {
                                 .map_err(bilibi_database::Error::refused)?,
                         );
                     }
-                    "ask_reverse" => self.ask_reverse(r.scope).await,
+                    "ask_reverse" => self.ask_reverse(r.db, r.scope).await,
                     "cancel_reverse" => self.reversing = None,
                     "reverse" => {
                         let form = params::form_values_checked(v, "reverse", params::FIELD_LIMIT)
@@ -498,6 +510,7 @@ impl LiveState<Scope, Error> for Payment {
                         match self
                             .pages
                             .write(
+                                r.db,
                                 r.scope,
                                 r.credential,
                                 "reverse",
@@ -532,13 +545,13 @@ impl LiveState<Scope, Error> for Payment {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.load(r.scope).await?;
+            self.load(r.db, r.scope).await?;
             if self.record.is_none() {
                 self.flash
                     .set(StatusKind::Error, "That receipt is no longer available.");
             }
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 ..LiveBody::default()
             })
         })

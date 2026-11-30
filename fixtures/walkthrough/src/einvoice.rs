@@ -49,7 +49,7 @@ pub struct Actors<'a> {
 
 /// Saves one company setting as the Settings screen would, for the manager.
 async fn save(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     company: i64,
@@ -58,10 +58,10 @@ async fn save(
 ) -> Result<String, Box<dyn std::error::Error>> {
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
     let settings = services.get::<Settings>("base/settings.store")?;
-    let mut client = db.get().await?;
+    let mut client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            client,
             scope.mutation_context("finance.einvoice.walkthrough.settings.save"),
         )
         .await?;
@@ -154,7 +154,7 @@ fn make_pems() -> Result<Pems, Box<dyn std::error::Error>> {
 }
 
 pub async fn prove(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     actors: &Actors<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -170,33 +170,35 @@ pub async fn prove(
     println!("\n== E-invoice code lists");
     println!("the authority publishes: {:?}", Einvoice::code_lists());
     for list in Einvoice::code_lists() {
-        let codes = einvoice.list_codes(manager, company, list).await?;
+        let codes = einvoice.list_codes(db, manager, company, list).await?;
         println!("  {list}: {} codes", codes.len());
     }
     show(
         "manager reads the document types",
-        einvoice.list_codes(manager, company, "document_type").await,
+        einvoice
+            .list_codes(db, manager, company, "document_type")
+            .await,
     );
     show(
         "manager reads an unknown list",
-        einvoice.list_codes(manager, company, "colours").await,
+        einvoice.list_codes(db, manager, company, "colours").await,
     );
     show(
         "viewer (no affiliation, no tenant-wide reach) reads a list",
-        einvoice.list_codes(viewer, company, "state").await,
+        einvoice.list_codes(db, viewer, company, "state").await,
     );
     show(
         "contractor (affiliated with company 2) reads company 1's list",
-        einvoice.list_codes(contractor, company, "state").await,
+        einvoice.list_codes(db, contractor, company, "state").await,
     );
     show(
         "tenant 2's manager reads company 1's list",
-        einvoice.list_codes(other, company, "state").await,
+        einvoice.list_codes(db, other, company, "state").await,
     );
     show(
         "manager (tenant-wide reach) reads company 2's states",
         einvoice
-            .list_codes(manager, 2, "state")
+            .list_codes(db, manager, 2, "state")
             .await
             .map(|c| c.len()),
     );
@@ -209,33 +211,34 @@ pub async fn prove(
     show(
         "manager renames state 14",
         einvoice
-            .override_code(manager, company, "state", "14", &rename)
+            .override_code(db, manager, company, "state", "14", &rename)
             .await,
     );
     show(
         "company 1 now reads state 14",
         einvoice
-            .list_codes(manager, company, "state")
+            .list_codes(db, manager, company, "state")
             .await
             .map(|codes| codes.get("14").cloned()),
     );
     show(
         "company 2 still reads state 14",
         einvoice
-            .list_codes(manager, 2, "state")
+            .list_codes(db, manager, 2, "state")
             .await
             .map(|codes| codes.get("14").cloned()),
     );
     show(
         "manager renames state 14 to the same name again (nothing changes)",
         einvoice
-            .override_code(manager, company, "state", "14", &rename)
+            .override_code(db, manager, company, "state", "14", &rename)
             .await,
     );
     show(
         "manager retires state 17",
         einvoice
             .override_code(
+                db,
                 manager,
                 company,
                 "state",
@@ -250,7 +253,7 @@ pub async fn prove(
     show(
         "company 1's states after retiring 17",
         einvoice
-            .list_codes(manager, company, "state")
+            .list_codes(db, manager, company, "state")
             .await
             .map(|codes| (codes.len(), codes.contains_key("17"))),
     );
@@ -258,6 +261,7 @@ pub async fn prove(
         "manager adds state 99 the shipped list lacks",
         einvoice
             .override_code(
+                db,
                 manager,
                 company,
                 "state",
@@ -273,6 +277,7 @@ pub async fn prove(
         "manager adds state 98 with no description (it is named by its code)",
         einvoice
             .override_code(
+                db,
                 manager,
                 company,
                 "state",
@@ -287,7 +292,7 @@ pub async fn prove(
     show(
         "company 1's state 98 reads as its code",
         einvoice
-            .list_codes(manager, company, "state")
+            .list_codes(db, manager, company, "state")
             .await
             .map(|codes| codes.get("98").cloned()),
     );
@@ -295,6 +300,7 @@ pub async fn prove(
         "manager un-renames state 14 (clears the description)",
         einvoice
             .override_code(
+                db,
                 manager,
                 company,
                 "state",
@@ -309,13 +315,14 @@ pub async fn prove(
     show(
         "manager overrides a code with a bad shape",
         einvoice
-            .override_code(manager, company, "state", "not a code!", &rename)
+            .override_code(db, manager, company, "state", "not a code!", &rename)
             .await,
     );
     show(
         "manager overrides a code with a 501-character description",
         einvoice
             .override_code(
+                db,
                 manager,
                 company,
                 "state",
@@ -330,30 +337,30 @@ pub async fn prove(
     show(
         "manager overrides a code in an unknown list",
         einvoice
-            .override_code(manager, company, "colours", "1", &rename)
+            .override_code(db, manager, company, "colours", "1", &rename)
             .await,
     );
     show(
         "staff (contractor, company 2) overrides a company 1 code",
         einvoice
-            .override_code(contractor, company, "state", "14", &rename)
+            .override_code(db, contractor, company, "state", "14", &rename)
             .await,
     );
     show(
         "viewer overrides a code (view only)",
         einvoice
-            .override_code(viewer, company, "state", "14", &rename)
+            .override_code(db, viewer, company, "state", "14", &rename)
             .await,
     );
 
     println!("\n== Setup before anything is configured");
     show(
         "manager reads company 1's setup",
-        einvoice.setup(manager, company).await,
+        einvoice.setup(db, manager, company).await,
     );
     show(
         "viewer reads company 1's setup (view is not settings.manage)",
-        einvoice.setup(viewer, company).await,
+        einvoice.setup(db, viewer, company).await,
     );
 
     println!("\n== Company settings: validators");
@@ -612,17 +619,16 @@ pub async fn prove(
         )
         .await?
         .get(0);
-    drop(client);
     println!("audit rows that carry a secret in the clear: {audited}");
 
     println!("\n== Setup after configuring");
     show(
         "manager reads company 1's setup",
-        einvoice.setup(manager, company).await,
+        einvoice.setup(db, manager, company).await,
     );
     show(
         "manager reads company 2's setup (nothing configured there)",
-        einvoice.setup(manager, 2).await,
+        einvoice.setup(db, manager, 2).await,
     );
 
     println!("\n== The authority's shapes and rules");
@@ -679,7 +685,7 @@ pub async fn prove(
         );
     }
 
-    drafts_and_payloads(&einvoice, manager, company, &pems).await?;
+    drafts_and_payloads(db, &einvoice, manager, company, &pems).await?;
     database_refusals(db).await?;
     Ok(())
 }
@@ -815,6 +821,7 @@ fn outcome(step: &str, result: &Result<ValidDraft, Vec<FieldError>>) {
 /// The authority's rules over drafts, and the payload a recorded document
 /// becomes.
 async fn drafts_and_payloads(
+    db: &bilibi_database::Db,
     einvoice: &Einvoice,
     manager: &Scope,
     company: i64,
@@ -822,12 +829,12 @@ async fn drafts_and_payloads(
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n== Drafts: the shape every authority shares, then MyInvois' rules");
     let authority = Einvoice::authority();
-    let setup = einvoice.setup(manager, company).await?;
+    let setup = einvoice.setup(db, manager, company).await?;
     let mut codes = BTreeMap::new();
     for list in Einvoice::code_lists() {
         codes.insert(
             list.to_owned(),
-            einvoice.list_codes(manager, company, list).await?,
+            einvoice.list_codes(db, manager, company, list).await?,
         );
     }
     let now: Timestamp = "2026-10-17T12:00:00Z".parse()?;
@@ -1466,7 +1473,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n== The database's own refusals");
     // A document records with its lines in one transaction.
     attempt(
-        &client,
+        client,
         "INSERT INV-001 (net 100, tax 6) with its line",
         &tx(&[
             document("INV-001", "sandbox", "100", "6"),
@@ -1475,7 +1482,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT INV-002 (net 50, tax 3) with its line",
         &tx(&[
             document("INV-002", "sandbox", "50", "3"),
@@ -1484,13 +1491,13 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT a document with no lines",
         &tx(&[document("NOLINES", "sandbox", "10", "0")]),
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT a document whose totals differ from its lines'",
         &tx(&[
             document("WRONG", "sandbox", "100", "6"),
@@ -1498,14 +1505,14 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
         ]),
     )
     .await;
-    attempt(&client, "INSERT a document whose line amounts do not add up", &tx(&[
+    attempt(client, "INSERT a document whose line amounts do not add up", &tx(&[
         document("BADLINE", "sandbox", "10", "0"),
         "INSERT INTO finance_einvoice_document_lines(tenant_id,company_id,document_id,line_number,description,classification_code,quantity,unit_price,subtotal,discount_amount,line_extension_amount,tax_type,tax_amount) \
          SELECT 1,1,id,1,'Goods','022',1,10,10,1,10,'01',0 FROM finance_einvoice_documents WHERE company_id=1 AND code_number='BADLINE';".into(),
     ])).await;
-    attempt(&client, "INSERT a document whose totals do not add up", "INSERT INTO finance_einvoice_documents(tenant_id,company_id,authority,environment,document_type,code_number,issued_at,currency_code,supplier,buyer,line_extension_amount,tax_exclusive_amount,tax_amount,tax_inclusive_amount,payable_amount,issued_by_user_id,recorded_at) VALUES(1,1,'myinvois','sandbox','01','TOTALS','2026-10-01','MYR','{}','{}',100,100,6,100,100,1,now())").await;
+    attempt(client, "INSERT a document whose totals do not add up", "INSERT INTO finance_einvoice_documents(tenant_id,company_id,authority,environment,document_type,code_number,issued_at,currency_code,supplier,buyer,line_extension_amount,tax_exclusive_amount,tax_amount,tax_inclusive_amount,payable_amount,issued_by_user_id,recorded_at) VALUES(1,1,'myinvois','sandbox','01','TOTALS','2026-10-01','MYR','{}','{}',100,100,6,100,100,1,now())").await;
     attempt(
-        &client,
+        client,
         "INSERT a second INV-001 in the sandbox",
         &tx(&[
             document("INV-001", "sandbox", "1", "0"),
@@ -1514,7 +1521,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT INV-001 in production (a separate numbering)",
         &tx(&[
             document("INV-001", "production", "1", "0"),
@@ -1522,46 +1529,46 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
         ]),
     )
     .await;
-    attempt(&client, "INSERT a document with a lowercase currency", "INSERT INTO finance_einvoice_documents(tenant_id,company_id,authority,environment,document_type,code_number,issued_at,currency_code,supplier,buyer,line_extension_amount,tax_exclusive_amount,tax_amount,tax_inclusive_amount,payable_amount,issued_by_user_id,recorded_at) VALUES(1,1,'myinvois','sandbox','01','CUR','2026-10-01','myr','{}','{}',0,0,0,0,0,1,now())").await;
-    attempt(&client, "INSERT a note that is its own original", "INSERT INTO finance_einvoice_documents(id,tenant_id,company_id,authority,environment,document_type,code_number,issued_at,currency_code,supplier,buyer,original_document_id,line_extension_amount,tax_exclusive_amount,tax_amount,tax_inclusive_amount,payable_amount,issued_by_user_id,recorded_at) VALUES(900,1,1,'myinvois','sandbox','02','SELF','2026-10-01','MYR','{}','{}',900,0,0,0,0,0,1,now())").await;
+    attempt(client, "INSERT a document with a lowercase currency", "INSERT INTO finance_einvoice_documents(tenant_id,company_id,authority,environment,document_type,code_number,issued_at,currency_code,supplier,buyer,line_extension_amount,tax_exclusive_amount,tax_amount,tax_inclusive_amount,payable_amount,issued_by_user_id,recorded_at) VALUES(1,1,'myinvois','sandbox','01','CUR','2026-10-01','myr','{}','{}',0,0,0,0,0,1,now())").await;
+    attempt(client, "INSERT a note that is its own original", "INSERT INTO finance_einvoice_documents(id,tenant_id,company_id,authority,environment,document_type,code_number,issued_at,currency_code,supplier,buyer,original_document_id,line_extension_amount,tax_exclusive_amount,tax_amount,tax_inclusive_amount,payable_amount,issued_by_user_id,recorded_at) VALUES(900,1,1,'myinvois','sandbox','02','SELF','2026-10-01','MYR','{}','{}',900,0,0,0,0,0,1,now())").await;
     attempt(
-        &client,
+        client,
         "INSERT a line into the recorded INV-001",
         &line("INV-001", 2, "1", "0"),
     )
     .await;
     attempt(
-        &client,
+        client,
         "UPDATE a document",
         "UPDATE finance_einvoice_documents SET code_number='X' WHERE code_number='INV-001'",
     )
     .await;
     attempt(
-        &client,
+        client,
         "DELETE a document",
         "DELETE FROM finance_einvoice_documents WHERE code_number='INV-001'",
     )
     .await;
     attempt(
-        &client,
+        client,
         "UPDATE a line",
         "UPDATE finance_einvoice_document_lines SET quantity=2",
     )
     .await;
     attempt(
-        &client,
+        client,
         "DELETE a line",
         "DELETE FROM finance_einvoice_document_lines",
     )
     .await;
     attempt(
-        &client,
+        client,
         "TRUNCATE the documents",
         "TRUNCATE finance_einvoice_documents",
     )
     .await;
     attempt(
-        &client,
+        client,
         "TRUNCATE the lines",
         "TRUNCATE finance_einvoice_document_lines",
     )
@@ -1569,7 +1576,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
 
     println!("-- Status events are numbered by the database");
     attempt(
-        &client,
+        client,
         "INSERT issued and submitted events for INV-001",
         &tx(&[event("INV-001", "issued"), event("INV-001", "submitted")]),
     )
@@ -1582,35 +1589,35 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     println!("INV-001's events: {numbered:?}");
     attempt(
-        &client,
+        client,
         "INSERT an event with a capitalised name",
         &event("INV-001", "Valid"),
     )
     .await;
-    attempt(&client, "INSERT an event by a user without an id", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,actor_type,recorded_at) SELECT 1,1,id,0,'valid','user',now() FROM finance_einvoice_documents WHERE code_number='INV-001'").await;
-    attempt(&client, "INSERT an event with an HTTP status of 99", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,http_status,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,0,'valid',99,'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-001'").await;
-    attempt(&client, "INSERT a system event with a principal", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,actor_type,system_principal,recorded_at) SELECT 1,1,id,0,'polled','system','finance.einvoice',now() FROM finance_einvoice_documents WHERE code_number='INV-001'").await;
-    attempt(&client, "INSERT a first posted event", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,ledger_entry_id,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,0,'posted',5,'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
-    attempt(&client, "INSERT a second posted event", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,ledger_entry_id,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,0,'posted',6,'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
-    attempt(&client, "INSERT an event with a ledger entry of 0", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,ledger_entry_id,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,0,'posting_reversed',0,'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
-    attempt(&client, "INSERT a first and a second posting_reversed event", &tx(&[
+    attempt(client, "INSERT an event by a user without an id", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,actor_type,recorded_at) SELECT 1,1,id,0,'valid','user',now() FROM finance_einvoice_documents WHERE code_number='INV-001'").await;
+    attempt(client, "INSERT an event with an HTTP status of 99", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,http_status,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,0,'valid',99,'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-001'").await;
+    attempt(client, "INSERT a system event with a principal", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,actor_type,system_principal,recorded_at) SELECT 1,1,id,0,'polled','system','finance.einvoice',now() FROM finance_einvoice_documents WHERE code_number='INV-001'").await;
+    attempt(client, "INSERT a first posted event", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,ledger_entry_id,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,0,'posted',5,'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
+    attempt(client, "INSERT a second posted event", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,ledger_entry_id,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,0,'posted',6,'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
+    attempt(client, "INSERT an event with a ledger entry of 0", "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,ledger_entry_id,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,0,'posting_reversed',0,'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
+    attempt(client, "INSERT a first and a second posting_reversed event", &tx(&[
         "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,ledger_entry_id,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,0,'posting_reversed',8,'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002';".into(),
         "INSERT INTO finance_einvoice_status_events(tenant_id,company_id,document_id,sequence,event,ledger_entry_id,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,0,'posting_reversed',9,'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002';".into(),
     ])).await;
     attempt(
-        &client,
+        client,
         "UPDATE an event",
         "UPDATE finance_einvoice_status_events SET event='valid'",
     )
     .await;
     attempt(
-        &client,
+        client,
         "DELETE an event",
         "DELETE FROM finance_einvoice_status_events",
     )
     .await;
     attempt(
-        &client,
+        client,
         "TRUNCATE the events",
         "TRUNCATE finance_einvoice_status_events",
     )
@@ -1618,40 +1625,40 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
 
     println!("-- Submissions keep the bytes they hash");
     attempt(
-        &client,
+        client,
         "INSERT a submission whose hash matches its bytes",
         &submission("INV-002", "{\"Invoice\":[]}"),
     )
     .await;
-    attempt(&client, "INSERT a submission whose hash does not match", "INSERT INTO finance_einvoice_submissions(tenant_id,company_id,document_id,environment,format,document_version,payload,payload_sha256,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,environment,'JSON','1.1','abc'::bytea,repeat('0',64),'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
-    attempt(&client, "INSERT a submission with no bytes", "INSERT INTO finance_einvoice_submissions(tenant_id,company_id,document_id,environment,format,document_version,payload,payload_sha256,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,environment,'JSON','1.1',''::bytea,encode(sha256(''::bytea),'hex'),'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
-    attempt(&client, "INSERT a submission in a format the authority lacks", "INSERT INTO finance_einvoice_submissions(tenant_id,company_id,document_id,environment,format,document_version,payload,payload_sha256,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,environment,'CSV','1.1','abc'::bytea,encode(sha256('abc'::bytea),'hex'),'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
+    attempt(client, "INSERT a submission whose hash does not match", "INSERT INTO finance_einvoice_submissions(tenant_id,company_id,document_id,environment,format,document_version,payload,payload_sha256,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,environment,'JSON','1.1','abc'::bytea,repeat('0',64),'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
+    attempt(client, "INSERT a submission with no bytes", "INSERT INTO finance_einvoice_submissions(tenant_id,company_id,document_id,environment,format,document_version,payload,payload_sha256,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,environment,'JSON','1.1',''::bytea,encode(sha256(''::bytea),'hex'),'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
+    attempt(client, "INSERT a submission in a format the authority lacks", "INSERT INTO finance_einvoice_submissions(tenant_id,company_id,document_id,environment,format,document_version,payload,payload_sha256,actor_type,actor_user_id,recorded_at) SELECT 1,1,id,environment,'CSV','1.1','abc'::bytea,encode(sha256('abc'::bytea),'hex'),'user',1,now() FROM finance_einvoice_documents WHERE code_number='INV-002'").await;
     attempt(
-        &client,
+        client,
         "UPDATE a submission",
         "UPDATE finance_einvoice_submissions SET format='XML'",
     )
     .await;
     attempt(
-        &client,
+        client,
         "DELETE a submission",
         "DELETE FROM finance_einvoice_submissions",
     )
     .await;
     attempt(
-        &client,
+        client,
         "TRUNCATE the submissions",
         "TRUNCATE finance_einvoice_submissions",
     )
     .await;
 
     println!("-- A consolidated document covers sources once");
-    attempt(&client, "INSERT CONS-1 (net 150, tax 9) covering INV-001 and INV-002 (INV-002 was submitted on its own)", &tx(&[
+    attempt(client, "INSERT CONS-1 (net 150, tax 9) covering INV-001 and INV-002 (INV-002 was submitted on its own)", &tx(&[
         document("CONS-1", "sandbox", "150", "9"), line("CONS-1", 1, "150", "9"),
         source("CONS-1", "INV-001"), source("CONS-1", "INV-002"),
     ])).await;
     attempt(
-        &client,
+        client,
         "INSERT SRC-1 and SRC-2 (nets 100 and 50)",
         &tx(&[
             document("SRC-1", "sandbox", "100", "6"),
@@ -1662,7 +1669,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT CONS-2 (net 140) covering SRC-1 and SRC-2 (their sum is 150)",
         &tx(&[
             document("CONS-2", "sandbox", "140", "9"),
@@ -1673,7 +1680,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT CONS-3 (net 150, tax 9) covering SRC-1 and SRC-2",
         &tx(&[
             document("CONS-3", "sandbox", "150", "9"),
@@ -1684,7 +1691,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT CONS-4 covering SRC-1 again",
         &tx(&[
             document("CONS-4", "sandbox", "100", "6"),
@@ -1694,7 +1701,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT CONS-5 covering the production INV-001 from the sandbox",
         &tx(&[
             document("CONS-5", "sandbox", "1", "0"),
@@ -1704,14 +1711,14 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "SUBMIT SRC-1 on its own while CONS-3 holds it",
         &submission("SRC-1", "abc"),
     )
     .await;
-    attempt(&client, "SUBMIT CONS-3", &submission("CONS-3", "abc")).await;
+    attempt(client, "SUBMIT CONS-3", &submission("CONS-3", "abc")).await;
     attempt(
-        &client,
+        client,
         "INSERT a source that is the consolidated document itself",
         &tx(&[
             document("CONS-6", "sandbox", "1", "0"),
@@ -1721,7 +1728,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT FRESH-1",
         &tx(&[
             document("FRESH-1", "sandbox", "1", "0"),
@@ -1730,25 +1737,25 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT a source row into recorded CONS-3",
         &source("CONS-3", "FRESH-1"),
     )
     .await;
     attempt(
-        &client,
+        client,
         "CANCEL CONS-3 (releases SRC-1 and SRC-2)",
         &event("CONS-3", "cancelled"),
     )
     .await;
     attempt(
-        &client,
+        client,
         "SUBMIT CONS-3 again after it released its sources",
         &submission("CONS-3", "abc"),
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT CONS-7 covering the released SRC-1",
         &tx(&[
             document("CONS-7", "sandbox", "100", "6"),
@@ -1758,7 +1765,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT CONS-8 covering CONS-7 (a consolidated document is never a source)",
         &tx(&[
             document("CONS-8", "sandbox", "100", "6"),
@@ -1768,19 +1775,19 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "UPDATE a source row",
         "UPDATE finance_einvoice_consolidated_sources SET line_number=1",
     )
     .await;
     attempt(
-        &client,
+        client,
         "DELETE a source row",
         "DELETE FROM finance_einvoice_consolidated_sources",
     )
     .await;
     attempt(
-        &client,
+        client,
         "TRUNCATE the source rows",
         "TRUNCATE finance_einvoice_consolidated_sources",
     )
@@ -1788,7 +1795,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
 
     println!("-- A source transaction has one standing document");
     attempt(
-        &client,
+        client,
         "INSERT LNK-1 and LNK-2 (issued), both linking receivables invoice:17",
         &tx(&[
             document("LNK-1", "sandbox", "10", "0"),
@@ -1803,7 +1810,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT LNK-3 linking invoice:17 and invoice:17 twice",
         &tx(&[
             document("LNK-3", "sandbox", "10", "0"),
@@ -1813,12 +1820,12 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
         ]),
     )
     .await;
-    attempt(&client, "INSERT LNK-4 with a source module of the wrong shape", &tx(&[
+    attempt(client, "INSERT LNK-4 with a source module of the wrong shape", &tx(&[
         document("LNK-4", "sandbox", "10", "0"), line("LNK-4", 1, "10", "0"),
         "INSERT INTO finance_einvoice_source_links(tenant_id,company_id,document_id,source_module,source_record,ledger_entry_id) SELECT 1,1,id,'Receivables','invoice:18',7 FROM finance_einvoice_documents WHERE company_id=1 AND code_number='LNK-4';".into(),
     ])).await;
     attempt(
-        &client,
+        client,
         "INSERT LNK-5 with a source record of the wrong shape",
         &tx(&[
             document("LNK-5", "sandbox", "10", "0"),
@@ -1828,19 +1835,19 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "SUBMIT LNK-1 (LNK-2 does not stand yet)",
         &submission("LNK-1", "abc"),
     )
     .await;
     attempt(
-        &client,
+        client,
         "SUBMIT LNK-2 (LNK-1 has a submission no answer followed)",
         &submission("LNK-2", "abc"),
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT LNK-6 linking invoice:17 while LNK-1 stands",
         &tx(&[
             document("LNK-6", "sandbox", "10", "0"),
@@ -1850,37 +1857,37 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     attempt(
-        &client,
+        client,
         "REFUSE LNK-1 (it no longer stands)",
         &event("LNK-1", "refused"),
     )
     .await;
     attempt(
-        &client,
+        client,
         "SUBMIT LNK-2 once LNK-1 was refused",
         &submission("LNK-2", "abc"),
     )
     .await;
     attempt(
-        &client,
+        client,
         "INSERT a link into recorded LNK-2",
         &link("LNK-2", "invoice:19"),
     )
     .await;
     attempt(
-        &client,
+        client,
         "UPDATE a link",
         "UPDATE finance_einvoice_source_links SET ledger_entry_id=8",
     )
     .await;
     attempt(
-        &client,
+        client,
         "DELETE a link",
         "DELETE FROM finance_einvoice_source_links",
     )
     .await;
     attempt(
-        &client,
+        client,
         "TRUNCATE the links",
         "TRUNCATE finance_einvoice_source_links",
     )
@@ -1888,7 +1895,7 @@ async fn database_refusals(db: &Db) -> Result<(), Box<dyn std::error::Error>> {
 
     println!("-- Rows of one company reference only that company");
     attempt(
-        &client,
+        client,
         "INSERT a line for company 2 under company 1's document",
         &tx(&[
             document("OTHER-1", "sandbox", "1", "0"),

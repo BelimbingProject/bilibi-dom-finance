@@ -124,26 +124,26 @@ impl Setup {
         self.registrations.as_ref().and_then(|r| r.last())
     }
 
-    pub(super) async fn reload(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let sst = &self.pages.sst;
         let company = company(scope);
         self.registrations = match company {
-            Some(c) => sst.list_registrations(scope, c).await.ok(),
+            Some(c) => sst.list_registrations(db, scope, c).await.ok(),
             None => None,
         };
         self.tax_codes = match company {
-            Some(c) => sst.list_tax_codes(scope, c).await.ok(),
+            Some(c) => sst.list_tax_codes(db, scope, c).await.ok(),
             None => None,
         };
         self.mappings = match company {
             Some(c) => sst
-                .list_mappings(scope, c, Some(500), None)
+                .list_mappings(db, scope, c, Some(500), None)
                 .await
                 .unwrap_or_default(),
             None => vec![],
         };
         self.mappings.reverse();
-        self.can_manage = self.pages.allowed(scope, MANAGE_SETTINGS).await?;
+        self.can_manage = self.pages.allowed(db, scope, MANAGE_SETTINGS).await?;
         if let Some(registrations) = &self.registrations {
             self.history.load(registrations, |r| r.version.to_string());
         }
@@ -203,11 +203,12 @@ impl Setup {
         }
     }
 
-    pub(super) async fn body(&self, scope: &Scope) -> Result<String> {
-        let display = self.pages.display(scope).await?;
+    pub(super) async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
+        let display = self.pages.display(db, scope).await?;
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 self.registrations
                     .iter()
@@ -617,7 +618,7 @@ impl Setup {
         .render(self.can_manage, &self.statuses)
     }
 
-    async fn register(&mut self, scope: &Scope) -> Result<bool> {
+    async fn register(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<bool> {
         let d = &self.registration_form;
         let text = |k: &str| Some(d.value(k).to_owned());
         let mut errors = Vec::new();
@@ -645,7 +646,7 @@ impl Setup {
         };
         let result = if errors.is_empty() {
             match company(scope) {
-                Some(c) => self.pages.sst.register(scope, c, &input).await,
+                Some(c) => self.pages.sst.register(db, scope, c, &input).await,
                 None => Err(SstError::Unauthorized),
             }
         } else {
@@ -655,7 +656,7 @@ impl Setup {
             Ok(_) => {
                 self.registering = false;
                 self.registration_alert = None;
-                self.reload(scope).await?;
+                self.reload(db, scope).await?;
                 // Point to the next step while a tax code still has no item.
                 let unchosen = self
                     .tax_codes
@@ -701,7 +702,12 @@ impl Setup {
         }
     }
 
-    async fn event(&mut self, scope: &Scope, v: &serde_json::Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        v: &serde_json::Value,
+    ) -> Result<bool> {
         match v["type"].as_str().ok_or(Error::Invalid)? {
             "clear-flash" => {
                 clear_flash(&mut self.flash, v);
@@ -748,18 +754,18 @@ impl Setup {
                 Ok(false)
             }
             "register" => {
-                if !self.pages.allowed(scope, MANAGE_SETTINGS).await? {
+                if !self.pages.allowed(db, scope, MANAGE_SETTINGS).await? {
                     self.registration_alert = Some(DENIED.into());
                     return Ok(false);
                 }
                 self.registration_form.values = form_fields(v, "registration");
                 self.registration_form.errors.clear();
                 self.registration_alert = None;
-                self.register(scope).await
+                self.register(db, scope).await
             }
             mapping::SAVE_EVENT => {
-                self.can_manage = self.pages.allowed(scope, MANAGE_SETTINGS).await?;
-                mapping::save(&self.pages, scope, v, &mut self.statuses).await
+                self.can_manage = self.pages.allowed(db, scope, MANAGE_SETTINGS).await?;
+                mapping::save(db, &self.pages, scope, v, &mut self.statuses).await
             }
             _ => Err(Error::Invalid),
         }
@@ -772,7 +778,7 @@ impl LiveState<Scope, Error> for Setup {
             let reload = match r.input {
                 LiveInput::Refresh => {
                     let first = self.registration_form.values.is_empty();
-                    self.reload(r.scope).await?;
+                    self.reload(r.db, r.scope).await?;
                     if first {
                         self.reset_registration_form();
                     }
@@ -781,7 +787,7 @@ impl LiveState<Scope, Error> for Setup {
                 }
                 LiveInput::Params(query) => {
                     let first = self.registration_form.values.is_empty();
-                    self.reload(r.scope).await?;
+                    self.reload(r.db, r.scope).await?;
                     if first {
                         self.reset_registration_form();
                     }
@@ -789,13 +795,13 @@ impl LiveState<Scope, Error> for Setup {
                     self.open_requested();
                     false
                 }
-                LiveInput::Event(v) => self.event(r.scope, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, v).await?,
             };
             if reload {
-                self.reload(r.scope).await?;
+                self.reload(r.db, r.scope).await?;
             }
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 ..LiveBody::default()
             })
         })

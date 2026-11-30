@@ -33,7 +33,7 @@ impl Download<Scope, Error> for Downloads {
             let company_id = company_of(request.scope).ok_or(Error::NotFound)?;
             match self
                 .attachments
-                .read_attachment(request.scope, company_id, id)
+                .read_attachment(request.db, request.scope, company_id, id)
                 .await
             {
                 Ok(file) => Ok(FileBody::attachment(

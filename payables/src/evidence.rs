@@ -1,5 +1,6 @@
 //! Bilimbi.Finance.Payables.Evidence: frozen exports of this module's own tables.
 use crate::*;
+use bilibi_database::Db;
 use bilibi_database::Error;
 use serde::Serialize;
 use serde_json::Value;
@@ -576,13 +577,14 @@ impl Payables {
     }
     pub async fn evidence_page(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         dataset: &str,
         limit: Option<i64>,
         after: Option<i64>,
     ) -> Result<EvidencePage> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         self.evidence_page_on(&**c, s, company, dataset, limit, after)
             .await
     }

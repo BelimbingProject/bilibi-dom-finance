@@ -1,5 +1,6 @@
 //! Mirrors Bilimbi Receivables.{Balances,Aging,TaxReport,TieOut}.
 use crate::{authorize, store, ReceivableError, Receivables, Result, MODULE, VIEW};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_finance_ledger::{MinorUnits, TotalsQuery};
 use bilibi_tenancy::Scope;
@@ -216,12 +217,13 @@ async fn balances(
 impl Receivables {
     pub async fn aged_receivables(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         as_of: Date,
         options: &AgingOptions,
     ) -> Result<AgedReceivables> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let tx = client
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
@@ -381,11 +383,12 @@ impl Receivables {
 
     pub async fn tax_totals(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         options: &TaxOptions,
     ) -> Result<Vec<TaxTotal>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         window(options.from, options.to, options.through_entry_number)?;
         let rows=client.query("SELECT d.kind,COALESCE(i.issue_date<$3::text::date,false) prior,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,count(DISTINCT d.id),sum(l.taxable_amount),sum(l.tax_amount)
@@ -411,11 +414,12 @@ impl Receivables {
 
     pub async fn received_tax_totals(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         options: &ReceivedTaxOptions,
     ) -> Result<Vec<ReceivedTaxTotal>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         window(
             Some(options.from),
@@ -549,12 +553,13 @@ impl Receivables {
 
     pub async fn tie_out_control_accounts(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         as_of: Date,
         pins: &BalancePins,
     ) -> Result<ControlAccountsTieOut> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let tx = client
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)

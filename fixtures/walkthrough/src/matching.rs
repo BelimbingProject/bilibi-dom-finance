@@ -53,7 +53,7 @@ async fn db_refuses(c: &tokio_postgres::Client, label: &str, sql: &str) -> Outco
     }
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
     println!("\n== Payables NP2: three-way match");
     let p = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
     let manager = sign_in(db, services, 1, 1).await?;
@@ -76,6 +76,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let posted = p
         .list_documents(
+            db,
             &manager,
             COMPANY,
             &DocumentQuery {
@@ -88,7 +89,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let bill = posted.first().ok_or(Error::NotFound)?;
     let units = services
         .get::<Ledger>(bilibi_finance_ledger::SERVICE)?
-        .get_book(&manager, COMPANY)
+        .get_book(db, &manager, COMPANY)
         .await?
         .minor_units;
     let line = |order_line_id: Option<i64>, quantity: Option<&str>| DocumentLineInput {
@@ -116,7 +117,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     if source {
         refused(
             "bill naming an order line the copy does not know",
-            p.create_bill(&manager, COMPANY, &unknown).await,
+            p.create_bill(db, &manager, COMPANY, &unknown).await,
             |e| {
                 field(
                     e,
@@ -128,7 +129,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     } else {
         refused(
             "bill naming an order line with no order source mounted",
-            p.create_bill(&manager, COMPANY, &unknown).await,
+            p.create_bill(db, &manager, COMPANY, &unknown).await,
             |e| field(e, "order_line_id", "names no installed order source"),
         )?;
     }
@@ -166,7 +167,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     ] {
         refused(
             label,
-            p.create_bill(&manager, COMPANY, &new("NP2-INVALID", l))
+            p.create_bill(db, &manager, COMPANY, &new("NP2-INVALID", l))
                 .await,
             |e| field(e, name, message),
         )?;
@@ -174,6 +175,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     refused(
         "debit note naming an order line its bill does not name",
         p.create_debit_note(
+            db,
             &manager,
             COMPANY,
             bill.id,
@@ -190,17 +192,17 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
 
     // Billed quantities are this module's own record, read with view.
-    let billed = p.billed_quantities(&staff, COMPANY, &[900_001]).await?;
+    let billed = p.billed_quantities(db, &staff, COMPANY, &[900_001]).await?;
     println!("billed quantities for an order line nothing posted names: {billed:?}");
     assert!(billed.is_empty());
     refused(
         "billed quantities of order line 0",
-        p.billed_quantities(&staff, COMPANY, &[0]).await,
+        p.billed_quantities(db, &staff, COMPANY, &[0]).await,
         |e| matches!(e, PayablesError::InvalidOption),
     )?;
     refused(
         "billed quantities across tenants",
-        p.billed_quantities(&other, COMPANY, &[900_001]).await,
+        p.billed_quantities(db, &other, COMPANY, &[900_001]).await,
         |e| {
             matches!(
                 e,
@@ -216,18 +218,19 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     refused(
         "match approval without finance.payables.match.approve",
-        p.approve_match_exception(&staff, COMPANY, bill.id, &approval)
+        p.approve_match_exception(db, &staff, COMPANY, bill.id, &approval)
             .await,
         |e| matches!(e, PayablesError::Unauthorized),
     )?;
     refused(
         "match approval of a posted bill",
-        p.approve_match_exception(&manager, COMPANY, bill.id, &approval)
+        p.approve_match_exception(db, &manager, COMPANY, bill.id, &approval)
             .await,
         |e| matches!(e, PayablesError::NotHeld),
     )?;
     let held = p
         .page_documents(
+            db,
             &manager,
             COMPANY,
             &DocumentPageQuery {
@@ -260,13 +263,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     let c = db.get().await?;
     db_refuses(
-        &c,
+        c,
         "bill naming order lines posted without its match record",
         &format!("BEGIN; {}; {}", raw("RAW-NP2-A"), post("RAW-NP2-A")),
     )
     .await?;
     db_refuses(
-        &c,
+        c,
         "held bill posted over unapproved exceptions",
         &format!(
             "BEGIN; {}; {}; UPDATE finance_payables_documents SET status='held' WHERE party_document_number='RAW-NP2-B'; {}; {}",
@@ -278,19 +281,19 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     db_refuses(
-        &c,
+        c,
         "approval naming no hold",
         &format!("BEGIN; {}; INSERT INTO finance_payables_match_events(tenant_id,company_id,document_id,event,reason,held_event_id,actor_user_id) SELECT 1,1,id,'exception_approved','Because',NULL,1 FROM finance_payables_documents WHERE party_document_number='RAW-NP2-C'", raw("RAW-NP2-C")),
     )
     .await?;
     db_refuses(
-        &c,
+        c,
         "match event for a debit note",
         "BEGIN; INSERT INTO finance_payables_match_events(tenant_id,company_id,document_id,event,actor_user_id) SELECT 1,1,id,'held',1 FROM finance_payables_documents WHERE document_type='debit_note' LIMIT 1",
     )
     .await?;
     db_refuses(
-        &c,
+        c,
         "match event rewritten",
         &format!(
             "BEGIN; {}; {}; UPDATE finance_payables_match_events SET reason='Rewritten'",
@@ -300,7 +303,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     db_refuses(
-        &c,
+        c,
         "unknown exception code",
         &format!(
             "BEGIN; {}; {}",
@@ -310,13 +313,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     db_refuses(
-        &c,
+        c,
         "order receipts truncated",
         "BEGIN; TRUNCATE finance_payables_order_receipts",
     )
     .await?;
     db_refuses(
-        &c,
+        c,
         "order-source copy truncated",
         "BEGIN; TRUNCATE finance_payables_order_lines CASCADE",
     )

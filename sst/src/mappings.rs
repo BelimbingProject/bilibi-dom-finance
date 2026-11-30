@@ -4,6 +4,7 @@
 //! records. Tax codes are read only through their owners' facades.
 use crate::store::{self, Table};
 use crate::*;
+use bilibi_database::Db;
 use rust_decimal::Decimal;
 use serde_json::json;
 use std::collections::HashMap;
@@ -103,21 +104,26 @@ impl Sst {
     /// Every tax code of receivables and then payables, each with its current
     /// mapping or `None`. Also needs `finance.receivables.view` and
     /// `finance.payables.view`.
-    pub async fn list_tax_codes(&self, s: &Scope, company: i64) -> Result<Vec<TaxCodeMapping>> {
+    pub async fn list_tax_codes(
+        &self,
+        db: &Db,
+        s: &Scope,
+        company: i64,
+    ) -> Result<Vec<TaxCodeMapping>> {
         {
-            let c = self.db.get().await.map_err(Error::from)?;
+            let c = db.get().await.map_err(Error::from)?;
             authorize(&**c, s, company, VIEW).await?;
         }
         let mut codes = Vec::new();
         for source in TaxSource::ALL {
             codes.extend(
-                self.source_codes(s, company, source)
+                self.source_codes(db, s, company, source)
                     .await?
                     .into_iter()
                     .map(|c| (source, c)),
             );
         }
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         let mut current = at(&**c, s.tenant(), company, i64::MAX).await?;
         Ok(codes
             .into_iter()
@@ -141,12 +147,13 @@ impl Sst {
     /// `reason`. Also needs the source module's view capability.
     pub async fn map_tax_code(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         input: &MappingInput,
     ) -> Result<Mapping> {
         {
-            let c = self.db.get().await.map_err(Error::from)?;
+            let c = db.get().await.map_err(Error::from)?;
             authorize(&**c, s, company, MANAGE_SETTINGS).await?;
         }
         let source: TaxSource = input.source.parse()?;
@@ -154,7 +161,7 @@ impl Sst {
         // lock: tax codes are never deleted, and a code deactivated since
         // still reports what it carried.
         let code = self
-            .source_codes(s, company, source)
+            .source_codes(db, s, company, source)
             .await?
             .into_iter()
             .find(|c| c.id == input.tax_code_id)
@@ -173,15 +180,9 @@ impl Sst {
             return Err(SstError::Invalid(errors));
         }
         let reason = reason(input.reason.as_deref(), &mut errors);
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                MANAGE_SETTINGS,
-                "finance.sst.map-tax-code",
-            )
+            .write(c, s, company, MANAGE_SETTINGS, "finance.sst.map-tax-code")
             .await?;
         let tenant = s.tenant();
         if let Some(current) = at(tx.sql(), tenant, company, i64::MAX)
@@ -228,12 +229,13 @@ impl Sst {
     /// default 100) and `after`, the last id already read, page it.
     pub async fn list_mappings(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         limit: Option<i64>,
         after: Option<i64>,
     ) -> Result<Vec<Mapping>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         let (limit, after) = page_options(limit, after)?;
         let sql = format!(
@@ -252,6 +254,7 @@ impl Sst {
     /// One source's tax codes through its owner's facade, in its order.
     async fn source_codes(
         &self,
+        db: &bilibi_database::Db,
         s: &Scope,
         company: i64,
         source: TaxSource,
@@ -259,7 +262,7 @@ impl Sst {
         Ok(match source {
             TaxSource::Receivables => self
                 .receivables
-                .list_tax_codes(s, company)
+                .list_tax_codes(db, s, company)
                 .await?
                 .into_iter()
                 .map(|c| SourceCode {
@@ -273,7 +276,7 @@ impl Sst {
                 .collect(),
             TaxSource::Payables => self
                 .payables
-                .list_tax_codes(s, company)
+                .list_tax_codes(db, s, company)
                 .await?
                 .into_iter()
                 .map(|c| SourceCode {

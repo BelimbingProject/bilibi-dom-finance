@@ -41,7 +41,6 @@ const DENIED: &str = "You do not have permission to do that.";
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub sst: Arc<Sst>,
     pub ledger: Arc<Ledger>,
     pub display: Arc<DisplayPolicy>,
@@ -110,30 +109,31 @@ inventory::submit! { Contribution::new(DOWNLOADS, "finance/sst.print", provenanc
 }) }
 
 impl Pages {
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let c = self.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let c = db.get().await?;
         Ok(bilibi_authz::decide(&**c, scope, capability).await?.allowed)
     }
 
     /// The names of the people a page mentions ("Ana Lim", never "user 5").
     async fn people(
         &self,
+        db: &Db,
         scope: &Scope,
         ids: impl IntoIterator<Item = Option<i64>>,
     ) -> Result<bilibi_finance_ledger::People> {
-        let c = self.db.get().await?;
+        let c = db.get().await?;
         Ok(bilibi_finance_ledger::People::read(&self.directory, &**c, scope, ids).await)
     }
 
     /// The calendar a due date is counted in: today in the reader's display
     /// zone, as the ledger's and payables' pages read it.
-    async fn clock(&self, scope: &Scope) -> Result<Clock> {
-        let display = self.display(scope).await?;
+    async fn clock(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Clock> {
+        let display = self.display(db, scope).await?;
         Ok(Clock::resolve(&display, None, jiff::Timestamp::now()))
     }
 
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let c = self.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let c = db.get().await?;
         let locale = self.locales.resolve(&**c, scope, None).await?.locale;
         self.display.display(&**c, scope, None, locale).await
     }
@@ -155,20 +155,20 @@ impl Page<Scope, Error> for Pages {
             let (html, title) = match r.operation {
                 "returns" => {
                     let mut state = returns::Returns::new(self.clone())?.framed(r.framed);
-                    state.reload(scope).await?;
+                    state.reload(r.db, scope).await?;
                     (state.body()?, None)
                 }
                 "setup" => {
                     let mut state = setup::Setup::new(self.clone())?.requested(r.query);
-                    state.reload(scope).await?;
+                    state.reload(r.db, scope).await?;
                     state.reset_registration_form();
                     state.open_requested();
-                    (state.body(scope).await?, None)
+                    (state.body(r.db, scope).await?, None)
                 }
                 "return" => {
                     let mut state = detail::Return::new(self.clone(), r.path)?;
-                    state.reload(scope).await?;
-                    (state.body(scope).await?, state.title())
+                    state.reload(r.db, scope).await?;
+                    (state.body(r.db, scope).await?, state.title())
                 }
                 _ => return Err(Error::NotFound),
             };
@@ -187,7 +187,9 @@ impl Page<Scope, Error> for Pages {
                 "setup" => Box::new(setup::Setup::new(self.clone())?.requested(r.query)),
                 "return" => {
                     let mut state = detail::Return::new(self.clone(), r.path)?;
-                    state.subscribe(r.scope.ok_or(Error::Unauthorized)?).await;
+                    state
+                        .subscribe(r.db, r.scope.ok_or(Error::Unauthorized)?)
+                        .await;
                     Box::new(state)
                 }
                 _ => return Err(Error::NotFound),

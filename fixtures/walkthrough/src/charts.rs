@@ -40,7 +40,7 @@ fn write(registry: &Registry, key: &str) -> Outcome<&'static dyn WriteHandler> {
     }
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
     println!("\n== Starter charts and account groups (Company 100, tenant 2)");
     let ledger = services.get::<Ledger>(SERVICE)?;
     let registry = services.get::<Registry>("base/agent_api.registry")?;
@@ -49,7 +49,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let first_tenant_manager = sign_in(db, services, 1, 1).await?;
     let first_tenant_viewer = sign_in(db, services, 1, 2).await?;
 
-    for template in ledger.chart_templates(&manager, COMPANY).await? {
+    for template in ledger.chart_templates(db, &manager, COMPANY).await? {
         let core: Vec<_> = template
             .rows
             .iter()
@@ -79,7 +79,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager previews the starter chart before opening the book",
         ledger
-            .preview_chart_template(&manager, COMPANY, TEMPLATE, &[])
+            .preview_chart_template(db, &manager, COMPANY, TEMPLATE, &[])
             .await
             .map(|p| {
                 (
@@ -96,7 +96,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             &format!("manager previews with sections {chosen:?} ticked"),
             ledger
-                .preview_chart_template(&manager, COMPANY, TEMPLATE, &chosen)
+                .preview_chart_template(db, &manager, COMPANY, TEMPLATE, &chosen)
                 .await
                 .map(|p| (p.template.rows.len(), p.chosen_sections)),
         );
@@ -104,44 +104,51 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager previews with a section the chart does not have",
         ledger
-            .preview_chart_template(&manager, COMPANY, TEMPLATE, &["nope".into()])
+            .preview_chart_template(db, &manager, COMPANY, TEMPLATE, &["nope".into()])
             .await
             .map(|p| p.template.rows.len()),
     );
     show(
         "manager previews a starter chart that does not exist",
         ledger
-            .preview_chart_template(&manager, COMPANY, "nope", &[])
+            .preview_chart_template(db, &manager, COMPANY, "nope", &[])
             .await
             .map(|p| p.applicable),
     );
     show(
         "tenant 1's manager previews tenant 2's company 100",
         ledger
-            .preview_chart_template(&first_tenant_manager, COMPANY, TEMPLATE, &[])
+            .preview_chart_template(db, &first_tenant_manager, COMPANY, TEMPLATE, &[])
             .await
             .map(|p| p.applicable),
     );
     show(
         "tenant 1's viewer applies the starter chart to company 1",
         ledger
-            .apply_chart_template(&first_tenant_viewer, 1, TEMPLATE, &[])
+            .apply_chart_template(db, &first_tenant_viewer, 1, TEMPLATE, &[])
             .await,
     );
-    let before = ledger.list_accounts(&first_tenant_manager, 1).await?.len();
+    let before = ledger
+        .list_accounts(db, &first_tenant_manager, 1)
+        .await?
+        .len();
     show(
         "tenant 1's manager applies the starter chart to company 1, which has accounts",
         ledger
-            .apply_chart_template(&first_tenant_manager, 1, TEMPLATE, &[])
+            .apply_chart_template(db, &first_tenant_manager, 1, TEMPLATE, &[])
             .await,
     );
-    let after = ledger.list_accounts(&first_tenant_manager, 1).await?.len();
+    let after = ledger
+        .list_accounts(db, &first_tenant_manager, 1)
+        .await?
+        .len();
     println!(
         "company 1's chart before and after the refused application: {before} and {after} rows"
     );
 
     ledger
         .open_book(
+            db,
             &manager,
             COMPANY,
             &NewBook {
@@ -156,8 +163,8 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // then a reviewed apply. The first apply is rolled back to show a review
     // changes nothing until it is committed.
     let listed = registry
-        .call(
-            &mut **db.get().await?,
+        .read(
+            db,
             &manager,
             "finance.ledger.chart_template.list",
             &json!({"company_id": COMPANY}),
@@ -165,7 +172,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     println!("contract chart_template.list: {}", listed["result"]);
     let handler = write(&registry, "finance.ledger.chart_template.apply")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     for sections in [
         json!([]),
         json!(["sst"]),
@@ -185,7 +192,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         let input = json!({"company_id": COMPANY, "template": TEMPLATE, "sections": sections});
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 manager.mutation_context("finance.walkthrough.chart.dry-run"),
             )
             .await?;
@@ -218,7 +225,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let unknown = json!({"company_id": COMPANY, "template": TEMPLATE, "sections": ["nope"]});
     let tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("finance.walkthrough.chart.unknown-section"),
         )
         .await?;
@@ -235,7 +242,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
 
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("finance.walkthrough.chart.apply"),
         )
         .await?;
@@ -247,11 +254,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         record.envelope("finance.ledger.chart_template.apply")
     );
 
-    drop(client);
     // What exists is exactly what the preview listed.
-    let chart = ledger.list_accounts(&manager, COMPANY).await?;
+    let chart = ledger.list_accounts(db, &manager, COMPANY).await?;
     let expected = ledger
-        .preview_chart_template(&manager, COMPANY, TEMPLATE, &sections)
+        .preview_chart_template(db, &manager, COMPANY, TEMPLATE, &sections)
         .await?
         .template;
     let template = &expected;
@@ -289,13 +295,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager applies the starter chart again",
         ledger
-            .apply_chart_template(&manager, COMPANY, TEMPLATE, &sections)
+            .apply_chart_template(db, &manager, COMPANY, TEMPLATE, &sections)
             .await,
     );
     show(
         "manager previews it again",
         ledger
-            .preview_chart_template(&manager, COMPANY, TEMPLATE, &sections)
+            .preview_chart_template(db, &manager, COMPANY, TEMPLATE, &sections)
             .await
             .map(|p| (p.applicable, p.existing_rows, p.conflicting_codes.len())),
     );
@@ -313,6 +319,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // No balance appears from a starter chart; groups total what is under them.
     ledger
         .open_fiscal_year(
+            db,
             &manager,
             COMPANY,
             &NewFiscalYear {
@@ -330,7 +337,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     let (bank, capital, current_assets, assets) =
         (find("1120")?, find("3100")?, find("1100")?, find("1000")?);
-    let units = ledger.get_book(&manager, COMPANY).await?.minor_units;
+    let units = ledger.get_book(db, &manager, COMPANY).await?.minor_units;
     let money = |text: &str| bilibi_finance_ledger::Money::parse(text, units).expect("amount");
     let entry = |description: &str, debit: i64, credit: i64, amount: &str| NewEntry {
         entry_date: date(2026, 10, 1),
@@ -344,7 +351,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reads the chart before any posting",
         ledger
-            .chart_balances(&manager, COMPANY, date(2026, 12, 31), None)
+            .chart_balances(db, &manager, COMPANY, date(2026, 12, 31), None)
             .await
             .map(|c| {
                 c.rows
@@ -360,6 +367,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager posts to the group 1100: Dr 1100 / Cr 3100 10.00",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry("Posted to a group", current_assets, capital, "10.00"),
@@ -372,6 +380,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager posts capital: Dr 1120 Bank / Cr 3100 1,000.00",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry("Capital injected", bank, capital, "1000.00"),
@@ -381,7 +390,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .map(|e| e.entry_number),
     );
     let balances = ledger
-        .chart_balances(&manager, COMPANY, date(2026, 12, 31), None)
+        .chart_balances(db, &manager, COMPANY, date(2026, 12, 31), None)
         .await?;
     for code in ["1000", "1100", "1120", "1130", "3000", "3100"] {
         let row = balances
@@ -403,7 +412,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         );
     }
     let trial = ledger
-        .trial_balance(&manager, COMPANY, date(2026, 12, 31), None)
+        .trial_balance(db, &manager, COMPANY, date(2026, 12, 31), None)
         .await?;
     println!(
         "trial balance rows (accounts with postings only): {:?}",
@@ -437,6 +446,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager renames group 1100",
         ledger
             .update_account_group(
+                db,
                 &manager,
                 COMPANY,
                 current_assets,
@@ -451,7 +461,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!(
         "the template's group 1100 is still named {:?}",
         ledger
-            .chart_templates(&manager, COMPANY)
+            .chart_templates(db, &manager, COMPANY)
             .await?
             .iter()
             .find(|t| t.key == TEMPLATE)
@@ -461,7 +471,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager adds an account 1135 under the template's group 1100",
         ledger
-            .create_account(&manager, COMPANY, &{
+            .create_account(db, &manager, COMPANY, &{
                 let mut new = NewAccount::new(
                     "1135",
                     "Staff advances",

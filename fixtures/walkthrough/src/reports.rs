@@ -134,17 +134,17 @@ fn overview(step: &str, report: &Overview) {
 
 /// Saves the company's sections as the Settings screen would.
 async fn save_sections(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     value: Value,
 ) -> Outcome<String> {
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
     let settings = services.get::<Settings>("base/settings.store")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            client,
             scope.mutation_context("finance.reports.walkthrough.sections.save"),
         )
         .await?;
@@ -161,19 +161,19 @@ async fn save_sections(
     }
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
     let reports = services.get::<Reports>(SERVICE)?;
     let ledger = services.get::<Ledger>(LEDGER)?;
     let manager = sign_in(db, services, 1, 1).await?;
     let viewer = sign_in(db, services, 1, 2).await?;
     let other = sign_in(db, services, 2, 5).await?;
     let contractor = sign_in(db, services, 1, 7).await?;
-    let book = ledger.get_book(&manager, COMPANY).await?;
+    let book = ledger.get_book(db, &manager, COMPANY).await?;
     let money = |text: &str| Money::parse(text, book.minor_units).expect("fixture amount");
 
     println!("\n== Report sections (company 1)");
     // A group over the bank and cash accounts, so a listed group brings both.
-    let mut accounts = ledger.list_accounts(&manager, COMPANY).await?;
+    let mut accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
     let id = |accounts: &[bilibi_finance_ledger::Account], code: &str| {
         accounts
             .iter()
@@ -184,6 +184,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     if id(&accounts, "1800").is_err() {
         ledger
             .create_account_group(
+                db,
                 &manager,
                 COMPANY,
                 &bilibi_finance_ledger::NewAccountGroup::new(
@@ -193,10 +194,11 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
                 ),
             )
             .await?;
-        accounts = ledger.list_accounts(&manager, COMPANY).await?;
+        accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
         let group = id(&accounts, "1800")?;
         ledger
             .update_account(
+                db,
                 &manager,
                 COMPANY,
                 id(&accounts, "1000")?,
@@ -212,8 +214,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             bilibi_finance_ledger::AccountType::Asset,
         );
         on_hand.parent_id = Some(group);
-        ledger.create_account(&manager, COMPANY, &on_hand).await?;
-        accounts = ledger.list_accounts(&manager, COMPANY).await?;
+        ledger
+            .create_account(db, &manager, COMPANY, &on_hand)
+            .await?;
+        accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
     }
     let (cash, on_hand, sales, costs) = (
         id(&accounts, "1000")?,
@@ -267,7 +271,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
 
     // Postings in the first open period, so the figures move this year.
     let year = ledger
-        .list_fiscal_years(&manager, COMPANY)
+        .list_fiscal_years(db, &manager, COMPANY)
         .await?
         .into_iter()
         .find(|year| year.start_date == date(2026, 1, 1))
@@ -296,6 +300,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     ] {
         let entry = ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &NewEntry {
@@ -323,7 +328,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         to: date(2026, 6, 30),
     };
     let pl = reports
-        .profit_and_loss(&manager, COMPANY, &[year_2026, first_half], None)
+        .profit_and_loss(db, &manager, COMPANY, &[year_2026, first_half], None)
         .await?;
     profit_and_loss(
         "manager reads profit and loss for 2026 and its first half",
@@ -334,6 +339,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reads the balance sheet as of 2026-12-31 and 2025-12-31",
         &reports
             .balance_sheet(
+                db,
                 &manager,
                 COMPANY,
                 &[date(2026, 12, 31), date(2025, 12, 31)],
@@ -345,6 +351,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reads the cash position as of 2026-12-31 and the day before the first open period",
         &reports
             .cash_position(
+                db,
                 &manager,
                 COMPANY,
                 &[date(2026, 12, 31), open.yesterday()?],
@@ -358,7 +365,9 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     overview(
         "manager reads the overview of 2026-04-01 to 2026-06-30",
-        &reports.overview(&manager, COMPANY, quarter, None).await?,
+        &reports
+            .overview(db, &manager, COMPANY, quarter, None)
+            .await?,
     );
     for period in [
         quarter,
@@ -385,6 +394,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Behind a figure (company 1)");
     let activity = reports
         .account_activity(
+            db,
             &manager,
             COMPANY,
             costs,
@@ -411,6 +421,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     loop {
         let page = reports
             .account_activity(
+                db,
                 &manager,
                 COMPANY,
                 costs,
@@ -458,9 +469,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
 
     println!("\n== Pinned figures and posting notices (company 1)");
-    let mut subscription = reports.subscribe(&manager, COMPANY).await?;
+    let mut subscription = reports.subscribe(db, &manager, COMPANY).await?;
     let later = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &NewEntry {
@@ -491,10 +503,16 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         other => println!("the report's subscription hears: {other:?}"),
     }
     let live = reports
-        .profit_and_loss(&manager, COMPANY, &[year_2026, first_half], None)
+        .profit_and_loss(db, &manager, COMPANY, &[year_2026, first_half], None)
         .await?;
     let again = reports
-        .profit_and_loss(&manager, COMPANY, &[year_2026, first_half], Some(pinned))
+        .profit_and_loss(
+            db,
+            &manager,
+            COMPANY,
+            &[year_2026, first_half],
+            Some(pinned),
+        )
         .await?;
     println!(
         "manager reads it again live: through entry {}, net income {}",
@@ -508,7 +526,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reads the overview through entry -1",
         reports
-            .overview(&manager, COMPANY, quarter, Some(-1))
+            .overview(db, &manager, COMPANY, quarter, Some(-1))
             .await
             .map(|o| o.header.through_entry_number),
     );
@@ -516,6 +534,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Issued reports (company 1)");
     let issued = reports
         .issue_report(
+            db,
             &manager,
             COMPANY,
             &Issue::ProfitAndLoss(vec![year_2026, first_half]),
@@ -552,7 +571,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             &format!("manager issues {}", issue.kind()),
             reports
-                .issue_report(&manager, COMPANY, &issue, None)
+                .issue_report(db, &manager, COMPANY, &issue, None)
                 .await
                 .map(|r| {
                     (
@@ -570,7 +589,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         save_sections(db, services, &manager, json!([])).await?
     );
     let stored = reports
-        .get_issued_report(&viewer, COMPANY, issued.id)
+        .get_issued_report(db, &viewer, COMPANY, issued.id)
         .await?;
     println!(
         "viewer reads report {} back: unchanged {}, still {} configured sections",
@@ -583,13 +602,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     cash_position(
         "while the live cash position now lists",
         &reports
-            .cash_position(&manager, COMPANY, &[date(2026, 12, 31)], Some(pinned))
+            .cash_position(db, &manager, COMPANY, &[date(2026, 12, 31)], Some(pinned))
             .await?,
     );
     show(
         "viewer (no issue capability) issues a trial balance",
         reports
             .issue_report(
+                db,
                 &viewer,
                 COMPANY,
                 &Issue::TrialBalance(date(2026, 12, 31)),
@@ -602,6 +622,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager issues a balance sheet of five dates",
         reports
             .issue_report(
+                db,
                 &manager,
                 COMPANY,
                 &Issue::BalanceSheet(vec![date(2026, 12, 31); 5]),
@@ -613,14 +634,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "tenant 2's manager reads company 1's issued report",
         reports
-            .get_issued_report(&other, COMPANY, issued.id)
+            .get_issued_report(db, &other, COMPANY, issued.id)
             .await
             .map(|r| r.id),
     );
     show(
         "manager reads issued report 999999",
         reports
-            .get_issued_report(&manager, COMPANY, 999_999)
+            .get_issued_report(db, &manager, COMPANY, 999_999)
             .await
             .map(|r| r.id),
     );
@@ -635,6 +656,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager issues a trial balance while company 1 is archived",
         reports
             .issue_report(
+                db,
                 &manager,
                 COMPANY,
                 &Issue::TrialBalance(date(2026, 12, 31)),
@@ -646,14 +668,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager still reads the archived company's profit and loss",
         reports
-            .profit_and_loss(&manager, COMPANY, &[year_2026], Some(pinned))
+            .profit_and_loss(db, &manager, COMPANY, &[year_2026], Some(pinned))
             .await
             .map(|r| r.net_income),
     );
     show(
         "manager reads its pinned balance sheet",
         reports
-            .balance_sheet(&manager, COMPANY, &[date(2026, 12, 31)], Some(pinned))
+            .balance_sheet(db, &manager, COMPANY, &[date(2026, 12, 31)], Some(pinned))
             .await
             .map(|r| {
                 (
@@ -674,7 +696,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     println!("datasets: {:?}", Reports::evidence_datasets());
     let page = reports
-        .evidence_page(&manager, COMPANY, "issued", Some(2), None)
+        .evidence_page(db, &manager, COMPANY, "issued", Some(2), None)
         .await?;
     println!(
         "manager reads 2 issued rows: fields {:?}, ids {:?}, next {:?}",
@@ -688,7 +710,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reads a limit of 501",
         reports
-            .evidence_page(&manager, COMPANY, "issued", Some(501), None)
+            .evidence_page(db, &manager, COMPANY, "issued", Some(501), None)
             .await
             .map(|p| p.rows.len()),
     );
@@ -697,35 +719,35 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer (view only) reads the balance sheet",
         reports
-            .balance_sheet(&viewer, COMPANY, &[date(2026, 12, 31)], Some(pinned))
+            .balance_sheet(db, &viewer, COMPANY, &[date(2026, 12, 31)], Some(pinned))
             .await
             .map(|r| r.total_assets),
     );
     show(
         "contractor (affiliated with company 2) reads company 1's profit and loss",
         reports
-            .profit_and_loss(&contractor, COMPANY, &[year_2026], None)
+            .profit_and_loss(db, &contractor, COMPANY, &[year_2026], None)
             .await
             .map(|r| r.net_income),
     );
     show(
         "tenant 2's manager reads company 1's cash position",
         reports
-            .cash_position(&other, COMPANY, &[date(2026, 12, 31)], None)
+            .cash_position(db, &other, COMPANY, &[date(2026, 12, 31)], None)
             .await
             .map(|r| r.totals),
     );
     show(
         "tenant 2's manager reads tenant 2's company 100 (no book)",
         reports
-            .overview(&other, 100, quarter, None)
+            .overview(db, &other, 100, quarter, None)
             .await
             .map(|r| r.net_income),
     );
     show(
         "contractor subscribes to company 1's postings",
         reports
-            .subscribe(&contractor, COMPANY)
+            .subscribe(db, &contractor, COMPANY)
             .await
             .map(|_| "subscribed"),
     );
@@ -733,14 +755,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reads profit and loss for five periods",
         reports
-            .profit_and_loss(&manager, COMPANY, &five, None)
+            .profit_and_loss(db, &manager, COMPANY, &five, None)
             .await
             .map(|r| r.net_income),
     );
     show(
         "manager reads profit and loss for no period",
         reports
-            .profit_and_loss(&manager, COMPANY, &[], None)
+            .profit_and_loss(db, &manager, COMPANY, &[], None)
             .await
             .map(|r| r.net_income),
     );
@@ -748,6 +770,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reads profit and loss from 2026-07-01 to 2026-06-30",
         reports
             .profit_and_loss(
+                db,
                 &manager,
                 COMPANY,
                 &[Period {
@@ -762,14 +785,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reads the balance sheet as of no date",
         reports
-            .balance_sheet(&manager, COMPANY, &[], None)
+            .balance_sheet(db, &manager, COMPANY, &[], None)
             .await
             .map(|r| r.total_assets),
     );
     show(
         "manager reads the cash position through entry -3",
         reports
-            .cash_position(&manager, COMPANY, &[date(2026, 12, 31)], Some(-3))
+            .cash_position(db, &manager, COMPANY, &[date(2026, 12, 31)], Some(-3))
             .await
             .map(|r| r.totals),
     );
@@ -781,7 +804,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         }),
     );
     let foreign = ledger
-        .list_accounts(&sign_in(db, services, 1, 4).await?, 2)
+        .list_accounts(db, &sign_in(db, services, 1, 4).await?, 2)
         .await?
         .first()
         .map(|account| account.id)
@@ -789,7 +812,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager opens a company 2 account's activity in company 1",
         reports
-            .account_activity(&manager, COMPANY, foreign, &ActivityQuery::default())
+            .account_activity(db, &manager, COMPANY, foreign, &ActivityQuery::default())
             .await
             .map(|a| a.debits),
     );
@@ -797,6 +820,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager opens 1000's activity 0 entries at a time",
         reports
             .account_activity(
+                db,
                 &manager,
                 COMPANY,
                 cash,
@@ -842,7 +866,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
 
 /// A separate company's two unclosed years prove that the earnings labels do
 /// not silently attribute an earlier year's result to the current year.
-pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn earnings_split(db: &mut Db, services: &Services) -> Outcome<()> {
     use bilibi_company::{CompanyService, CreateOutcome, NewCompany};
     use bilibi_finance_ledger::{AccountType, NewBook, NewFiscalYear};
     assert_eq!(
@@ -869,6 +893,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
     let companies = services.get::<CompanyService>(bilibi_company::SERVICE)?;
     let company = match companies
         .create_company(
+            db,
             &admin,
             &NewCompany {
                 name: "Report earnings proof".into(),
@@ -888,6 +913,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
     };
     ledger
         .open_book(
+            db,
             &admin,
             company,
             &NewBook {
@@ -898,6 +924,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let cash = ledger
         .create_account(
+            db,
             &admin,
             company,
             &NewAccount::new("1000", "Cash", AccountType::Asset),
@@ -906,6 +933,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
         .id;
     let sales = ledger
         .create_account(
+            db,
             &admin,
             company,
             &NewAccount::new("4000", "Sales", AccountType::Income),
@@ -914,10 +942,14 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
         .id;
     let mut retained = NewAccount::new("3100", "Retained earnings", AccountType::Equity);
     retained.retained_earnings = true;
-    let retained = ledger.create_account(&admin, company, &retained).await?.id;
+    let retained = ledger
+        .create_account(db, &admin, company, &retained)
+        .await?
+        .id;
     for year in [2025, 2026] {
         ledger
             .open_fiscal_year(
+                db,
                 &admin,
                 company,
                 &NewFiscalYear {
@@ -934,6 +966,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
     ] {
         ledger
             .post_entry(
+                db,
                 &admin,
                 company,
                 &NewEntry {
@@ -950,7 +983,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
             .await?;
     }
     let sheet = reports
-        .balance_sheet(&admin, company, &[date(2026, 12, 31)], None)
+        .balance_sheet(db, &admin, company, &[date(2026, 12, 31)], None)
         .await?;
     assert_eq!(sheet.current_year_earnings[0], Some(money("50.00")));
     assert_eq!(sheet.earlier_years_earnings[0], Some(money("100.00")));
@@ -967,6 +1000,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(sheet.total_assets[0], sheet.total_liabilities_and_equity[0]);
     let mixed = reports
         .balance_sheet(
+            db,
             &admin,
             company,
             &[date(2026, 12, 31), date(2024, 12, 31)],

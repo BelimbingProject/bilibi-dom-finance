@@ -22,11 +22,15 @@ fn write(registry: &Registry, key: &str) -> Outcome<&'static dyn WriteHandler> {
     }
 }
 /// Roll every opening back so the existing walkthrough starts unchanged.
-pub async fn opening(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn opening(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<()> {
     crate::install_platform(db).await?;
     services
         .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let manager = sign_in(db, services, 1, 1).await?;
     let staff = sign_in(db, services, 1, 3).await?;
@@ -34,7 +38,6 @@ pub async fn opening(db: &Db, services: &Services) -> Outcome<()> {
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let handler = write(&registry, "finance.ledger.book.open")?;
     let input = json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2,"separation_required":false,"approval_reason":"One-person company"});
-    let mut client = db.get().await?;
     for (label, scope, input, accepted) in [
         (
             "missing reason",
@@ -58,7 +61,7 @@ pub async fn opening(db: &Db, services: &Services) -> Outcome<()> {
     ] {
         let mut tx = boundary
             .begin(
-                &mut client,
+                db.get_mut().await?,
                 scope.mutation_context("finance.walkthrough.adopter.open"),
             )
             .await?;
@@ -92,8 +95,8 @@ pub async fn opening(db: &Db, services: &Services) -> Outcome<()> {
         tx.rollback().await?;
     }
     let state = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             &manager,
             "finance.ledger.book.get",
             &json!({"company_id":COMPANY}),
@@ -106,13 +109,13 @@ pub async fn opening(db: &Db, services: &Services) -> Outcome<()> {
         "opening rollbacks leave no book or duty change: {}",
         state["result"]
     );
-    let max_size = db.status().max_size;
-    db.resize(1);
+    let max_size = pool.status().max_size;
+    pool.resize(1);
     let waiting = std::time::Duration::from_secs(5);
     let input = json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2});
     let tx = boundary
         .begin(
-            &mut client,
+            db.get_mut().await?,
             manager.mutation_context("finance.walkthrough.adopter.pool"),
         )
         .await?;
@@ -131,8 +134,7 @@ pub async fn opening(db: &Db, services: &Services) -> Outcome<()> {
     .await
     .map_err(|_| "book.currencies waited for a second pooled connection")??;
     tx.rollback().await?;
-    db.resize(max_size);
-    drop(client);
+    pool.resize(max_size);
     println!(
         "book.open preview and book.currencies complete with every pool slot occupied: {} / {}",
         review.envelope("finance.ledger.book.open"),
@@ -157,7 +159,7 @@ pub async fn opening(db: &Db, services: &Services) -> Outcome<()> {
     Ok(())
 }
 
-pub async fn reports(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn reports(db: &mut Db, services: &Services) -> Outcome<()> {
     let manager = sign_in(db, services, 1, 1).await?;
     let viewer = sign_in(db, services, 1, 2).await?;
     let registry = services.get::<Registry>("base/agent_api.registry")?;
@@ -167,8 +169,8 @@ pub async fn reports(db: &Db, services: &Services) -> Outcome<()> {
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let handler = write(&registry, "finance.reports.sections.set")?;
     let original = registry
-        .call(
-            &mut **db.get().await?,
+        .read(
+            db,
             &manager,
             "finance.reports.sections.get",
             &json!({"company_id":COMPANY}),
@@ -178,10 +180,10 @@ pub async fn reports(db: &Db, services: &Services) -> Outcome<()> {
     let empty = json!({"company_id":COMPANY,"sections":[]});
     let explicit = json!({"company_id":COMPANY,"sections":[{"report":"cash_position","name":"No cash selected","accounts":[]}]});
     for input in [&empty, &explicit] {
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = boundary
             .begin(
-                &mut client,
+                client,
                 manager.mutation_context("finance.walkthrough.adopter.layout"),
             )
             .await?;
@@ -203,9 +205,14 @@ pub async fn reports(db: &Db, services: &Services) -> Outcome<()> {
             own["result"]
         );
         tx.commit().await?;
-        drop(client);
         let report = reports
-            .cash_position(&viewer, COMPANY, &[jiff::civil::date(2026, 12, 31)], None)
+            .cash_position(
+                db,
+                &viewer,
+                COMPANY,
+                &[jiff::civil::date(2026, 12, 31)],
+                None,
+            )
             .await?;
         let actual: Vec<_> = report
             .sections
@@ -213,7 +220,9 @@ pub async fn reports(db: &Db, services: &Services) -> Outcome<()> {
             .flat_map(|section| section.rows.iter().map(|row| row.account_id))
             .collect();
         let expected = if input == &empty {
-            reconciliation.cash_account_ids(&viewer, COMPANY).await?
+            reconciliation
+                .cash_account_ids(db, &viewer, COMPANY)
+                .await?
         } else {
             Vec::new()
         };
@@ -229,10 +238,10 @@ pub async fn reports(db: &Db, services: &Services) -> Outcome<()> {
             report.totals
         );
     }
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("finance.walkthrough.adopter.layout.rollback"),
         )
         .await?;
@@ -247,8 +256,8 @@ pub async fn reports(db: &Db, services: &Services) -> Outcome<()> {
     }
     tx.rollback().await?;
     let after = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             &manager,
             "finance.reports.sections.get",
             &json!({"company_id":COMPANY}),
@@ -258,9 +267,10 @@ pub async fn reports(db: &Db, services: &Services) -> Outcome<()> {
         return Err(Error::Internal.into());
     }
     let restore = json!({"company_id":COMPANY,"sections":original});
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             manager.mutation_context("finance.walkthrough.adopter.layout.restore"),
         )
         .await?;

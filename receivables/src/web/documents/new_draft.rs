@@ -14,8 +14,13 @@ use serde_json::json;
 impl Documents {
     /// Opens the New invoice or New credit note dialog, as its button does.
     /// False when the person may not start documents.
-    pub(super) async fn start_draft(&mut self, scope: &Scope, kind: &'static str) -> Result<bool> {
-        if !self.pages.allowed(scope, MANAGE_DOCUMENTS).await? {
+    pub(super) async fn start_draft(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        kind: &'static str,
+    ) -> Result<bool> {
+        if !self.pages.allowed(db, scope, MANAGE_DOCUMENTS).await? {
             self.flash.set(StatusKind::Error, crate::web::DENIED);
             return Ok(false);
         }
@@ -24,6 +29,7 @@ impl Documents {
             self.credit_invoices = self
                 .pages
                 .read_all(
+                    db,
                     scope,
                     "finance.receivables.document.list",
                     json!({"kind":"invoice","status":"issued"}),
@@ -32,10 +38,11 @@ impl Documents {
                 .await?
                 .0;
         }
-        self.accounts = self.pages.accounts(scope).await;
+        self.accounts = self.pages.accounts(db, scope).await;
         self.tax_codes = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.tax_code.list",
                 json!({}),
@@ -43,30 +50,42 @@ impl Documents {
             )
             .await?
             .0;
-        self.can_issue = self.pages.allowed(scope, ISSUE).await?;
+        self.can_issue = self.pages.allowed(db, scope, ISSUE).await?;
         let mut open = self.series.iter().filter(|s| s.kind == kind && s.active);
         let only = match (open.next(), open.next()) {
             (Some(only), None) => Some(only.id),
             _ => None,
         };
         self.issuing = None;
-        self.create = Some(InvoiceForm::new(kind, self.pages.today(scope).await, only));
+        self.create = Some(InvoiceForm::new(
+            kind,
+            self.pages.today(db, scope).await,
+            only,
+        ));
         Ok(true)
     }
 
     /// The live page opens on the same customer the first render did.
-    pub(in crate::web) async fn mounted(&mut self, scope: &Scope) -> Result<()> {
+    pub(in crate::web) async fn mounted(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         if self.dropped.is_some() || self.credit.is_some() {
-            self.load(scope).await?;
+            self.load(db, scope).await?;
         }
-        self.open_dropped(scope).await
+        self.open_dropped(db, scope).await
     }
 
     /// Opens what the address carried: a dropped customer's New invoice, or
     /// New credit note on the invoice named by `?credit=`.
-    pub(super) async fn open_dropped(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn open_dropped(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         if let Some(invoice) = self.credit.take() {
-            if self.start_draft(scope, "credit_note").await? {
+            if self.start_draft(db, scope, "credit_note").await? {
                 let customer = self
                     .credit_invoices
                     .iter()
@@ -79,7 +98,7 @@ impl Documents {
             }
         }
         match self.dropped.take() {
-            Some(text) => self.receive_drop(scope, &text).await,
+            Some(text) => self.receive_drop(db, scope, &text).await,
             None => Ok(()),
         }
     }
@@ -88,11 +107,16 @@ impl Documents {
     /// under this person's scope, it must be the party of one of this
     /// company's active customers, and `draft.create` decides on save. A
     /// company or contact that is not a customer here gets a notice instead.
-    pub(super) async fn receive_drop(&mut self, scope: &Scope, text: &str) -> Result<()> {
+    pub(super) async fn receive_drop(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        text: &str,
+    ) -> Result<()> {
         let dropped = match self
             .pages
             .records
-            .receive(scope, INVOICE_TARGET, text)
+            .receive(db, scope, INVOICE_TARGET, text)
             .await?
         {
             Ok(dropped) => dropped,
@@ -113,7 +137,7 @@ impl Documents {
             .map(|customer| (customer.id, customer.active));
         match customer {
             Some((id, true)) => {
-                if self.start_draft(scope, "invoice").await? {
+                if self.start_draft(db, scope, "invoice").await? {
                     if let Some(form) = self.create.as_mut() {
                         form.customer = id.to_string();
                     }

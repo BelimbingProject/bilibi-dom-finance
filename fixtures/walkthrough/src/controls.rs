@@ -161,16 +161,19 @@ fn approval(record: i64, prepared_by: &[(i64, Option<i64>)], reason: Option<&str
 /// A sibling's approval: `check_approval` inside the approving module's own
 /// transaction, committed only when the ledger allows it.
 async fn approve_record(
-    db: &Db,
+    db: &mut Db,
     mutations: &MutationBoundary,
     ledger: &Ledger,
     scope: &Scope,
     approval: &Approval,
 ) -> Result<(), LedgerError> {
-    let mut client = db.get().await.map_err(|e| LedgerError::Failed(e.into()))?;
+    let client = db
+        .get_mut()
+        .await
+        .map_err(|e| LedgerError::Failed(e.into()))?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            client,
             scope.mutation_context("finance.walkthrough.approve_record"),
         )
         .await?;
@@ -192,7 +195,7 @@ async fn approve_record(
 /// An owner's correction: its own reversal record and the ledger's reversal
 /// in one transaction, committed or rolled back together.
 async fn owner_reverses(
-    db: &Db,
+    db: &mut Db,
     mutations: &MutationBoundary,
     ledger: &Ledger,
     scope: &Scope,
@@ -201,10 +204,13 @@ async fn owner_reverses(
     reversal: &Reversal,
     commit: bool,
 ) -> Result<Entry, LedgerError> {
-    let mut client = db.get().await.map_err(|e| LedgerError::Failed(e.into()))?;
+    let client = db
+        .get_mut()
+        .await
+        .map_err(|e| LedgerError::Failed(e.into()))?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            client,
             scope.mutation_context("finance.walkthrough.reverse_payment"),
         )
         .await?;
@@ -219,7 +225,11 @@ async fn owner_reverses(
     reversed
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<()> {
     let ledger = services.get::<Ledger>(SERVICE)?;
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
     let manager = sign_in(db, services, 1, 1).await?;
@@ -235,7 +245,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .authenticate_session(&**client, 1, 1, Some(4), None, String::new())
             .await?
     };
-    let book = ledger.get_book(&manager, COMPANY).await?;
+    let book = ledger.get_book(db, &manager, COMPANY).await?;
     let money = |text: &str| Money::parse(text, book.minor_units).expect("fixture amount");
     let mut ids = Vec::new();
     for (code, name, account_type) in [
@@ -248,6 +258,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         ids.push(
             ledger
                 .create_account(
+                    db,
                     &manager,
                     COMPANY,
                     &NewAccount::new(code, name, account_type),
@@ -278,6 +289,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Reversals (company 1)");
     let original = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 6, 10), "June fees", bank, fees, "100.00"),
@@ -289,6 +301,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "viewer (view only) reverses it",
         ledger
             .reverse_entry(
+                db,
                 &viewer,
                 COMPANY,
                 original.id,
@@ -301,6 +314,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reverses it dated before the original, with a blank description",
         ledger
             .reverse_entry(
+                db,
                 &manager,
                 COMPANY,
                 original.id,
@@ -313,6 +327,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reverses entry 999999",
         ledger
             .reverse_entry(
+                db,
                 &manager,
                 COMPANY,
                 999_999,
@@ -323,6 +338,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let reversed = ledger
         .reverse_entry(
+            db,
             &manager,
             COMPANY,
             original.id,
@@ -333,7 +349,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "the original, read again",
         ledger
-            .get_entry(&manager, COMPANY, original.id)
+            .get_entry(db, &manager, COMPANY, original.id)
             .await
             .map(|e| entry(&e)),
     );
@@ -341,6 +357,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reverses it again",
         ledger
             .reverse_entry(
+                db,
                 &manager,
                 COMPANY,
                 original.id,
@@ -353,6 +370,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reverses the reversal",
         ledger
             .reverse_entry(
+                db,
                 &manager,
                 COMPANY,
                 reversed.id,
@@ -363,6 +381,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let bought = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 6, 11), "Supplies bought", retired, bank, "40.00"),
@@ -371,6 +390,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let returned = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &pair(
@@ -385,6 +405,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     ledger
         .update_account(
+            db,
             &manager,
             COMPANY,
             retired,
@@ -399,6 +420,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager posts onto deactivated account 7600",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &pair(date(2026, 6, 13), "More supplies", retired, bank, "5.00"),
@@ -411,6 +433,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reverses the purchase: a deactivated account takes its reversal",
         ledger
             .reverse_entry(
+                db,
                 &manager,
                 COMPANY,
                 bought.id,
@@ -420,7 +443,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .map(|e| entry(&e)),
     );
     if let Some(closing) = ledger
-        .list_fiscal_years(&manager, 2)
+        .list_fiscal_years(db, &manager, 2)
         .await?
         .iter()
         .find_map(|year| year.closing_entry_id)
@@ -429,6 +452,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             "manager reverses company 2's year-end closing entry",
             ledger
                 .reverse_entry(
+                    db,
                     &manager,
                     2,
                     closing,
@@ -446,6 +470,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     let owned = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 6, 15), "Payment received", bank, fees, "75.00"),
@@ -460,6 +485,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reverses the owned entry directly",
         ledger
             .reverse_entry(
+                db,
                 &manager,
                 COMPANY,
                 owned.id,
@@ -527,7 +553,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "the owned entry after the rollback",
         ledger
-            .get_entry(&manager, COMPANY, owned.id)
+            .get_entry(db, &manager, COMPANY, owned.id)
             .await
             .map(|e| entry(&e)),
     );
@@ -550,24 +576,24 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Separation of duties (company 1 has never changed it)");
     show(
         "manager reads company 1's separation of duties",
-        ledger.get_duty_separation(&manager, COMPANY).await,
+        ledger.get_duty_separation(db, &manager, COMPANY).await,
     );
     show(
         "contractor (staff: no duty-separation.manage) turns it off",
         ledger
-            .set_duty_separation(&contractor, COMPANY, false, Some("Small team"))
+            .set_duty_separation(db, &contractor, COMPANY, false, Some("Small team"))
             .await,
     );
     show(
         "manager turns it off with no reason",
         ledger
-            .set_duty_separation(&manager, COMPANY, false, Some("   "))
+            .set_duty_separation(db, &manager, COMPANY, false, Some("   "))
             .await,
     );
     show(
         "manager turns it on while it is required",
         ledger
-            .set_duty_separation(&manager, COMPANY, true, None)
+            .set_duty_separation(db, &manager, COMPANY, true, None)
             .await,
     );
 
@@ -576,6 +602,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager submits an unbalanced journal",
         ledger
             .submit_journal(
+                db,
                 &manager,
                 COMPANY,
                 &NewEntry {
@@ -593,6 +620,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "contractor (staff: no journals.submit) submits a journal",
         ledger
             .submit_journal(
+                db,
                 &contractor,
                 COMPANY,
                 &pair(date(2026, 6, 5), "June rent", rent, bank, "30.00"),
@@ -604,6 +632,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager submits a journal onto deactivated account 7600",
         ledger
             .submit_journal(
+                db,
                 &manager,
                 COMPANY,
                 &pair(date(2026, 6, 5), "Old supplies", retired, bank, "3.00"),
@@ -613,6 +642,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let rent_journal = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 6, 5), "June rent", rent, bank, "30.00"),
@@ -621,6 +651,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("manager submits {}", journal(&rent_journal));
     let impersonated = ledger
         .submit_journal(
+            db,
             &admin_as_manager,
             COMPANY,
             &pair(date(2026, 6, 6), "Bank fee refund", bank, fees, "12.00"),
@@ -632,6 +663,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let rejected = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 6, 7), "Duplicate rent", rent, bank, "30.00"),
@@ -639,6 +671,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let january = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 1, 15), "January accrual", rent, bank, "8.00"),
@@ -646,6 +679,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let paused_journal = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 6, 8), "Paused supplies", paused, bank, "4.00"),
@@ -659,6 +693,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the submitted journals",
         ledger
             .list_journals(
+                db,
                 &manager,
                 COMPANY,
                 &JournalQuery {
@@ -672,40 +707,40 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager approves the journal they submitted",
         ledger
-            .approve_journal(&manager, COMPANY, rent_journal.id)
+            .approve_journal(db, &manager, COMPANY, rent_journal.id)
             .await
             .map(|j| journal(&j)),
     );
     show(
         "admin, impersonating the manager, approves the manager's journal",
         ledger
-            .approve_journal(&admin_as_manager, COMPANY, rent_journal.id)
+            .approve_journal(db, &admin_as_manager, COMPANY, rent_journal.id)
             .await
             .map(|j| journal(&j)),
     );
     show(
         "admin approves the journal admin submitted while impersonating the manager",
         ledger
-            .approve_journal(&admin, COMPANY, impersonated.id)
+            .approve_journal(db, &admin, COMPANY, impersonated.id)
             .await
             .map(|j| journal(&j)),
     );
     show(
         "contractor (staff: no journals.approve) approves the manager's journal",
         ledger
-            .approve_journal(&contractor, COMPANY, rent_journal.id)
+            .approve_journal(db, &contractor, COMPANY, rent_journal.id)
             .await
             .map(|j| journal(&j)),
     );
     show(
         "admin approves journal 999999",
         ledger
-            .approve_journal(&admin, COMPANY, 999_999)
+            .approve_journal(db, &admin, COMPANY, 999_999)
             .await
             .map(|j| journal(&j)),
     );
     let approved = ledger
-        .approve_journal(&admin, COMPANY, rent_journal.id)
+        .approve_journal(db, &admin, COMPANY, rent_journal.id)
         .await?;
     println!(
         "admin approves the manager's journal: {}",
@@ -715,7 +750,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             "the entry it posted",
             ledger
-                .get_entry(&admin, COMPANY, entry_id)
+                .get_entry(db, &admin, COMPANY, entry_id)
                 .await
                 .map(|e| entry(&e)),
         );
@@ -723,43 +758,44 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "admin approves it again",
         ledger
-            .approve_journal(&admin, COMPANY, rent_journal.id)
+            .approve_journal(db, &admin, COMPANY, rent_journal.id)
             .await
             .map(|j| journal(&j)),
     );
     show(
         "admin rejects it",
         ledger
-            .reject_journal(&admin, COMPANY, rent_journal.id, "Too late")
+            .reject_journal(db, &admin, COMPANY, rent_journal.id, "Too late")
             .await
             .map(|j| journal(&j)),
     );
     show(
         "admin rejects the duplicate with no reason",
         ledger
-            .reject_journal(&admin, COMPANY, rejected.id, " ")
+            .reject_journal(db, &admin, COMPANY, rejected.id, " ")
             .await
             .map(|j| journal(&j)),
     );
     show(
         "manager rejects the duplicate they submitted",
         ledger
-            .reject_journal(&manager, COMPANY, rejected.id, "Duplicate of journal 1")
+            .reject_journal(db, &manager, COMPANY, rejected.id, "Duplicate of journal 1")
             .await
             .map(|j| journal(&j)),
     );
     ledger
-        .reject_journal(&admin, COMPANY, rejected.id, "Duplicate of journal 1")
+        .reject_journal(db, &admin, COMPANY, rejected.id, "Duplicate of journal 1")
         .await?;
     let accrual = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 1, 10), "January deposit", bank, fees, "6.00"),
             &manual,
         )
         .await?;
-    let periods = ledger.list_fiscal_years(&manager, COMPANY).await?;
+    let periods = ledger.list_fiscal_years(db, &manager, COMPANY).await?;
     let first_period = periods
         .first()
         .and_then(|year| year.periods.first())
@@ -768,21 +804,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager closes January",
         ledger
-            .close_period(&manager, COMPANY, first_period.id, Some("Month end"))
+            .close_period(db, &manager, COMPANY, first_period.id, Some("Month end"))
             .await
             .map(|p| p.status),
     );
     show(
         "admin approves the January journal while January is closed",
         ledger
-            .approve_journal(&admin, COMPANY, january.id)
+            .approve_journal(db, &admin, COMPANY, january.id)
             .await
             .map(|j| journal(&j)),
     );
     show(
         "the January journal, read again",
         ledger
-            .get_journal(&admin, COMPANY, january.id)
+            .get_journal(db, &admin, COMPANY, january.id)
             .await
             .map(|j| journal(&j)),
     );
@@ -790,6 +826,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reverses the January deposit into closed January",
         ledger
             .reverse_entry(
+                db,
                 &manager,
                 COMPANY,
                 accrual.id,
@@ -801,19 +838,26 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reopens January",
         ledger
-            .reopen_period(&manager, COMPANY, first_period.id, "Accrual approved late")
+            .reopen_period(
+                db,
+                &manager,
+                COMPANY,
+                first_period.id,
+                "Accrual approved late",
+            )
             .await
             .map(|p| p.status),
     );
     show(
         "admin approves the January journal",
         ledger
-            .approve_journal(&admin, COMPANY, january.id)
+            .approve_journal(db, &admin, COMPANY, january.id)
             .await
             .map(|j| journal(&j)),
     );
     ledger
         .update_account(
+            db,
             &manager,
             COMPANY,
             paused,
@@ -827,14 +871,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "admin approves the journal on account 7700",
         ledger
-            .approve_journal(&admin, COMPANY, paused_journal.id)
+            .approve_journal(db, &admin, COMPANY, paused_journal.id)
             .await
             .map(|j| journal(&j)),
     );
     show(
         "the journal on account 7700, read again",
         ledger
-            .get_journal(&admin, COMPANY, paused_journal.id)
+            .get_journal(db, &admin, COMPANY, paused_journal.id)
             .await
             .map(|j| j.status),
     );
@@ -844,6 +888,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager turns separation off",
         ledger
             .set_duty_separation(
+                db,
                 &manager,
                 COMPANY,
                 false,
@@ -854,13 +899,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager turns it off again",
         ledger
-            .set_duty_separation(&manager, COMPANY, false, Some("Again"))
+            .set_duty_separation(db, &manager, COMPANY, false, Some("Again"))
             .await,
     );
     show(
         "legacy Finance separation off does not relax the journal Workflow policy",
         ledger
-            .approve_journal(&manager, COMPANY, impersonated.id)
+            .approve_journal(db, &manager, COMPANY, impersonated.id)
             .await
             .map(|j| journal(&j)),
     );
@@ -935,7 +980,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager turns separation on again",
         ledger
-            .set_duty_separation(&manager, COMPANY, true, None)
+            .set_duty_separation(db, &manager, COMPANY, true, None)
             .await,
     );
     show(
@@ -963,7 +1008,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "company 1's separation changes",
         ledger
-            .list_duty_separation_changes(&manager, COMPANY)
+            .list_duty_separation_changes(db, &manager, COMPANY)
             .await
             .map(|changes| {
                 changes
@@ -975,7 +1020,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
 
     println!("\n== Approval exceptions and their reviews");
     let exceptions = ledger
-        .list_approval_exceptions(&manager, COMPANY, &ApprovalExceptionQuery::default())
+        .list_approval_exceptions(db, &manager, COMPANY, &ApprovalExceptionQuery::default())
         .await?;
     for listed in &exceptions {
         println!("{}", exception(listed));
@@ -994,6 +1039,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "unreviewed exceptions, one at a time after the first",
         ledger
             .list_approval_exceptions(
+                db,
                 &manager,
                 COMPANY,
                 &ApprovalExceptionQuery {
@@ -1010,6 +1056,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "exceptions recorded from tomorrow",
         ledger
             .list_approval_exceptions(
+                db,
                 &manager,
                 COMPANY,
                 &ApprovalExceptionQuery {
@@ -1024,6 +1071,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "exceptions with a limit of 0",
         ledger
             .list_approval_exceptions(
+                db,
                 &manager,
                 COMPANY,
                 &ApprovalExceptionQuery {
@@ -1037,49 +1085,55 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "exception 999999",
         ledger
-            .get_approval_exception(&manager, COMPANY, 999_999)
+            .get_approval_exception(db, &manager, COMPANY, 999_999)
             .await
             .map(|x| exception(&x)),
     );
     show(
         "manager reviews the reopen of January, which the manager made",
         ledger
-            .review_approval_exception(&manager, COMPANY, reopen, Some("Fine"))
+            .review_approval_exception(db, &manager, COMPANY, reopen, Some("Fine"))
             .await
             .map(|x| exception(&x)),
     );
     show(
         "contractor (staff: no approval-exceptions.review) reviews the reopen",
         ledger
-            .review_approval_exception(&contractor, COMPANY, reopen, None)
+            .review_approval_exception(db, &contractor, COMPANY, reopen, None)
             .await
             .map(|x| exception(&x)),
     );
     show(
         "admin reviews the reopen of January with a 501-character note",
         ledger
-            .review_approval_exception(&admin, COMPANY, reopen, Some(&"n".repeat(501)))
+            .review_approval_exception(db, &admin, COMPANY, reopen, Some(&"n".repeat(501)))
             .await
             .map(|x| exception(&x)),
     );
     show(
         "admin reviews the reopen of January",
         ledger
-            .review_approval_exception(&admin, COMPANY, reopen, Some("  Accrual evidence seen  "))
+            .review_approval_exception(
+                db,
+                &admin,
+                COMPANY,
+                reopen,
+                Some("  Accrual evidence seen  "),
+            )
             .await
             .map(|x| exception(&x)),
     );
     show(
         "admin reviews it again",
         ledger
-            .review_approval_exception(&admin, COMPANY, reopen, None)
+            .review_approval_exception(db, &admin, COMPANY, reopen, None)
             .await
             .map(|x| exception(&x)),
     );
     show(
         "admin reviews the manager's approval of their own record",
         ledger
-            .review_approval_exception(&admin, COMPANY, own_record, None)
+            .review_approval_exception(db, &admin, COMPANY, own_record, None)
             .await
             .map(|x| exception(&x)),
     );
@@ -1087,6 +1141,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "reviewed exceptions",
         ledger
             .list_approval_exceptions(
+                db,
                 &viewer,
                 COMPANY,
                 &ApprovalExceptionQuery {
@@ -1101,6 +1156,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Withdrawing and replacing a submitted journal");
     let typo = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 6, 10), "Ofice rent", rent, bank, "21.00"),
@@ -1110,14 +1166,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "admin withdraws the manager's journal (not its submitter)",
         ledger
-            .withdraw_journal(&admin, COMPANY, typo.id, None)
+            .withdraw_journal(db, &admin, COMPANY, typo.id, None)
             .await
             .map(|j| journal(&j)),
     );
     show(
         "contractor (staff: no journals.submit) withdraws it",
         ledger
-            .withdraw_journal(&contractor, COMPANY, typo.id, None)
+            .withdraw_journal(db, &contractor, COMPANY, typo.id, None)
             .await
             .map(|j| journal(&j)),
     );
@@ -1125,6 +1181,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "viewer replaces it (no journals.submit)",
         ledger
             .replace_journal(
+                db,
                 &viewer,
                 COMPANY,
                 typo.id,
@@ -1138,6 +1195,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager replaces it with an unbalanced journal: refused, the journal keeps waiting",
         ledger
             .replace_journal(
+                db,
                 &manager,
                 COMPANY,
                 typo.id,
@@ -1157,6 +1215,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager replaces it onto deactivated account 7600: refused, the journal keeps waiting",
         ledger
             .replace_journal(
+                db,
                 &manager,
                 COMPANY,
                 typo.id,
@@ -1170,6 +1229,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager replaces it with a too-long reason: refused",
         ledger
             .replace_journal(
+                db,
                 &manager,
                 COMPANY,
                 typo.id,
@@ -1182,12 +1242,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "the journal after the refusals",
         ledger
-            .get_journal(&manager, COMPANY, typo.id)
+            .get_journal(db, &manager, COMPANY, typo.id)
             .await
             .map(|j| journal(&j)),
     );
     let corrected = ledger
         .replace_journal(
+            db,
             &manager,
             COMPANY,
             typo.id,
@@ -1203,21 +1264,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "the withdrawn journal, still on record with its lines and who withdrew it",
         ledger
-            .get_journal(&viewer, COMPANY, typo.id)
+            .get_journal(db, &viewer, COMPANY, typo.id)
             .await
             .map(|j| (journal(&j), j.replaced_by_journal_id, j.replaces_journal_id)),
     );
     show(
         "admin approves the withdrawn journal",
         ledger
-            .approve_journal(&admin, COMPANY, typo.id)
+            .approve_journal(db, &admin, COMPANY, typo.id)
             .await
             .map(|j| journal(&j)),
     );
     show(
         "manager withdraws it again",
         ledger
-            .withdraw_journal(&manager, COMPANY, typo.id, None)
+            .withdraw_journal(db, &manager, COMPANY, typo.id, None)
             .await
             .map(|j| journal(&j)),
     );
@@ -1233,6 +1294,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the withdrawn journals",
         ledger
             .list_journals(
+                db,
                 &viewer,
                 COMPANY,
                 &JournalQuery {
@@ -1246,14 +1308,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "admin approves the corrected journal: it needs its own approval and posts now",
         ledger
-            .approve_journal(&admin, COMPANY, corrected.id)
+            .approve_journal(db, &admin, COMPANY, corrected.id)
             .await
             .map(|j| journal(&j)),
     );
     show(
         "manager withdraws the approved journal",
         ledger
-            .withdraw_journal(&manager, COMPANY, corrected.id, None)
+            .withdraw_journal(db, &manager, COMPANY, corrected.id, None)
             .await
             .map(|j| journal(&j)),
     );
@@ -1269,6 +1331,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         let name = format!("Raced {label} {}", if approve_first { "a" } else { "b" });
         let racing = ledger
             .submit_journal(
+                db,
                 &manager,
                 COMPANY,
                 &pair(date(2026, 6, 11), &name, rent, bank, "2.00"),
@@ -1284,21 +1347,30 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         let approval_ledger = ledger.clone();
         let approver = admin.clone();
         let journal_id = racing.id;
+        let mut approval_work = pool.open();
         let approve = async move {
             approval_ledger
-                .approve_journal(&approver, COMPANY, journal_id)
+                .approve_journal(&mut approval_work, &approver, COMPANY, journal_id)
                 .await
         };
         let correction_ledger = ledger.clone();
         let preparer = manager.clone();
+        let mut correction_work = pool.open();
         let correct = async move {
             if replace {
                 correction_ledger
-                    .replace_journal(&preparer, COMPANY, journal_id, &fixed, None)
+                    .replace_journal(
+                        &mut correction_work,
+                        &preparer,
+                        COMPANY,
+                        journal_id,
+                        &fixed,
+                        None,
+                    )
                     .await
             } else {
                 correction_ledger
-                    .withdraw_journal(&preparer, COMPANY, journal_id, None)
+                    .withdraw_journal(&mut correction_work, &preparer, COMPANY, journal_id, None)
                     .await
             }
         };
@@ -1310,7 +1382,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             let correction = tokio::spawn(correct);
             (approve.await, correction.await?)
         };
-        let settled = ledger.get_journal(&manager, COMPANY, racing.id).await?;
+        let settled = ledger.get_journal(db, &manager, COMPANY, racing.id).await?;
         println!(
             "approval against {label} (approval task launched {}): approval {}, {label} {}; the journal is {} with entry {:?}",
             if approve_first { "first" } else { "second" },
@@ -1345,6 +1417,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     }
     let loose = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 6, 12), "Never withdrawn", rent, bank, "3.00"),
@@ -1352,6 +1425,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let later = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 6, 12), "Not a correction", rent, bank, "3.00"),
@@ -1360,7 +1434,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let (loose_id, later_id) = (loose.id, later.id);
     let client = db.get().await?;
     raw(
-        &client,
+        client,
         "a withdrawal recorded by someone other than the submitter",
         "INSERT INTO finance_ledger_journal_events(tenant_id,company_id,journal_id,event,actor_user_id,occurred_at) \
          SELECT 1,1,id,'withdrawn',4,now() FROM finance_ledger_journals \
@@ -1368,7 +1442,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "a replacement link for a journal that was not withdrawn",
         &format!(
             "INSERT INTO finance_ledger_journal_replacements(tenant_id,company_id,journal_id,replaced_journal_id) \
@@ -1377,22 +1451,22 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "UPDATE a replacement link",
         "UPDATE finance_ledger_journal_replacements SET company_id = company_id",
     )
     .await;
     raw(
-        &client,
+        client,
         "DELETE a replacement link",
         "DELETE FROM finance_ledger_journal_replacements",
     )
     .await;
 
-    drop(client);
     println!("\n== Two sessions and an archived company");
     let raced = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &pair(date(2026, 6, 9), "Raced approval", rent, bank, "1.00"),
@@ -1402,9 +1476,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         let ledger = ledger.clone();
         let admin = admin.clone();
         let journal_id = raced.id;
-        tokio::spawn(async move { ledger.approve_journal(&admin, COMPANY, journal_id).await })
+        let mut work = pool.open();
+        tokio::spawn(async move {
+            ledger
+                .approve_journal(&mut work, &admin, COMPANY, journal_id)
+                .await
+        })
     };
-    let one = ledger.approve_journal(&admin, COMPANY, raced.id).await;
+    let one = ledger.approve_journal(db, &admin, COMPANY, raced.id).await;
     let two = competing.await?;
     show(
         "two sessions approve the same journal at once: first",
@@ -1417,20 +1496,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "admin approves a journal in archived company 3",
         ledger
-            .approve_journal(&admin, 3, raced.id)
+            .approve_journal(db, &admin, 3, raced.id)
             .await
             .map(|j| journal(&j)),
     );
     show(
         "admin turns off separation in archived company 3",
         ledger
-            .set_duty_separation(&admin, 3, false, Some("Archived"))
+            .set_duty_separation(db, &admin, 3, false, Some("Archived"))
             .await,
     );
     show(
         "the other tenant's manager reads company 1's journals",
         ledger
             .list_journals(
+                db,
                 &sign_in(db, services, 2, 5).await?,
                 COMPANY,
                 &JournalQuery::default(),
@@ -1442,6 +1522,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "all journals, two at a time after the first",
         ledger
             .list_journals(
+                db,
                 &viewer,
                 COMPANY,
                 &JournalQuery {
@@ -1458,19 +1539,19 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let (approved_id, rejected_id) = (approved.id, rejected.id);
     let client = db.get().await?;
     raw(
-        &client,
+        client,
         "UPDATE a journal's description",
         &format!("UPDATE finance_ledger_journals SET description='Changed' WHERE id={approved_id}"),
     )
     .await;
     raw(
-        &client,
+        client,
         "DELETE a journal's decision",
         &format!("DELETE FROM finance_ledger_journal_events WHERE journal_id={approved_id}"),
     )
     .await;
     raw(
-        &client,
+        client,
         "add a line to a submitted journal",
         &format!(
             "INSERT INTO finance_ledger_journal_lines(tenant_id,company_id,journal_id,line_number,account_id,debit,credit) \
@@ -1479,7 +1560,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "submit an unbalanced journal",
         &format!(
             "BEGIN; \
@@ -1493,7 +1574,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "write a journal decision without its Workflow approval round",
         &format!(
             "BEGIN; \
@@ -1510,7 +1591,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "decide a rejected journal a second time",
         &format!(
             "INSERT INTO finance_ledger_journal_events(tenant_id,company_id,journal_id,event,reason,actor_user_id,occurred_at) \
@@ -1519,7 +1600,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "record a same-person exception while separation is required",
         "INSERT INTO finance_ledger_approval_exceptions(tenant_id,company_id,exception_number,source,action,subject_type,\
          subject_id,subject,same_person,override,prepared_by_user_id,approved_by_user_id,reason,separation_change_id,recorded_at) \
@@ -1528,14 +1609,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "turn separation on while it is on",
         "INSERT INTO finance_ledger_duty_separation_changes(tenant_id,company_id,change_number,required,changed_by_user_id,changed_at) \
          VALUES(1,1,NULL,true,1,NULL)",
     )
     .await;
     raw(
-        &client,
+        client,
         "the approver reviews an exception",
         &format!(
             "INSERT INTO finance_ledger_approval_exception_reviews(tenant_id,company_id,exception_id,reviewed_by_user_id,reviewed_at) \
@@ -1544,7 +1625,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "UPDATE an exception's reason",
         &format!(
             "UPDATE finance_ledger_approval_exceptions SET reason='Changed' WHERE id={reopen}"
@@ -1552,13 +1633,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "DELETE a separation change",
         "DELETE FROM finance_ledger_duty_separation_changes WHERE company_id=1",
     )
     .await;
     raw(
-        &client,
+        client,
         "post a second reversal of an entry",
         &format!(
             "BEGIN; \
@@ -1573,7 +1654,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await;
     raw(
-        &client,
+        client,
         "reverse an owned entry without its owner",
         &format!(
             "BEGIN; \

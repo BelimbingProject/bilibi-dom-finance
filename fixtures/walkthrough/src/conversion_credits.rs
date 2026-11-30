@@ -130,6 +130,7 @@ fn ar_evidence_rows(page: &bilibi_finance_receivables::EvidencePage) -> Vec<Valu
         .collect()
 }
 async fn tied(
+    db: &mut bilibi_database::Db,
     ar: &Receivables,
     ap: &Payables,
     s: &bilibi_tenancy::Scope,
@@ -137,16 +138,20 @@ async fn tied(
     day: jiff::civil::Date,
 ) -> Outcome<()> {
     let a = ar
-        .tie_out_control_accounts(s, company, day, &ReceivablePins::default())
+        .tie_out_control_accounts(db, s, company, day, &ReceivablePins::default())
         .await?;
     let b = ap
-        .tie_out_control_accounts(s, company, day, &PayablePins::default())
+        .tie_out_control_accounts(db, s, company, day, &PayablePins::default())
         .await?;
     assert!(a.tied_out, "receivables: {}", serde_json::to_string(&a)?);
     assert!(b.tied_out, "payables: {}", serde_json::to_string(&b)?);
     Ok(())
 }
-pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
+pub(super) async fn prove(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<()> {
     let company = 6;
     let config = setup(db, services, company).await?;
     let reviewer = sign_in(db, services, 1, 4).await?;
@@ -160,15 +165,16 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     ] {
         let group = bilibi_finance_ledger::NewAccountGroup::new(code, "Source control group", kind);
         ledger
-            .create_account_group(&reviewer, company, &group)
+            .create_account_group(db, &reviewer, company, &group)
             .await?;
     }
-    let chart = ledger.list_accounts(&reviewer, company).await?;
+    let chart = ledger.list_accounts(db, &reviewer, company).await?;
     let account = |code: &str| chart.iter().find(|a| a.code == code).unwrap().id;
     // A zero historical control can already be inactive at conversion.
     for code in ["1120", "2020"] {
         ledger
             .update_account(
+                db,
                 &reviewer,
                 company,
                 account(code),
@@ -180,7 +186,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
             .await?;
     }
     let before = ledger
-        .trial_balance(&reviewer, company, date(2026, 7, 1), None)
+        .trial_balance(db, &reviewer, company, date(2026, 7, 1), None)
         .await?;
     let ar_csv = csv(false, false);
     let ap_csv = csv(true, false);
@@ -269,7 +275,9 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
                 wrong["opening_account_classifications"][account(code).to_string()] = json!(kind);
             }
             if input == &ar_input {
-                let Err(error) = ar.import_opening_invoices(&reviewer, company, &wrong).await
+                let Err(error) = ar
+                    .import_opening_invoices(db, &reviewer, company, &wrong)
+                    .await
                 else {
                     panic!("AR accepted {change}");
                 };
@@ -286,7 +294,10 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
                         .any(|field| field.message.contains("source tax line 1")));
                 }
             } else {
-                let Err(error) = ap.import_opening_bills(&reviewer, company, &wrong).await else {
+                let Err(error) = ap
+                    .import_opening_bills(db, &reviewer, company, &wrong)
+                    .await
+                else {
                     panic!("AP accepted {change}");
                 };
                 if matches!(
@@ -311,9 +322,9 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     let mut stage_ap = ap_input.clone();
     stage_ap["part"] = json!(1);
     stage_ap["part_count"] = json!(1);
-    ar.stage_opening_import(&manager, company, &stage_ar)
+    ar.stage_opening_import(db, &manager, company, &stage_ar)
         .await?;
-    ap.stage_opening_import(&manager, company, &stage_ap)
+    ap.stage_opening_import(db, &manager, company, &stage_ap)
         .await?;
     let mut staged_ar = ar_input.clone();
     staged_ar["csv"] = json!("");
@@ -322,11 +333,11 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     staged_ap["csv"] = json!("");
     staged_ap["staged"] = json!(true);
     assert!(ar
-        .import_opening_invoices(&manager, company, &staged_ar)
+        .import_opening_invoices(db, &manager, company, &staged_ar)
         .await
         .is_err());
     assert!(ap
-        .import_opening_bills(&manager, company, &staged_ap)
+        .import_opening_bills(db, &manager, company, &staged_ap)
         .await
         .is_err());
     let mut duplicate_ar = stage_ar.clone();
@@ -337,15 +348,15 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         ar_csv.lines().next().unwrap(),
         ar_csv.lines().nth(1).unwrap()
     ));
-    ar.stage_opening_import(&manager, company, &duplicate_ar)
+    ar.stage_opening_import(db, &manager, company, &duplicate_ar)
         .await?;
     duplicate_ar["part"] = json!(2);
-    ar.stage_opening_import(&reviewer, company, &duplicate_ar)
+    ar.stage_opening_import(db, &reviewer, company, &duplicate_ar)
         .await?;
     duplicate_ar["staged"] = json!(true);
     duplicate_ar["csv"] = json!("");
     assert!(ar
-        .import_opening_invoices(&reviewer, company, &duplicate_ar)
+        .import_opening_invoices(db, &reviewer, company, &duplicate_ar)
         .await
         .is_err());
     let mut duplicate_ap = stage_ap.clone();
@@ -356,51 +367,51 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         ap_csv.lines().next().unwrap(),
         ap_csv.lines().nth(1).unwrap()
     ));
-    ap.stage_opening_import(&manager, company, &duplicate_ap)
+    ap.stage_opening_import(db, &manager, company, &duplicate_ap)
         .await?;
     duplicate_ap["part"] = json!(2);
-    ap.stage_opening_import(&reviewer, company, &duplicate_ap)
+    ap.stage_opening_import(db, &reviewer, company, &duplicate_ap)
         .await?;
     duplicate_ap["staged"] = json!(true);
     duplicate_ap["csv"] = json!("");
     assert!(ap
-        .import_opening_bills(&reviewer, company, &duplicate_ap)
+        .import_opening_bills(db, &reviewer, company, &duplicate_ap)
         .await
         .is_err());
     let a = ar
-        .import_opening_invoices(&reviewer, company, &staged_ar)
+        .import_opening_invoices(db, &reviewer, company, &staged_ar)
         .await?;
     let b = ap
-        .import_opening_bills(&reviewer, company, &staged_ap)
+        .import_opening_bills(db, &reviewer, company, &staged_ap)
         .await?;
     assert_eq!(
-        ar.import_opening_invoices(&reviewer, company, &staged_ar)
+        ar.import_opening_invoices(db, &reviewer, company, &staged_ar)
             .await?["id"],
         a["id"]
     );
     assert_eq!(
-        ap.import_opening_bills(&reviewer, company, &staged_ap)
+        ap.import_opening_bills(db, &reviewer, company, &staged_ap)
             .await?["id"],
         b["id"]
     );
     let mut changed = ar_input.clone();
     changed["csv"] = json!(ar_csv.replace("source-system", "changed-system"));
     assert!(ar
-        .import_opening_invoices(&reviewer, company, &changed)
+        .import_opening_invoices(db, &reviewer, company, &changed)
         .await
         .is_err());
     assert_eq!(
         before,
         ledger
-            .trial_balance(&reviewer, company, date(2026, 7, 1), None)
+            .trial_balance(db, &reviewer, company, date(2026, 7, 1), None)
             .await?
     );
-    tied(&ar, &ap, &reviewer, company, date(2026, 7, 1)).await?;
+    tied(db, &ar, &ap, &reviewer, company, date(2026, 7, 1)).await?;
     let invoices = ar
-        .list_documents(&reviewer, company, &Default::default())
+        .list_documents(db, &reviewer, company, &Default::default())
         .await?;
     let bills = ap
-        .list_documents(&reviewer, company, &Default::default())
+        .list_documents(db, &reviewer, company, &Default::default())
         .await?;
     let ar_id = |source: &str| {
         invoices
@@ -425,13 +436,26 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         "opening_credit"
     );
     let old_ar = ar
-        .aged_receivables(&reviewer, company, date(2026, 7, 31), &Default::default())
+        .aged_receivables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default(),
+        )
         .await?;
     let old_ap = ap
-        .aged_payables(&reviewer, company, date(2026, 7, 31), &Default::default())
+        .aged_payables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default(),
+        )
         .await?;
     assert!(ar
         .aged_receivables(
+            db,
             &reviewer,
             company,
             date(2026, 7, 31),
@@ -445,6 +469,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .is_err());
     assert!(ap
         .aged_payables(
+            db,
             &reviewer,
             company,
             date(2026, 7, 31),
@@ -460,6 +485,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         services.get::<bilibi_finance_reports::Reports>(bilibi_finance_reports::SERVICE)?;
     assert!(reports
         .conversion_report(
+            db,
             &reviewer,
             company,
             date(2026, 7, 31),
@@ -472,6 +498,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .is_err());
     let write_off = ar
         .submit_write_off(
+            db,
             &manager,
             company,
             &json!({
@@ -485,13 +512,20 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     ar.reject_write_off(
+        db,
         &reviewer,
         company,
         &json!({"write_off_id":write_off.id,"reason":"Do not post the replay regression"}),
     )
     .await?;
     let conversion = reports
-        .conversion_report(&reviewer, company, date(2026, 7, 31), &Default::default())
+        .conversion_report(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default(),
+        )
         .await?;
     let conversion_pins: bilibi_finance_reports::ConversionPins =
         serde_json::from_value(conversion["pins"].clone())?;
@@ -504,10 +538,10 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         Some(old_ap.through_settlement_number)
     );
     let artifact = reports
-        .export_auditor_pack(&reviewer, company, date(2026, 7, 31))
+        .export_auditor_pack(db, &reviewer, company, date(2026, 7, 31))
         .await?;
     let pack = reports
-        .read_auditor_pack(&reviewer, company, &artifact.id)
+        .read_auditor_pack(db, &reviewer, company, &artifact.id)
         .await?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(pack.bytes))?;
     let manifest: Value = serde_json::from_reader(archive.by_name("manifest.json")?)?;
@@ -564,12 +598,24 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(ap_credit.due_date, date(2026, 2, 1));
     assert_eq!(ap_credit.days_overdue, 211);
     assert!(ar
-        .aged_receivables(&reviewer, company, date(2026, 6, 30), &Default::default())
+        .aged_receivables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 6, 30),
+            &Default::default()
+        )
         .await?
         .customers
         .is_empty());
     assert!(ap
-        .aged_payables(&reviewer, company, date(2026, 6, 30), &Default::default())
+        .aged_payables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 6, 30),
+            &Default::default()
+        )
         .await?
         .parties
         .is_empty());
@@ -620,25 +666,25 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .label()
         .starts_with("Supplier credit "));
     assert!(ar
-        .tax_totals(&reviewer, company, &Default::default())
+        .tax_totals(db, &reviewer, company, &Default::default())
         .await?
         .is_empty());
     assert!(ap
-        .tax_totals(&reviewer, company, &Default::default())
+        .tax_totals(db, &reviewer, company, &Default::default())
         .await?
         .is_empty());
     assert!(ar
-        .list_issued_documents(&reviewer, company, None, None)
+        .list_issued_documents(db, &reviewer, company, None, None)
         .await?
         .is_empty());
     assert!(ar_evidence_rows(
-        &ar.evidence_page(&reviewer, company, "opening_stage", None, None)
+        &ar.evidence_page(db, &reviewer, company, "opening_stage", None, None)
             .await?
     )
     .iter()
     .any(|r| r["payload"]["csv"] == ar_csv));
     assert!(ap
-        .evidence_page(&reviewer, company, "opening_stage", None, None)
+        .evidence_page(db, &reviewer, company, "opening_stage", None, None)
         .await?
         .rows
         .iter()
@@ -649,32 +695,45 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .entry
         .id;
     assert!(ledger
-        .get_entry(&reviewer, company, opening_id)
+        .get_entry(db, &reviewer, company, opening_id)
         .await?
         .owner
         .is_none());
-    assert!(ar.apply_credit(&manager,company,&json!({"credit_document_id":ar_id("zero-credit"),"target_document_id":ar_id("zero-invoice"),"effective_date":"2026-07-10","amount":"1","reference":"wrong-party"})).await.is_err());
-    assert!(ap.apply_credit(&manager,company,&json!({"credit_document_id":ap_id("zero-credit"),"target_document_id":ap_id("zero-invoice"),"effective_date":"2026-07-10","amount":"1","reference":"wrong-party"})).await.is_err());
+    assert!(ar.apply_credit(db, &manager, company, &json!({"credit_document_id":ar_id("zero-credit"),"target_document_id":ar_id("zero-invoice"),"effective_date":"2026-07-10","amount":"1","reference":"wrong-party"})).await.is_err());
+    assert!(ap.apply_credit(db, &manager, company, &json!({"credit_document_id":ap_id("zero-credit"),"target_document_id":ap_id("zero-invoice"),"effective_date":"2026-07-10","amount":"1","reference":"wrong-party"})).await.is_err());
     let apply_ar = json!({"credit_document_id":ar_id("credit"),"target_document_id":ar_id("invoice"),"effective_date":"2026-07-10","amount":"20","reference":"same-control"});
     let apply_ap = json!({"credit_document_id":ap_id("credit"),"target_document_id":ap_id("invoice"),"effective_date":"2026-07-10","amount":"20","reference":"same-control"});
-    let ae = ar.apply_credit(&manager, company, &apply_ar).await?;
-    let be = ap.apply_credit(&manager, company, &apply_ap).await?;
+    let ae = ar.apply_credit(db, &manager, company, &apply_ar).await?;
+    let be = ap.apply_credit(db, &manager, company, &apply_ap).await?;
     assert!(ae["entry_id"].is_null() && be["entry_id"].is_null());
     assert_eq!(
         before,
         ledger
-            .trial_balance(&reviewer, company, date(2026, 7, 1), None)
+            .trial_balance(db, &reviewer, company, date(2026, 7, 1), None)
             .await?
     );
     let current_ar = ar
-        .aged_receivables(&reviewer, company, date(2026, 7, 31), &Default::default())
+        .aged_receivables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default(),
+        )
         .await?;
     let current_ap = ap
-        .aged_payables(&reviewer, company, date(2026, 7, 31), &Default::default())
+        .aged_payables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default(),
+        )
         .await?;
     // An entryless action still requires both referenced postings inside the tuple.
     assert!(ar
         .aged_receivables(
+            db,
             &reviewer,
             company,
             date(2026, 7, 31),
@@ -689,6 +748,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .is_err());
     assert!(ap
         .aged_payables(
+            db,
             &reviewer,
             company,
             date(2026, 7, 31),
@@ -710,6 +770,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(old_ap.through_entry_number, current_ap.through_entry_number);
     let replay_ar = ar
         .aged_receivables(
+            db,
             &reviewer,
             company,
             date(2026, 7, 31),
@@ -723,6 +784,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let replay_ap = ap
         .aged_payables(
+            db,
             &reviewer,
             company,
             date(2026, 7, 31),
@@ -742,18 +804,18 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         serde_json::to_value(&old_ap)?,
         serde_json::to_value(&replay_ap)?
     );
-    tied(&ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
+    tied(db, &ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
     // Ordinary receipts and supplier payments share the dated capacity check.
     let receipt_input = json!({"series_id":config["payment_series"],"customer_id":config["customer_id"],"payment_date":"2026-07-11","amount":"81","deposit_account_id":config["bank"],"allocations":[{"document_id":ar_id("invoice"),"amount":"81"}]});
     assert!(ar
-        .record_payment(&reviewer, company, &receipt_input)
+        .record_payment(db, &reviewer, company, &receipt_input)
         .await
         .is_err());
     let mut receipt_input = receipt_input;
     receipt_input["amount"] = json!("5");
     receipt_input["allocations"][0]["amount"] = json!("5");
     let receipt = ar
-        .record_payment(&reviewer, company, &receipt_input)
+        .record_payment(db, &reviewer, company, &receipt_input)
         .await?;
     let mut payment_input = bilibi_finance_payables::NewPayment {
         payment_date: date(2026, 7, 11),
@@ -768,12 +830,16 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         }],
     };
     assert!(ap
-        .submit_payment(&manager, company, &payment_input)
+        .submit_payment(db, &manager, company, &payment_input)
         .await
         .is_err());
     payment_input.allocations[0].amount = Money::parse("5", before.minor_units)?;
-    let request = ap.submit_payment(&manager, company, &payment_input).await?;
-    let payment = ap.approve_payment(&reviewer, company, request.id).await?;
+    let request = ap
+        .submit_payment(db, &manager, company, &payment_input)
+        .await?;
+    let payment = ap
+        .approve_payment(db, &reviewer, company, request.id)
+        .await?;
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     let ar_key = "finance.receivables.document.get";
     let bilibi_agent_api::Handler::Read(ar_read) = registry.operations[ar_key].definition.handler
@@ -813,7 +879,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         panic!("payables document read must be a read operation");
     };
     let backdated_ar = ar
-        .create_draft(
+        .create_draft(db,
             &manager,
             company,
             &json!({
@@ -827,7 +893,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     let backdated_ar = ar
-        .issue_document(&manager, company, backdated_ar.id)
+        .issue_document(db, &manager, company, backdated_ar.id)
         .await?;
     assert!(ar_read
         .call(
@@ -839,6 +905,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .is_err());
     let backdated_ap = ap
         .create_bill(
+            db,
             &manager,
             company,
             &NewDocument {
@@ -861,6 +928,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     let backdated_ap = bilibi_finance_walkthrough_fixture::payables::approve_then_post(
+        db,
         &ap,
         &reviewer,
         &manager,
@@ -895,8 +963,9 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
             .parse::<rust_decimal::Decimal>()?,
         rust_decimal::Decimal::from(100)
     );
-    tied(&ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
+    tied(db, &ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
     ar.reverse_payment(
+        db,
         &reviewer,
         company,
         receipt.id,
@@ -904,6 +973,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     ap.reverse_payment(
+        db,
         &reviewer,
         company,
         payment.id,
@@ -911,15 +981,21 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         Some("Disposable dated capacity proof".into()),
     )
     .await?;
-    tied(&ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
+    tied(db, &ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
     let mut too_much = apply_ar.clone();
     too_much["reference"] = json!("too-much");
     too_much["amount"] = json!("11");
-    assert!(ar.apply_credit(&manager, company, &too_much).await.is_err());
+    assert!(ar
+        .apply_credit(db, &manager, company, &too_much)
+        .await
+        .is_err());
     let mut too_much = apply_ap.clone();
     too_much["reference"] = json!("too-much");
     too_much["amount"] = json!("11");
-    assert!(ap.apply_credit(&manager, company, &too_much).await.is_err());
+    assert!(ap
+        .apply_credit(db, &manager, company, &too_much)
+        .await
+        .is_err());
     // Conversion correction cannot orphan an unreversed settlement.
     let mut dependent_ar = ar_input.clone();
     dependent_ar["source_reference"] = json!("DEPENDENT-AR");
@@ -930,34 +1006,34 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     dependent_ap["replaces_batch_id"] = b["id"].clone();
     dependent_ap["reason"] = json!("Reviewed conversion correction");
     assert!(ar
-        .import_opening_invoices(&reviewer, company, &dependent_ar)
+        .import_opening_invoices(db, &reviewer, company, &dependent_ar)
         .await
         .is_err());
     assert!(ap
-        .import_opening_bills(&reviewer, company, &dependent_ap)
+        .import_opening_bills(db, &reviewer, company, &dependent_ap)
         .await
         .is_err());
     let reverse_ar =
         json!({"settlement_id":ae["id"],"effective_date":"2026-07-15","reference":"reverse-same"});
     let reverse_ap =
         json!({"settlement_id":be["id"],"effective_date":"2026-07-15","reference":"reverse-same"});
-    ar.reverse_settlement(&manager, company, &reverse_ar)
+    ar.reverse_settlement(db, &manager, company, &reverse_ar)
         .await?;
-    ap.reverse_settlement(&manager, company, &reverse_ap)
+    ap.reverse_settlement(db, &manager, company, &reverse_ap)
         .await?;
     let mut twice = reverse_ar.clone();
     twice["reference"] = json!("twice");
     assert!(ar
-        .reverse_settlement(&manager, company, &twice)
+        .reverse_settlement(db, &manager, company, &twice)
         .await
         .is_err());
-    tied(&ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
+    tied(db, &ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
     let mut backdated = apply_ar.clone();
     backdated["reference"] = json!("backdated-overdraw");
     backdated["effective_date"] = json!("2026-07-12");
     backdated["amount"] = json!("25");
     assert!(ar
-        .apply_credit(&manager, company, &backdated)
+        .apply_credit(db, &manager, company, &backdated)
         .await
         .is_err());
     let mut backdated = apply_ap.clone();
@@ -965,19 +1041,20 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     backdated["effective_date"] = json!("2026-07-12");
     backdated["amount"] = json!("25");
     assert!(ap
-        .apply_credit(&manager, company, &backdated)
+        .apply_credit(db, &manager, company, &backdated)
         .await
         .is_err());
     // Saved inactive controls remain settleable. The transfer is owned.
     let cross_ar = json!({"credit_document_id":ar_id("historical-credit"),"target_document_id":ar_id("invoice"),"effective_date":"2026-07-20","amount":"30","reference":"cross-control"});
     let cross_ap = json!({"credit_document_id":ap_id("historical-credit"),"target_document_id":ap_id("invoice"),"effective_date":"2026-07-20","amount":"30","reference":"cross-control"});
-    let ax = ar.apply_credit(&manager, company, &cross_ar).await?;
-    let bx = ap.apply_credit(&manager, company, &cross_ap).await?;
+    let ax = ar.apply_credit(db, &manager, company, &cross_ar).await?;
+    let bx = ap.apply_credit(db, &manager, company, &cross_ap).await?;
     // Deactivate only at zero, then restore through the owned reversal.
     // The subsequent application proves settlement of that saved inactive control.
     for code in ["1110", "2010"] {
         ledger
             .update_account(
+                db,
                 &reviewer,
                 company,
                 account(code),
@@ -993,7 +1070,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         (&bx, account("2000"), account("2010")),
     ] {
         let entry = ledger
-            .get_entry(&reviewer, company, event["entry_id"].as_i64().unwrap())
+            .get_entry(db, &reviewer, company, event["entry_id"].as_i64().unwrap())
             .await?;
         assert_eq!(
             entry.owner.as_ref().unwrap().module,
@@ -1011,13 +1088,13 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         assert!(entry.lines.iter().any(|l| l.account_id == credit
             && l.credit == Money::parse("30", before.minor_units).unwrap()));
     }
-    tied(&ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
+    tied(db, &ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
     let refund_ar = json!({"credit_document_id":ar_id("credit"),"effective_date":"2026-07-21","amount":"10","cash_account_id":config["bank"],"reference":"refund"});
     let refund_ap = json!({"credit_document_id":ap_id("credit"),"effective_date":"2026-07-21","amount":"10","cash_account_id":config["bank"],"reference":"refund"});
-    let af = ar.refund_credit(&manager, company, &refund_ar).await?;
-    let bf = ap.refund_credit(&manager, company, &refund_ap).await?;
+    let af = ar.refund_credit(db, &manager, company, &refund_ar).await?;
+    let bf = ap.refund_credit(db, &manager, company, &refund_ap).await?;
     assert!(af["entry_id"].is_number() && bf["entry_id"].is_number());
-    tied(&ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
+    tied(db, &ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
     for (receivable, event, reference) in [
         (true, &af, "reverse-refund"),
         (false, &bf, "reverse-refund"),
@@ -1026,11 +1103,11 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     ] {
         let input = json!({"settlement_id":event["id"],"effective_date":"2026-07-25","reference":reference});
         if receivable {
-            ar.reverse_settlement(&manager, company, &input).await?;
+            ar.reverse_settlement(db, &manager, company, &input).await?;
         } else {
-            ap.reverse_settlement(&manager, company, &input).await?;
+            ap.reverse_settlement(db, &manager, company, &input).await?;
         }
-        tied(&ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
+        tied(db, &ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
     }
     let mut inactive_ar = cross_ar.clone();
     inactive_ar["reference"] = json!("inactive-transfer");
@@ -1038,16 +1115,16 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     let mut inactive_ap = cross_ap.clone();
     inactive_ap["reference"] = json!("inactive-transfer");
     inactive_ap["effective_date"] = json!("2026-07-26");
-    let inactive_ar = ar.apply_credit(&manager, company, &inactive_ar).await?;
-    let inactive_ap = ap.apply_credit(&manager, company, &inactive_ap).await?;
-    tied(&ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
-    ar.reverse_settlement(&manager,company,&json!({"settlement_id":inactive_ar["id"],"effective_date":"2026-07-27","reference":"reverse-inactive"})).await?;
-    ap.reverse_settlement(&manager,company,&json!({"settlement_id":inactive_ap["id"],"effective_date":"2026-07-27","reference":"reverse-inactive"})).await?;
+    let inactive_ar = ar.apply_credit(db, &manager, company, &inactive_ar).await?;
+    let inactive_ap = ap.apply_credit(db, &manager, company, &inactive_ap).await?;
+    tied(db, &ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
+    ar.reverse_settlement(db, &manager,company,&json!({"settlement_id":inactive_ar["id"],"effective_date":"2026-07-27","reference":"reverse-inactive"})).await?;
+    ap.reverse_settlement(db, &manager,company,&json!({"settlement_id":inactive_ap["id"],"effective_date":"2026-07-27","reference":"reverse-inactive"})).await?;
     let ar_events = ar
-        .evidence_page(&reviewer, company, "settlement", None, None)
+        .evidence_page(db, &reviewer, company, "settlement", None, None)
         .await?;
     let ap_events = ap
-        .evidence_page(&reviewer, company, "settlement", None, None)
+        .evidence_page(db, &reviewer, company, "settlement", None, None)
         .await?;
     let ar_event_rows = ar_evidence_rows(&ar_events);
     for rows in [&ar_event_rows, &ap_events.rows] {
@@ -1062,6 +1139,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     // A split posting/settlement tuple is refused, rather than a false tie-out.
     assert!(ar
         .aged_receivables(
+            db,
             &reviewer,
             company,
             date(2026, 7, 31),
@@ -1074,6 +1152,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .is_err());
     assert!(ap
         .aged_payables(
+            db,
             &reviewer,
             company,
             date(2026, 7, 31),
@@ -1093,13 +1172,17 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         let ar = ar.clone();
         let manager = manager.clone();
         let race_ar = race_ar.clone();
-        tokio::spawn(async move { ar.apply_credit(&manager, company, &race_ar[1]).await })
+        let mut work = pool.open();
+        tokio::spawn(async move {
+            ar.apply_credit(&mut work, &manager, company, &race_ar[1])
+                .await
+        })
     };
-    let left = ar.apply_credit(&manager, company, &race_ar[0]).await;
+    let left = ar.apply_credit(db, &manager, company, &race_ar[0]).await;
     let right = competing.await?;
     assert_eq!(usize::from(left.is_ok()) + usize::from(right.is_ok()), 1);
     let winner = left.or(right)?;
-    ar.reverse_settlement(&manager,company,&json!({"settlement_id":winner["id"],"effective_date":"2026-07-27","reference":"reverse-race"})).await?;
+    ar.reverse_settlement(db, &manager, company, &json!({"settlement_id":winner["id"],"effective_date":"2026-07-27","reference":"reverse-race"})).await?;
     let race_ap = [
         json!({"credit_document_id":ap_id("credit"),"target_document_id":ap_id("invoice"),"effective_date":"2026-07-26","amount":"20","reference":"race-a"}),
         json!({"credit_document_id":ap_id("credit"),"target_document_id":ap_id("invoice"),"effective_date":"2026-07-26","amount":"20","reference":"race-b"}),
@@ -1108,50 +1191,84 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         let ap = ap.clone();
         let manager = manager.clone();
         let race_ap = race_ap.clone();
-        tokio::spawn(async move { ap.apply_credit(&manager, company, &race_ap[1]).await })
+        let mut work = pool.open();
+        tokio::spawn(async move {
+            ap.apply_credit(&mut work, &manager, company, &race_ap[1])
+                .await
+        })
     };
-    let left = ap.apply_credit(&manager, company, &race_ap[0]).await;
+    let left = ap.apply_credit(db, &manager, company, &race_ap[0]).await;
     let right = competing.await?;
     assert_eq!(usize::from(left.is_ok()) + usize::from(right.is_ok()), 1);
     let winner = left.or(right)?;
-    ap.reverse_settlement(&manager,company,&json!({"settlement_id":winner["id"],"effective_date":"2026-07-27","reference":"reverse-race"})).await?;
-    tied(&ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
+    ap.reverse_settlement(db, &manager, company, &json!({"settlement_id":winner["id"],"effective_date":"2026-07-27","reference":"reverse-race"})).await?;
+    tied(db, &ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
     let before_fault = ledger
-        .trial_balance(&reviewer, company, date(2026, 7, 31), None)
+        .trial_balance(db, &reviewer, company, date(2026, 7, 31), None)
         .await?;
     let ar_before_fault = ar
-        .aged_receivables(&reviewer, company, date(2026, 7, 31), &Default::default())
+        .aged_receivables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default(),
+        )
         .await?;
     let ap_before_fault = ap
-        .aged_payables(&reviewer, company, date(2026, 7, 31), &Default::default())
+        .aged_payables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default(),
+        )
         .await?;
     // The owned cash entry has been attempted before this deliberately late fault.
     db.get().await?.batch_execute("CREATE FUNCTION walkthrough_credit_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.reference='late-fault' THEN RAISE EXCEPTION 'disposable late settlement fault'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_credit_fault BEFORE INSERT ON finance_receivables_settlements FOR EACH ROW EXECUTE FUNCTION walkthrough_credit_fault(); CREATE TRIGGER walkthrough_credit_fault BEFORE INSERT ON finance_payables_settlements FOR EACH ROW EXECUTE FUNCTION walkthrough_credit_fault();").await?;
     let late_ar = json!({"credit_document_id":ar_id("credit"),"effective_date":"2026-07-28","amount":"1","cash_account_id":config["bank"],"reference":"late-fault"});
     let late_ap = json!({"credit_document_id":ap_id("credit"),"effective_date":"2026-07-28","amount":"1","cash_account_id":config["bank"],"reference":"late-fault"});
-    assert!(ar.refund_credit(&manager, company, &late_ar).await.is_err());
-    assert!(ap.refund_credit(&manager, company, &late_ap).await.is_err());
+    assert!(ar
+        .refund_credit(db, &manager, company, &late_ar)
+        .await
+        .is_err());
+    assert!(ap
+        .refund_credit(db, &manager, company, &late_ap)
+        .await
+        .is_err());
     db.get().await?.batch_execute("DROP TRIGGER walkthrough_credit_fault ON finance_receivables_settlements; DROP TRIGGER walkthrough_credit_fault ON finance_payables_settlements; DROP FUNCTION walkthrough_credit_fault();").await?;
     assert_eq!(
         before_fault,
         ledger
-            .trial_balance(&reviewer, company, date(2026, 7, 31), None)
+            .trial_balance(db, &reviewer, company, date(2026, 7, 31), None)
             .await?
     );
     assert_eq!(
         ar_before_fault.through_settlement_number,
-        ar.aged_receivables(&reviewer, company, date(2026, 7, 31), &Default::default())
-            .await?
-            .through_settlement_number
+        ar.aged_receivables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default()
+        )
+        .await?
+        .through_settlement_number
     );
     assert_eq!(
         ap_before_fault.through_settlement_number,
-        ap.aged_payables(&reviewer, company, date(2026, 7, 31), &Default::default())
-            .await?
-            .through_settlement_number
+        ap.aged_payables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default()
+        )
+        .await?
+        .through_settlement_number
     );
     let year = ledger
-        .list_fiscal_years(&reviewer, company)
+        .list_fiscal_years(db, &reviewer, company)
         .await?
         .remove(0);
     let july = year
@@ -1162,7 +1279,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .id;
     for period in year.periods.iter().filter(|p| p.period_number <= 7) {
         ledger
-            .close_period(&reviewer, company, period.id, None)
+            .close_period(db, &reviewer, company, period.id, None)
             .await?;
     }
     let mut closed_ar = late_ar.clone();
@@ -1170,15 +1287,16 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     let mut closed_ap = late_ap.clone();
     closed_ap["reference"] = json!("closed-period");
     assert!(ar
-        .refund_credit(&manager, company, &closed_ar)
+        .refund_credit(db, &manager, company, &closed_ar)
         .await
         .is_err());
     assert!(ap
-        .refund_credit(&manager, company, &closed_ap)
+        .refund_credit(db, &manager, company, &closed_ap)
         .await
         .is_err());
     ledger
         .reopen_period(
+            db,
             &reviewer,
             company,
             july,
@@ -1186,22 +1304,34 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     // Future entryless events advance their own stream but do not alter July amounts.
-    let future_ar=ar.apply_credit(&manager,company,&json!({"credit_document_id":ar_id("credit"),"target_document_id":ar_id("invoice"),"effective_date":"2026-09-01","amount":"5","reference":"future-application"})).await?;
-    let future_ap=ap.apply_credit(&manager,company,&json!({"credit_document_id":ap_id("credit"),"target_document_id":ap_id("invoice"),"effective_date":"2026-09-01","amount":"5","reference":"future-application"})).await?;
+    let future_ar=ar.apply_credit(db, &manager, company, &json!({"credit_document_id":ar_id("credit"),"target_document_id":ar_id("invoice"),"effective_date":"2026-09-01","amount":"5","reference":"future-application"})).await?;
+    let future_ap=ap.apply_credit(db, &manager, company, &json!({"credit_document_id":ap_id("credit"),"target_document_id":ap_id("invoice"),"effective_date":"2026-09-01","amount":"5","reference":"future-application"})).await?;
     assert_eq!(
         ar_before_fault.total,
-        ar.aged_receivables(&reviewer, company, date(2026, 7, 31), &Default::default())
-            .await?
-            .total
+        ar.aged_receivables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default()
+        )
+        .await?
+        .total
     );
     assert_eq!(
         ap_before_fault.total,
-        ap.aged_payables(&reviewer, company, date(2026, 7, 31), &Default::default())
-            .await?
-            .total
+        ap.aged_payables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default()
+        )
+        .await?
+        .total
     );
-    ar.reverse_settlement(&manager,company,&json!({"settlement_id":future_ar["id"],"effective_date":"2026-09-02","reference":"reverse-future"})).await?;
-    ap.reverse_settlement(&manager,company,&json!({"settlement_id":future_ap["id"],"effective_date":"2026-09-02","reference":"reverse-future"})).await?;
+    ar.reverse_settlement(db, &manager, company, &json!({"settlement_id":future_ar["id"],"effective_date":"2026-09-02","reference":"reverse-future"})).await?;
+    ap.reverse_settlement(db, &manager, company, &json!({"settlement_id":future_ap["id"],"effective_date":"2026-09-02","reference":"reverse-future"})).await?;
     // Correct at conversion only after dependent settlements have been reversed.
     let mut replacement_ar = stage_ar.clone();
     replacement_ar["source_reference"] = json!("REPLACEMENT-AR");
@@ -1213,22 +1343,22 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     replacement_ap["replaces_batch_id"] = b["id"].clone();
     replacement_ap["reason"] = json!("Correct source system identification");
     replacement_ap["csv"] = json!(ap_csv.replace("source-system", "corrected-system"));
-    ar.stage_opening_import(&manager, company, &replacement_ar)
+    ar.stage_opening_import(db, &manager, company, &replacement_ar)
         .await?;
-    ap.stage_opening_import(&manager, company, &replacement_ap)
+    ap.stage_opening_import(db, &manager, company, &replacement_ap)
         .await?;
     replacement_ar["staged"] = json!(true);
     replacement_ar["csv"] = json!("");
     replacement_ap["staged"] = json!(true);
     replacement_ap["csv"] = json!("");
     let replaced_ar = ar
-        .import_opening_invoices(&reviewer, company, &replacement_ar)
+        .import_opening_invoices(db, &reviewer, company, &replacement_ar)
         .await?;
     let replaced_ap = ap
-        .import_opening_bills(&reviewer, company, &replacement_ap)
+        .import_opening_bills(db, &reviewer, company, &replacement_ap)
         .await?;
     let replacement_ar_document = ar
-        .list_documents(&reviewer, company, &Default::default())
+        .list_documents(db, &reviewer, company, &Default::default())
         .await?
         .into_iter()
         .find(|document| {
@@ -1238,7 +1368,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         })
         .expect("replacement customer opening document");
     let replacement_ap_document = ap
-        .list_documents(&reviewer, company, &Default::default())
+        .list_documents(db, &reviewer, company, &Default::default())
         .await?
         .into_iter()
         .find(|document| {
@@ -1280,26 +1410,39 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         .await
         .is_ok());
     assert!(ar
-        .aged_receivables(&reviewer, company, date(2026, 7, 12), &Default::default(),)
+        .aged_receivables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 12),
+            &Default::default(),
+        )
         .await
         .is_err());
     assert!(ap
-        .aged_payables(&reviewer, company, date(2026, 7, 12), &Default::default(),)
+        .aged_payables(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 12),
+            &Default::default(),
+        )
         .await
         .is_err());
     let replay = reports
-        .conversion_report(&reviewer, company, date(2026, 7, 31), &conversion_pins)
+        .conversion_report(db, &reviewer, company, date(2026, 7, 31), &conversion_pins)
         .await?;
     assert_eq!(conversion["receivables"], replay["receivables"]);
     assert_eq!(conversion["payables"], replay["payables"]);
     assert_eq!(conversion["pins"], replay["pins"]);
     assert_ne!(replaced_ar["id"], a["id"]);
     assert_ne!(replaced_ap["id"], b["id"]);
-    tied(&ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
+    tied(db, &ar, &ap, &reviewer, company, date(2026, 7, 31)).await?;
     assert_eq!(
         serde_json::to_value(&old_ap)?,
         serde_json::to_value(
             ap.aged_payables(
+                db,
                 &reviewer,
                 company,
                 date(2026, 7, 31),
@@ -1318,6 +1461,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
     let amount = Money::parse("1", before.minor_units)?;
     ledger
         .post_entry(
+            db,
             &manager,
             company,
             &NewEntry {
@@ -1333,7 +1477,13 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     let difference = ar
-        .tie_out_control_accounts(&reviewer, company, date(2026, 7, 31), &Default::default())
+        .tie_out_control_accounts(
+            db,
+            &reviewer,
+            company,
+            date(2026, 7, 31),
+            &Default::default(),
+        )
         .await?;
     assert!(!difference.tied_out);
     assert!(difference
@@ -1345,6 +1495,7 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         serde_json::to_value(&old_ar)?,
         serde_json::to_value(
             ar.aged_receivables(
+                db,
                 &reviewer,
                 company,
                 date(2026, 7, 31),
@@ -1359,9 +1510,9 @@ pub(super) async fn prove(db: &Db, services: &Services) -> Outcome<()> {
         )?
     );
     let only = setup(db, services, 7).await?;
-    ar.import_opening_invoices(&reviewer,7,&json!({"source_reference":"CREDIT-ONLY","currency_code":"MYR","series_id":only["invoice_series"],"csv":csv(false,true),"opening_account_classifications":only["opening_account_classifications"]})).await?;
-    ap.import_opening_bills(&reviewer,7,&json!({"source_reference":"CREDIT-ONLY","currency_code":"MYR","csv":csv(true,true),"opening_account_classifications":only["opening_account_classifications"]})).await?;
-    tied(&ar, &ap, &reviewer, 7, date(2026, 7, 31)).await?;
+    ar.import_opening_invoices(db, &reviewer, 7, &json!({"source_reference":"CREDIT-ONLY","currency_code":"MYR","series_id":only["invoice_series"],"csv":csv(false,true),"opening_account_classifications":only["opening_account_classifications"]})).await?;
+    ap.import_opening_bills(db, &reviewer, 7, &json!({"source_reference":"CREDIT-ONLY","currency_code":"MYR","csv":csv(true,true),"opening_account_classifications":only["opening_account_classifications"]})).await?;
+    tied(db, &ar, &ap, &reviewer, 7, date(2026, 7, 31)).await?;
     println!("PASS: mixed, credit-only, partly settled, contra-sign and zero-net controls; source tax evidence; staged independent import; entryless application/reversal replay; saved inactive cross-control transfers, refunds and owned reversals; complete pins and per-control differences");
     Ok(())
 }

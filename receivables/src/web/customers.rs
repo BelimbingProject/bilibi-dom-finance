@@ -110,34 +110,47 @@ impl Customers {
         })
     }
 
-    pub(super) async fn first(&mut self, scope: &Scope) -> Result<String> {
-        self.load(scope).await?;
-        self.open_dropped(scope).await?;
+    pub(super) async fn first(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<String> {
+        self.load(db, scope).await?;
+        self.open_dropped(db, scope).await?;
         self.body()
     }
 
     /// The live page opens on the same records the first render did.
-    pub(super) async fn mounted(&mut self, scope: &Scope) -> Result<()> {
-        self.open_dropped(scope).await
+    pub(super) async fn mounted(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
+        self.open_dropped(db, scope).await
     }
 
-    async fn open_dropped(&mut self, scope: &Scope) -> Result<()> {
+    async fn open_dropped(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         match self.dropped.take() {
-            Some(text) => self.receive_drop(scope, &text).await,
+            Some(text) => self.receive_drop(db, scope, &text).await,
             None => Ok(()),
         }
     }
 
     /// Opens the Add customers dialog, as "+ Customer" does. False when the
     /// person may not add customers.
-    async fn open_create(&mut self, scope: &Scope) -> Result<bool> {
-        if !self.pages.allowed(scope, crate::MANAGE_CUSTOMERS).await? {
+    async fn open_create(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<bool> {
+        if !self
+            .pages
+            .allowed(db, scope, crate::MANAGE_CUSTOMERS)
+            .await?
+        {
             self.flash.set(StatusKind::Error, super::DENIED);
             return Ok(false);
         }
         let (customers, _) = self
             .pages
             .read_all::<Customer>(
+                db,
                 scope,
                 "finance.receivables.customer.list",
                 json!({}),
@@ -170,15 +183,24 @@ impl Customers {
     /// found in the chooser. The package is a request only: `Records::receive`
     /// re-reads every record under this person's scope, the chooser reads it
     /// again, and `customer.create` decides when the dialog is confirmed.
-    async fn receive_drop(&mut self, scope: &Scope, text: &str) -> Result<()> {
-        if !self.pages.allowed(scope, crate::MANAGE_CUSTOMERS).await? {
+    async fn receive_drop(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        text: &str,
+    ) -> Result<()> {
+        if !self
+            .pages
+            .allowed(db, scope, crate::MANAGE_CUSTOMERS)
+            .await?
+        {
             self.flash.set(StatusKind::Error, super::DENIED);
             return Ok(());
         }
         let dropped = match self
             .pages
             .records
-            .receive(scope, super::CUSTOMER_TARGET, text)
+            .receive(db, scope, super::CUSTOMER_TARGET, text)
             .await?
         {
             Ok(dropped) => dropped,
@@ -187,7 +209,7 @@ impl Customers {
                 return Ok(());
             }
         };
-        if self.create.is_none() && !self.open_create(scope).await? {
+        if self.create.is_none() && !self.open_create(db, scope).await? {
             return Ok(());
         }
         let picker = self.pages.party_picker();
@@ -196,7 +218,7 @@ impl Customers {
             for record in &dropped {
                 match create
                     .chooser
-                    .add(&picker, scope, &record.reference.kind, &record.id)
+                    .add(db, &picker, scope, &record.reference.kind, &record.id)
                     .await
                 {
                     Ok(()) => {}
@@ -217,19 +239,23 @@ impl Customers {
         Ok(())
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         (self.all, self.cut) = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.customer.list",
                 json!({}),
                 ("after", "next_after_id"),
             )
             .await?;
-        self.owing = super::owing::Owing::read(&self.pages, scope).await;
-        self.can_add = self.pages.allowed(scope, crate::MANAGE_CUSTOMERS).await?;
-        self.actions = Actions::read(&self.pages.records, scope).await?;
+        self.owing = super::owing::Owing::read(db, &self.pages, scope).await;
+        self.can_add = self
+            .pages
+            .allowed(db, scope, crate::MANAGE_CUSTOMERS)
+            .await?;
+        self.actions = Actions::read(db, &self.pages.records, scope).await?;
         Ok(())
     }
 
@@ -523,7 +549,12 @@ impl Customers {
         Ok(())
     }
 
-    async fn add(&mut self, scope: &Scope, credential: &str) -> Result<Option<String>> {
+    async fn add(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<Option<String>> {
         let pages = self.pages.clone();
         let Some(create) = self.create.as_mut() else {
             return Ok(None);
@@ -556,6 +587,7 @@ impl Customers {
                 .chooser
                 .chooser()
                 .submit_composed(
+                    db,
                     &pages.party_picker(),
                     scope,
                     credential,
@@ -596,6 +628,7 @@ impl Customers {
                 .chooser
                 .chooser()
                 .submit_composed(
+                    db,
                     &pages.party_picker(),
                     scope,
                     credential,
@@ -635,7 +668,7 @@ impl Customers {
                     "Customers added."
                 },
             );
-            self.load(scope).await?;
+            self.load(db, scope).await?;
         } else if added > 0 {
             self.flash.set(
                 StatusKind::Success,
@@ -647,6 +680,7 @@ impl Customers {
 
     async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         v: &serde_json::Value,
@@ -669,11 +703,11 @@ impl Customers {
                 }
             }
             "show_create" => {
-                self.open_create(scope).await?;
+                self.open_create(db, scope).await?;
             }
             bilibi_records::DROP_EVENT => {
                 let text = v["records"].as_str().ok_or(Error::Invalid)?;
-                self.receive_drop(scope, text).await?;
+                self.receive_drop(db, scope, text).await?;
             }
             "cancel_create" => self.create = None,
             "customer_change" => self.take_form(scope, v).await?,
@@ -682,6 +716,7 @@ impl Customers {
                     create
                         .chooser
                         .search(
+                            db,
                             &pages.party_picker(),
                             scope,
                             v["query"].as_str().unwrap_or(""),
@@ -694,6 +729,7 @@ impl Customers {
                     create
                         .chooser
                         .pick(
+                            db,
                             &pages.party_picker(),
                             scope,
                             v["value"].as_str().ok_or(Error::Invalid)?,
@@ -724,6 +760,7 @@ impl Customers {
                     create
                         .chooser
                         .use_candidate(
+                            db,
                             &pages.party_picker(),
                             scope,
                             v["company"].as_str().ok_or(Error::Invalid)?,
@@ -734,7 +771,7 @@ impl Customers {
             }
             "create_customer" => {
                 self.take_form(scope, v).await?;
-                redirect = self.add(scope, credential).await?;
+                redirect = self.add(db, scope, credential).await?;
             }
             _ => return Err(Error::Invalid),
         }
@@ -770,12 +807,12 @@ impl LiveState<Scope, Error> for Customers {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match r.input {
-                LiveInput::Refresh => self.load(r.scope).await?,
+                LiveInput::Refresh => self.load(r.db, r.scope).await?,
                 LiveInput::Params(values) => {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
-                LiveInput::Event(v) => return self.event(r.scope, r.credential, v).await,
+                LiveInput::Event(v) => return self.event(r.db, r.scope, r.credential, v).await,
             }
             Ok(LiveBody {
                 html: self.body()?,

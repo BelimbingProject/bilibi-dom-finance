@@ -22,7 +22,6 @@ const ISSUE: &str = "finance.reports.conversion.issue";
 const SIGN: &str = "finance.reports.conversion.sign";
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub contracts: Arc<PageContracts>,
     pub parties: Arc<PartyProofs>,
 }
@@ -161,10 +160,16 @@ impl State {
         self.offset = 0;
         self.list_after = 0;
     }
-    async fn read(&self, s: &Scope, key: &str, input: Value) -> std::result::Result<Value, String> {
+    async fn read(
+        &self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        key: &str,
+        input: Value,
+    ) -> std::result::Result<Value, String> {
         self.pages
             .contracts
-            .read(s, key, &input)
+            .read(db, s, key, &input)
             .await
             .map(|v| v["result"].clone())
             .map_err(|e| match e {
@@ -417,14 +422,14 @@ impl State {
         }
         Ok(body)
     }
-    async fn view(&mut self, s: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, s: &Scope) -> Result<LiveBody> {
         let mut body = Html::EMPTY;
         let company = s.current_company().map(|c| c.get());
         if self.company != company {
             self.reset_company(company);
         }
         let name = if let Some(company) = s.current_company() {
-            let c = self.pages.db.get().await?;
+            let c = db.get().await?;
             self.pages
                 .parties
                 .organisation_name(&**c, s, company)
@@ -467,6 +472,7 @@ impl State {
             if let Some(id) = self.id {
                 match self
                     .read(
+                        db,
                         s,
                         "finance.reports.conversion.get",
                         json!({"company_id":company,"report_id":id}),
@@ -487,6 +493,7 @@ impl State {
             } else if self.document.is_null() {
                 match self
                     .read(
+                        db,
                         s,
                         "finance.reports.conversion.list",
                         json!({"company_id":company,"after":self.list_after}),
@@ -500,6 +507,7 @@ impl State {
             if self.id.is_none() && !self.document.is_null() {
                 if let Err(e) = self
                     .read(
+                        db,
                         s,
                         "finance.reports.conversion.list",
                         json!({"company_id":company}),
@@ -774,7 +782,7 @@ impl LiveState<Scope, Error> for State {
             let company = r.scope.current_company().map(|c| c.get());
             if self.company != company {
                 self.reset_company(company);
-                return self.view(r.scope).await;
+                return self.view(r.db, r.scope).await;
             }
             if let LiveInput::Event(v) = r.input {
                 let event = v["type"].as_str().ok_or(Error::Invalid)?;
@@ -869,7 +877,7 @@ impl LiveState<Scope, Error> for State {
                                 "company_id": r.scope.current_company().map(|c| c.get()),
                                 "as_of": self.values.get("as_of").cloned().unwrap_or_default(),
                             });
-                            match self.read(r.scope, PREVIEW, input).await {
+                            match self.read(r.db, r.scope, PREVIEW, input).await {
                                 Ok(document) => {
                                     self.choosing = false;
                                     self.document = document;
@@ -892,7 +900,12 @@ impl LiveState<Scope, Error> for State {
                                 event,
                                 contract,
                             };
-                            match self.pages.contracts.preview(&call, input.clone()).await {
+                            match self
+                                .pages
+                                .contracts
+                                .preview(r.db, &call, input.clone())
+                                .await
+                            {
                                 Ok(review) => {
                                     if review["valid"] == true {
                                         let result = &review["results"][0]["preview"]["result"];
@@ -939,7 +952,7 @@ impl LiveState<Scope, Error> for State {
                                 event,
                                 contract: review.contract,
                             };
-                            match self.pages.contracts.commit(&call, review.input).await {
+                            match self.pages.contracts.commit(r.db, &call, review.input).await {
                                 Ok(done) => {
                                     let result = &done["results"][0]["result"]["result"];
                                     if review.contract == ISSUE {
@@ -962,7 +975,7 @@ impl LiveState<Scope, Error> for State {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }
@@ -973,7 +986,9 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, r: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let mut state = State::new(self.clone(), &r);
-            let body = state.view(r.scope.ok_or(Error::Unauthorized)?).await?;
+            let body = state
+                .view(r.db, r.scope.ok_or(Error::Unauthorized)?)
+                .await?;
             Ok(PageBody {
                 html: body.html,
                 live: true,

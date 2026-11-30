@@ -1,7 +1,7 @@
 //! Browser proof on an empty disposable database. Set DATABASE_URL,
 //! APP_ORIGIN and BIND_ADDR. ADOPTER_EMPTY_BOOK=1 leaves the book unopened;
 //! otherwise it prepares a draft bill and a bank account, using install defaults.
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_ledger::{Ledger, Money, NewEntry, NewLine, PostOptions};
 use bilibi_finance_payables::{DocumentLineInput, NewDocument, Payables, Settings, SettingsInput};
 use bilibi_finance_reconciliation::{NewBankAccount, Reconciliation};
@@ -27,13 +27,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN")?;
     let bind = std::env::var("BIND_ADDR")?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_database::seeds::run(
-        &db,
+        db,
         &bilibi_module_registry::discover()?,
         app.services.catalog()?,
         &app.services,
@@ -41,14 +43,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     if std::env::var("ADOPTER_EMPTY_BOOK").as_deref() == Ok("1") {
-        bilibi_finance_walkthrough_fixture::install_platform(&db).await?;
+        bilibi_finance_walkthrough_fixture::install_platform(db).await?;
         app.services
             .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
-            .reconcile()
+            .reconcile(db)
             .await?;
     } else {
-        let installed = install(&db, &app.services).await?;
-        let manager = sign_in(&db, &app.services, 1, 1).await?;
+        let installed = install(db, &app.services).await?;
+        let manager = sign_in(db, &app.services, 1, 1).await?;
         let account = |code: &str| {
             installed
                 .accounts
@@ -65,6 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let money = |text: &str| Money::parse(text, installed.book.minor_units);
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &NewEntry {
@@ -84,6 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .get::<Payables>(bilibi_finance_payables::SERVICE)?;
         payables
             .put_settings(
+                db,
                 &manager,
                 COMPANY,
                 &SettingsInput {
@@ -96,22 +100,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             )
             .await?;
+        let vendor_id = bilibi_finance_walkthrough_fixture::vendors::vendor(
+            db,
+            &app.services,
+            &manager,
+            1,
+            "supplier-001",
+            "Example supplier",
+        )
+        .await?;
         let bill = payables
             .create_bill(
+                db,
                 &manager,
                 COMPANY,
                 &NewDocument {
-                    vendor_id: Some(
-                        bilibi_finance_walkthrough_fixture::vendors::vendor(
-                            &db,
-                            &app.services,
-                            &manager,
-                            1,
-                            "supplier-001",
-                            "Example supplier",
-                        )
-                        .await?,
-                    ),
+                    vendor_id: Some(vendor_id),
                     party_document_number: Some("INV-2026-0042".into()),
                     document_date: date(2026, 9, 5),
                     due_date: Some(date(2026, 10, 5)),
@@ -135,6 +139,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mapping = json!({"delimiter":",","header_rows":1,"date":"Date","date_format":"YYYY-MM-DD","description":"Description","amount":"Amount","amount_sign":"deposits_positive","decimal_separator":".","balance":"Balance"});
         let bank = reconciliation
             .create_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 &NewBankAccount {

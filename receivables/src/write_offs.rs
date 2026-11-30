@@ -6,7 +6,7 @@ use crate::{
     validation as v, Receivables, Result, APPROVE_WRITE_OFFS, MODULE, SUBMIT_WRITE_OFFS,
 };
 use bilibi_agent_api::OperationClient;
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{
     Approval, EntryOwner, Money, NewEntry, NewLine, PostOptions, Preparer, Reversal,
 };
@@ -271,47 +271,52 @@ async fn validate(
 impl Receivables {
     pub async fn submit_write_off(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         input: &Value,
     ) -> Result<WriteOff> {
-        self.write_off(scope, company, "submit", input).await
+        self.write_off(db, scope, company, "submit", input).await
     }
     pub async fn approve_write_off(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         input: &Value,
     ) -> Result<WriteOff> {
-        self.write_off(scope, company, "approve", input).await
+        self.write_off(db, scope, company, "approve", input).await
     }
     pub async fn reject_write_off(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         input: &Value,
     ) -> Result<WriteOff> {
-        self.write_off(scope, company, "reject", input).await
+        self.write_off(db, scope, company, "reject", input).await
     }
     pub async fn reverse_write_off(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         input: &Value,
     ) -> Result<WriteOff> {
-        self.write_off(scope, company, "reverse", input).await
+        self.write_off(db, scope, company, "reverse", input).await
     }
     async fn write_off(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         action: &str,
         input: &Value,
     ) -> Result<WriteOff> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 capability(action),

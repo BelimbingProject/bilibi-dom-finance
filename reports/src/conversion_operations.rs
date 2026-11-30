@@ -127,15 +127,27 @@ impl ReadHandler for Preview {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn requires_transaction(&self) -> bool {
+        true
+    }
+    fn isolation(&self) -> tokio_postgres::IsolationLevel {
+        tokio_postgres::IsolationLevel::RepeatableRead
+    }
     fn call<'a>(
         &'a self,
-        _c: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         s: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             Ok(owner()?
-                .conversion_report(s, id(input, "company_id")?, day(input)?, &pins(input)?)
+                .conversion_on(
+                    client.transaction().ok_or(Error::Internal)?,
+                    s,
+                    id(input, "company_id")?,
+                    day(input)?,
+                    &pins(input)?,
+                )
                 .await
                 .map_err(refusal)?
                 .into())
@@ -149,15 +161,15 @@ impl ReadHandler for Issued {
     }
     fn call<'a>(
         &'a self,
-        _c: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         s: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let o = owner()?;
-            let c = o.db.get().await.map_err(Error::from)?;
+            let c = client.sql_client().await?;
             Ok(
-                o.conversion_issued_on(&**c, s, id(input, "company_id")?, id(input, "report_id")?)
+                o.conversion_issued_on(c, s, id(input, "company_id")?, id(input, "report_id")?)
                     .await
                     .map_err(refusal)?
                     .into(),
@@ -172,15 +184,15 @@ impl ReadHandler for List {
     }
     fn call<'a>(
         &'a self,
-        _c: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         s: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let o = owner()?;
-            let c = o.db.get().await.map_err(Error::from)?;
+            let c = client.sql_client().await?;
             let company = id(input, "company_id")?;
-            o.conversion_access(&**c, s, company, VIEW)
+            o.conversion_access(c, s, company, VIEW)
                 .await
                 .map_err(refusal)?;
             let after = input["after"].as_i64().unwrap_or(0);

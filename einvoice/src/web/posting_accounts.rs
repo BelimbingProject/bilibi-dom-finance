@@ -30,8 +30,14 @@ pub(super) struct PostingAccounts {
 }
 
 impl PostingAccounts {
-    pub(super) async fn load(&mut self, einvoice: &Einvoice, scope: &Scope, company: i64) {
-        let chart = einvoice.posting_choices(scope, company).await;
+    pub(super) async fn load(
+        &mut self,
+        db: &bilibi_database::Db,
+        einvoice: &Einvoice,
+        scope: &Scope,
+        company: i64,
+    ) {
+        let chart = einvoice.posting_choices(db, scope, company).await;
         self.readable = chart.is_ok();
         self.accounts = chart.unwrap_or_default();
     }
@@ -39,6 +45,7 @@ impl PostingAccounts {
     /// One account chosen in place: saved, or refused beside its field.
     pub(super) async fn save(
         &mut self,
+        db: &mut bilibi_database::Db,
         einvoice: &Einvoice,
         scope: &Scope,
         company: i64,
@@ -52,7 +59,7 @@ impl PostingAccounts {
             CommitStatus::refusal(account.label(), submitted, &["must be chosen"])
         } else {
             match einvoice
-                .choose_posting_account(scope, company, account, submitted)
+                .choose_posting_account(db, scope, company, account, submitted)
                 .await
             {
                 Ok(()) => CommitStatus::Saved,

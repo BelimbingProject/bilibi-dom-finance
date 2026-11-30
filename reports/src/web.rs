@@ -5,7 +5,7 @@ mod sections;
 
 use crate::{ActivityQuery, Reports, ReportsError};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{
     filter::Outcome, Clock, DisplayContext, DisplayPolicy, FinancialYears, Period, PeriodFilter,
 };
@@ -82,16 +82,18 @@ impl Drop for State {
 }
 
 impl State {
-    async fn new(pages: Pages, request: &PageRequest<'_, Scope>) -> Result<Self> {
+    async fn new(pages: Pages, request: &mut PageRequest<'_, Scope>) -> Result<Self> {
         let scope = request.scope.ok_or(Error::Unauthorized)?;
         let activity = match request.operation {
             "reports" => false,
             "activity" => true,
             _ => return Err(Error::NotFound),
         };
-        let display = pages.display(scope).await?;
+        let display = pages.display(request.db, scope).await?;
         let clock = display.clock(None, Timestamp::now());
-        let years = pages.financial_years(scope, clock.today).await?;
+        let years = pages
+            .financial_years(request.db, scope, clock.today)
+            .await?;
         let spec = ListSpec {
             omit_defaults: true,
             ..ListSpec::default()
@@ -107,6 +109,7 @@ impl State {
             let book = pages
                 .contracts
                 .read(
+                    request.db,
                     scope,
                     "finance.ledger.book.get",
                     &serde_json::json!({"company_id":company(scope)?}),
@@ -197,7 +200,7 @@ impl State {
         self.query = query;
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         // Clear before reading: a commit during the read schedules another pass.
         self.dirty.store(false, Ordering::SeqCst);
         let company = company(scope)?;
@@ -216,9 +219,12 @@ impl State {
                 )),
             };
             match self.account_id {
-                Some(id) => match reports.account_activity(scope, company, id, &query).await {
+                Some(id) => match reports
+                    .account_activity(db, scope, company, id, &query)
+                    .await
+                {
                     Ok(activity) => {
-                        let client = self.pages.reports.db.get().await?;
+                        let client = db.get().await?;
                         self.names = bilibi_finance_ledger::People::read(
                             &self.pages.directory,
                             &**client,
@@ -250,7 +256,7 @@ impl State {
                 };
                 match previous {
                     Ok(previous) => reports
-                        .overview_compared(scope, company, current, previous, through)
+                        .overview_compared(db, scope, company, current, previous, through)
                         .await
                         .map(figures::Report::Overview),
                     Err(error) => Err(error),
@@ -272,15 +278,15 @@ impl State {
                         let dates = periods.iter().map(|p| p.to).collect::<Vec<_>>();
                         match self.view() {
                             "profit-and-loss" => reports
-                                .profit_and_loss(scope, company, &periods, through)
+                                .profit_and_loss(db, scope, company, &periods, through)
                                 .await
                                 .map(figures::Report::Profit),
                             "balance-sheet" => reports
-                                .balance_sheet(scope, company, &dates, through)
+                                .balance_sheet(db, scope, company, &dates, through)
                                 .await
                                 .map(figures::Report::Balance),
                             _ => reports
-                                .cash_position(scope, company, &dates, through)
+                                .cash_position(db, scope, company, &dates, through)
                                 .await
                                 .map(figures::Report::Cash),
                         }
@@ -291,7 +297,12 @@ impl State {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        value: &Value,
+    ) -> Result<()> {
         let kind = value["type"].as_str().unwrap_or_default();
         if kind == "clear-flash" {
             clear_flash(&mut self.flash, value);
@@ -313,19 +324,20 @@ impl State {
             // A mounted control is never authority: every event asks again,
             // and a missing export grant gets Bilimbi's generic denial, not
             // the facade's auditor-access sentence about source modules.
-            if !self.may_export(scope).await? {
+            if !self.may_export(db, scope).await? {
                 self.flash = Some((
                     StatusKind::Error,
                     "You do not have permission to do that.".into(),
                 ));
                 return Ok(());
             }
-            self.reclock(scope).await?;
+            self.reclock(db, scope).await?;
             let result = match company(scope) {
                 Ok(company) => {
                     self.pages
                         .reports
                         .export_auditor_pack(
+                            db,
                             scope,
                             company,
                             period(&self.query, &self.clock, self.years).to,
@@ -358,7 +370,7 @@ impl State {
         // The control's events are `period_select:<id>` and the same for apply
         // and cancel. Refresh the clock before the filter reads "today".
         if period_event(kind) || matches!(kind, "compare" | "pin" | "unpin" | "browser_timezone") {
-            self.reclock(scope).await?;
+            self.reclock(db, scope).await?;
         }
         match self
             .filter
@@ -369,7 +381,7 @@ impl State {
                 self.auditor_pack = None;
                 self.filter.set(period, &self.clock);
                 self.canonicalize();
-                return self.load(scope).await;
+                return self.load(db, scope).await;
             }
             Some(Outcome::Update) => return Ok(()),
             None => {}
@@ -409,15 +421,18 @@ impl State {
         self.filter
             .set(period(&self.query, &self.clock, self.years), &self.clock);
         self.canonicalize();
-        self.load(scope).await
+        self.load(db, scope).await
     }
 
-    async fn reclock(&mut self, scope: &Scope) -> Result<()> {
-        self.display = self.pages.display(scope).await?;
+    async fn reclock(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.display = self.pages.display(db, scope).await?;
         self.clock = self
             .display
             .clock(self.browser_zone.as_deref(), Timestamp::now());
-        self.years = self.pages.financial_years(scope, self.clock.today).await?;
+        self.years = self
+            .pages
+            .financial_years(db, scope, self.clock.today)
+            .await?;
         self.filter = self.filter.clone().financial_years(self.years);
         Ok(())
     }
@@ -544,6 +559,7 @@ impl State {
 impl Pages {
     async fn financial_years(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         today: jiff::civil::Date,
     ) -> Result<Option<FinancialYears>> {
@@ -556,7 +572,7 @@ impl Pages {
             }
             let page = match self
                 .contracts
-                .read(scope, "finance.ledger.fiscal_year.list", &input)
+                .read(db, scope, "finance.ledger.fiscal_year.list", &input)
                 .await
             {
                 Ok(page) => page,
@@ -601,8 +617,8 @@ impl Pages {
         }
     }
 
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.reports.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         self.display
             .display(&**client, scope, scope.current_company(), locale)
@@ -618,21 +634,24 @@ impl Page<Scope, Error> for Pages {
             "Reports"
         })
     }
-    fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
+    fn render<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             if request.operation == "sections" {
-                let state =
-                    sections::State::new(self.clone(), request.scope.ok_or(Error::Unauthorized)?)
-                        .await?;
+                let state = sections::State::new(
+                    request.db,
+                    self.clone(),
+                    request.scope.ok_or(Error::Unauthorized)?,
+                )
+                .await?;
                 return Ok(PageBody {
                     html: state.body()?,
                     live: true,
                     title: Some("Report sections".into()),
                 });
             }
-            let mut state = State::new(self.clone(), &request).await?;
+            let mut state = State::new(self.clone(), &mut request).await?;
             state
-                .load(request.scope.ok_or(Error::Unauthorized)?)
+                .load(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(PageBody {
                 title: state.title(),
@@ -641,19 +660,24 @@ impl Page<Scope, Error> for Pages {
             })
         })
     }
-    fn mount<'a>(&'a self, request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
+    fn mount<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             if request.operation == "sections" {
                 return Ok(Some(Box::new(
-                    sections::State::new(self.clone(), request.scope.ok_or(Error::Unauthorized)?)
-                        .await?,
+                    sections::State::new(
+                        request.db,
+                        self.clone(),
+                        request.scope.ok_or(Error::Unauthorized)?,
+                    )
+                    .await?,
                 ) as Box<dyn LiveState<Scope, Error>>));
             }
-            let mut state = State::new(self.clone(), &request).await?;
+            let mut state = State::new(self.clone(), &mut request).await?;
             if !state.activity {
                 match self
                     .reports
                     .subscribe(
+                        request.db,
                         request.scope.ok_or(Error::Unauthorized)?,
                         company(request.scope.ok_or(Error::Unauthorized)?)?,
                     )
@@ -696,13 +720,13 @@ impl LiveState<Scope, Error> for State {
                     self.query = query.clone();
                     self.list = ListState::parse(query, self.list.spec().clone().into())
                         .map_err(|_| Error::Internal)?;
-                    self.reclock(request.scope).await?;
+                    self.reclock(request.db, request.scope).await?;
                     self.filter
                         .set(period(query, &self.clock, self.years), &self.clock);
                     self.canonicalize();
-                    self.load(request.scope).await?;
+                    self.load(request.db, request.scope).await?;
                 }
-                LiveInput::Event(value) => self.event(request.scope, value).await?,
+                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
                 LiveInput::Refresh => {
                     let dirty = self.dirty.swap(false, Ordering::SeqCst);
                     if self.loaded.is_none()
@@ -710,7 +734,7 @@ impl LiveState<Scope, Error> for State {
                             && self.pinned().is_none()
                             && (dirty || self.notices_unavailable))
                     {
-                        self.load(request.scope).await?;
+                        self.load(request.db, request.scope).await?;
                     }
                 }
             }
@@ -724,11 +748,11 @@ impl LiveState<Scope, Error> for State {
 }
 
 impl State {
-    async fn may_export(&self, scope: &Scope) -> Result<bool> {
+    async fn may_export(&self, db: &Db, scope: &Scope) -> Result<bool> {
         let Ok(company) = company(scope) else {
             return Ok(false);
         };
-        let client = self.pages.reports.db.get().await?;
+        let client = db.get().await?;
         match bilibi_company::authorize_work_target(&**client, scope, company, crate::EXPORT).await
         {
             Ok(_) => Ok(true),

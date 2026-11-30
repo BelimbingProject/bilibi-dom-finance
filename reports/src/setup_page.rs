@@ -29,7 +29,6 @@ pub(crate) const PAGES: &str = "finance/reports.setup-pages";
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub contracts: Arc<PageContracts>,
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub display: Arc<DisplayPolicy>,
@@ -191,8 +190,8 @@ impl Setup {
         })
     }
 
-    async fn home(&self, scope: &Scope, company: i64) -> Result<Html> {
-        let client = self.pages.db.get().await?;
+    async fn home(&self, db: &mut Db, scope: &Scope, company: i64) -> Result<Html> {
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -206,11 +205,11 @@ impl Setup {
             .await?;
         let clock = Clock::resolve(&display, None, jiff::Timestamp::now());
         let today = clock.today.to_string();
-        drop(client);
         let book = self
             .pages
             .contracts
             .read(
+                db,
                 scope,
                 "finance.ledger.book.get",
                 &json!({"company_id":company}),
@@ -251,6 +250,7 @@ impl Setup {
                 .pages
                 .contracts
                 .read(
+                    db,
                     scope,
                     contract,
                     &json!({"company_id":company,"as_of":today}),
@@ -302,6 +302,7 @@ impl Setup {
             .pages
             .contracts
             .read(
+                db,
                 scope,
                 "finance.reports.home.get",
                 &json!({"company_id":company,"as_of":today,"timezone":clock.timezone}),
@@ -419,7 +420,7 @@ impl Setup {
         Ok(body)
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut Db, scope: &Scope) -> Result<LiveBody> {
         let mut body = Html::EMPTY;
         let mut subtitle = String::new();
         let mut is_home = false;
@@ -433,7 +434,7 @@ impl Setup {
                 .id("setup-no-company"),
             )?),
             Some(company) => {
-                let client = self.pages.db.get().await?;
+                let client = db.get().await?;
                 subtitle = self
                     .pages
                     .parties
@@ -441,11 +442,11 @@ impl Setup {
                     .await?
                     .map(|c| c.name)
                     .unwrap_or_else(|| "Company unavailable".into());
-                drop(client);
                 match self
                     .pages
                     .contracts
                     .read(
+                        db,
                         scope,
                         "finance.reports.setup.get",
                         &json!({"company_id": company.get()}),
@@ -462,7 +463,7 @@ impl Setup {
                         });
                         if complete && !self.details {
                             is_home = true;
-                            body.push(&self.home(scope, company.get()).await?);
+                            body.push(&self.home(db, scope, company.get()).await?);
                         } else {
                             let summary = match (
                             result["required_set_up"].as_u64(),
@@ -593,7 +594,7 @@ impl LiveState<Scope, Error> for Setup {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }
@@ -617,6 +618,7 @@ impl Page<Scope, Error> for Pages {
             };
             let body = state
                 .update(LiveRequest {
+                    db: r.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,

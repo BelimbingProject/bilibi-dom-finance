@@ -9,7 +9,7 @@ use bilibi_agent_api::{
     WriteHandler, DEFINITIONS,
 };
 use bilibi_artifacts::{HtmlFuture, HtmlOwner, Operation as FileOperation, Owner, Reference};
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{MinorUnits, Money};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
@@ -17,7 +17,7 @@ use bilibi_templates::{
     Audience, Context, DefaultText, Output, Slot, Template as Wording, Value as Fact, Variable,
     CATALOGUE,
 };
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofFuture, Scope};
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
 
@@ -276,7 +276,7 @@ impl Owner for StatementOwner {
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: FileOperation,
@@ -301,6 +301,7 @@ impl Owner for StatementOwner {
 impl HtmlOwner for StatementOwner {
     fn render_html<'a>(
         &'a self,
+        _: &'a dyn bilibi_tenancy::ReadClient,
         _: &'a Scope,
         _: OrganisationId,
         _: &'a Reference,
@@ -332,6 +333,7 @@ struct StatementView {
 impl Receivables {
     pub(super) async fn print_statement(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
@@ -373,10 +375,10 @@ impl Receivables {
                 });
             }
         }
-        let layout = self.get_setup(scope, company).await?.invoice_layout;
+        let layout = self.get_setup(db, scope, company).await?.invoice_layout;
         let company_id =
             OrganisationId::new(company).map_err(|_| ReceivableError::CompanyNotFound)?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let company_name = if layout.company_name.is_empty() {
             self.parties
                 .organisation_name(&**client, scope, company_id)
@@ -404,7 +406,7 @@ impl Receivables {
         };
         let owned = self.artifacts.for_owner(scope, company_id, &owner);
         let artifact = Box::pin(owned.render_inline(
-            &mut client,
+            client,
             Reference {
                 subject: format!("mail-{id}"),
                 kind: "customer-statement".into(),
@@ -413,7 +415,7 @@ impl Receivables {
         ))
         .await
         .map_err(|e| ReceivableError::Pdf(e.code()))?;
-        let file = Box::pin(owned.read(&mut client, &artifact.id))
+        let file = Box::pin(owned.read(client, &artifact.id))
             .await
             .map_err(|e| ReceivableError::Pdf(e.code()))?;
         Ok(PdfFile {

@@ -65,13 +65,14 @@ fn bill_input(vendor: i64, number: &str, expense: i64, amount: Money) -> NewDocu
     }
 }
 async fn post_bill(
+    db: &mut bilibi_database::Db,
     p: &Payables,
     writer: &Scope,
     reviewer: &Scope,
     input: &NewDocument,
 ) -> Outcome<Document> {
-    let b = p.create_bill(writer, COMPANY, input).await?;
-    Ok(crate::payables::approve_then_post(p, reviewer, writer, COMPANY, b.id).await?)
+    let b = p.create_bill(db, writer, COMPANY, input).await?;
+    Ok(crate::payables::approve_then_post(db, p, reviewer, writer, COMPANY, b.id).await?)
 }
 fn request(vendor: i64, bill: i64, bank: i64, amount: Money, date: Date) -> NewPayment {
     NewPayment {
@@ -87,7 +88,11 @@ fn request(vendor: i64, bill: i64, bank: i64, amount: Money, date: Date) -> NewP
         }],
     }
 }
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<()> {
     println!("\n== Payables NP3: payment decisions, reversals and pinned reports");
     let p = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
@@ -105,10 +110,11 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let reviewer = sign_in(db, services, 1, 4).await?;
     let staff = sign_in(db, services, 1, 3).await?;
     let foreign = sign_in(db, services, 2, 5).await?;
-    let units = ledger.get_book(&manager, COMPANY).await?.minor_units;
+    let units = ledger.get_book(db, &manager, COMPANY).await?.minor_units;
     let money = |s| Money::parse(s, units).expect("fixture money");
     let payable = ledger
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("2197", "Payment proof control", AccountType::Liability),
@@ -116,6 +122,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let other_payable = ledger
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("2198", "Payment proof next control", AccountType::Liability),
@@ -123,6 +130,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let bank = ledger
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("1197", "Payment proof paid from", AccountType::Asset),
@@ -130,12 +138,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let expense = ledger
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("5197", "Payment proof expense", AccountType::Expense),
         )
         .await?;
     p.put_settings(
+        db,
         &manager,
         COMPANY,
         &SettingsInput {
@@ -149,6 +159,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     let b = post_bill(
+        db,
         &p,
         &manager,
         &reviewer,
@@ -158,12 +169,12 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let input = request(vendor, b.id, bank.id, money("40"), date(2026, 12, 15));
     refused(
         "staff cannot submit",
-        p.submit_payment(&staff, COMPANY, &input).await,
+        p.submit_payment(db, &staff, COMPANY, &input).await,
         |e| matches!(e, PayablesError::Unauthorized),
     )?;
     refused(
         "foreign tenant cannot submit",
-        p.submit_payment(&foreign, COMPANY, &input).await,
+        p.submit_payment(db, &foreign, COMPANY, &input).await,
         |e| {
             matches!(
                 e,
@@ -175,28 +186,28 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     invalid.allocations.clear();
     refused(
         "empty allocations",
-        p.submit_payment(&manager, COMPANY, &invalid).await,
+        p.submit_payment(db, &manager, COMPANY, &invalid).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     invalid = input.clone();
     invalid.allocations.push(invalid.allocations[0].clone());
     refused(
         "duplicate bill allocation",
-        p.submit_payment(&manager, COMPANY, &invalid).await,
+        p.submit_payment(db, &manager, COMPANY, &invalid).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     invalid = input.clone();
     invalid.supplier_key = Some("different-party".into());
     refused(
         "another party bill",
-        p.submit_payment(&manager, COMPANY, &invalid).await,
+        p.submit_payment(db, &manager, COMPANY, &invalid).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     invalid = input.clone();
     invalid.payment_date = date(2026, 11, 30);
     refused(
         "payment before bill",
-        p.submit_payment(&manager, COMPANY, &invalid).await,
+        p.submit_payment(db, &manager, COMPANY, &invalid).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     invalid = input.clone();
@@ -206,17 +217,18 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
     refused(
         "book precision",
-        p.submit_payment(&manager, COMPANY, &invalid).await,
+        p.submit_payment(db, &manager, COMPANY, &invalid).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     refused(
         "archived payment company",
-        p.submit_payment(&reviewer, 3, &input).await,
+        p.submit_payment(db, &reviewer, 3, &input).await,
         |e| matches!(e, PayablesError::CompanyArchived),
     )?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants
         .set_direct(
+            db,
             &reviewer,
             1,
             bilibi_finance_payables::SUBMIT_PAYMENTS,
@@ -225,11 +237,17 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     refused(
         "revoked grant on stale scope",
-        p.submit_payment(&manager, COMPANY, &input).await,
+        p.submit_payment(db, &manager, COMPANY, &input).await,
         |e| matches!(e, PayablesError::Unauthorized),
     )?;
     grants
-        .set_direct(&reviewer, 1, bilibi_finance_payables::SUBMIT_PAYMENTS, None)
+        .set_direct(
+            db,
+            &reviewer,
+            1,
+            bilibi_finance_payables::SUBMIT_PAYMENTS,
+            None,
+        )
         .await?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let as_manager = {
@@ -238,13 +256,15 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .authenticate_session(&**c, 1, 1, Some(4), None, String::new())
             .await?
     };
-    let impersonated = p.submit_payment(&as_manager, COMPANY, &input).await?;
+    let impersonated = p.submit_payment(db, &as_manager, COMPANY, &input).await?;
     refused(
         "submitter's impersonator cannot approve",
-        p.approve_payment(&reviewer, COMPANY, impersonated.id).await,
+        p.approve_payment(db, &reviewer, COMPANY, impersonated.id)
+            .await,
         |e| matches!(e, PayablesError::Ledger(LedgerError::SamePerson)),
     )?;
     p.reject_payment(
+        db,
         &reviewer,
         COMPANY,
         impersonated.id,
@@ -252,38 +272,40 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     let outside = request(vendor, b.id, bank.id, money("1"), date(2027, 1, 1));
-    let outside = p.submit_payment(&manager, COMPANY, &outside).await?;
+    let outside = p.submit_payment(db, &manager, COMPANY, &outside).await?;
     refused(
         "payment outside an open fiscal period",
-        p.approve_payment(&reviewer, COMPANY, outside.id).await,
+        p.approve_payment(db, &reviewer, COMPANY, outside.id).await,
         |e| matches!(e, PayablesError::Ledger(LedgerError::Invalid(_))),
     )?;
     assert_eq!(
-        p.get_payment_request(&manager, COMPANY, outside.id)
+        p.get_payment_request(db, &manager, COMPANY, outside.id)
             .await?
             .status,
         "submitted"
     );
-    p.reject_payment(&reviewer, COMPANY, outside.id, "No fiscal period yet")
+    p.reject_payment(db, &reviewer, COMPANY, outside.id, "No fiscal period yet")
         .await?;
-    let r = p.submit_payment(&manager, COMPANY, &input).await?;
+    let r = p.submit_payment(db, &manager, COMPANY, &input).await?;
     assert_eq!(r.status, "submitted");
     assert_eq!(
-        p.get_document(&manager, COMPANY, b.id).await?.outstanding,
+        p.get_document(db, &manager, COMPANY, b.id)
+            .await?
+            .outstanding,
         Some(money("100"))
     );
     // The page asks before it offers Approve: the requester must wait for
     // someone else, the reviewer need not, and nothing is recorded by asking.
     assert!(
-        p.payment_awaits_someone_else(&manager, COMPANY, r.id)
+        p.payment_awaits_someone_else(db, &manager, COMPANY, r.id)
             .await?
     );
     assert!(
-        !p.payment_awaits_someone_else(&reviewer, COMPANY, r.id)
+        !p.payment_awaits_someone_else(db, &reviewer, COMPANY, r.id)
             .await?
     );
     assert_eq!(
-        p.last_paid_from(&manager, COMPANY).await?,
+        p.last_paid_from(db, &manager, COMPANY).await?,
         Some(r.paid_from_account_id)
     );
     println!(
@@ -291,7 +313,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     refused(
         "same person payment approval",
-        p.approve_payment(&manager, COMPANY, r.id).await,
+        p.approve_payment(db, &manager, COMPANY, r.id).await,
         |e| matches!(e, PayablesError::Ledger(LedgerError::SamePerson)),
     )?;
     let file = NewFile {
@@ -300,42 +322,45 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         content: b"Payment proof".to_vec(),
     };
     let attachment = attachments
-        .attach(&manager, COMPANY, PAYMENT_SOURCE, r.id, &file)
+        .attach(db, &manager, COMPANY, PAYMENT_SOURCE, r.id, &file)
         .await?;
     let attachment = attachments
-        .replace(&manager, COMPANY, attachment.id, &file)
+        .replace(db, &manager, COMPANY, attachment.id, &file)
         .await?;
-    let paid = p.approve_payment(&reviewer, COMPANY, r.id).await?;
+    let paid = p.approve_payment(db, &reviewer, COMPANY, r.id).await?;
     assert!(matches!(
         attachments
-            .replace(&manager, COMPANY, attachment.id, &file)
+            .replace(db, &manager, COMPANY, attachment.id, &file)
             .await,
         Err(AttachmentError::DocumentFinal)
     ));
     assert_eq!(paid.payment_number, 1);
     assert_eq!(paid.posted_by_user_id, reviewer.user());
     assert!(
-        !p.payment_awaits_someone_else(&manager, COMPANY, r.id)
+        !p.payment_awaits_someone_else(db, &manager, COMPANY, r.id)
             .await?
     );
-    let decision = p.get_payment_request(&manager, COMPANY, r.id).await?;
+    let decision = p.get_payment_request(db, &manager, COMPANY, r.id).await?;
     assert_eq!(decision.status, "posted");
     assert_eq!(
         decision.decision.ok_or(Error::NotFound)?.payment_id,
         Some(paid.id)
     );
-    let entry = ledger.get_entry(&manager, COMPANY, paid.entry_id).await?;
+    let entry = ledger
+        .get_entry(db, &manager, COMPANY, paid.entry_id)
+        .await?;
     assert_eq!(
         entry.owner.ok_or(Error::NotFound)?.record,
         format!("payment:{}", paid.id)
     );
     refused(
         "decided request",
-        p.approve_payment(&reviewer, COMPANY, r.id).await,
+        p.approve_payment(db, &reviewer, COMPANY, r.id).await,
         |e| matches!(e, PayablesError::PaymentRequestDecided),
     )?;
     let pinned = p
         .aged_payables(
+            db,
             &manager,
             COMPANY,
             date(2026, 12, 31),
@@ -352,14 +377,16 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let pinned_pins = pinned.pins();
     let r2 = p
         .submit_payment(
+            db,
             &manager,
             COMPANY,
             &request(vendor, b.id, bank.id, money("30"), date(2026, 12, 14)),
         )
         .await?;
-    p.approve_payment(&reviewer, COMPANY, r2.id).await?;
+    p.approve_payment(db, &reviewer, COMPANY, r2.id).await?;
     let reproduced = p
         .aged_payables(
+            db,
             &manager,
             COMPANY,
             date(2026, 12, 31),
@@ -375,40 +402,43 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(reproduced.buckets, pinned.buckets);
     refused(
         "reversal before original",
-        p.reverse_payment(&manager, COMPANY, paid.id, date(2026, 12, 14), None)
+        p.reverse_payment(db, &manager, COMPANY, paid.id, date(2026, 12, 14), None)
             .await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     let reversal = p
-        .reverse_payment(&manager, COMPANY, paid.id, date(2026, 12, 20), None)
+        .reverse_payment(db, &manager, COMPANY, paid.id, date(2026, 12, 20), None)
         .await?;
     assert!(reversal.allocations.is_empty());
     assert_eq!(reversal.reverses_payment_id, Some(paid.id));
     assert_eq!(
-        p.get_payment(&manager, COMPANY, paid.id)
+        p.get_payment(db, &manager, COMPANY, paid.id)
             .await?
             .reversed_by_payment_id,
         Some(reversal.id)
     );
     assert_eq!(
-        p.get_document(&manager, COMPANY, b.id).await?.outstanding,
+        p.get_document(db, &manager, COMPANY, b.id)
+            .await?
+            .outstanding,
         Some(money("70"))
     );
     refused(
         "double reversal",
-        p.reverse_payment(&manager, COMPANY, paid.id, date(2026, 12, 21), None)
+        p.reverse_payment(db, &manager, COMPANY, paid.id, date(2026, 12, 21), None)
             .await,
         |e| matches!(e, PayablesError::AlreadyReversed),
     )?;
     refused(
         "reverse a reversal",
-        p.reverse_payment(&manager, COMPANY, reversal.id, date(2026, 12, 21), None)
+        p.reverse_payment(db, &manager, COMPANY, reversal.id, date(2026, 12, 21), None)
             .await,
         |e| matches!(e, PayablesError::ReversalNotReversible),
     )?;
     refused(
         "backdated payment cannot overdraw future balance",
         p.submit_payment(
+            db,
             &manager,
             COMPANY,
             &request(vendor, b.id, bank.id, money("40"), date(2026, 12, 13)),
@@ -421,11 +451,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     note.due_date = None;
     refused(
         "backdated note cannot overdraw future balance",
-        p.create_debit_note(&manager, COMPANY, b.id, &note).await,
+        p.create_debit_note(db, &manager, COMPANY, b.id, &note)
+            .await,
         |e| matches!(e, PayablesError::ExceedsOutstanding),
     )?;
     let before = p
         .aged_payables(
+            db,
             &manager,
             COMPANY,
             date(2026, 12, 16),
@@ -443,15 +475,19 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     // Pending requests reserve nothing. Concurrent decisions share the company lock.
     let candidate = request(vendor, b.id, bank.id, money("60"), date(2026, 12, 21));
-    let a = p.submit_payment(&manager, COMPANY, &candidate).await?;
-    let z = p.submit_payment(&manager, COMPANY, &candidate).await?;
+    let a = p.submit_payment(db, &manager, COMPANY, &candidate).await?;
+    let z = p.submit_payment(db, &manager, COMPANY, &candidate).await?;
     let competing = {
         let p = p.clone();
         let reviewer = reviewer.clone();
         let request_id = z.id;
-        tokio::spawn(async move { p.approve_payment(&reviewer, COMPANY, request_id).await })
+        let mut work = pool.open();
+        tokio::spawn(async move {
+            p.approve_payment(&mut work, &reviewer, COMPANY, request_id)
+                .await
+        })
     };
-    let a_result = p.approve_payment(&reviewer, COMPANY, a.id).await;
+    let a_result = p.approve_payment(db, &reviewer, COMPANY, a.id).await;
     let z_result = competing.await?;
     let loser = match (a_result, z_result) {
         (Ok(_), Err(PayablesError::Invalid(_))) => z.id,
@@ -459,22 +495,23 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         other => return Err(format!("concurrent payment approvals: {other:?}").into()),
     };
     assert_eq!(
-        p.get_payment_request(&manager, COMPANY, loser)
+        p.get_payment_request(db, &manager, COMPANY, loser)
             .await?
             .status,
         "submitted"
     );
     refused(
         "reject reason required",
-        p.reject_payment(&reviewer, COMPANY, loser, " ").await,
+        p.reject_payment(db, &reviewer, COMPANY, loser, " ").await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     let rejected = p
-        .reject_payment(&reviewer, COMPANY, loser, "Another request paid it")
+        .reject_payment(db, &reviewer, COMPANY, loser, "Another request paid it")
         .await?;
     assert_eq!(rejected.status, "rejected");
     // A bill keeps its original control account after configuration and activation change.
     p.put_settings(
+        db,
         &manager,
         COMPANY,
         &SettingsInput {
@@ -488,6 +525,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     let b2 = post_bill(
+        db,
         &p,
         &manager,
         &reviewer,
@@ -498,6 +536,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // adjustment explicitly in tie-out rather than bypassing that control.
     ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &NewEntry {
@@ -514,6 +553,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     ledger
         .update_account(
+            db,
             &manager,
             COMPANY,
             payable.id,
@@ -528,10 +568,12 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         document_id: b2.id,
         amount: money("20"),
     });
-    let combined = p.submit_payment(&manager, COMPANY, &combined).await?;
-    let combined = p.approve_payment(&reviewer, COMPANY, combined.id).await?;
+    let combined = p.submit_payment(db, &manager, COMPANY, &combined).await?;
+    let combined = p
+        .approve_payment(db, &reviewer, COMPANY, combined.id)
+        .await?;
     let entry = ledger
-        .get_entry(&manager, COMPANY, combined.entry_id)
+        .get_entry(db, &manager, COMPANY, combined.entry_id)
         .await?;
     assert_eq!(entry.lines.len(), 3);
     assert!(entry
@@ -545,6 +587,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // Tax snapshots are grouped by type and pinned, even after new postings.
     let tax = p
         .create_tax_code(
+            db,
             &manager,
             COMPANY,
             &NewTaxCode {
@@ -561,9 +604,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let mut taxable = bill_input(vendor, "NP3-TAX-BILL", expense.id, money("100"));
     taxable.lines[0].tax_code_id = Some(tax.id);
-    let taxable = post_bill(&p, &manager, &reviewer, &taxable).await?;
+    let taxable = post_bill(db, &p, &manager, &reviewer, &taxable).await?;
     let taxes = p
         .tax_totals(
+            db,
             &manager,
             COMPANY,
             &TaxQuery {
@@ -580,7 +624,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(own.taxable_amount, money("100"));
     assert_eq!(own.tax_amount, money("5"));
     let tied = p
-        .tie_out_control_accounts(&manager, COMPANY, date(2026, 12, 31), &Default::default())
+        .tie_out_control_accounts(
+            db,
+            &manager,
+            COMPANY,
+            date(2026, 12, 31),
+            &Default::default(),
+        )
         .await?;
     let our = tied
         .accounts
@@ -591,6 +641,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(our.subledger_balance, money("185"));
     ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &NewEntry {
@@ -606,7 +657,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     let changed = p
-        .tie_out_control_accounts(&manager, COMPANY, date(2026, 12, 31), &Default::default())
+        .tie_out_control_accounts(
+            db,
+            &manager,
+            COMPANY,
+            date(2026, 12, 31),
+            &Default::default(),
+        )
         .await?;
     let our = changed
         .accounts
@@ -619,11 +676,12 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .iter()
         .any(|p| p.owner_module.is_none() && p.balance == money("3")));
     let reproduced = p
-        .tie_out_control_accounts(&manager, COMPANY, date(2026, 12, 31), &tied.pins())
+        .tie_out_control_accounts(db, &manager, COMPANY, date(2026, 12, 31), &tied.pins())
         .await?;
     assert_eq!(reproduced.total_difference, tied.total_difference);
     let page = p
         .list_payments(
+            db,
             &manager,
             COMPANY,
             &PaymentQuery {
@@ -636,6 +694,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(page.len(), 1);
     let next = p
         .list_payments(
+            db,
             &manager,
             COMPANY,
             &PaymentQuery {
@@ -649,6 +708,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert!(next.iter().any(|p| p.id == reversal.id));
     let requests = p
         .list_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestQuery {
@@ -660,6 +720,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert!(requests.iter().any(|r| r.id == loser));
     let first_page = p
         .list_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestQuery {
@@ -674,6 +735,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let cursor = first_page[0].request_number;
     let next_page = p
         .list_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestQuery {
@@ -690,6 +752,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // Newest first is the oldest-first order reversed, and a cursor continues it.
     let oldest = p
         .list_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestQuery {
@@ -700,6 +763,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let newest = p
         .list_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestQuery {
@@ -716,6 +780,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let top = p
         .list_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestQuery {
@@ -728,6 +793,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(top[0].id, newest[0].id);
     let below = p
         .list_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestQuery {
@@ -740,10 +806,11 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     assert_eq!(below[0].id, newest[1].id);
     let oldest_payments = p
-        .list_payments(&manager, COMPANY, &PaymentQuery::default())
+        .list_payments(db, &manager, COMPANY, &PaymentQuery::default())
         .await?;
     let newest_payments = p
         .list_payments(
+            db,
             &manager,
             COMPANY,
             &PaymentQuery {
@@ -764,6 +831,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let latest = &newest_payments[0];
     let before_latest = p
         .list_payments(
+            db,
             &manager,
             COMPANY,
             &PaymentQuery {
@@ -781,10 +849,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     for i in 0..26 {
         let mut paging = request(vendor, b2.id, bank.id, money("1"), date(2026, 12, 31));
         paging.reference = Some(format!("NP3 paging proof {i}"));
-        p.submit_payment(&manager, COMPANY, &paging).await?;
+        p.submit_payment(db, &manager, COMPANY, &paging).await?;
     }
     let first = p
-        .page_payment_requests(&manager, COMPANY, &PaymentRequestPageQuery::default())
+        .page_payment_requests(db, &manager, COMPANY, &PaymentRequestPageQuery::default())
         .await?;
     assert_eq!(first.requests.len(), 25);
     assert!(first.total > 25);
@@ -798,6 +866,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .all(|w| w[0].request_number > w[1].request_number));
     let second = p
         .page_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestPageQuery {
@@ -811,6 +880,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert!(second.requests[0].request_number < first.requests[24].request_number);
     let beyond = p
         .page_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestPageQuery {
@@ -823,6 +893,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert!(beyond.requests.iter().any(|r| r.id == oldest[0].id));
     let searched = p
         .page_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestPageQuery {
@@ -834,6 +905,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(searched.total, 26);
     let decided = p
         .page_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestPageQuery {
@@ -847,6 +919,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     refused(
         "payment request page size",
         p.page_payment_requests(
+            db,
             &manager,
             COMPANY,
             &PaymentRequestPageQuery {
@@ -862,6 +935,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // as it was, and an accepted one frees the supplier's invoice number.
     let draft = p
         .create_bill(
+            db,
             &manager,
             COMPANY,
             &bill_input(vendor, "NP3-REPLACE", expense.id, money("5")),
@@ -870,24 +944,26 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let corrected = bill_input(vendor, "NP3-REPLACE", expense.id, money("6"));
     refused(
         "duplicate invoice number",
-        p.create_bill(&manager, COMPANY, &corrected).await,
+        p.create_bill(db, &manager, COMPANY, &corrected).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     let mut refused_draft = corrected.clone();
     refused_draft.lines[0].account_id = payable.id;
     refused(
         "refused replacement",
-        p.replace_draft(&manager, COMPANY, draft.id, &refused_draft)
+        p.replace_draft(db, &manager, COMPANY, draft.id, &refused_draft)
             .await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     assert_eq!(
-        p.get_document(&manager, COMPANY, draft.id).await?.status,
+        p.get_document(db, &manager, COMPANY, draft.id)
+            .await?
+            .status,
         "draft"
     );
     refused(
         "foreign tenant cannot replace",
-        p.replace_draft(&foreign, COMPANY, draft.id, &corrected)
+        p.replace_draft(db, &foreign, COMPANY, draft.id, &corrected)
             .await,
         |e| {
             matches!(
@@ -897,12 +973,12 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         },
     )?;
     let replacement = p
-        .replace_draft(&manager, COMPANY, draft.id, &corrected)
+        .replace_draft(db, &manager, COMPANY, draft.id, &corrected)
         .await?;
     assert_eq!(replacement.status, "draft");
     assert_ne!(replacement.id, draft.id);
     assert_eq!(replacement.total, money("6"));
-    let old = p.get_document(&manager, COMPANY, draft.id).await?;
+    let old = p.get_document(db, &manager, COMPANY, draft.id).await?;
     assert_eq!(old.status, "voided");
     assert_eq!(
         old.void_reason.as_deref(),
@@ -910,19 +986,19 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     refused(
         "replace a voided draft",
-        p.replace_draft(&manager, COMPANY, draft.id, &corrected)
+        p.replace_draft(db, &manager, COMPANY, draft.id, &corrected)
             .await,
         |e| matches!(e, PayablesError::NotDraft),
     )?;
 
     for dataset in p.evidence_datasets() {
         let page = p
-            .evidence_page(&manager, COMPANY, dataset, Some(1), None)
+            .evidence_page(db, &manager, COMPANY, dataset, Some(1), None)
             .await?;
         assert!(!page.fields.is_empty());
         if let Some(cursor) = page.next {
             let next = p
-                .evidence_page(&manager, COMPANY, dataset, Some(500), Some(cursor))
+                .evidence_page(db, &manager, COMPANY, dataset, Some(500), Some(cursor))
                 .await?;
             assert!(next
                 .rows
@@ -932,7 +1008,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     }
     refused(
         "foreign evidence",
-        p.evidence_page(&foreign, COMPANY, "payment", None, None)
+        p.evidence_page(db, &foreign, COMPANY, "payment", None, None)
             .await,
         |e| {
             matches!(
@@ -943,13 +1019,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
     refused(
         "evidence invalid bound",
-        p.evidence_page(&manager, COMPANY, "payment", Some(501), None)
+        p.evidence_page(db, &manager, COMPANY, "payment", Some(501), None)
             .await,
         |e| matches!(e, PayablesError::InvalidOption),
     )?;
     refused(
         "aging invalid boundaries",
         p.aged_payables(
+            db,
             &manager,
             COMPANY,
             date(2026, 12, 31),
@@ -965,7 +1042,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
     let c = db.get().await?;
     raw_refusal(
-        &c,
+        c,
         "immutable payment",
         &format!(
             "UPDATE finance_payables_payments SET reference='changed' WHERE id={}",
@@ -974,7 +1051,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     raw_refusal(
-        &c,
+        c,
         "immutable request",
         &format!(
             "DELETE FROM finance_payables_payment_requests WHERE id={}",
@@ -983,7 +1060,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     raw_refusal(
-        &c,
+        c,
         "immutable decision",
         &format!(
             "DELETE FROM finance_payables_payment_request_events WHERE request_id={}",
@@ -992,14 +1069,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     raw_refusal(
-        &c,
+        c,
         "no request truncate",
         "TRUNCATE finance_payables_payment_request_events",
     )
     .await?;
-    raw_refusal(&c,"late payment allocation",&format!("INSERT INTO finance_payables_payment_allocations(tenant_id,company_id,payment_id,line_number,document_id,amount) VALUES(1,1,{},99,{},1)",paid.id,b2.id)).await?;
-    raw_refusal(&c,"late request allocation",&format!("INSERT INTO finance_payables_payment_request_allocations(tenant_id,company_id,request_id,line_number,document_id,amount) VALUES(1,1,{},99,{},1)",r.id,b2.id)).await?;
-    raw_refusal(&c,"request amount differs from allocations",&format!("BEGIN; INSERT INTO finance_payables_payment_requests(tenant_id,company_id,payment_date,party_key,party_name,paid_from_account_id,amount,currency_code,submitted_by_user_id) VALUES(1,1,'2026-12-22','np3-party','Proof',{},10,'MYR',1); COMMIT",bank.id)).await?;
+    raw_refusal(c,"late payment allocation",&format!("INSERT INTO finance_payables_payment_allocations(tenant_id,company_id,payment_id,line_number,document_id,amount) VALUES(1,1,{},99,{},1)",paid.id,b2.id)).await?;
+    raw_refusal(c,"late request allocation",&format!("INSERT INTO finance_payables_payment_request_allocations(tenant_id,company_id,request_id,line_number,document_id,amount) VALUES(1,1,{},99,{},1)",r.id,b2.id)).await?;
+    raw_refusal(c,"request amount differs from allocations",&format!("BEGIN; INSERT INTO finance_payables_payment_requests(tenant_id,company_id,payment_date,party_key,party_name,paid_from_account_id,amount,currency_code,submitted_by_user_id) VALUES(1,1,'2026-12-22','np3-party','Proof',{},10,'MYR',1); COMMIT",bank.id)).await?;
     println!(
         "NP3 complete: requests, independent approvals, concurrent balance refusal, reversals, temporal minima, inactive settlements, pinned aging/tax/tie-out, evidence, attachments and database guards"
     );

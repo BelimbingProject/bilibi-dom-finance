@@ -10,7 +10,11 @@ use bilibi_ui::*;
 use serde_json::{json, Value};
 
 impl Vendors {
-    pub(in crate::web) async fn body(&self, s: &Scope) -> Result<String> {
+    pub(in crate::web) async fn body(
+        &self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+    ) -> Result<String> {
         let mut actions = Html::EMPTY;
         if self.can_manage {
             actions = render(CreateButton {
@@ -34,7 +38,7 @@ impl Vendors {
                 ..Alert::default()
             })?);
         }
-        let (accounts, taxes) = self.choices(s).await?;
+        let (accounts, taxes) = self.choices(db, s).await?;
         let mut rows = vec![];
         body.push(&render(FilterToolbar::new(
             "vendor-filters",
@@ -62,7 +66,7 @@ impl Vendors {
             .skip(start)
             .take(self.list.page_size as usize)
         {
-            rows.push(self.row(s, v, &accounts, &taxes).await?);
+            rows.push(self.row(db, s, v, &accounts, &taxes).await?);
         }
         let mut table = FlexTable::new("payables-vendors-table", self.columns.flex_columns(), rows)
             .phone_columns(&["company", "owed", "overdue"]);
@@ -107,13 +111,17 @@ impl Vendors {
     }
 
     /// The company's postable accounts and its tax codes, for the editors in each row.
-    async fn choices(&self, s: &Scope) -> Result<(Vec<Value>, Vec<Value>)> {
+    async fn choices(
+        &self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+    ) -> Result<(Vec<Value>, Vec<Value>)> {
         Ok(if let Some(company) = company(s) {
             let mut input = json!({"company_id":company,"page_size":100});
             let mut accounts = Vec::new();
             loop {
                 let a = self
-                    .read(s, "finance.ledger.account.list", input.clone())
+                    .read(db, s, "finance.ledger.account.list", input.clone())
                     .await;
                 let a = match a {
                     Ok(a) => a,
@@ -134,7 +142,7 @@ impl Vendors {
             let mut taxes = Vec::new();
             loop {
                 let page = self
-                    .read(s, "finance.payables.tax_code.list", tax_input.clone())
+                    .read(db, s, "finance.payables.tax_code.list", tax_input.clone())
                     .await?;
                 taxes.extend(page["records"].as_array().into_iter().flatten().cloned());
                 if page["next_after_id"].is_null() {
@@ -151,6 +159,7 @@ impl Vendors {
     /// One supplier's row: its company link and facts, and the editors for its terms, accounts, tax and status.
     async fn row(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         v: &Vendor,
         accounts: &[Value],
@@ -187,6 +196,7 @@ impl Vendors {
             }
             let billing = match self
                 .read(
+                    db,
                     s,
                     if v.party.kind == "person" {
                         "core.address.person.list"
@@ -204,7 +214,7 @@ impl Vendors {
                 Ok(rows) => {
                     let lines = bilibi_finance_ledger::party_billing_lines(
                         &rows,
-                        &self.pages.today(s).await?.to_string(),
+                        &self.pages.today(db, s).await?.to_string(),
                     );
                     Html::text(&if lines.is_empty() {
                         "No billing address yet".into()
@@ -370,9 +380,14 @@ impl Vendors {
                 )?,
             })?,
         );
-        let relation =
-            bilibi_finance_ledger::party_relation(&self.context(), s, &v.party.kind, v.party.id)
-                .await?;
+        let relation = bilibi_finance_ledger::party_relation(
+            db,
+            &self.context(),
+            s,
+            &v.party.kind,
+            v.party.id,
+        )
+        .await?;
         let relation = match relation {
             // Recorded is the normal case and says nothing; only a missing
             // relationship needs the person.

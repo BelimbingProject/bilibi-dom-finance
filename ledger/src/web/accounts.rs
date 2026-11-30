@@ -248,13 +248,13 @@ impl Accounts {
         }
     }
 
-    async fn target(&self, scope: &Scope) -> Result<Option<i64>> {
+    async fn target(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Option<i64>> {
         let Some(company) = self.selected(scope) else {
             return Ok(None);
         };
         if !self
             .pages
-            .companies(scope)
+            .companies(db, scope)
             .await?
             .iter()
             .any(|c| c.id == company)
@@ -264,15 +264,15 @@ impl Accounts {
         Ok(Some(company))
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let companies = self.pages.companies(scope).await?;
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
+        let companies = self.pages.companies(db, scope).await?;
         let selected = self.selected(scope);
         let all = self.list.filters["company"] == "all";
         let listed: Vec<&Company> = companies
             .iter()
             .filter(|c| all || Some(c.id) == selected)
             .collect();
-        let can_manage = self.pages.allowed(scope, MANAGE_ACCOUNTS).await?;
+        let can_manage = self.pages.allowed(db, scope, MANAGE_ACCOUNTS).await?;
         let mut body = Html::EMPTY;
         let mut actions = Html::EMPTY;
         let mut charts = Vec::new();
@@ -323,7 +323,7 @@ impl Accounts {
             )?);
         }
         for company in &listed {
-            let chart = match self.pages.chart_in(scope, company.id).await? {
+            let chart = match self.pages.chart_in(db, scope, company.id).await? {
                 Ok(chart) => chart,
                 Err(refused) => {
                     if all {
@@ -349,7 +349,7 @@ impl Accounts {
             };
             let book = self
                 .pages
-                .book_in(scope, company.id)
+                .book_in(db, scope, company.id)
                 .await?
                 .ok()
                 .and_then(|b| b.book);
@@ -357,7 +357,10 @@ impl Accounts {
             // A chart template is proposed from, or saved out of, the current company.
             if !all
                 && Some(company.id) == Pages::company(scope)
-                && self.pages.allowed(scope, crate::MANAGE_TEMPLATES).await?
+                && self
+                    .pages
+                    .allowed(db, scope, crate::MANAGE_TEMPLATES)
+                    .await?
             {
                 for (event, label) in [
                     ("propose_chart", "Starter chart"),
@@ -424,7 +427,7 @@ impl Accounts {
                 }
                 body.push(&render(empty)?);
             } else if chart.is_empty() && editable && !all {
-                body.push(&self.starters(scope, company.id).await?);
+                body.push(&self.starters(db, scope, company.id).await?);
             } else if chart.is_empty() {
                 body.push(&render(
                     EmptyState::missing(
@@ -435,7 +438,7 @@ impl Accounts {
                 )?);
             }
             let figures = if book_open {
-                self.pages.chart_figures_in(scope, company.id).await?
+                self.pages.chart_figures_in(db, scope, company.id).await?
             } else {
                 None
             };
@@ -870,7 +873,10 @@ impl LiveState<Scope, Error> for Accounts {
                     | "review_publication"
                     | "commit_publication"
                     | "close_publication"
-                    | "publication_grid") => self.publication_event(&r, value, event).await?,
+                    | "publication_grid") => {
+                        self.publication_event(r.db, r.scope, r.credential, value, event)
+                            .await?
+                    }
                     "company_filter" => {
                         let company = params::form_values_checked(
                             value,
@@ -914,7 +920,7 @@ impl LiveState<Scope, Error> for Accounts {
                     "new" => {
                         if self
                             .pages
-                            .allowed(r.scope, capability_for("create_account"))
+                            .allowed(r.db, r.scope, capability_for("create_account"))
                             .await?
                         {
                             self.draft = Some(Draft::new());
@@ -923,7 +929,8 @@ impl LiveState<Scope, Error> for Accounts {
                     "close_modal" => self.draft = None,
                     "ask_template" => {
                         let key = value["template"].as_str().ok_or(Error::Invalid)?;
-                        self.ask_template(&r, "ask_template", key, &[]).await?;
+                        self.ask_template(r.db, r.scope, r.credential, "ask_template", key, &[])
+                            .await?;
                     }
                     "choose_sections" => {
                         if let Some(key) = self.preview.as_ref().map(|p| p.key.clone()) {
@@ -937,11 +944,18 @@ impl LiveState<Scope, Error> for Accounts {
                                 })
                                 .map(|s| s.key.clone())
                                 .collect();
-                            self.ask_template(&r, "choose_sections", &key, &chosen)
-                                .await?;
+                            self.ask_template(
+                                r.db,
+                                r.scope,
+                                r.credential,
+                                "choose_sections",
+                                &key,
+                                &chosen,
+                            )
+                            .await?;
                         }
                     }
-                    "apply_template" => self.apply_template(&r).await?,
+                    "apply_template" => self.apply_template(r.db, r.scope, r.credential).await?,
                     "cancel_template" => self.preview = None,
                     "validate" => {
                         if let Some(draft) = &mut self.draft {
@@ -950,12 +964,12 @@ impl LiveState<Scope, Error> for Accounts {
                             draft.notice.clear();
                         }
                     }
-                    "create" => self.create(&r).await?,
+                    "create" => self.create(r.db, r.scope, r.credential).await?,
                     "clear-flash" => self.flash.dismiss(value),
                     _ => return Err(Error::Invalid),
                 },
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }
@@ -964,13 +978,19 @@ impl Accounts {
     /// What an empty chart offers: each starter chart to preview, or an empty
     /// start (the header's New account, and Account groups). The chart is
     /// never filled in before a person chooses.
-    async fn starters(&mut self, scope: &Scope, company: i64) -> Result<Html> {
+    async fn starters(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Html> {
         if self.preview.is_some() {
             return self.preview_card();
         }
         let response = match self
             .pages
             .read_in(
+                db,
                 scope,
                 company,
                 "finance.ledger.chart_template.list",
@@ -1182,21 +1202,24 @@ impl Accounts {
 
     async fn ask_template(
         &mut self,
-        r: &LiveRequest<'_, Scope>,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
         event: &str,
         key: &str,
         sections: &[String],
     ) -> Result<()> {
-        let Some(company) = self.target(r.scope).await? else {
+        let Some(company) = self.target(db, scope).await? else {
             self.flash.error("Select one company you can work in.");
             return Ok(());
         };
         match self
             .pages
             .review_in(
-                r.scope,
+                db,
+                scope,
                 company,
-                r.credential,
+                credential,
                 event,
                 TEMPLATE_CONTRACT,
                 json!({"template": key, "sections": sections}),
@@ -1224,15 +1247,21 @@ impl Accounts {
         Ok(())
     }
 
-    async fn apply_template(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn apply_template(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some(preview) = self.preview.take() else {
             return Ok(());
         };
         match self
             .pages
             .commit(
-                r.scope,
-                r.credential,
+                db,
+                scope,
+                credential,
                 "apply_template",
                 TEMPLATE_CONTRACT,
                 preview.review,
@@ -1252,8 +1281,13 @@ impl Accounts {
         Ok(())
     }
 
-    async fn create(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
-        let Some(company) = self.target(r.scope).await? else {
+    async fn create(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
+        let Some(company) = self.target(db, scope).await? else {
             self.flash.error("Select one company you can work in.");
             return Ok(());
         };
@@ -1263,9 +1297,10 @@ impl Accounts {
         match self
             .pages
             .submit_in(
-                r.scope,
+                db,
+                scope,
                 company,
-                r.credential,
+                credential,
                 "create",
                 "finance.ledger.account.create",
                 draft.input(),

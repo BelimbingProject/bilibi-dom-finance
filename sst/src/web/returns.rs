@@ -100,16 +100,18 @@ impl Returns {
         })
     }
 
-    pub(super) async fn reload(&mut self, scope: &Scope) -> Result<()> {
-        let clock = self.pages.clock(scope).await?;
+    pub(super) async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        let clock = self.pages.clock(db, scope).await?;
         self.today = clock.today;
         let sst = &self.pages.sst;
         let loaded = async {
             let company = company(scope).ok_or(SstError::Unauthorized)?;
-            let registrations = sst.list_registrations(scope, company).await?;
-            let periods = sst.taxable_periods(scope, company, None, Some(6)).await?;
+            let registrations = sst.list_registrations(db, scope, company).await?;
+            let periods = sst
+                .taxable_periods(db, scope, company, None, Some(6))
+                .await?;
             let returns = sst
-                .list_returns(scope, company, None, Some(500), None)
+                .list_returns(db, scope, company, None, Some(500), None)
                 .await?;
             Ok::<_, SstError>((registrations, periods, returns))
         }
@@ -124,8 +126,8 @@ impl Returns {
                 self.periods = periods;
                 self.returns = Some(returns);
                 self.refusal = None;
-                self.can_prepare = self.pages.allowed(scope, PREPARE_RETURNS).await?;
-                self.can_manage = self.pages.allowed(scope, MANAGE_SETTINGS).await?;
+                self.can_prepare = self.pages.allowed(db, scope, PREPARE_RETURNS).await?;
+                self.can_manage = self.pages.allowed(db, scope, MANAGE_SETTINGS).await?;
             }
             Err(e) => {
                 self.registration = None;
@@ -458,14 +460,15 @@ impl Returns {
 
     async fn prepare(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         tax_type: &str,
         period_start: &str,
         from_dialog: bool,
     ) -> Result<LiveBody> {
-        if !self.pages.allowed(scope, PREPARE_RETURNS).await? {
+        if !self.pages.allowed(db, scope, PREPARE_RETURNS).await? {
             self.flash = Some((StatusKind::Error, DENIED.into()));
-            return self.live(false, scope).await;
+            return self.live(db, false, scope).await;
         }
         let opened = async {
             let company = company(scope).ok_or(SstError::Unauthorized)?;
@@ -476,7 +479,7 @@ impl Returns {
                 .map_err(|_| SstError::NotATaxablePeriod)?;
             self.pages
                 .sst
-                .open_return(scope, company, tax_type, period_start)
+                .open_return(db, scope, company, tax_type, period_start)
                 .await
         }
         .await;
@@ -492,18 +495,23 @@ impl Returns {
             Err(e) if from_dialog => {
                 // The refusal shows inside the dialog, which stays open.
                 self.dialog_error = Some(f::refusal(&e));
-                self.live(true, scope).await
+                self.live(db, true, scope).await
             }
             Err(e) => {
                 self.flash = Some((StatusKind::Error, f::refusal(&e)));
-                self.live(true, scope).await
+                self.live(db, true, scope).await
             }
         }
     }
 
-    async fn live(&mut self, reload: bool, scope: &Scope) -> Result<LiveBody> {
+    async fn live(
+        &mut self,
+        db: &bilibi_database::Db,
+        reload: bool,
+        scope: &Scope,
+    ) -> Result<LiveBody> {
         if reload {
-            self.reload(scope).await?;
+            self.reload(db, scope).await?;
         }
         Ok(LiveBody {
             html: self.body()?,
@@ -516,46 +524,48 @@ impl LiveState<Scope, Error> for Returns {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let v = match r.input {
-                LiveInput::Refresh | LiveInput::Params(_) => return self.live(true, r.scope).await,
+                LiveInput::Refresh | LiveInput::Params(_) => {
+                    return self.live(r.db, true, r.scope).await
+                }
                 LiveInput::Event(v) => v,
             };
             match v["type"].as_str() {
                 Some("clear-flash") => {
                     clear_flash(&mut self.flash, v);
-                    self.live(false, r.scope).await
+                    self.live(r.db, false, r.scope).await
                 }
                 Some("periods_grid") => {
                     self.period_columns.handle(
                         &params::string_values_checked(v, params::FIELD_LIMIT)
                             .map_err(bilibi_database::Error::refused)?,
                     );
-                    self.live(false, r.scope).await
+                    self.live(r.db, false, r.scope).await
                 }
                 Some("returns_grid") => {
                     self.list_columns.handle(
                         &params::string_values_checked(v, params::FIELD_LIMIT)
                             .map_err(bilibi_database::Error::refused)?,
                     );
-                    self.live(false, r.scope).await
+                    self.live(r.db, false, r.scope).await
                 }
                 Some("prepare_change") => {
                     self.form.extend(
                         params::form_values_checked(v, "prepare", params::FIELD_LIMIT)
                             .map_err(bilibi_database::Error::refused)?,
                     );
-                    self.live(false, r.scope).await
+                    self.live(r.db, false, r.scope).await
                 }
                 Some("new_return") => {
                     self.adding = true;
                     self.dialog_error = None;
                     self.flash = None;
-                    self.live(false, r.scope).await
+                    self.live(r.db, false, r.scope).await
                 }
                 Some("close_return") => {
                     self.adding = false;
                     self.dialog_error = None;
                     self.form.insert("period_start".into(), String::new());
-                    self.live(false, r.scope).await
+                    self.live(r.db, false, r.scope).await
                 }
                 Some("prepare") => {
                     // A period's button sends `tax|start`; the form sends its fields.
@@ -574,7 +584,7 @@ impl LiveState<Scope, Error> for Returns {
                         }
                     };
                     self.dialog_error = None;
-                    self.prepare(r.scope, &tax_type, &period_start, from_dialog)
+                    self.prepare(r.db, r.scope, &tax_type, &period_start, from_dialog)
                         .await
                 }
                 _ => Err(Error::Invalid),

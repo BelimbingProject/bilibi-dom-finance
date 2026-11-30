@@ -563,7 +563,7 @@ pub(crate) async fn serve(standin: Arc<StandIn>) -> Outcome<String> {
 
 /// Saves one setting as the Settings screen would.
 pub(crate) async fn save(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     target: Target,
@@ -572,10 +572,10 @@ pub(crate) async fn save(
 ) -> Outcome<String> {
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
     let settings = services.get::<Settings>("base/settings.store")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            client,
             scope.mutation_context("finance.einvoice.walkthrough.settings.save"),
         )
         .await?;
@@ -743,7 +743,8 @@ pub(crate) async fn last_job(client: &tokio_postgres::Client) -> Outcome<i64> {
 /// Runs the section: `manager` clears Company 002's documents, `viewer` holds
 /// only `finance.einvoice.view`, `admin` is the platform operator.
 pub async fn run(
-    db: &Db,
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
     services: &Services,
     manager: &Scope,
     viewer: &Scope,
@@ -805,19 +806,19 @@ pub async fn run(
     );
     show(
         "test connection without credentials",
-        einvoice.test_connection(manager, COMPANY).await,
+        einvoice.test_connection(db, manager, COMPANY).await,
     );
     let first = shown(
         "manager issues invoice NE3-INV-0001",
         einvoice
-            .issue_document(manager, COMPANY, &draft("NE3-INV-0001", None))
+            .issue_document(db, manager, COMPANY, &draft("NE3-INV-0001", None))
             .await,
     )
     .ok_or(Error::Internal)?;
     show(
         "manager submits it without credentials",
         einvoice
-            .submit_document(manager, COMPANY, first.document.id)
+            .submit_document(db, manager, COMPANY, first.document.id)
             .await,
     );
     save(
@@ -840,7 +841,7 @@ pub async fn run(
     .await?;
     show(
         "test connection with a wrong secret",
-        einvoice.test_connection(manager, COMPANY).await,
+        einvoice.test_connection(db, manager, COMPANY).await,
     );
     save(
         db,
@@ -853,16 +854,16 @@ pub async fn run(
     .await?;
     show(
         "test connection",
-        einvoice.test_connection(manager, COMPANY).await,
+        einvoice.test_connection(db, manager, COMPANY).await,
     );
     show(
         "viewer tests the connection",
-        einvoice.test_connection(viewer, COMPANY).await,
+        einvoice.test_connection(db, viewer, COMPANY).await,
     );
     show(
         "manager submits version 1.1 without a signing certificate",
         einvoice
-            .submit_document(manager, COMPANY, first.document.id)
+            .submit_document(db, manager, COMPANY, first.document.id)
             .await,
     );
     let (certificate, key) = certificate()?;
@@ -890,7 +891,7 @@ pub async fn run(
     show(
         "manager issues NE3-INV-0001 again",
         einvoice
-            .issue_document(manager, COMPANY, &draft("NE3-INV-0001", None))
+            .issue_document(db, manager, COMPANY, &draft("NE3-INV-0001", None))
             .await
             .map(|view| view.document.id),
     );
@@ -900,14 +901,14 @@ pub async fn run(
     show(
         "manager issues a draft with an unknown tax type and a malformed buyer TIN",
         einvoice
-            .issue_document(manager, COMPANY, &bad)
+            .issue_document(db, manager, COMPANY, &bad)
             .await
             .map(|view| view.document.id),
     );
     show(
         "viewer issues NE3-VIEWER-1",
         einvoice
-            .issue_document(viewer, COMPANY, &draft("NE3-VIEWER-1", None))
+            .issue_document(db, viewer, COMPANY, &draft("NE3-VIEWER-1", None))
             .await
             .map(|view| view.document.id),
     );
@@ -916,30 +917,31 @@ pub async fn run(
     show(
         "viewer submits NE3-INV-0001",
         einvoice
-            .submit_document(viewer, COMPANY, first.document.id)
+            .submit_document(db, viewer, COMPANY, first.document.id)
             .await,
     );
     let mark = last_job(&**db.get().await?).await?;
     show(
         "manager submits NE3-INV-0001",
         einvoice
-            .submit_document(manager, COMPANY, first.document.id)
+            .submit_document(db, manager, COMPANY, first.document.id)
             .await,
     );
     show(
         "manager submits it again while the job waits",
         einvoice
-            .submit_document(manager, COMPANY, first.document.id)
+            .submit_document(db, manager, COMPANY, first.document.id)
             .await,
     );
     shown(
         "before the executor runs",
         einvoice
-            .get_document(manager, COMPANY, first.document.id)
+            .get_document(db, manager, COMPANY, first.document.id)
             .await,
     );
     let executor = Executor::from_services(
         services,
+        pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),
@@ -955,14 +957,14 @@ pub async fn run(
     let first = shown(
         "after the jobs",
         einvoice
-            .get_document(manager, COMPANY, first.document.id)
+            .get_document(db, manager, COMPANY, first.document.id)
             .await,
     )
     .ok_or(Error::Internal)?;
     show(
         "manager submits the valid document",
         einvoice
-            .submit_document(manager, COMPANY, first.document.id)
+            .submit_document(db, manager, COMPANY, first.document.id)
             .await,
     );
 
@@ -980,11 +982,11 @@ pub async fn run(
         "NE3-PORTAL-1",
     ] {
         let view = einvoice
-            .issue_document(manager, COMPANY, &draft(code, None))
+            .issue_document(db, manager, COMPANY, &draft(code, None))
             .await?;
         documents.insert(code, view.document.id);
         einvoice
-            .submit_document(manager, COMPANY, view.document.id)
+            .submit_document(db, manager, COMPANY, view.document.id)
             .await?;
     }
     jobs_settle(&**db.get().await?).await?;
@@ -994,7 +996,7 @@ pub async fn run(
     );
     println!("stand-in saw:\n  {}", standin.drain().join("\n  "));
     for (code, id) in &documents {
-        shown(code, einvoice.get_document(manager, COMPANY, *id).await);
+        shown(code, einvoice.get_document(db, manager, COMPANY, *id).await);
     }
     println!(
         "logins so far: {} (the token is cached per company, environment and client ID)",
@@ -1003,17 +1005,19 @@ pub async fn run(
     let refused = documents["NE3-REFUSE-1"];
     show(
         "a refused document may be submitted again",
-        einvoice.submit_document(manager, COMPANY, refused).await,
+        einvoice
+            .submit_document(db, manager, COMPANY, refused)
+            .await,
     );
     jobs_settle(&**db.get().await?).await?;
     shown(
         "NE3-REFUSE-1 after its second refusal",
-        einvoice.get_document(manager, COMPANY, refused).await,
+        einvoice.get_document(db, manager, COMPANY, refused).await,
     );
 
     println!("\n-- An outage: the 72-hour overdue notice, then recovery");
     let outage = einvoice
-        .issue_document(manager, COMPANY, &draft("NE3-OUTAGE-1", None))
+        .issue_document(db, manager, COMPANY, &draft("NE3-OUTAGE-1", None))
         .await?
         .document
         .id;
@@ -1021,13 +1025,18 @@ pub async fn run(
     let now = Timestamp::now();
     show(
         "attempt at once (the job's body, run directly)",
-        Ok::<_, EinvoiceError>(einvoice.run_submission(manager, COMPANY, outage, now).await),
+        Ok::<_, EinvoiceError>(
+            einvoice
+                .run_submission(db, manager, COMPANY, outage, now)
+                .await,
+        ),
     );
     show(
         "attempt again 71 hours on",
         Ok::<_, EinvoiceError>(
             einvoice
                 .run_submission(
+                    db,
                     manager,
                     COMPANY,
                     outage,
@@ -1041,6 +1050,7 @@ pub async fn run(
         Ok::<_, EinvoiceError>(
             einvoice
                 .run_submission(
+                    db,
                     manager,
                     COMPANY,
                     outage,
@@ -1054,6 +1064,7 @@ pub async fn run(
         Ok::<_, EinvoiceError>(
             einvoice
                 .run_submission(
+                    db,
                     manager,
                     COMPANY,
                     outage,
@@ -1064,14 +1075,14 @@ pub async fn run(
     );
     shown(
         "during the outage",
-        einvoice.get_document(manager, COMPANY, outage).await,
+        einvoice.get_document(db, manager, COMPANY, outage).await,
     );
     standin.outage.store(false, Ordering::SeqCst);
     show(
         "the authority is back: the attempt searches before sending",
         Ok::<_, EinvoiceError>(
             einvoice
-                .run_submission(manager, COMPANY, outage, Timestamp::now())
+                .run_submission(db, manager, COMPANY, outage, Timestamp::now())
                 .await,
         ),
     );
@@ -1079,7 +1090,7 @@ pub async fn run(
     println!("stand-in saw:\n  {}", standin.drain().join("\n  "));
     shown(
         "after the outage",
-        einvoice.get_document(manager, COMPANY, outage).await,
+        einvoice.get_document(db, manager, COMPANY, outage).await,
     );
 
     println!("\n-- An expired token is dropped and the next call logs in again");
@@ -1088,14 +1099,14 @@ pub async fn run(
     show(
         "refresh NE3-INV-0001 with a token the authority no longer accepts",
         einvoice
-            .refresh_status(manager, COMPANY, first.document.id)
+            .refresh_status(db, manager, COMPANY, first.document.id)
             .await
             .map(|view| view.status),
     );
     shown(
         "refresh it again",
         einvoice
-            .refresh_status(manager, COMPANY, first.document.id)
+            .refresh_status(db, manager, COMPANY, first.document.id)
             .await,
     );
     println!(
@@ -1109,19 +1120,19 @@ pub async fn run(
     show(
         "viewer refreshes NE3-INV-0001",
         einvoice
-            .refresh_status(viewer, COMPANY, first.document.id)
+            .refresh_status(db, viewer, COMPANY, first.document.id)
             .await
             .map(|view| view.status),
     );
     let issued = einvoice
-        .issue_document(manager, COMPANY, &draft("NE3-ISSUED-1", None))
+        .issue_document(db, manager, COMPANY, &draft("NE3-ISSUED-1", None))
         .await?
         .document
         .id;
     show(
         "refresh a document never submitted",
         einvoice
-            .refresh_status(manager, COMPANY, issued)
+            .refresh_status(db, manager, COMPANY, issued)
             .await
             .map(|view| view.status),
     );
@@ -1129,14 +1140,14 @@ pub async fn run(
     shown(
         "the buyer asked for NE3-INV-0001's rejection; refresh",
         einvoice
-            .refresh_status(manager, COMPANY, first.document.id)
+            .refresh_status(db, manager, COMPANY, first.document.id)
             .await,
     );
     standin.set("NE3-PORTAL-1", |held| held.status = "Cancelled");
     shown(
         "NE3-PORTAL-1 was cancelled on the portal; refresh",
         einvoice
-            .refresh_status(manager, COMPANY, documents["NE3-PORTAL-1"])
+            .refresh_status(db, manager, COMPANY, documents["NE3-PORTAL-1"])
             .await,
     );
 
@@ -1145,65 +1156,77 @@ pub async fn run(
     let note = shown(
         "manager issues credit note NE3-CN-1 against NE3-RATE-1",
         einvoice
-            .issue_document(manager, COMPANY, &draft("NE3-CN-1", Some(rate)))
+            .issue_document(db, manager, COMPANY, &draft("NE3-CN-1", Some(rate)))
             .await,
     )
     .ok_or(Error::Internal)?;
     einvoice
-        .submit_document(manager, COMPANY, note.document.id)
+        .submit_document(db, manager, COMPANY, note.document.id)
         .await?;
     jobs_settle(&**db.get().await?).await?;
     shown(
         "the credit note after its jobs",
         einvoice
-            .get_document(manager, COMPANY, note.document.id)
+            .get_document(db, manager, COMPANY, note.document.id)
             .await,
     );
     show(
         "cancel NE3-RATE-1, which the valid note references",
         einvoice
-            .cancel_document(manager, COMPANY, rate, "Issued in error")
+            .cancel_document(db, manager, COMPANY, rate, "Issued in error")
             .await
             .map(|view| view.status),
     );
     show(
         "cancel NE3-INV-0001 without a reason",
         einvoice
-            .cancel_document(manager, COMPANY, first.document.id, "  ")
+            .cancel_document(db, manager, COMPANY, first.document.id, "  ")
             .await
             .map(|view| view.status),
     );
     show(
         "cancel the never-submitted NE3-ISSUED-1",
         einvoice
-            .cancel_document(manager, COMPANY, issued, "Issued in error")
+            .cancel_document(db, manager, COMPANY, issued, "Issued in error")
             .await
             .map(|view| view.status),
     );
     show(
         "viewer cancels NE3-INV-0001",
         einvoice
-            .cancel_document(viewer, COMPANY, first.document.id, "Issued in error")
+            .cancel_document(db, viewer, COMPANY, first.document.id, "Issued in error")
             .await
             .map(|view| view.status),
     );
     shown(
         "manager cancels NE3-INV-0001 (rejection requested)",
         einvoice
-            .cancel_document(manager, COMPANY, first.document.id, "Wrong buyer address")
+            .cancel_document(
+                db,
+                manager,
+                COMPANY,
+                first.document.id,
+                "Wrong buyer address",
+            )
             .await,
     );
     show(
         "cancel NE3-LATE-1, which the authority says is past its window",
         einvoice
-            .cancel_document(manager, COMPANY, documents["NE3-LATE-1"], "Issued in error")
+            .cancel_document(
+                db,
+                manager,
+                COMPANY,
+                documents["NE3-LATE-1"],
+                "Issued in error",
+            )
             .await
             .map(|view| view.status),
     );
     shown(
         "NE3-LATE-1 afterwards",
         einvoice
-            .get_document(manager, COMPANY, documents["NE3-LATE-1"])
+            .get_document(db, manager, COMPANY, documents["NE3-LATE-1"])
             .await,
     );
     println!("stand-in saw:\n  {}", standin.drain().join("\n  "));

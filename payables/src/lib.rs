@@ -37,7 +37,7 @@ mod store;
 mod web;
 
 use bilibi_agent_api::OperationClient;
-use bilibi_database::{Db, Error, MutationTransaction};
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_finance_ledger::{FieldError, Ledger, LedgerError, Money};
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_tenancy::Scope;
@@ -74,7 +74,6 @@ inventory::submit! { Module {
             ("finance-payables-011-drop-vendor-keys", include_str!("../migrations/011-drop-vendor-keys.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let payables = Arc::new(Payables {
-        db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
         parties: s.get("base/tenancy.parties")?,
         records: s.get(bilibi_records::SERVICE)?,
@@ -84,7 +83,6 @@ inventory::submit! { Module {
         parties: s.get("base/tenancy.parties")?,
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
         plans: s.get("base/agent_api.plans")?,
-        db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
         payables: s.get(SERVICE)?,
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
         display: s.get("base/datetime.display")?,
@@ -470,7 +468,6 @@ pub struct DocumentPageRow {
 }
 
 pub struct Payables {
-    db: Db,
     ledger: Arc<Ledger>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
     records: Arc<bilibi_records::Records>,

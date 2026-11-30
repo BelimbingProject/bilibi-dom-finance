@@ -19,9 +19,15 @@ const REPLACE: &str = "finance.reports.source_period.replace";
 const WITHDRAW: &str = "finance.reports.source_period.withdraw";
 
 /// The chart's account id for a code.
-async fn account(ledger: &Ledger, s: &Scope, company: i64, code: &str) -> Outcome<i64> {
+async fn account(
+    db: &bilibi_database::Db,
+    ledger: &Ledger,
+    s: &Scope,
+    company: i64,
+    code: &str,
+) -> Outcome<i64> {
     Ok(ledger
-        .list_accounts(s, company)
+        .list_accounts(db, s, company)
         .await?
         .into_iter()
         .find(|a| a.code == code)
@@ -32,7 +38,7 @@ async fn account(ledger: &Ledger, s: &Scope, company: i64, code: &str) -> Outcom
 /// Previews and commits one reviewed source-period write; with `refused`,
 /// expects the preview to refuse and keeps nothing.
 async fn write(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     s: &Scope,
     company: i64,
@@ -45,10 +51,10 @@ async fn write(
     let Handler::SafeWrite(handler) = registry.operations[key].definition.handler else {
         return Err("source schedule writes must be reviewed".into());
     };
-    let mut raw = db.get().await?;
+    let raw = db.get_mut().await?;
     let mut tx = ledger
         .write(
-            &mut raw,
+            raw,
             s,
             company,
             &[bilibi_finance_ledger::MANAGE_ACCOUNTS],
@@ -73,7 +79,7 @@ fn movement(company: i64, reference: &str, (from, to): (&str, &str), rows: Value
 
 /// Retains one month of source movements through the reviewed import.
 async fn retain(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     s: &Scope,
     company: i64,
@@ -87,7 +93,7 @@ async fn retain(
 
 /// One retained movement schedule, by its source reference, as the list reads it.
 async fn listed(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     s: &Scope,
     company: i64,
@@ -113,7 +119,7 @@ async fn listed(
         .ok_or_else(|| format!("retained schedule {reference}").into())
 }
 
-async fn read(db: &Db, services: &Services, s: &Scope, company: i64) -> Outcome<Value> {
+async fn read(db: &mut Db, services: &Services, s: &Scope, company: i64) -> Outcome<Value> {
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     Ok(registry
         .read(db, s, BRIDGE, &json!({"company_id":company}))
@@ -128,12 +134,12 @@ fn month(from: u8) -> (String, String) {
 
 /// January to May: expense 300 debit and sales 1,000 credit a month, and
 /// in January a bank movement the bridge must leave out.
-pub async fn seed(db: &Db, services: &Services, s: &Scope, company: i64) -> Outcome<()> {
+pub async fn seed(db: &mut Db, services: &Services, s: &Scope, company: i64) -> Outcome<()> {
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let (expense, sales, bank) = (
-        account(&ledger, s, company, "5000").await?,
-        account(&ledger, s, company, "4000").await?,
-        account(&ledger, s, company, "1000").await?,
+        account(db, &ledger, s, company, "5000").await?,
+        account(db, &ledger, s, company, "4000").await?,
+        account(db, &ledger, s, company, "1000").await?,
     );
     for m in 1..=5 {
         let (from, to) = month(m);
@@ -160,14 +166,14 @@ pub async fn seed(db: &Db, services: &Services, s: &Scope, company: i64) -> Outc
     Ok(())
 }
 
-pub async fn prove(db: &Db, services: &Services, s: &Scope, company: i64) -> Outcome<()> {
+pub async fn prove(db: &mut Db, services: &Services, s: &Scope, company: i64) -> Outcome<()> {
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let trial = ledger
-        .trial_balance(s, company, date(2026, 7, 1), None)
+        .trial_balance(db, s, company, date(2026, 7, 1), None)
         .await?;
     let (expense, sales) = (
-        account(&ledger, s, company, "5000").await?,
-        account(&ledger, s, company, "4000").await?,
+        account(db, &ledger, s, company, "5000").await?,
+        account(db, &ledger, s, company, "4000").await?,
     );
     // Nothing retained: six source months to bridge, both accounts differ by
     // their whole opening balance.
@@ -356,12 +362,11 @@ pub async fn prove(db: &Db, services: &Services, s: &Scope, company: i64) -> Out
         .await
         .is_err());
 
-    drop(client);
     // Reading the bridge and retaining schedules posted nothing.
     assert_eq!(
         trial,
         ledger
-            .trial_balance(s, company, date(2026, 7, 1), None)
+            .trial_balance(db, s, company, date(2026, 7, 1), None)
             .await?
     );
     println!("Source-period bridge proof: missing, agreeing and repeated months, a balance sheet row left out, a withdrawn repeat, a replaced month counted once, correction refusals, immutable corrections and no postings passed.");

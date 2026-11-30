@@ -34,7 +34,7 @@ use crate::{
 use bilibi_agent_api::OperationClient;
 use bilibi_audit::Attribution;
 use bilibi_company::WriteError;
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::LedgerError;
 use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{Execution, Outcome};
@@ -137,14 +137,15 @@ impl Einvoice {
     /// `source`. Each problem is a `source` field error.
     pub async fn issue_document(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         draft: &Draft,
     ) -> Result<DocumentView> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 ISSUE,
@@ -165,8 +166,7 @@ impl Einvoice {
             .record_issue(&mut tx, scope, company_id, prepared)
             .await?;
         tx.commit().await?;
-        drop(client);
-        self.view(scope, company_id, document_id).await
+        self.view(db, scope, company_id, document_id).await
     }
 
     /// Profile and environment in one settings read; never a credential.
@@ -369,14 +369,14 @@ impl Einvoice {
     /// status and what the events say about it (`finance.einvoice.view`).
     pub async fn get_document(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
     ) -> Result<DocumentView> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, crate::VIEW).await?;
-        drop(client);
-        self.view(scope, company_id, document_id).await
+        self.view(db, scope, company_id, document_id).await
     }
 
     /// Queues the document's submission to the authority as the signed-in
@@ -392,14 +392,15 @@ impl Einvoice {
     /// action is `finance.einvoice.submission.queued`.
     pub async fn submit_document(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
     ) -> Result<i64> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 SUBMIT,
@@ -466,24 +467,25 @@ impl Einvoice {
     /// `status_unreadable`).
     pub async fn refresh_status(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
     ) -> Result<DocumentView> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, SUBMIT).await?;
-        drop(client);
-        self.ensure_writable(scope, company_id, Writer::Session(SUBMIT))
+        self.ensure_writable(db, scope, company_id, Writer::Session(SUBMIT))
             .await?;
-        let recorded = self.fetch(scope, company_id, document_id).await?;
+        let recorded = self.fetch(db, scope, company_id, document_id).await?;
         if recorded.document_uuid().is_none() {
             return Err(EinvoiceError::NotSubmitted);
         }
         let credentials = self
-            .credentials(scope, company_id, &recorded.document.environment)
+            .credentials(db, scope, company_id, &recorded.document.environment)
             .await?;
         match self
             .read_status(
+                db,
                 scope,
                 company_id,
                 &recorded,
@@ -492,11 +494,11 @@ impl Einvoice {
             )
             .await
         {
-            Ok(_) => self.view(scope, company_id, document_id).await,
+            Ok(_) => self.view(db, scope, company_id, document_id).await,
             Err(Outcome::Retry(code) | Outcome::Cancel(code)) => {
                 Err(EinvoiceError::Authority(code))
             }
-            Err(Outcome::Completed) => self.view(scope, company_id, document_id).await,
+            Err(Outcome::Completed) => self.view(db, scope, company_id, document_id).await,
         }
     }
 
@@ -518,13 +520,14 @@ impl Einvoice {
     /// `finance.einvoice.cancelled` and `finance.einvoice.cancellation.refused`.
     pub async fn cancel_document(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
         reason: &str,
     ) -> Result<DocumentView> {
         let authority = Self::authority();
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, CANCEL).await?;
         let tenant = scope.tenant();
         let recorded = documents::fetch(&**client, tenant, company_id, document_id)
@@ -557,17 +560,17 @@ impl Einvoice {
         if reason.trim().is_empty() || reason.chars().count() > REASON_LENGTH {
             return Err(EinvoiceError::InvalidReason);
         }
-        drop(client);
-        self.ensure_writable(scope, company_id, Writer::Session(CANCEL))
+        self.ensure_writable(db, scope, company_id, Writer::Session(CANCEL))
             .await?;
         let document = &recorded.document;
         let credentials = self
-            .credentials(scope, company_id, &document.environment)
+            .credentials(db, scope, company_id, &document.environment)
             .await?;
         // An earlier cancellation request may have reached the authority even
         // when its answer was lost. Check its status before sending another.
         let status = self
             .read_status(
+                db,
                 scope,
                 company_id,
                 &recorded,
@@ -581,21 +584,22 @@ impl Einvoice {
                 _ => EinvoiceError::AuthorityUnavailable,
             })?;
         if status == "cancelled" {
-            let mut view = self.view(scope, company_id, document_id).await?;
+            let mut view = self.view(db, scope, company_id, document_id).await?;
             view.already_cancelled = true;
             return Ok(view);
         }
         if !CANCELLABLE.contains(&status.as_str()) {
             return Err(EinvoiceError::NotCancellable);
         }
-        let observed = self.fetch(scope, company_id, document_id).await?;
+        let observed = self.fetch(db, scope, company_id, document_id).await?;
         if observed.submission_sequence() != recorded.submission_sequence()
             || observed.document_uuid() != Some(uuid.as_str())
             || !CANCELLABLE.contains(&observed.status())
         {
             return Err(EinvoiceError::NotCancellable);
         }
-        let api_url = self.api_url(&document.environment).await?;
+        let api_url = self.api_url(db, &document.environment).await?;
+        db.release();
         let connection = self.connection(scope, company_id, &credentials, &api_url);
         let base = json!({
             "document_id": document.id, "code_number": document.code_number,
@@ -609,6 +613,7 @@ impl Einvoice {
                 event.reason = Some(reason.to_owned());
                 let recorded = self
                     .while_cancellable(
+                        db,
                         scope,
                         company_id,
                         &observed,
@@ -618,6 +623,7 @@ impl Einvoice {
                     .await?;
                 if recorded {
                     self.settle(
+                        db,
                         scope,
                         company_id,
                         document_id,
@@ -626,7 +632,7 @@ impl Einvoice {
                     )
                     .await;
                 }
-                self.view(scope, company_id, document_id).await
+                self.view(db, scope, company_id, document_id).await
             }
             CancelOutcome::Refused(code, answer) => {
                 let mut event = event_with("cancellation_refused", &answer);
@@ -636,6 +642,7 @@ impl Einvoice {
                     .clone()
                     .or_else(|| Some(refusal_name(code).into()));
                 self.while_cancellable(
+                    db,
                     scope,
                     company_id,
                     &observed,
@@ -656,16 +663,23 @@ impl Einvoice {
     /// Logs in to the authority with the company's current environment and
     /// credentials (`finance.einvoice.settings.manage`), and records the
     /// outcome as the audit action `finance.einvoice.connection.tested`.
-    pub async fn test_connection(&self, scope: &Scope, company_id: i64) -> Result<LoginOutcome> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn test_connection(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<LoginOutcome> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, crate::SETTINGS).await?;
         let environment = self.environment(&**client, scope, company_id).await?;
-        drop(client);
-        let credentials = self.credentials(scope, company_id, &environment).await?;
-        let api_url = self.api_url(&environment).await?;
+        let credentials = self
+            .credentials(db, scope, company_id, &environment)
+            .await?;
+        let api_url = self.api_url(db, &environment).await?;
+        db.release();
         let connection = self.connection(scope, company_id, &credentials, &api_url);
         let outcome = Self::authority().login(&connection).await;
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         bilibi_audit::record_action(
             &**client,
             &Attribution::from_scope(scope),
@@ -691,13 +705,21 @@ impl Einvoice {
     /// records `unsendable` and cancels the job with the reason.
     pub async fn run_submission(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
         now: Timestamp,
     ) -> Outcome {
-        self.submission(scope, company_id, document_id, now, Writer::Session(SUBMIT))
-            .await
+        self.submission(
+            db,
+            scope,
+            company_id,
+            document_id,
+            now,
+            Writer::Session(SUBMIT),
+        )
+        .await
     }
 
     /// Reads a submitted document's progress until the authority decides,
@@ -706,23 +728,30 @@ impl Einvoice {
     /// processing, and once it has decided, `valid` (with the long ID that
     /// completes the validation link) or `invalid` (with its validation
     /// results) is recorded.
-    pub async fn run_poll(&self, scope: &Scope, company_id: i64, document_id: i64) -> Outcome {
-        self.poll(scope, company_id, document_id, Writer::Session(SUBMIT))
+    pub async fn run_poll(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company_id: i64,
+        document_id: i64,
+    ) -> Outcome {
+        self.poll(db, scope, company_id, document_id, Writer::Session(SUBMIT))
             .await
     }
 
     pub(crate) async fn submission(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
         now: Timestamp,
         writer: Writer<'_>,
     ) -> Outcome {
-        if let Err(outcome) = self.job_reach(scope, company_id, writer).await {
+        if let Err(outcome) = self.job_reach(db, scope, company_id, writer).await {
             return outcome;
         }
-        let recorded = match self.fetch(scope, company_id, document_id).await {
+        let recorded = match self.fetch(db, scope, company_id, document_id).await {
             Ok(recorded) => recorded,
             Err(error) => return cancel_for(error),
         };
@@ -730,7 +759,7 @@ impl Einvoice {
             return Outcome::Completed;
         }
         match self
-            .submit_recorded(scope, company_id, recorded, now, writer)
+            .submit_recorded(db, scope, company_id, recorded, now, writer)
             .await
         {
             Ok(outcome) | Err(outcome) => outcome,
@@ -739,20 +768,21 @@ impl Einvoice {
 
     async fn submit_recorded(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         recorded: Recorded,
         now: Timestamp,
         writer: Writer<'_>,
     ) -> std::result::Result<Outcome, Outcome> {
-        let client = self.db.get().await.map_err(|_| retry_database())?;
+        let client = db.get().await.map_err(|_| retry_database())?;
         let prepared = self.prepare(&**client, scope, company_id, &recorded).await;
-        drop(client);
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 let reason = prepare_code(&error);
                 self.record_alone(
+                    db,
                     scope,
                     company_id,
                     &recorded,
@@ -763,15 +793,14 @@ impl Einvoice {
                 return Ok(Outcome::Cancel(reason));
             }
         };
-        let client = self.db.get().await.map_err(|_| retry_database())?;
+        let client = db.get().await.map_err(|_| retry_database())?;
         let attempts =
             documents::unresolved_attempts(&**client, scope.tenant(), company_id, &recorded)
                 .await
                 .map_err(|_| retry_database())?;
-        drop(client);
         if attempts.is_empty() {
             return self
-                .send(scope, company_id, &recorded, &prepared, now, writer)
+                .send(db, scope, company_id, &recorded, &prepared, now, writer)
                 .await;
         }
         // An earlier attempt that never got a final answer may have been
@@ -780,15 +809,16 @@ impl Einvoice {
         // (anything but a clean not-found) defers the retry without sending,
         // and only a clean not-found lets the document go out again.
         let api_url = self
-            .api_url(&recorded.document.environment)
+            .api_url(db, &recorded.document.environment)
             .await
             .map_err(|_| retry_database())?;
+        db.release();
         let connection = self.connection(scope, company_id, &prepared.credentials, &api_url);
         let decided = match self.find(&connection, &recorded, &attempts).await {
             Search::Found(found) => Decided::Submit(SubmitOutcome::Accepted(found)),
             Search::NotFound(_) => {
                 return self
-                    .send(scope, company_id, &recorded, &prepared, now, writer)
+                    .send(db, scope, company_id, &recorded, &prepared, now, writer)
                     .await;
             }
             Search::RateLimited(answer) => Decided::Deferred("rate_limited", answer),
@@ -796,6 +826,7 @@ impl Einvoice {
             Search::Refused(answer) => Decided::Deferred("refused", answer),
         };
         self.record_outcome(
+            db,
             scope,
             company_id,
             &recorded,
@@ -809,6 +840,7 @@ impl Einvoice {
 
     async fn send(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         recorded: &Recorded,
@@ -827,6 +859,7 @@ impl Einvoice {
             Err(error) => {
                 let code = payload_code(error);
                 self.record_alone(
+                    db,
                     scope,
                     company_id,
                     recorded,
@@ -839,10 +872,10 @@ impl Einvoice {
         };
         // The bytes are committed before the authority sees them, unless
         // another document that stands took the source since `prepare` looked.
-        let mut client = self.db.get().await.map_err(|_| retry_database())?;
+        let client = db.get_mut().await.map_err(|_| retry_database())?;
         let mut tx = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 writer,
@@ -855,8 +888,8 @@ impl Einvoice {
             .map_err(|_| retry_database())?
         {
             drop(tx);
-            drop(client);
             self.record_alone(
+                db,
                 scope,
                 company_id,
                 recorded,
@@ -872,21 +905,21 @@ impl Einvoice {
                 .await
                 .map_err(|_| retry_database())?;
         tx.commit().await.map_err(|_| retry_database())?;
-        drop(client);
 
         let api_url = self
-            .api_url(&document.environment)
+            .api_url(db, &document.environment)
             .await
             .map_err(|_| retry_database())?;
+        db.release();
         let connection = self.connection(scope, company_id, &prepared.credentials, &api_url);
         let outcome = authority
             .submit(&connection, &payload, &document.code_number)
             .await;
         let decided = self
-            .recover(scope, company_id, &connection, recorded, outcome)
+            .recover(db, scope, company_id, &connection, recorded, outcome)
             .await;
         self.record_outcome(
-            scope, company_id, recorded, attempt.id, decided, now, writer,
+            db, scope, company_id, recorded, attempt.id, decided, now, writer,
         )
         .await
     }
@@ -899,6 +932,7 @@ impl Einvoice {
     // duplicate into a deferred search.
     async fn recover(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         connection: &Connection<'_>,
@@ -908,7 +942,7 @@ impl Einvoice {
         let (SubmitOutcome::Duplicate(_) | SubmitOutcome::Unavailable(_)) = &outcome else {
             return Decided::Submit(outcome);
         };
-        let attempts = match self.db.get().await {
+        let attempts = match db.get().await {
             Ok(client) => {
                 documents::unresolved_attempts(&**client, scope.tenant(), company_id, recorded)
                     .await
@@ -918,6 +952,7 @@ impl Einvoice {
         let Ok(attempts) = attempts else {
             return Decided::Submit(outcome);
         };
+        db.release();
         let (status, answer) = match self.find(connection, recorded, &attempts).await {
             Search::Found(found) => return Decided::Submit(SubmitOutcome::Accepted(found)),
             Search::NotFound(_) => return Decided::Submit(outcome),
@@ -958,6 +993,7 @@ impl Einvoice {
 
     async fn record_outcome(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         recorded: &Recorded,
@@ -968,10 +1004,10 @@ impl Einvoice {
     ) -> std::result::Result<Outcome, Outcome> {
         let document = &recorded.document;
         let tenant = scope.tenant();
-        let mut client = self.db.get().await.map_err(|_| retry_database())?;
+        let client = db.get_mut().await.map_err(|_| retry_database())?;
         let mut tx = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 writer,
@@ -1139,15 +1175,16 @@ impl Einvoice {
 
     pub(crate) async fn poll(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
         writer: Writer<'_>,
     ) -> Outcome {
-        if let Err(outcome) = self.job_reach(scope, company_id, writer).await {
+        if let Err(outcome) = self.job_reach(db, scope, company_id, writer).await {
             return outcome;
         }
-        let recorded = match self.fetch(scope, company_id, document_id).await {
+        let recorded = match self.fetch(db, scope, company_id, document_id).await {
             Ok(recorded) => recorded,
             Err(error) => return cancel_for(error),
         };
@@ -1159,16 +1196,17 @@ impl Einvoice {
             return Outcome::Completed;
         };
         let credentials = match self
-            .credentials(scope, company_id, &recorded.document.environment)
+            .credentials(db, scope, company_id, &recorded.document.environment)
             .await
         {
             Ok(credentials) => credentials,
             Err(error) => return cancel_for(error),
         };
-        let api_url = match self.api_url(&recorded.document.environment).await {
+        let api_url = match self.api_url(db, &recorded.document.environment).await {
             Ok(url) => url,
             Err(_) => return retry_database(),
         };
+        db.release();
         let connection = self.connection(scope, company_id, &credentials, &api_url);
         let authority = Self::authority();
         let mut reads_left = MAX_READS_PER_JOB;
@@ -1181,7 +1219,7 @@ impl Einvoice {
                 Progress::InProgress(_) => return Outcome::Retry("in_progress"),
                 Progress::Done(_) => {
                     return match self
-                        .read_status(scope, company_id, &recorded, &credentials, writer)
+                        .read_status(db, scope, company_id, &recorded, &credentials, writer)
                         .await
                     {
                         Ok(status) if status == "submitted" => Outcome::Retry("in_progress"),
@@ -1194,7 +1232,7 @@ impl Einvoice {
                 Progress::Refused(answer) => {
                     let event = event_with("status_unreadable", &answer);
                     if let Err(outcome) = self
-                        .record_alone(scope, company_id, &recorded, event, writer)
+                        .record_alone(db, scope, company_id, &recorded, event, writer)
                         .await
                     {
                         return outcome;
@@ -1212,6 +1250,7 @@ impl Einvoice {
     // seconds), so it is retried rather than recorded as unreadable.
     async fn read_status(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         recorded: &Recorded,
@@ -1223,16 +1262,17 @@ impl Einvoice {
             .document_uuid()
             .ok_or(Outcome::Cancel("not_submitted"))?;
         let api_url = self
-            .api_url(&document.environment)
+            .api_url(db, &document.environment)
             .await
             .map_err(|_| retry_database())?;
+        db.release();
         let connection = self.connection(scope, company_id, credentials, &api_url);
         match Self::authority().document_status(&connection, uuid).await {
             StatusRead::Read(answer) => {
-                let mut client = self.db.get().await.map_err(|_| retry_database())?;
+                let client = db.get_mut().await.map_err(|_| retry_database())?;
                 let mut tx = self
                     .begin(
-                        &mut client,
+                        client,
                         scope,
                         company_id,
                         writer,
@@ -1248,8 +1288,7 @@ impl Einvoice {
                     .map_err(|_| retry_database())?;
                 if changed {
                     tx.commit().await.map_err(|_| retry_database())?;
-                    drop(client);
-                    self.settle(scope, company_id, document.id, follow_up, writer)
+                    self.settle(db, scope, company_id, document.id, follow_up, writer)
                         .await;
                 }
                 Ok(status)
@@ -1261,7 +1300,7 @@ impl Einvoice {
             }
             StatusRead::Refused(answer) => {
                 let event = event_with("status_unreadable", &answer);
-                self.record_alone(scope, company_id, recorded, event, writer)
+                self.record_alone(db, scope, company_id, recorded, event, writer)
                     .await?;
                 Err(Outcome::Cancel("status_unreadable"))
             }
@@ -1377,6 +1416,7 @@ impl Einvoice {
     /// clearance that led to it.
     async fn settle(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
@@ -1389,6 +1429,7 @@ impl Einvoice {
             FollowUp::Reverse => Bridge::Reverse,
         };
         self.bridge(
+            db,
             scope,
             company_id,
             document_id,
@@ -1492,16 +1533,17 @@ impl Einvoice {
     // moved it while the authority was asked.
     async fn while_cancellable(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         recorded: &Recorded,
         event: NewEvent,
         (name, base, answer): (&str, &Value, &Answer),
     ) -> Result<bool> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 CANCEL,
@@ -1628,11 +1670,12 @@ impl Einvoice {
 
     async fn credentials(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         environment: &str,
     ) -> Result<Credentials> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.read_credentials(&**client, scope, company_id, environment)
             .await
     }
@@ -1699,8 +1742,8 @@ impl Einvoice {
         .unwrap_or_else(|| "sandbox".into()))
     }
 
-    async fn api_url(&self, environment: &str) -> Result<String> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    async fn api_url(&self, db: &Db, environment: &str) -> Result<String> {
+        let client = db.get().await.map_err(Error::from)?;
         let url = self
             .settings
             .get_global(
@@ -1729,11 +1772,12 @@ impl Einvoice {
 
     pub(crate) async fn fetch(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
     ) -> Result<Recorded> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         documents::fetch(&**client, scope.tenant(), company_id, document_id)
             .await?
             .ok_or(EinvoiceError::DocumentNotFound)
@@ -1742,12 +1786,13 @@ impl Einvoice {
     /// The view of a document the caller was authorized to read.
     pub(crate) async fn view(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
     ) -> Result<DocumentView> {
-        let recorded = self.fetch(scope, company_id, document_id).await?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        let recorded = self.fetch(db, scope, company_id, document_id).await?;
+        let client = db.get().await.map_err(Error::from)?;
         let portal = self
             .portal_on(&**client, &recorded.document.environment)
             .await?;
@@ -1821,14 +1866,15 @@ impl Einvoice {
     /// call to the authority so its outcome can still be recorded.
     pub(crate) async fn ensure_writable(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         writer: Writer<'_>,
     ) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let tx = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 writer,
@@ -1843,16 +1889,16 @@ impl Einvoice {
     /// company that can be written to.
     async fn job_reach(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         writer: Writer<'_>,
     ) -> std::result::Result<(), Outcome> {
-        let client = self.db.get().await.map_err(|_| retry_database())?;
+        let client = db.get().await.map_err(|_| retry_database())?;
         authorize(&**client, scope, company_id, SUBMIT)
             .await
             .map_err(cancel_for)?;
-        drop(client);
-        self.ensure_writable(scope, company_id, writer)
+        self.ensure_writable(db, scope, company_id, writer)
             .await
             .map_err(cancel_for)
     }
@@ -1860,16 +1906,17 @@ impl Einvoice {
     /// Records one event in a transaction of its own.
     async fn record_alone(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         recorded: &Recorded,
         event: NewEvent,
         writer: Writer<'_>,
     ) -> std::result::Result<(), Outcome> {
-        let mut client = self.db.get().await.map_err(|_| retry_database())?;
+        let client = db.get_mut().await.map_err(|_| retry_database())?;
         let mut tx = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 writer,

@@ -197,20 +197,24 @@ impl Documents {
         })
     }
 
-    pub(super) async fn first(&mut self, scope: &Scope) -> Result<String> {
-        self.load(scope).await?;
-        self.open_dropped(scope).await?;
-        self.body(scope).await
+    pub(super) async fn first(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<String> {
+        self.load(db, scope).await?;
+        self.open_dropped(db, scope).await?;
+        self.body(db, scope).await
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.load_page(scope).await?;
-        self.load_orders(scope).await?;
-        self.load_choices(scope).await
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.load_page(db, scope).await?;
+        self.load_orders(db, scope).await?;
+        self.load_choices(db, scope).await
     }
 
-    async fn load_page(&mut self, scope: &Scope) -> Result<()> {
-        let mut input = json!({"search":self.list.search,"page":self.list.page,"page_size":self.list.page_size,"as_of":self.pages.today(scope).await});
+    async fn load_page(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        let mut input = json!({"search":self.list.search,"page":self.list.page,"page_size":self.list.page_size,"as_of":self.pages.today(db, scope).await});
         for (key, input_key) in [
             ("source", "source"),
             ("kind", "kind"),
@@ -237,7 +241,7 @@ impl Documents {
         }
         let page = self
             .pages
-            .read(scope, "finance.receivables.document.page", input)
+            .read(db, scope, "finance.receivables.document.page", input)
             .await?;
         self.documents =
             serde_json::from_value(page["documents"].clone()).map_err(|_| Error::Internal)?;
@@ -247,10 +251,11 @@ impl Documents {
         Ok(())
     }
 
-    async fn load_orders(&mut self, scope: &Scope) -> Result<()> {
+    async fn load_orders(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         let result = self
             .pages
             .read(
+                db,
                 scope,
                 "finance.receivables.sales_order.page",
                 json!({"page":self.order_list.page}),
@@ -378,10 +383,11 @@ impl Documents {
         Ok(body)
     }
 
-    async fn load_choices(&mut self, scope: &Scope) -> Result<()> {
+    async fn load_choices(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.customers = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.customer.list",
                 json!({}),
@@ -392,6 +398,7 @@ impl Documents {
         self.series = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.series.list",
                 json!({}),
@@ -399,21 +406,25 @@ impl Documents {
             )
             .await?
             .0;
-        self.figures = self.pages.figures(scope).await;
+        self.figures = self.pages.figures(db, scope).await;
         self.summary = self
             .pages
             .read(
+                db,
                 scope,
                 "finance.receivables.document.summary",
-                json!({"as_of":self.pages.today(scope).await}),
+                json!({"as_of":self.pages.today(db, scope).await}),
             )
             .await
             .ok()
             .and_then(|summary| serde_json::from_value(summary).ok());
-        self.can_add = self.pages.allowed(scope, MANAGE_DOCUMENTS).await?;
-        self.can_receive = self.pages.allowed(scope, POST_PAYMENTS).await?;
-        self.can_write_off = self.pages.allowed(scope, crate::SUBMIT_WRITE_OFFS).await?;
-        self.can_open = self.pages.allowed(scope, VIEW).await?;
+        self.can_add = self.pages.allowed(db, scope, MANAGE_DOCUMENTS).await?;
+        self.can_receive = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
+        self.can_write_off = self
+            .pages
+            .allowed(db, scope, crate::SUBMIT_WRITE_OFFS)
+            .await?;
+        self.can_open = self.pages.allowed(db, scope, VIEW).await?;
         if std::mem::take(&mut self.open_opening) && self.can_open {
             self.create = None;
             self.opening = Some(Opening::new(self.pages.clone())?);
@@ -444,7 +455,7 @@ impl Documents {
         name.to_owned()
     }
 
-    async fn body(&mut self, scope: &Scope) -> Result<String> {
+    async fn body(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<String> {
         let framed = self.framed;
         self.columns.load(&self.documents, |d| d.id.to_string());
         // Header actions: the rarer ones first, the one primary verb last.
@@ -655,9 +666,9 @@ impl Documents {
         body.push(&content);
         body.push(&self.order_table()?);
         let modal = if let Some(opening) = &mut self.opening {
-            Some(opening.body(scope).await?)
+            Some(opening.body(db, scope).await?)
         } else if let Some(issuing) = &self.issuing {
-            let display = self.pages.display(scope).await?;
+            let display = self.pages.display(db, scope).await?;
             Some(issuing.dialog(&self.figures, &display, "issue", "cancel_issue")?)
         } else {
             self.create
@@ -677,6 +688,7 @@ impl Documents {
 
     async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         v: &serde_json::Value,
@@ -707,6 +719,7 @@ impl Documents {
                 match self
                     .pages
                     .write(
+                        db,
                         scope,
                         credential,
                         "invoice_order",
@@ -722,7 +735,7 @@ impl Documents {
                         if let Some(id) = record["id"].as_i64() {
                             redirect = Some(format!("{INVOICES}/{id}"));
                         }
-                        self.load(scope).await?;
+                        self.load(db, scope).await?;
                     }
                     Written::Invalid(fields) => {
                         self.order_errors.insert(order, Errors(fields));
@@ -734,14 +747,14 @@ impl Documents {
             }
             "order_page" => {
                 self.order_list.put_page(v["page"].as_str());
-                self.load_orders(scope).await?;
+                self.load_orders(db, scope).await?;
             }
             "order_filter" => {
                 self.order_list.apply_filters(
                     &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );
-                self.load_orders(scope).await?;
+                self.load_orders(db, scope).await?;
             }
             "clear-flash" => self.flash.dismiss(v),
             "filter" => {
@@ -749,11 +762,11 @@ impl Documents {
                     &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );
-                self.load_page(scope).await?;
+                self.load_page(db, scope).await?;
             }
             "page" => {
                 self.list.put_page(v["page"].as_str());
-                self.load_page(scope).await?;
+                self.load_page(db, scope).await?;
             }
             "order_grid" => {
                 self.order_columns.handle(
@@ -767,7 +780,7 @@ impl Documents {
                         .map_err(bilibi_database::Error::refused)?,
                 ) {
                     self.list.next_sort(&column);
-                    self.load_page(scope).await?;
+                    self.load_page(db, scope).await?;
                 }
             }
             kind @ ("show_create_invoice" | "show_create_credit_note") => {
@@ -776,20 +789,20 @@ impl Documents {
                 } else {
                     "credit_note"
                 };
-                self.start_draft(scope, kind).await?;
+                self.start_draft(db, scope, kind).await?;
             }
             bilibi_records::DROP_EVENT => {
                 let text = v["records"].as_str().ok_or(Error::Invalid)?;
-                self.receive_drop(scope, text).await?;
+                self.receive_drop(db, scope, text).await?;
             }
-            _ => match self.form_event(scope, credential, v).await? {
+            _ => match self.form_event(db, scope, credential, v).await? {
                 Some(to) => redirect = to,
                 None => return Err(Error::Invalid),
             },
         }
         let flash = redirect.is_some().then(|| self.flash.0.take()).flatten();
         Ok(LiveBody {
-            html: self.body(scope).await?,
+            html: self.body(db, scope).await?,
             query: {
                 let mut query = self.list.to_params();
                 query.extend(self.order_list.to_params());
@@ -803,7 +816,7 @@ impl Documents {
 }
 
 impl LiveState<Scope, Error> for Documents {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = r.input {
                 match value["type"].as_str().unwrap_or("") {
@@ -823,7 +836,7 @@ impl LiveState<Scope, Error> for Documents {
                         if self.opening.is_some() =>
                     {
                         let opening = self.opening.as_mut().expect("opening dialog");
-                        opening.update(&r).await?;
+                        opening.update(&mut r).await?;
                         if opening.completed {
                             self.opening = None;
                             self.flash.set(StatusKind::Success, "The opening invoices were reconciled. Open an invoice below to read its source evidence.");
@@ -834,26 +847,26 @@ impl LiveState<Scope, Error> for Documents {
                                 ("kind".into(), "".into()),
                                 ("customer".into(), "".into()),
                             ]));
-                            self.load_page(r.scope).await?;
+                            self.load_page(r.db, r.scope).await?;
                         }
                     }
-                    _ => return self.event(r.scope, r.credential, value).await,
+                    _ => return self.event(r.db, r.scope, r.credential, value).await,
                 }
             }
             match r.input {
-                LiveInput::Refresh => self.load(r.scope).await?,
+                LiveInput::Refresh => self.load(r.db, r.scope).await?,
                 LiveInput::Params(values) => {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                     self.order_list =
                         ListState::parse(values, ORDER_SPEC.clone()).map_err(|_| Error::Invalid)?;
-                    self.load_page(r.scope).await?;
-                    self.load_orders(r.scope).await?;
+                    self.load_page(r.db, r.scope).await?;
+                    self.load_orders(r.db, r.scope).await?;
                 }
                 LiveInput::Event(_) => {}
             }
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 query: {
                     let mut query = self.list.to_params();
                     query.extend(self.order_list.to_params());

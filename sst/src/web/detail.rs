@@ -199,24 +199,29 @@ impl Return {
 
     /// Bilimbi subscribes to the ledger's postings when the page connects; a
     /// scope without the ledger's view gets no notices and reads on demand.
-    pub(super) async fn subscribe(&mut self, scope: &Scope) {
+    pub(super) async fn subscribe(&mut self, db: &mut bilibi_database::Db, scope: &Scope) {
         self.tenant = scope.tenant();
         if let Some(c) = company(scope) {
-            self.posting = self.pages.ledger.subscribe_postings(scope, c).await.ok();
+            self.posting = self
+                .pages
+                .ledger
+                .subscribe_postings(db, scope, c)
+                .await
+                .ok();
         }
     }
 
-    pub(super) async fn reload(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let report = match company(scope) {
-            Some(c) => self.pages.sst.get_return(scope, c, self.id).await,
+            Some(c) => self.pages.sst.get_return(db, scope, c, self.id).await,
             None => Err(SstError::Unauthorized),
         };
         match report {
             Ok(report) => {
-                self.can_prepare = self.pages.allowed(scope, PREPARE_RETURNS).await?;
-                self.can_finalise = self.pages.allowed(scope, FINALISE_RETURNS).await?;
-                self.can_amend = self.pages.allowed(scope, AMEND_RETURNS).await?;
-                self.can_manage = self.pages.allowed(scope, MANAGE_SETTINGS).await?;
+                self.can_prepare = self.pages.allowed(db, scope, PREPARE_RETURNS).await?;
+                self.can_finalise = self.pages.allowed(db, scope, FINALISE_RETURNS).await?;
+                self.can_amend = self.pages.allowed(db, scope, AMEND_RETURNS).await?;
+                self.can_manage = self.pages.allowed(db, scope, MANAGE_SETTINGS).await?;
                 let change = report.amends.is_some();
                 if self.items.builtins().iter().any(|c| c.id == "change") != change {
                     self.items = items_columns(change)?;
@@ -254,8 +259,8 @@ impl Return {
         self.report.as_ref().map(|r| title(&r.tax_return))
     }
 
-    pub(super) async fn body(&self, scope: &Scope) -> Result<String> {
-        let display = self.pages.display(scope).await?;
+    pub(super) async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
+        let display = self.pages.display(db, scope).await?;
         let refusal = self
             .refusal
             .as_ref()
@@ -341,6 +346,7 @@ impl Return {
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 report
                     .adjustments
@@ -374,7 +380,7 @@ impl Return {
                 id: "sst-return-due",
                 value: f::due(
                     r.due_date,
-                    self.pages.clock(scope).await?.today,
+                    self.pages.clock(db, scope).await?.today,
                     r.status == ReturnStatus::Open,
                 )?,
             },
@@ -821,8 +827,14 @@ impl Return {
 
     /// Bilimbi `act`: the capability again, then the facade; a success closes
     /// the dialog, and either outcome reads the return again.
-    async fn act(&mut self, scope: &Scope, capability: &str, action: Action) -> Result<bool> {
-        if !self.pages.allowed(scope, capability).await? {
+    async fn act(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        capability: &str,
+        action: Action,
+    ) -> Result<bool> {
+        if !self.pages.allowed(db, scope, capability).await? {
             self.flash = Some((StatusKind::Error, DENIED.into()));
             return Ok(false);
         }
@@ -833,19 +845,22 @@ impl Return {
         let sst = &self.pages.sst;
         let reason = Some(self.reason.as_str());
         let outcome = match action {
-            Action::Finalise => sst.finalise_return(scope, company, self.id).await.map(|r| {
-                format!(
-                    "Return {} finalised as version {}; its figures are now fixed.",
-                    r.return_number,
-                    r.version.unwrap_or_default()
-                )
-            }),
+            Action::Finalise => sst
+                .finalise_return(db, scope, company, self.id)
+                .await
+                .map(|r| {
+                    format!(
+                        "Return {} finalised as version {}; its figures are now fixed.",
+                        r.return_number,
+                        r.version.unwrap_or_default()
+                    )
+                }),
             Action::Discard => sst
-                .discard_return(scope, company, self.id, reason)
+                .discard_return(db, scope, company, self.id, reason)
                 .await
                 .map(|_| "The return was discarded; it stays on record.".to_owned()),
             Action::Withdraw(adjustment) => sst
-                .withdraw_adjustment(scope, company, adjustment, reason)
+                .withdraw_adjustment(db, scope, company, adjustment, reason)
                 .await
                 .map(|_| "The adjustment was withdrawn; it stays on record.".to_owned()),
         };
@@ -860,8 +875,8 @@ impl Return {
         Ok(true)
     }
 
-    async fn amend(&mut self, scope: &Scope) -> Result<bool> {
-        if !self.pages.allowed(scope, AMEND_RETURNS).await? {
+    async fn amend(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<bool> {
+        if !self.pages.allowed(db, scope, AMEND_RETURNS).await? {
             self.flash = Some((StatusKind::Error, DENIED.into()));
             return Ok(false);
         }
@@ -869,7 +884,7 @@ impl Return {
             Some(c) => {
                 self.pages
                     .sst
-                    .amend_return(scope, c, self.id, Some(&self.reason))
+                    .amend_return(db, scope, c, self.id, Some(&self.reason))
                     .await
             }
             None => Err(SstError::Unauthorized),
@@ -886,8 +901,12 @@ impl Return {
         Ok(false)
     }
 
-    async fn add_adjustment(&mut self, scope: &Scope) -> Result<bool> {
-        if !self.pages.allowed(scope, PREPARE_RETURNS).await? {
+    async fn add_adjustment(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<bool> {
+        if !self.pages.allowed(db, scope, PREPARE_RETURNS).await? {
             self.flash = Some((StatusKind::Error, DENIED.into()));
             return Ok(false);
         }
@@ -904,7 +923,7 @@ impl Return {
             Some(c) => {
                 self.pages
                     .sst
-                    .add_adjustment(scope, c, self.id, &input)
+                    .add_adjustment(db, scope, c, self.id, &input)
                     .await
             }
             None => Err(SstError::Unauthorized),
@@ -939,7 +958,12 @@ impl Return {
         }
     }
 
-    async fn event(&mut self, scope: &Scope, v: &serde_json::Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        v: &serde_json::Value,
+    ) -> Result<bool> {
         match v["type"].as_str().ok_or(Error::Invalid)? {
             "clear-flash" => {
                 clear_flash(&mut self.flash, v);
@@ -961,10 +985,13 @@ impl Return {
                 );
                 Ok(false)
             }
-            "finalise" => self.act(scope, FINALISE_RETURNS, Action::Finalise).await,
+            "finalise" => {
+                self.act(db, scope, FINALISE_RETURNS, Action::Finalise)
+                    .await
+            }
             // A blocking tax code's item, chosen in its place on this page.
             mapping::SAVE_EVENT => {
-                let saved = mapping::save(&self.pages, scope, v, &mut self.statuses).await?;
+                let saved = mapping::save(db, &self.pages, scope, v, &mut self.statuses).await?;
                 if saved {
                     self.statuses = CommitStates::default();
                     self.flash = Some((
@@ -1006,10 +1033,13 @@ impl Return {
             "submit_reason" => {
                 self.reason = text(v, "reason", "reason");
                 match self.modal {
-                    Some(Modal::Discard) => self.act(scope, PREPARE_RETURNS, Action::Discard).await,
-                    Some(Modal::Amend) => self.amend(scope).await,
+                    Some(Modal::Discard) => {
+                        self.act(db, scope, PREPARE_RETURNS, Action::Discard).await
+                    }
+                    Some(Modal::Amend) => self.amend(db, scope).await,
                     Some(Modal::Withdraw(id)) => {
-                        self.act(scope, PREPARE_RETURNS, Action::Withdraw(id)).await
+                        self.act(db, scope, PREPARE_RETURNS, Action::Withdraw(id))
+                            .await
                     }
                     None => Ok(false),
                 }
@@ -1034,7 +1064,7 @@ impl Return {
             }
             "add_adjustment" => {
                 self.adjustment = adjustment_values(v);
-                self.add_adjustment(scope).await
+                self.add_adjustment(db, scope).await
             }
             _ => Err(Error::Invalid),
         }
@@ -1116,7 +1146,7 @@ impl LiveState<Scope, Error> for Return {
                             .as_ref()
                             .is_some_and(|r| r.tax_return.status != ReturnStatus::Discarded)
                 }
-                LiveInput::Event(v) => self.event(r.scope, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, v).await?,
             };
             if let Some((path, message)) = self.redirect.take() {
                 return Ok(LiveBody {
@@ -1126,10 +1156,10 @@ impl LiveState<Scope, Error> for Return {
                 });
             }
             if reload {
-                self.reload(r.scope).await?;
+                self.reload(r.db, r.scope).await?;
             }
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 ..LiveBody::default()
             })
         })

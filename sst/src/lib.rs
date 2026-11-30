@@ -63,12 +63,10 @@ inventory::submit! { Module {
     dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "finance/ledger", "finance/payables", "finance/receivables"],
     migrations: &[("finance-sst-001-sst", include_str!("../migrations/001-sst.sql"))],
     services: &[Service { id: SERVICE, factory: |s| Ok(Arc::new(Sst {
-        db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
         receivables: s.get(bilibi_finance_receivables::SERVICE)?,
         payables: s.get(bilibi_finance_payables::SERVICE)?,
     })) }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-        db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
         sst: s.get(SERVICE)?,
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
         display: s.get("base/datetime.display")?,
@@ -282,7 +280,6 @@ pub struct Pins {
 
 /// Each method authorizes the sealed scope and explicit target company.
 pub struct Sst {
-    db: Db,
     ledger: Arc<Ledger>,
     receivables: Arc<Receivables>,
     payables: Arc<Payables>,
@@ -302,12 +299,13 @@ impl Sst {
     /// `date` (default today, UTC). Empty before any registration.
     pub async fn taxable_periods(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         date: Option<Date>,
         count: Option<usize>,
     ) -> Result<Vec<TaxablePeriod>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         self.taxable_periods_on(&**c, s, company, date, count).await
     }
 
@@ -351,6 +349,7 @@ impl Sst {
     /// capabilities.
     pub async fn preview_return(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         tax_type: TaxType,
@@ -358,7 +357,7 @@ impl Sst {
         pins: Pins,
     ) -> Result<Figures> {
         let registration = {
-            let c = self.db.get().await.map_err(Error::from)?;
+            let c = db.get().await.map_err(Error::from)?;
             authorize(&**c, s, company, VIEW).await?;
             if [pins.through_entry_number, pins.through_mapping_number]
                 .into_iter()
@@ -383,7 +382,7 @@ impl Sst {
             period_start: start,
             period_end: end,
         };
-        self.compute(s, company, &period, &registration, &[], pins)
+        self.compute(db, s, company, &period, &registration, &[], pins)
             .await
     }
 

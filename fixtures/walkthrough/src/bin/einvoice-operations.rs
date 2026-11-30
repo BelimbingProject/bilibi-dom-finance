@@ -1,6 +1,6 @@
 //! H4 disposable source provisioning; mirrors Bilimbi Finance.Einvoice's
 //! linked-document flow. Run agent-operations first; never installs seeds.
-use bilibi_database::{pool, Db, Error, MutationBoundary};
+use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_finance_ledger::{AccountType, Ledger, Money, NewAccount, NewBook, NewFiscalYear};
 use bilibi_finance_payables::{DocumentLineInput, NewDocument, Payables, SettingsInput};
 use bilibi_finance_receivables::Receivables;
@@ -23,7 +23,7 @@ bilibi_finance_walkthrough_fixture::walkthrough_receivables_roles!();
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 async fn setting(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     company: i64,
@@ -33,7 +33,7 @@ async fn setting(
     if ![1, 2].contains(&company) {
         return Err(Error::Invalid.into());
     }
-    let mut c = db.get().await?;
+    let mut c = db.get_mut().await?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let mut tx = boundary
         .begin(
@@ -64,10 +64,12 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    let services = bilibi_finance_walkthrough_fixture::services(&db, &modules)?;
+    bilibi_web::verify_composition(db).await?;
+    let services = bilibi_finance_walkthrough_fixture::services(&pool, &modules)?;
     let c = db.get().await?;
     if c.query_opt(
         "SELECT 1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND u.id=1 AND i.email='manager@example.test'",
@@ -104,24 +106,22 @@ async fn main() -> Outcome<()> {
                 else {
                     return Err(Error::Invalid.into());
                 };
-                let mut held = Vec::new();
-                for _ in 0..db.status().max_size {
-                    held.push(db.get().await?);
-                }
-                let start = std::time::Instant::now();
-                let result = handler.preview(&**held[0], &manager, input).await;
-                if result.is_ok() || start.elapsed() > std::time::Duration::from_secs(4) {
-                    return Err(Error::Invalid.into());
-                }
-                drop(held);
-                let c = db.get().await?;
-                handler.preview(&**c, &manager, input).await?;
-                println!("H4 saturated pool: preview refused within 4 seconds; releasing checkouts restores successful preview.");
+                let capacity = pool.status().max_size;
+                pool.resize(1);
+                let client = db.get().await?;
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    handler.preview(&**client, &manager, input),
+                )
+                .await;
+                pool.resize(capacity);
+                result??;
+                println!("H4 saturated pool: preview succeeded on its unit's only connection.");
                 return Ok(());
             }
             ["profile", company, activity] => {
                 setting(
-                    &db,
+                    db,
                     &services,
                     &manager,
                     company.parse()?,
@@ -134,7 +134,7 @@ async fn main() -> Outcome<()> {
                 if ["sandbox", "production"].contains(environment) =>
             {
                 setting(
-                    &db,
+                    db,
                     &services,
                     &manager,
                     company.parse()?,
@@ -150,6 +150,7 @@ async fn main() -> Outcome<()> {
                 services
                     .get::<bilibi_authz::grants::Grants>("base/authz.grants")?
                     .set_direct(
+                        db,
                         &admin,
                         1,
                         key,
@@ -164,7 +165,7 @@ async fn main() -> Outcome<()> {
             ["archive"] => {
                 services
                     .get::<bilibi_company::CompanyService>("core/company.companies")?
-                    .archive_company(&admin, 2, Some("Disposable H4 review fence"))
+                    .archive_company(db, &admin, 2, Some("Disposable H4 review fence"))
                     .await?;
             }
             _ => return Err(Error::Invalid.into()),
@@ -181,6 +182,7 @@ async fn main() -> Outcome<()> {
         // silently changing a previous proof's data.
         let book = ledger
             .open_book(
+                db,
                 &manager,
                 company,
                 &NewBook {
@@ -191,6 +193,7 @@ async fn main() -> Outcome<()> {
             .await?;
         ledger
             .open_fiscal_year(
+                db,
                 &manager,
                 company,
                 &NewFiscalYear {
@@ -209,12 +212,13 @@ async fn main() -> Outcome<()> {
         ] {
             accounts.push(
                 ledger
-                    .create_account(&manager, company, &NewAccount::new(code, code, kind))
+                    .create_account(db, &manager, company, &NewAccount::new(code, code, kind))
                     .await?
                     .id,
             );
         }
         ar.configure(
+            db,
             &manager,
             company,
             &json!({"receivable_account_id":accounts[0],"income_account_id":accounts[2]}),
@@ -222,6 +226,7 @@ async fn main() -> Outcome<()> {
         .await?;
         let series = ar
             .create_series(
+                db,
                 &manager,
                 company,
                 &json!({"code":"H4","name":"H4 invoices","kind":"invoice","prefix":"H4-"}),
@@ -229,12 +234,14 @@ async fn main() -> Outcome<()> {
             .await?;
         let customer = ar
             .create_customer(
+                db,
                 &manager,
                 company,
                 &json!({"record_kind":"company","record_id": if company == 1 { 32 } else { 34 }}),
             )
             .await?;
         ap.put_settings(
+            db,
             &manager,
             company,
             &SettingsInput {
@@ -261,7 +268,7 @@ async fn main() -> Outcome<()> {
             ("supplier.country_code", "MYS"),
         ] {
             setting(
-                &db,
+                db,
                 &services,
                 &manager,
                 company,
@@ -276,30 +283,30 @@ async fn main() -> Outcome<()> {
         // interleaved plans without reusing an already-linked source.
         for index in 0..8 {
             let (module, id, entry) = if index % 2 == 0 {
-                let doc = ar.create_draft(&manager, company, &json!({"kind":"invoice","series_id":series.id,"customer_id":customer.id,"issue_date":"2026-01-10","lines":[{"description":"H4 source","quantity":"1","unit_price":"50.46"}]})).await?;
-                let doc = ar.issue_document(&manager, company, doc.id).await?;
+                let doc = ar.create_draft(db, &manager, company, &json!({"kind":"invoice","series_id":series.id,"customer_id":customer.id,"issue_date":"2026-01-10","lines":[{"description":"H4 source","quantity":"1","unit_price":"50.46"}]})).await?;
+                let doc = ar.issue_document(db, &manager, company, doc.id).await?;
                 (
                     "finance/receivables",
                     doc.id,
                     doc.ledger_entry_id.ok_or(Error::Internal)?,
                 )
             } else {
+                let vendor_id = bilibi_finance_walkthrough_fixture::vendors::vendor(
+                    db,
+                    &services,
+                    &manager,
+                    company,
+                    "h4",
+                    "H4 supplier",
+                )
+                .await?;
                 let doc = ap
                     .create_bill(
+                        db,
                         &manager,
                         company,
                         &NewDocument {
-                            vendor_id: Some(
-                                bilibi_finance_walkthrough_fixture::vendors::vendor(
-                                    &db,
-                                    &services,
-                                    &manager,
-                                    company,
-                                    "h4",
-                                    "H4 supplier",
-                                )
-                                .await?,
-                            ),
+                            vendor_id: Some(vendor_id),
                             party_document_number: Some(format!("H4-{index}")),
                             document_date: date(2026, 1, 10),
                             due_date: None,
@@ -318,7 +325,7 @@ async fn main() -> Outcome<()> {
                     )
                     .await?;
                 let doc = bilibi_finance_walkthrough_fixture::payables::approve_then_post(
-                    &ap, &approver, &manager, company, doc.id,
+                    db, &ap, &approver, &manager, company, doc.id,
                 )
                 .await?;
                 (
@@ -338,6 +345,7 @@ async fn main() -> Outcome<()> {
         }
         let payment_series = ar
             .create_series(
+                db,
                 &manager,
                 company,
                 &json!({"code":"H4-P","name":"H4 receipts","kind":"payment","prefix":"H4-P-"}),
@@ -349,7 +357,7 @@ async fn main() -> Outcome<()> {
             .strip_prefix("document:")
             .ok_or(Error::Internal)?
             .parse::<i64>()?;
-        let payment = ar.record_payment(&manager, company, &json!({"series_id":payment_series.id,"customer_id":customer.id,"payment_date":"2026-01-10","amount":"50.46","deposit_account_id":accounts[4],"allocations":[{"document_id":document_id,"amount":"50.46"}]})).await?;
+        let payment = ar.record_payment(db, &manager, company, &json!({"series_id":payment_series.id,"customer_id":customer.id,"payment_date":"2026-01-10","amount":"50.46","deposit_account_id":accounts[4],"allocations":[{"document_id":document_id,"amount":"50.46"}]})).await?;
         let mut payment_input = sources[0].clone();
         payment_input["code_number"] = json!(format!("H4-{company}-8"));
         payment_input["source"] = json!({"module":"finance/receivables","record":format!("payment:{}",payment.id),"ledger_entry_id":payment.ledger_entry_id});

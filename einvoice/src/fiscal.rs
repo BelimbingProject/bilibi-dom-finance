@@ -10,6 +10,7 @@ use crate::{
     FieldError, PartySnapshot, Result, SourceLink, ISSUE, MODULE, SUBMIT, VIEW,
 };
 use bilibi_agent_api::OperationClient;
+use bilibi_database::Db;
 use bilibi_finance_ledger::{
     FiscalDocuments, FiscalDocumentsDefinition, FiscalFuture, FiscalSource, FiscalSourceKind,
     FiscalStanding, FiscalStandings, FiscalTone, FISCAL_DOCUMENTS,
@@ -237,11 +238,12 @@ impl Einvoice {
     /// mounted. Nothing is named past the first few links.
     pub async fn source_records(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         links: &[SourceLink],
     ) -> Result<Vec<Option<SourceRecord>>> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         bilibi_company::authorize_work_target(&**client, scope, company_id, VIEW)
             .await
             .map_err(crate::refusal)?;

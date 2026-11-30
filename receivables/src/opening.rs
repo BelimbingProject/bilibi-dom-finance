@@ -3,6 +3,7 @@
 use crate::*;
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Change;
+use bilibi_database::Db;
 use bilibi_finance_ledger::{AccountType, EntryOwner, Money, OpeningContext, PartyLinks};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -609,19 +610,14 @@ impl Receivables {
     /// tax lines are created. Identical retries return the retained batch.
     pub async fn import_opening_invoices(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         input: &Value,
     ) -> Result<Value> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                ISSUE,
-                "finance.receivables.opening.import",
-            )
+            .write(c, s, company, ISSUE, "finance.receivables.opening.import")
             .await?;
         let record = self.import_opening_on(&mut tx, s, company, input).await?;
         tx.commit().await?;

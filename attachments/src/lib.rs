@@ -84,7 +84,7 @@ pub use source::{
 pub use web::EMBED as PANEL_EMBED;
 
 use bilibi_artifacts::{Artifacts, Error as StorageError};
-use bilibi_database::{Db, Error, MutationBoundary};
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_module_registry::{Catalog, Layer, Module, Service};
 use bilibi_queue::{HandlerService, Queue};
 use bilibi_tenancy::{Authentication, Scope};
@@ -111,7 +111,6 @@ inventory::submit! {
             Service { id: SERVICE, factory: |services| {
                 let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
                 Ok(Arc::new(Attachments {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     mutations: services.get("base/database.mutations")?,
                     artifacts: services.get("base/artifacts.store")?,
                     queue: services.get("base/queue.store")?,
@@ -121,7 +120,6 @@ inventory::submit! {
             } },
             Service { id: web::PAGES, factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(web::Pages {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     attachments: services.get(SERVICE)?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
@@ -134,7 +132,6 @@ inventory::submit! {
             } },
             Service { id: web::PANELS, factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(web::Panels {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     attachments: services.get(SERVICE)?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
@@ -524,7 +521,6 @@ impl Sources {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Attachments {
-    pub(crate) db: Db,
     pub(crate) mutations: Arc<MutationBoundary>,
     pub(crate) artifacts: Arc<Artifacts>,
     pub(crate) queue: Arc<Queue>,

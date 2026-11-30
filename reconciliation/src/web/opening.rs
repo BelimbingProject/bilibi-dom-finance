@@ -88,8 +88,15 @@ impl Opening {
             }
         }
     }
-    pub(super) async fn body(&mut self, pages: &Pages, scope: &Scope) -> Result<Html> {
-        let can_manage = pages.allowed(scope, crate::MANAGE_RECONCILIATIONS).await?;
+    pub(super) async fn body(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        pages: &Pages,
+        scope: &Scope,
+    ) -> Result<Html> {
+        let can_manage = pages
+            .allowed(db, scope, crate::MANAGE_RECONCILIATIONS)
+            .await?;
         let mut result = if can_manage {
             render(Button {
                 id: "open-bank-opening",
@@ -104,6 +111,7 @@ impl Opening {
         let current = pages
             .contracts
             .read(
+                db,
                 scope,
                 CURRENT,
                 &json!({"company_id":company(scope)?,"bank_account_id":self.account}),
@@ -124,6 +132,7 @@ impl Opening {
         let context = match pages
             .contracts
             .read(
+                db,
                 scope,
                 CONTEXT,
                 &json!({"company_id":company(scope)?,"bank_account_id":self.account}),
@@ -285,7 +294,7 @@ impl Opening {
             };
             let mut body = pages
                 .plans
-                .instance()
+                .instance(db)
                 .await?
                 .banner("bank-opening-instance", "")
                 .map_err(|_| Error::Internal)?;
@@ -383,6 +392,7 @@ impl Opening {
     }
     pub(super) async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
@@ -413,6 +423,7 @@ impl Opening {
                 let context = match pages
                     .contracts
                     .read(
+                        db,
                         scope,
                         CONTEXT,
                         &json!({"company_id":company(scope)?,"bank_account_id":self.account}),
@@ -451,7 +462,7 @@ impl Opening {
                     event: "preview_opening",
                     contract: IMPORT,
                 };
-                match pages.contracts.preview(&call, input.clone()).await {
+                match pages.contracts.preview(db, &call, input.clone()).await {
                     Ok(answer) => {
                         let result = &answer["results"][0];
                         if result["valid"] == true {
@@ -480,7 +491,7 @@ impl Opening {
                         event: "import_opening",
                         contract: IMPORT,
                     };
-                    match pages.contracts.commit(&call, review.input).await {
+                    match pages.contracts.commit(db, &call, review.input).await {
                         Ok(_) => {
                             self.open = false;
                             self.values = json!({});

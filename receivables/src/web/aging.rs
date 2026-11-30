@@ -154,21 +154,29 @@ impl Aging {
         })
     }
 
-    pub(super) async fn first(&mut self, scope: &Scope) -> Result<String> {
-        self.load(scope).await?;
+    pub(super) async fn first(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<String> {
+        self.load(db, scope).await?;
         self.body()
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         if self.as_of.is_empty() {
-            let display = self.pages.display(scope).await?;
+            let display = self.pages.display(db, scope).await?;
             self.as_of = today(&display.timezone);
         }
         self.error = None;
-        self.can_send = self.pages.allowed(scope, crate::MANAGE_DOCUMENTS).await?;
+        self.can_send = self
+            .pages
+            .allowed(db, scope, crate::MANAGE_DOCUMENTS)
+            .await?;
         self.report = match self
             .pages
             .read(
+                db,
                 scope,
                 "finance.receivables.aging.get",
                 json!({"as_of": self.as_of}),
@@ -661,6 +669,7 @@ impl LiveState<Scope, Error> for Aging {
                             let draft = self
                                 .pages
                                 .read(
+                                    r.db,
                                     r.scope,
                                     crate::statement_mail::DRAFT,
                                     json!({"customer_id":customer_id,"as_of":self.as_of}),
@@ -704,6 +713,7 @@ impl LiveState<Scope, Error> for Aging {
                             match self
                                 .pages
                                 .write(
+                                    r.db,
                                     r.scope,
                                     r.credential,
                                     "send_statement",
@@ -755,7 +765,7 @@ impl LiveState<Scope, Error> for Aging {
                     _ => return Err(Error::Invalid),
                 },
             }
-            self.load(r.scope).await?;
+            self.load(r.db, r.scope).await?;
             let mut query = HashMap::from([("as_of".into(), self.as_of.clone())]);
             if let (Some(customer), Some(bucket)) = (self.customer, self.bucket) {
                 query.insert("customer".into(), customer.to_string());

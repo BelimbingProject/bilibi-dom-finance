@@ -5,7 +5,7 @@ use crate::{
     NewLine, Result, SUBMIT_JOURNALS,
 };
 use bilibi_agent_api::OperationClient;
-use bilibi_database::{Change, MutationTransaction};
+use bilibi_database::{Change, Db, MutationTransaction};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use serde_json::{json, Value};
@@ -300,10 +300,11 @@ impl Ledger {
     /// before the first submission. Ordinary manual journals do not count.
     pub async fn opening_progress(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
     ) -> Result<Option<OpeningProgress>> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.opening_progress_on(&**client, scope, company).await
     }
 
@@ -322,14 +323,15 @@ impl Ledger {
     /// Approval is a separate call, with the ordinary separation of duties.
     pub async fn submit_opening_balances(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         source: &OpeningBalances,
     ) -> Result<Journal> {
-        let mut client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 &[SUBMIT_JOURNALS],

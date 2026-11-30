@@ -139,10 +139,15 @@ impl Settings {
         })
     }
 
-    pub(super) async fn first(&mut self, scope: &Scope) -> Result<String> {
+    pub(super) async fn first(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<String> {
         if let Ok((payments, cut)) = self
             .pages
             .read_all::<Payment>(
+                db,
                 scope,
                 "finance.receivables.payment.list",
                 json!({}),
@@ -153,17 +158,17 @@ impl Settings {
             self.receipts_into = payments.iter().map(|p| p.deposit_account_id).collect();
             self.receipts_cut = cut;
         }
-        self.load(scope).await?;
-        self.body(scope).await
+        self.load(db, scope).await?;
+        self.body(db, scope).await
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         if self.company.is_empty() {
-            self.company = self.pages.company_name(scope).await;
+            self.company = self.pages.company_name(db, scope).await;
         }
         self.setup = self
             .pages
-            .read(scope, "finance.receivables.setup.get", json!({}))
+            .read(db, scope, "finance.receivables.setup.get", json!({}))
             .await?
             .get("setup")
             .and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -175,6 +180,7 @@ impl Settings {
         self.changes = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.setup.changes",
                 json!({}),
@@ -185,6 +191,7 @@ impl Settings {
         self.series = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.series.list",
                 json!({}),
@@ -195,6 +202,7 @@ impl Settings {
         self.taxes = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.tax_code.list",
                 json!({}),
@@ -202,10 +210,10 @@ impl Settings {
             )
             .await?
             .0;
-        let chart = self.pages.chart(scope).await;
+        let chart = self.pages.chart(db, scope).await;
         self.chart_read = chart.is_some();
         self.accounts = chart.unwrap_or_default();
-        self.can_manage = self.pages.allowed(scope, MANAGE_SETUP).await?;
+        self.can_manage = self.pages.allowed(db, scope, MANAGE_SETUP).await?;
         self.series_cols.load(&self.series, |s| s.id.to_string());
         self.tax_cols.load(&self.taxes, |t| t.id.to_string());
         self.change_cols.load(&self.changes, |c| c.id.to_string());
@@ -445,8 +453,8 @@ impl Settings {
         })
     }
 
-    async fn body(&mut self, scope: &Scope) -> Result<String> {
-        let display = self.pages.display(scope).await?;
+    async fn body(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
+        let display = self.pages.display(db, scope).await?;
         let mut body = render(Header {
             title: Html::text("Receivables settings"),
             subtitle: &self.company,
@@ -487,6 +495,7 @@ impl Settings {
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 self.changes
                     .iter()
@@ -959,7 +968,13 @@ impl Settings {
     /// One default account chosen in place. With the setup configured it is
     /// saved alone; before that it waits on the page until both are chosen,
     /// then both go in one `setup.configure`, so nothing half-set is kept.
-    async fn save_default(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<()> {
+    async fn save_default(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
         let key: &'static str = match v["field"].as_str() {
             Some("receivable_account_id") => "receivable_account_id",
             Some("income_account_id") => "income_account_id",
@@ -995,6 +1010,7 @@ impl Settings {
             let written = self
                 .pages
                 .write(
+                    db,
                     scope,
                     credential,
                     "configure",
@@ -1017,6 +1033,7 @@ impl Settings {
         let written = self
             .pages
             .write(
+                db,
                 scope,
                 credential,
                 "configure",
@@ -1054,7 +1071,12 @@ impl Settings {
     }
 
     /// The receivable account change the person confirmed.
-    async fn confirm_receivable(&mut self, scope: &Scope, credential: &str) -> Result<()> {
+    async fn confirm_receivable(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let key = "receivable_account_id";
         let Some(id) = self.switching.take() else {
             return Ok(());
@@ -1072,6 +1094,7 @@ impl Settings {
         let written = self
             .pages
             .write(
+                db,
                 scope,
                 credential,
                 "confirm_receivable",
@@ -1097,6 +1120,7 @@ impl Settings {
     /// before any write.
     async fn save_row(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         series: bool,
@@ -1175,7 +1199,7 @@ impl Settings {
         };
         let written = self
             .pages
-            .write(scope, credential, event, contract, input)
+            .write(db, scope, credential, event, contract, input)
             .await?;
         self.statuses
             .put(key, f::commit_status(&written, field, label, &shown));
@@ -1185,6 +1209,7 @@ impl Settings {
     /// The dialog's new series or tax code.
     async fn save_new(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         series: bool,
@@ -1260,7 +1285,7 @@ impl Settings {
         let event = if series { "save_series" } else { "save_tax" };
         match self
             .pages
-            .write(scope, credential, event, contract, input)
+            .write(db, scope, credential, event, contract, input)
             .await?
         {
             Written::Done(_) => {
@@ -1289,7 +1314,13 @@ impl Settings {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
         match v["type"].as_str().ok_or(Error::Invalid)? {
             "clear-flash" => self.flash.dismiss(v),
             "series_grid" => {
@@ -1336,6 +1367,7 @@ impl Settings {
                 let written = self
                     .pages
                     .write(
+                        db,
                         scope,
                         credential,
                         "save_layout",
@@ -1353,8 +1385,8 @@ impl Settings {
                     ),
                 );
             }
-            "configure" => self.save_default(scope, credential, v).await?,
-            "confirm_receivable" => self.confirm_receivable(scope, credential).await?,
+            "configure" => self.save_default(db, scope, credential, v).await?,
+            "confirm_receivable" => self.confirm_receivable(db, scope, credential).await?,
             "cancel_receivable" => self.switching = None,
             "show_series" | "show_tax" => {
                 if !self.can_manage {
@@ -1380,9 +1412,10 @@ impl Settings {
                 let series = v["type"] == "save_series";
                 if v["field"].is_string() {
                     let event = if series { "save_series" } else { "save_tax" };
-                    self.save_row(scope, credential, series, v, event).await?
+                    self.save_row(db, scope, credential, series, v, event)
+                        .await?
                 } else {
-                    self.save_new(scope, credential, series, v).await?
+                    self.save_new(db, scope, credential, series, v).await?
                 }
             }
             event @ ("toggle_series" | "toggle_tax") => {
@@ -1391,7 +1424,7 @@ impl Settings {
                     .and_then(|r| r.split_once(':'))
                     .ok_or(Error::Invalid)?;
                 let row = json!({"id": id, "field": "active", "value": to});
-                self.save_row(scope, credential, event == "toggle_series", &row, event)
+                self.save_row(db, scope, credential, event == "toggle_series", &row, event)
                     .await?;
                 let key = format!(
                     "{}-{id}-active",
@@ -1452,11 +1485,11 @@ impl LiveState<Scope, Error> for Settings {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(v) = r.input {
-                self.event(r.scope, r.credential, v).await?;
+                self.event(r.db, r.scope, r.credential, v).await?;
             }
-            self.load(r.scope).await?;
+            self.load(r.db, r.scope).await?;
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 ..LiveBody::default()
             })
         })

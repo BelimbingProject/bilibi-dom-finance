@@ -159,23 +159,36 @@ impl Document {
         })
     }
 
-    pub(super) async fn first(&mut self, scope: &Scope) -> Result<String> {
-        self.mounted(scope).await?;
-        self.body(scope).await
+    pub(super) async fn first(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<String> {
+        self.mounted(db, scope).await?;
+        self.body(db, scope).await
     }
 
     /// Load, then open the dialog the address asked for, so the live page
     /// starts as the first render showed it.
-    pub(super) async fn mounted(&mut self, scope: &Scope) -> Result<()> {
-        self.load(scope).await?;
+    pub(super) async fn mounted(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
+        self.load(db, scope).await?;
         if let Some(action) = self.requested.take() {
-            self.open(scope, &action).await?;
+            self.open(db, scope, &action).await?;
         }
         Ok(())
     }
 
     /// A local action, reached through its icon button's link.
-    async fn open(&mut self, scope: &Scope, action: &str) -> Result<()> {
+    async fn open(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        action: &str,
+    ) -> Result<()> {
         match action {
             "send" => {
                 if self.can_issue {
@@ -209,6 +222,7 @@ impl Document {
             "write_off" => {
                 self.write_offs
                     .event(
+                        db,
                         &self.pages,
                         scope,
                         "",
@@ -223,14 +237,14 @@ impl Document {
         Ok(())
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.receipts.clear();
         self.credits.clear();
         let mut input = self.balance_input.clone();
         input["document_id"] = json!(self.id);
         self.record = match self
             .pages
-            .read(scope, "finance.receivables.document.get", input)
+            .read(db, scope, "finance.receivables.document.get", input)
             .await
         {
             Ok(mut value) => {
@@ -255,25 +269,26 @@ impl Document {
             self.can_manage = false;
             self.can_issue = false;
         } else {
-            self.write_offs.load(&self.pages, scope).await?;
-            self.can_manage = self.pages.allowed(scope, MANAGE_DOCUMENTS).await?;
-            self.can_issue = self.pages.allowed(scope, ISSUE).await?;
-            self.can_receive = self.pages.allowed(scope, POST_PAYMENTS).await?;
+            self.write_offs.load(db, &self.pages, scope).await?;
+            self.can_manage = self.pages.allowed(db, scope, MANAGE_DOCUMENTS).await?;
+            self.can_issue = self.pages.allowed(db, scope, ISSUE).await?;
+            self.can_receive = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         }
         let Some(d) = &self.record else { return Ok(()) };
         if !historical {
             self.credit_actions
-                .load(&self.pages, scope, d.id, &d.kind)
+                .load(db, &self.pages, scope, d.id, &d.kind)
                 .await?;
         }
         let customer_id = d.customer_id;
         let series_id = d.series_id;
         let credited = d.credited_document_id;
         let issued = d.status == "issued";
-        self.figures = self.pages.figures(scope).await;
+        self.figures = self.pages.figures(db, scope).await;
         self.customer = self
             .pages
             .read(
+                db,
                 scope,
                 "finance.receivables.customer.get",
                 json!({"customer_id": customer_id}),
@@ -284,6 +299,7 @@ impl Document {
         let series: Vec<Series> = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.series.list",
                 json!({}),
@@ -295,6 +311,7 @@ impl Document {
         self.tax_codes = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.tax_code.list",
                 json!({}),
@@ -302,11 +319,12 @@ impl Document {
             )
             .await?
             .0;
-        self.accounts = self.pages.accounts(scope).await;
+        self.accounts = self.pages.accounts(db, scope).await;
         self.credited = match credited {
             Some(id) => self
                 .pages
                 .read(
+                    db,
                     scope,
                     "finance.receivables.document.get",
                     json!({"document_id": id}),
@@ -321,6 +339,7 @@ impl Document {
             let payments: Vec<Payment> = self
                 .pages
                 .read_all(
+                    db,
                     scope,
                     "finance.receivables.payment.list",
                     json!({"customer_id": customer_id}),
@@ -335,6 +354,7 @@ impl Document {
             let documents: Vec<Record> = self
                 .pages
                 .read_all(
+                    db,
                     scope,
                     "finance.receivables.document.list",
                     json!({"customer_id": customer_id, "kind": "credit_note", "status": "issued"}),
@@ -484,7 +504,13 @@ impl Document {
         )
     }
 
-    async fn save_field(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<()> {
+    async fn save_field(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
         let key = v["field"].as_str().ok_or(Error::Invalid)?;
         let label = match key {
             "issue_date" => "Issue date",
@@ -506,6 +532,7 @@ impl Document {
         let written = self
             .pages
             .write(
+                db,
                 scope,
                 credential,
                 "save_draft",
@@ -518,7 +545,13 @@ impl Document {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
         let event = v["type"].as_str().ok_or(Error::Invalid)?;
         if self.balance_pins.is_object()
             && !matches!(
@@ -551,7 +584,7 @@ impl Document {
             "ask_credit_apply" | "ask_credit_refund" | "ask_credit_reverse" | "cancel_credit"
             | "change_credit" | "preview_credit" | "commit_credit" | "credit_grid" => {
                 self.credit_actions
-                    .event(&self.pages, scope, credential, v, self.id)
+                    .event(db, &self.pages, scope, credential, v, self.id)
                     .await?;
             }
 
@@ -564,6 +597,7 @@ impl Document {
             | "write_off_grid" => {
                 self.write_offs
                     .event(
+                        db,
                         &self.pages,
                         scope,
                         credential,
@@ -592,7 +626,7 @@ impl Document {
                         .map_err(bilibi_database::Error::refused)?,
                 );
             }
-            "save_draft" => self.save_field(scope, credential, v).await?,
+            "save_draft" => self.save_field(db, scope, credential, v).await?,
             "send_invoice" => {
                 if let Some(d) = &mut self.mailing {
                     d.values.extend(
@@ -603,6 +637,7 @@ impl Document {
                     match self
                         .pages
                         .write(
+                            db,
                             scope,
                             credential,
                             "send_invoice",
@@ -628,7 +663,9 @@ impl Document {
             }
             "ask_issue" => {
                 if self.can_issue && self.draft() {
-                    match Issue::ask(&self.pages, scope, credential, "ask_issue", self.id).await? {
+                    match Issue::ask(db, &self.pages, scope, credential, "ask_issue", self.id)
+                        .await?
+                    {
                         Asked::Ready(issuing) => self.issuing = Some(issuing),
                         Asked::Refused(message) => self.flash.set(StatusKind::Error, message),
                     }
@@ -659,11 +696,12 @@ impl Document {
                         return Ok(());
                     };
                     issuing
-                        .commit(&self.pages, scope, credential, "issue")
+                        .commit(db, &self.pages, scope, credential, "issue")
                         .await?
                 } else {
                     self.pages
                         .write(
+                            db,
                             scope,
                             credential,
                             "discard",
@@ -738,6 +776,7 @@ impl Document {
                     match self
                         .pages
                         .write(
+                            db,
                             scope,
                             credential,
                             "save_lines",
@@ -786,7 +825,7 @@ impl LiveState<Scope, Error> for Document {
         Box::pin(async move {
             match r.input {
                 LiveInput::Event(v) => {
-                    self.event(r.scope, r.credential, v).await?;
+                    self.event(r.db, r.scope, r.credential, v).await?;
                 }
                 LiveInput::Params(query) => {
                     self.balance_input = super::credits::balance_query(query)?;
@@ -795,9 +834,9 @@ impl LiveState<Scope, Error> for Document {
                 }
                 LiveInput::Refresh => {}
             }
-            self.load(r.scope).await?;
+            self.load(r.db, r.scope).await?;
             if let Some(action) = self.requested.take() {
-                self.open(r.scope, &action).await?;
+                self.open(r.db, r.scope, &action).await?;
             }
             if self.record.is_none() {
                 self.flash
@@ -806,7 +845,7 @@ impl LiveState<Scope, Error> for Document {
             let redirect = self.redirect.take();
             let flash = redirect.is_some().then(|| self.flash.0.take()).flatten();
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 query: super::credits::balance_params(&self.balance_pins),
                 redirect,
                 flash,

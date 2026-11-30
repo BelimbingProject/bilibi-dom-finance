@@ -129,12 +129,16 @@ impl Bills {
         })
     }
 
-    pub(super) async fn reload(&mut self, scope: &Scope) -> Result<()> {
-        self.can_create = self.pages.allowed(scope, CREATE_DOCUMENTS).await?;
-        self.can_approve = self.pages.allowed(scope, APPROVE_DOCUMENTS).await?;
-        self.can_match = self.pages.allowed(scope, crate::APPROVE_MATCH).await?;
-        self.can_open = self.pages.allowed(scope, VIEW).await?;
-        self.can_pay = self.pages.allowed(scope, SUBMIT_PAYMENTS).await?;
+    pub(super) async fn reload(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
+        self.can_create = self.pages.allowed(db, scope, CREATE_DOCUMENTS).await?;
+        self.can_approve = self.pages.allowed(db, scope, APPROVE_DOCUMENTS).await?;
+        self.can_match = self.pages.allowed(db, scope, crate::APPROVE_MATCH).await?;
+        self.can_open = self.pages.allowed(db, scope, VIEW).await?;
+        self.can_pay = self.pages.allowed(db, scope, SUBMIT_PAYMENTS).await?;
         if std::mem::take(&mut self.open_opening) && self.can_open {
             self.opening = Some(Opening::new(self.pages.clone())?);
         }
@@ -143,7 +147,7 @@ impl Bills {
         self.unavailable = true;
         self.summary = None;
         if let Some(company) = company(scope) {
-            let today = self.pages.today(scope).await?.to_string();
+            let today = self.pages.today(db, scope).await?.to_string();
             let mut input = json!({"company_id":company,"search":self.list.search,"page":self.list.page,"page_size":self.list.page_size,"as_of":today});
             for key in ["document_type", "status", "source"] {
                 if let Some(value) = self.list.filters.get(key).filter(|value| !value.is_empty()) {
@@ -153,7 +157,7 @@ impl Bills {
             if let Ok(answer) = self
                 .pages
                 .contracts
-                .read(scope, "finance.payables.document.page", &input)
+                .read(db, scope, "finance.payables.document.page", &input)
                 .await
             {
                 let page = &answer["result"];
@@ -161,7 +165,7 @@ impl Bills {
                     .map_err(|_| Error::Internal)?;
                 self.total = page["total"].as_u64().ok_or(Error::Internal)?;
                 self.list.page = page["page"].as_u64().ok_or(Error::Internal)?;
-                self.units = self.pages.units(scope).await;
+                self.units = self.pages.units(db, scope).await;
                 self.unavailable = false;
                 if let Some(first) = self.documents.first() {
                     self.currency = first.currency_code.clone();
@@ -170,6 +174,7 @@ impl Bills {
                     .pages
                     .contracts
                     .read(
+                        db,
                         scope,
                         "finance.payables.document.summary",
                         &json!({"company_id":company,"as_of":today}),
@@ -183,7 +188,11 @@ impl Bills {
         Ok(())
     }
 
-    pub(super) async fn body(&mut self, scope: &Scope) -> Result<String> {
+    pub(super) async fn body(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<String> {
         // Header actions: the rarer one first, the one primary verb last.
         // Held bills are the Status filter's "Held", not a link of their own.
         let mut actions = Html::EMPTY;
@@ -398,7 +407,7 @@ impl Bills {
             content.push(&render(pager)?);
         }
         if let Some(opening) = &mut self.opening {
-            content.push(&opening.body(scope).await?);
+            content.push(&opening.body(db, scope).await?);
         }
         if let Some(record) = &self.record {
             content.push(&record.dialog()?);
@@ -518,23 +527,28 @@ impl Bills {
     /// Opens the bill dialog: a new bill, or what an address asked for.
     pub(super) async fn open_record(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         note: bool,
         query: HashMap<String, String>,
     ) -> Result<()> {
-        if !self.pages.allowed(scope, CREATE_DOCUMENTS).await? {
+        if !self.pages.allowed(db, scope, CREATE_DOCUMENTS).await? {
             return Ok(());
         }
         let mut form = BillForm::new(self.pages.clone(), note, &query)?;
-        form.reload(scope).await?;
+        form.reload(db, scope).await?;
         self.record = Some(Box::new(form));
         Ok(())
     }
 
     /// Opens the dialog an address asked for, once.
-    pub(super) async fn open_requested(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn open_requested(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         if let Some((note, query)) = self.requested.take() {
-            self.open_record(scope, note, query).await?;
+            self.open_record(db, scope, note, query).await?;
         }
         Ok(())
     }
@@ -557,19 +571,20 @@ fn requested(query: &HashMap<String, String>) -> Option<(bool, HashMap<String, S
 }
 
 impl LiveState<Scope, Error> for Bills {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = r.input {
                 let kind = value["type"].as_str().unwrap_or("");
                 if kind == "show_record" {
-                    self.open_record(r.scope, false, HashMap::new()).await?;
+                    self.open_record(r.db, r.scope, false, HashMap::new())
+                        .await?;
                 } else if kind == "cancel_record" {
                     self.record = None;
                 } else if matches!(kind, "edit" | "add_line" | "remove_line" | "save") {
                     let Some(record) = self.record.as_mut() else {
                         return Err(Error::Invalid);
                     };
-                    if let Some(to) = record.act(r.scope, r.credential, value).await? {
+                    if let Some(to) = record.act(r.db, r.scope, r.credential, value).await? {
                         let message = record.saved();
                         self.record = None;
                         return Ok(LiveBody {
@@ -579,7 +594,7 @@ impl LiveState<Scope, Error> for Bills {
                         });
                     }
                     return Ok(LiveBody {
-                        html: self.body(r.scope).await?,
+                        html: self.body(r.db, r.scope).await?,
                         query: self.list.to_params(),
                         ..LiveBody::default()
                     });
@@ -605,7 +620,7 @@ impl LiveState<Scope, Error> for Bills {
                         if self.opening.is_some() =>
                     {
                         let opening = self.opening.as_mut().expect("opening dialog");
-                        opening.update(&r).await?;
+                        opening.update(&mut r).await?;
                         if opening.completed {
                             self.opening = None;
                             self.success = true;
@@ -615,10 +630,10 @@ impl LiveState<Scope, Error> for Bills {
                                 ("status".into(), "".into()),
                                 ("document_type".into(), "".into()),
                             ]));
-                            self.reload(r.scope).await?;
+                            self.reload(r.db, r.scope).await?;
                         }
                         return Ok(LiveBody {
-                            html: self.body(r.scope).await?,
+                            html: self.body(r.db, r.scope).await?,
                             query: self.list.to_params(),
                             ..LiveBody::default()
                         });
@@ -660,11 +675,11 @@ impl LiveState<Scope, Error> for Bills {
                 },
             };
             if reload {
-                self.reload(r.scope).await?;
+                self.reload(r.db, r.scope).await?;
             }
-            self.open_requested(r.scope).await?;
+            self.open_requested(r.db, r.scope).await?;
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 query: self.list.to_params(),
                 ..LiveBody::default()
             })

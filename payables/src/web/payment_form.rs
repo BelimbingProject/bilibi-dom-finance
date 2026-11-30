@@ -69,13 +69,17 @@ impl PaymentForm {
         })
     }
 
-    pub(super) async fn reload(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn reload(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         self.unavailable = None;
         let Some(company) = company(scope) else {
             self.unavailable = Some("Choose a company to request payments for.");
             return Ok(());
         };
-        let Ok(book) = self.pages.ledger.get_book(scope, company).await else {
+        let Ok(book) = self.pages.ledger.get_book(db, scope, company).await else {
             self.unavailable =
                 Some("This company's books are not open yet, or you cannot read them.");
             return Ok(());
@@ -87,13 +91,13 @@ impl PaymentForm {
         let linked = self
             .pages
             .ledger
-            .bank_linked_account_ids(scope, company)
+            .bank_linked_account_ids(db, scope, company)
             .await
             .unwrap_or_default();
         self.accounts = bilibi_finance_ledger::money_first(
             self.pages
                 .ledger
-                .list_accounts(scope, company)
+                .list_accounts(db, scope, company)
                 .await
                 .unwrap_or_default()
                 .into_iter()
@@ -106,16 +110,16 @@ impl PaymentForm {
         );
         let starting = !self.started;
         if starting {
-            self.draft.date = self.pages.today(scope).await?.to_string();
+            self.draft.date = self.pages.today(db, scope).await?.to_string();
             self.started = true;
             // Start on the account the last request was paid from.
-            if let Ok(Some(last)) = self.pages.payables.last_paid_from(scope, company).await {
+            if let Ok(Some(last)) = self.pages.payables.last_paid_from(db, scope, company).await {
                 if self.accounts.iter().any(|a| a.id == last) {
                     self.draft.account = last.to_string();
                 }
             }
             if let Some(bill) = self.for_bill {
-                self.prefill(scope, company, bill).await;
+                self.prefill(db, scope, company, bill).await;
             }
             if let Some(seen) = &self.seen {
                 if seen.date.parse::<Date>().is_ok() {
@@ -135,11 +139,11 @@ impl PaymentForm {
             .draft
             .date
             .parse::<Date>()
-            .unwrap_or(self.pages.today(scope).await?);
+            .unwrap_or(self.pages.today(db, scope).await?);
         self.owed = match self
             .pages
             .payables
-            .aged_payables(scope, company, as_of, &AgingQuery::default())
+            .aged_payables(db, scope, company, as_of, &AgingQuery::default())
             .await
         {
             Ok(aged) => aged.parties,
@@ -195,8 +199,13 @@ impl PaymentForm {
     }
 
     /// Starts from a bill that is still owed: its supplier and the whole amount.
-    async fn prefill(&mut self, scope: &Scope, company: i64, bill: i64) {
-        let Ok(d) = self.pages.payables.get_document(scope, company, bill).await else {
+    async fn prefill(&mut self, db: &bilibi_database::Db, scope: &Scope, company: i64, bill: i64) {
+        let Ok(d) = self
+            .pages
+            .payables
+            .get_document(db, scope, company, bill)
+            .await
+        else {
             return;
         };
         if d.document_type != "bill" || d.status != "posted" {
@@ -311,7 +320,12 @@ impl PaymentForm {
             .collect()
     }
 
-    async fn save(&mut self, scope: &Scope, credential: &str) -> Result<Option<String>> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<Option<String>> {
         self.submitted = true;
         self.errors.clear();
         self.notice = None;
@@ -354,6 +368,7 @@ impl PaymentForm {
         match self
             .pages
             .write(
+                db,
                 scope,
                 credential,
                 "save_payment",
@@ -604,7 +619,13 @@ impl PaymentForm {
         .map_err(|_| Error::Internal)
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<LiveBody> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<LiveBody> {
         let kind = v["type"].as_str().ok_or(Error::Invalid)?;
         let mut redirect = None;
         match kind {
@@ -612,7 +633,7 @@ impl PaymentForm {
                 self.read(v);
                 self.errors.clear();
                 self.notice = None;
-                self.reload(scope).await?;
+                self.reload(db, scope).await?;
             }
             "fill" => {
                 self.errors.clear();
@@ -631,8 +652,8 @@ impl PaymentForm {
             }
             "save_payment" => {
                 self.read(v);
-                if self.pages.allowed(scope, SUBMIT_PAYMENTS).await? {
-                    redirect = self.save(scope, credential).await?;
+                if self.pages.allowed(db, scope, SUBMIT_PAYMENTS).await? {
+                    redirect = self.save(db, scope, credential).await?;
                 } else {
                     self.notice = Some("You do not have permission to request payments.".into());
                 }
@@ -661,13 +682,13 @@ impl LiveState<Scope, Error> for PaymentForm {
         Box::pin(async move {
             match r.input {
                 LiveInput::Refresh | LiveInput::Params(_) => {
-                    self.reload(r.scope).await?;
+                    self.reload(r.db, r.scope).await?;
                     Ok(LiveBody {
                         html: self.body()?,
                         ..LiveBody::default()
                     })
                 }
-                LiveInput::Event(v) => self.event(r.scope, r.credential, v).await,
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await,
             }
         })
     }

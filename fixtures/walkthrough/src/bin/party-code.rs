@@ -1,6 +1,5 @@
 //! Fixed Core codes across Company/Person customers and suppliers on a fresh DB.
 //! PARTY_CODE_BROWSER=1 keeps the proved app available for a browser walkthrough.
-use bilibi_database::pool;
 use bilibi_finance_payables::{Payables, VendorInput};
 use bilibi_finance_receivables::{AgingOptions, Receivables};
 use bilibi_finance_walkthrough_fixture::{install, sign_in};
@@ -19,10 +18,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").unwrap_or("http://127.0.0.1:45479".into());
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     let restore = std::env::args().any(|arg| arg == "--restore-identities");
     if restore {
@@ -39,9 +40,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title) VALUES(1,1,1,1,'Manager') ON CONFLICT DO NOTHING;
             INSERT INTO user_identities(kind,email,password_hash,last_tenant_id) SELECT 'staff','manager@example.test',i.password_hash,1 FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE i.email='ai@agent.my' ON CONFLICT DO NOTHING; INSERT INTO users(id,tenant_id,name,identity_id,person_id) SELECT 1,1,'Ada Manager',id,1 FROM user_identities WHERE kind='staff' AND lower(email)='manager@example.test' ON CONFLICT DO NOTHING; INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT tenant_id,person_id,1 FROM users WHERE tenant_id=1 AND id=1 AND person_id IS NOT NULL ON CONFLICT DO NOTHING;").await?;
     }
-    let installed = install(&db, &app.services).await?;
+    let installed = install(db, &app.services).await?;
     if std::env::args().any(|arg| arg == "--evidence") {
-        let scope = sign_in(&db, &app.services, 1, 4).await?;
+        let scope = sign_in(db, &app.services, 1, 4).await?;
         let ar = app
             .services
             .get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
@@ -49,18 +50,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .services
             .get::<Payables>(bilibi_finance_payables::SERVICE)?;
         for dataset in Receivables::evidence_datasets() {
-            ar.evidence_page(&scope, 1, dataset, Some(500), None)
+            ar.evidence_page(db, &scope, 1, dataset, Some(500), None)
                 .await
                 .map_err(|e| format!("Receivables {dataset}: {e:?}"))?;
         }
         for dataset in ap.evidence_datasets() {
-            ap.evidence_page(&scope, 1, dataset, Some(500), None)
+            ap.evidence_page(db, &scope, 1, dataset, Some(500), None)
                 .await
                 .map_err(|e| format!("Payables {dataset}: {e:?}"))?;
         }
         let storage = std::env::var("PARTY_CODE_STORAGE_ROOT")?;
         bilibi_finance_walkthrough_fixture::attachments::configure_storage(
-            &db,
+            db,
             &app.services,
             &scope,
             &storage,
@@ -70,9 +71,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .services
             .get::<bilibi_finance_reports::Reports>(bilibi_finance_reports::SERVICE)?;
         let artifact = reports
-            .export_auditor_pack(&scope, 1, date(2026, 10, 30))
+            .export_auditor_pack(db, &scope, 1, date(2026, 10, 30))
             .await?;
-        let pack = reports.read_auditor_pack(&scope, 1, &artifact.id).await?;
+        let pack = reports
+            .read_auditor_pack(db, &scope, 1, &artifact.id)
+            .await?;
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(pack.bytes))?;
         use std::io::Read;
         for name in ["receivables-customer.csv", "payables-vendor.csv"] {
@@ -91,7 +94,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("PASS: walkthrough identities restored for launcher browser proof");
         return Ok(());
     }
-    let scope = sign_in(&db, &app.services, 1, 1).await?;
+    let scope = sign_in(db, &app.services, 1, 1).await?;
     let ar = app
         .services
         .get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
@@ -107,14 +110,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .id
     };
     ar.configure(
+        db,
         &scope,
         1,
         &json!({"receivable_account_id":account("1100"),"income_account_id":account("4000")}),
     )
     .await?;
-    let series = ar.create_series(&scope,1,&json!({"code":"TV","name":"Retail invoices","kind":"invoice","prefix":"TV-","number_width":4})).await?;
+    let series = ar.create_series(db, &scope,1,&json!({"code":"TV","name":"Retail invoices","kind":"invoice","prefix":"TV-","number_width":4})).await?;
     let company = ar
-        .create_customer(&scope, 1, &json!({"record_kind":"company","record_id":10}))
+        .create_customer(
+            db,
+            &scope,
+            1,
+            &json!({"record_kind":"company","record_id":10}),
+        )
         .await?;
     // The agent door composes Core Person creation in the same audited write.
     let registry = app
@@ -129,12 +138,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let boundary = app
         .services
         .get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(
-            &mut client,
-            scope.mutation_context("walkthrough.party-code"),
-        )
+        .begin(client, scope.mutation_context("walkthrough.party-code"))
         .await?;
     let review = create
         .preview(tx.sql(), &scope, &input)
@@ -149,14 +155,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_i64()
         .expect("created customer");
     tx.commit().await?;
-    drop(client);
-    let consumer = ar.get_customer(&scope, 1, consumer_id).await?;
+    let consumer = ar.get_customer(db, &scope, 1, consumer_id).await?;
     assert_eq!(company.code, company.party.code);
     assert_eq!(consumer.code, consumer.party.code);
     assert_eq!(consumer.party.kind, "person");
     // A taken Finance reference refuses the write. Codes are never Finance input.
     assert!(ar
         .create_customer(
+            db,
             &scope,
             1,
             &json!({"record_kind":"person","record_id":consumer.party.id})
@@ -164,11 +170,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .is_err());
     assert!(ar
-        .update_customer(&scope, 1, consumer.id, &json!({"code":"OTHER"}))
+        .update_customer(db, &scope, 1, consumer.id, &json!({"code":"OTHER"}))
         .await
         .is_err());
     assert!(ar
         .update_customer(
+            db,
             &scope,
             1,
             consumer.id,
@@ -188,20 +195,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         active: true,
     };
     let supplier = ap
-        .create_vendor(&scope, 1, &vendor_input("company", 11))
+        .create_vendor(db, &scope, 1, &vendor_input("company", 11))
         .await?;
     // The same real person may be both a customer and supplier, with one code.
     let person_supplier = ap
-        .create_vendor(&scope, 1, &vendor_input("person", consumer.party.id))
+        .create_vendor(db, &scope, 1, &vendor_input("person", consumer.party.id))
         .await?;
     assert_eq!(person_supplier.code, consumer.code);
     assert_eq!(supplier.code, supplier.party.code);
-    let draft = ar.create_draft(&scope,1,&json!({"kind":"invoice","series_id":series.id,"customer_id":consumer.id,"issue_date":"2026-10-30","lines":[{"description":"Television","quantity":"1","unit_price":"1200"}]})).await?;
-    let issued = ar.issue_document(&scope, 1, draft.id).await?;
+    let draft = ar.create_draft(db, &scope,1,&json!({"kind":"invoice","series_id":series.id,"customer_id":consumer.id,"issue_date":"2026-10-30","lines":[{"description":"Television","quantity":"1","unit_price":"1200"}]})).await?;
+    let issued = ar.issue_document(db, &scope, 1, draft.id).await?;
     assert_eq!(issued.party_code.as_deref(), Some(consumer.code.as_str()));
     assert!(issued.ledger_entry_id.is_some());
     let aging = ar
-        .aged_receivables(&scope, 1, date(2026, 10, 30), &AgingOptions::default())
+        .aged_receivables(db, &scope, 1, date(2026, 10, 30), &AgingOptions::default())
         .await?;
     let aged = aging
         .customers
@@ -210,7 +217,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .expect("consumer in aging");
     assert_eq!(aged.code, consumer.code);
     let customer_evidence = ar
-        .evidence_page(&scope, 1, "customer", Some(500), None)
+        .evidence_page(db, &scope, 1, "customer", Some(500), None)
         .await?;
     let code_at = customer_evidence
         .fields
@@ -222,7 +229,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .any(|r| r[code_at] == consumer.code));
     let supplier_evidence = ap
-        .evidence_page(&scope, 1, "vendor", Some(500), None)
+        .evidence_page(db, &scope, 1, "vendor", Some(500), None)
         .await?;
     assert!(supplier_evidence
         .rows
@@ -243,13 +250,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Privacy companion: a partial Core contact is not an authentic Finance
     // fact. Summaries withhold it, and issuing refuses to freeze it. Exercise
     // email and phone independently, then the same draft with both visible.
-    let admin = sign_in(&db, &app.services, 1, 4).await?;
+    let admin = sign_in(db, &app.services, 1, 4).await?;
     let restrictions = app
         .services
         .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?;
     for field in ["email", "phone"] {
         restrictions
             .put_mode(
+                db,
                 &admin,
                 "persons",
                 field,
@@ -258,26 +266,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
     }
-    let masked = ar.get_customer(&scope, 1, consumer.id).await?;
+    let masked = ar.get_customer(db, &scope, 1, consumer.id).await?;
     assert!(masked.party.email.is_none() && masked.party.phone.is_none());
     assert!(
         masked.party.restricted.contains(&"email".into())
             && masked.party.restricted.contains(&"phone".into())
     );
-    let masked_draft = ar.create_draft(&scope,1,&json!({"kind":"invoice","series_id":series.id,"customer_id":consumer.id,"issue_date":"2026-10-30","lines":[{"description":"Contact privacy control","quantity":"1","unit_price":"17"}]})).await?;
+    let masked_draft = ar.create_draft(db, &scope,1,&json!({"kind":"invoice","series_id":series.id,"customer_id":consumer.id,"issue_date":"2026-10-30","lines":[{"description":"Contact privacy control","quantity":"1","unit_price":"17"}]})).await?;
     let email_error = ar
-        .issue_document(&scope, 1, masked_draft.id)
+        .issue_document(db, &scope, 1, masked_draft.id)
         .await
         .expect_err("masked email must not freeze");
     assert!(format!("{email_error:?}").contains("email is restricted"));
-    restrictions.remove(&admin, "persons", "email").await?;
+    restrictions.remove(db, &admin, "persons", "email").await?;
     let phone_error = ar
-        .issue_document(&scope, 1, masked_draft.id)
+        .issue_document(db, &scope, 1, masked_draft.id)
         .await
         .expect_err("masked phone must not freeze");
     assert!(format!("{phone_error:?}").contains("phone is restricted"));
-    restrictions.remove(&admin, "persons", "phone").await?;
-    let visible = ar.issue_document(&scope, 1, masked_draft.id).await?;
+    restrictions.remove(db, &admin, "persons", "phone").await?;
+    let visible = ar.issue_document(db, &scope, 1, masked_draft.id).await?;
     assert!(visible.ledger_entry_id.is_some());
     println!(
         "PASS: masked email and phone withheld in PartyLinks; each refuses document freeze; unmasked control issued"
@@ -288,7 +296,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::create_dir_all(&root)?;
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
         bilibi_finance_walkthrough_fixture::attachments::configure_storage(
-            &db,
+            db,
             &app.services,
             &admin,
             &root,
@@ -298,10 +306,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let settings = app
                 .services
                 .get::<bilibi_settings::Settings>("base/settings.store")?;
-            let mut client = db.get().await?;
+            let client = db.get_mut().await?;
             let mut tx = boundary
                 .begin(
-                    &mut client,
+                    client,
                     admin.mutation_context("walkthrough.invoice-layout.configure"),
                 )
                 .await?;
@@ -316,15 +324,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
             tx.commit().await?;
         }
-        let default_pdf = ar.print_document(&scope, 1, issued.id).await?;
+        let default_pdf = ar.print_document(db, &scope, 1, issued.id).await?;
         assert!(default_pdf.bytes.starts_with(b"%PDF-"));
         std::fs::write(format!("{root}/default.pdf"), default_pdf.bytes)?;
         assert!(ar
-            .print_document(&scope, 1, masked_draft.id + 99999)
+            .print_document(db, &scope, 1, masked_draft.id + 99999)
             .await
             .is_err());
         let bad = ar
             .configure(
+                db,
                 &scope,
                 1,
                 &json!({"invoice_layout":{"company_name":"x".repeat(201)}}),
@@ -334,9 +343,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             bad,
             Err(bilibi_finance_receivables::ReceivableError::Invalid(_))
         ));
-        ar.configure(&scope, 1, &json!({"invoice_layout":{"company_name":"Example Trading & Services", "registration_number":"Example registration 001", "tax_number":"Example tax 002", "payment_terms":"Due in 30 days", "bank_details":"Example Bank 123456", "address":"First floor\nExample Street", "contact":"accounts@example.test", "footer":"Payment terms: 30 days.\nPlease quote the invoice number. <This is plain text.>"}})).await?;
+        ar.configure(db, &scope, 1, &json!({"invoice_layout":{"company_name":"Example Trading & Services", "registration_number":"Example registration 001", "tax_number":"Example tax 002", "payment_terms":"Due in 30 days", "bank_details":"Example Bank 123456", "address":"First floor\nExample Street", "contact":"accounts@example.test", "footer":"Payment terms: 30 days.\nPlease quote the invoice number. <This is plain text.>"}})).await?;
         let payments = ar
             .create_series(
+                db,
                 &scope,
                 1,
                 &json!({
@@ -345,6 +355,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
         ar.record_payment(
+            db,
             &scope,
             1,
             &json!({
@@ -354,17 +365,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
         )
         .await?;
-        let paid = ar.get_document(&scope, 1, issued.id).await?;
+        let paid = ar.get_document(db, &scope, 1, issued.id).await?;
         assert_eq!(paid.total, issued.total);
         assert!(paid.outstanding.is_some_and(|owed| owed < paid.total));
-        let configured = ar.print_document(&scope, 1, issued.id).await?;
+        let configured = ar.print_document(db, &scope, 1, issued.id).await?;
         std::fs::write(format!("{root}/configured.pdf"), configured.bytes)?;
 
-        set_malay_letter(&db, &app.services, &admin).await?;
+        set_malay_letter(db, &app.services, &admin).await?;
         let sst = app
             .services
             .get::<bilibi_finance_sst::Sst>(bilibi_finance_sst::SERVICE)?;
         sst.register(
+            db,
             &admin,
             1,
             &bilibi_finance_sst::RegistrationInput {
@@ -375,35 +387,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .await?;
-        let services = ar.create_tax_code(&scope,1,&json!({"code":"SVC","name":"Taxable service","rate":"6","account_id":account("2100")})).await?;
-        let goods = ar.create_tax_code(&scope,1,&json!({"code":"GOODS","name":"Taxable goods","rate":"8","account_id":account("2100")})).await?;
-        let exempt = ar.create_tax_code(&scope,1,&json!({"code":"EXEMPT","name":"Exempt supply","rate":"0","account_id":account("2100")})).await?;
+        let services = ar.create_tax_code(db, &scope,1,&json!({"code":"SVC","name":"Taxable service","rate":"6","account_id":account("2100")})).await?;
+        let goods = ar.create_tax_code(db, &scope,1,&json!({"code":"GOODS","name":"Taxable goods","rate":"8","account_id":account("2100")})).await?;
+        let exempt = ar.create_tax_code(db, &scope,1,&json!({"code":"EXEMPT","name":"Exempt supply","rate":"0","account_id":account("2100")})).await?;
         let mut lines: Vec<_> = (1..=100).map(|n| json!({"description":format!("Service line {n}: a description long enough to wrap on the printed invoice"),"quantity":"1","unit_price":"12.50","tax_code_id":services.id})).collect();
         lines.extend([
             json!({"description":"Taxable goods","quantity":"1","unit_price":"12.50","tax_code_id":goods.id}),
             json!({"description":"Exempt supply, certificate EX-2026-001","quantity":"1","unit_price":"12.50","tax_code_id":exempt.id}),
         ]);
-        let long = ar.create_draft(&scope,1,&json!({"kind":"invoice","series_id":series.id,"customer_id":consumer.id,"issue_date":"2026-10-30","lines":lines})).await?;
+        let long = ar.create_draft(db, &scope,1,&json!({"kind":"invoice","series_id":series.id,"customer_id":consumer.id,"issue_date":"2026-10-30","lines":lines})).await?;
         assert!(matches!(
-            ar.print_document(&scope, 1, long.id).await,
+            ar.print_document(db, &scope, 1, long.id).await,
             Err(bilibi_finance_receivables::ReceivableError::NotIssued)
         ));
-        let long = ar.issue_document(&scope, 1, long.id).await?;
+        let long = ar.issue_document(db, &scope, 1, long.id).await?;
         assert_eq!(long.tax_total.display(None), "76.00");
         assert_eq!(long.total.display(None), "1,351.00");
         std::fs::write(
             format!("{root}/long.pdf"),
-            ar.print_document(&scope, 1, long.id).await?.bytes,
+            ar.print_document(db, &scope, 1, long.id).await?.bytes,
         )?;
-        let notes = ar.create_series(&scope,1,&json!({"code":"PRINT-CREDIT","name":"Credit notes","kind":"credit_note","prefix":"CN-"})).await?;
-        let note = ar.create_draft(&scope,1,&json!({"kind":"credit_note","series_id":notes.id,"customer_id":consumer.id,"credited_document_id":issued.id,"issue_date":"2026-10-30","description":"Service credit", "lines":[{"description":"Service credit","quantity":"1","unit_price":"5.00"}]})).await?;
-        let note = ar.issue_document(&scope, 1, note.id).await?;
+        let notes = ar.create_series(db, &scope,1,&json!({"code":"PRINT-CREDIT","name":"Credit notes","kind":"credit_note","prefix":"CN-"})).await?;
+        let note = ar.create_draft(db, &scope,1,&json!({"kind":"credit_note","series_id":notes.id,"customer_id":consumer.id,"credited_document_id":issued.id,"issue_date":"2026-10-30","description":"Service credit", "lines":[{"description":"Service credit","quantity":"1","unit_price":"5.00"}]})).await?;
+        let note = ar.issue_document(db, &scope, 1, note.id).await?;
         std::fs::write(
             format!("{root}/credit-note.pdf"),
-            ar.print_document(&scope, 1, note.id).await?.bytes,
+            ar.print_document(db, &scope, 1, note.id).await?.bytes,
         )?;
-        let other = sign_in(&db, &app.services, 2, 5).await?;
-        assert!(ar.print_document(&other, 1, issued.id).await.is_err());
+        let other = sign_in(db, &app.services, 2, 5).await?;
+        assert!(ar.print_document(db, &other, 1, issued.id).await.is_err());
         println!(
             "PASS: default/configured PDFs, 102-line invoice {}, credit note {}, draft/missing/cross-tenant refusals and layout validation; files in {}",
             long.id, note.id, root
@@ -421,7 +433,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn set_malay_letter(
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     services: &bilibi_module_registry::Services,
     scope: &bilibi_tenancy::Scope,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -456,9 +468,9 @@ async fn set_malay_letter(
     let Handler::SafeWrite(handler) = registry.operations[operation].definition.handler else {
         return Err("the layout write must support review".into());
     };
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(&mut client, scope.mutation_context(operation))
+        .begin(client, scope.mutation_context(operation))
         .await?;
     handler.preview(tx.sql(), scope, &input).await?;
     handler.commit(&mut tx, scope, &input).await?;

@@ -8,7 +8,7 @@ mod posting_accounts;
 
 use crate::{contributions::provenance, Authority, Einvoice, EinvoiceError, MODULE};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_locale::Locales;
 use bilibi_module_registry::contributions::{
@@ -80,33 +80,35 @@ impl Pages {
     /// One read contract for the current company; the answer is its `result`.
     pub(crate) async fn read(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         key: &str,
         mut input: serde_json::Value,
     ) -> Result<serde_json::Value> {
         use bilibi_agent_api::Error as ContractError;
         input["company_id"] = serde_json::json!(company(scope)?);
-        let mut answer =
-            self.contracts
-                .read(scope, key, &input)
-                .await
-                .map_err(|error| match error {
-                    ContractError::Backend(error) => error,
-                    ContractError::Forbidden => Error::Forbidden,
-                    ContractError::NotFound => Error::NotFound,
-                    ContractError::InvalidInput(_) => Error::Invalid,
-                    _ => Error::Internal,
-                })?;
+        let mut answer = self
+            .contracts
+            .read(db, scope, key, &input)
+            .await
+            .map_err(|error| match error {
+                ContractError::Backend(error) => error,
+                ContractError::Forbidden => Error::Forbidden,
+                ContractError::NotFound => Error::NotFound,
+                ContractError::InvalidInput(_) => Error::Invalid,
+                _ => Error::Internal,
+            })?;
         Ok(answer["result"].take())
     }
 
     /// The names of the people a page mentions.
     pub(crate) async fn people(
         &self,
+        db: &Db,
         scope: &Scope,
         ids: impl IntoIterator<Item = Option<i64>>,
     ) -> Result<bilibi_finance_ledger::People> {
-        let client = self.einvoice.db.get().await?;
+        let client = db.get().await?;
         Ok(bilibi_finance_ledger::People::read(&self.directory, &**client, scope, ids).await)
     }
 }
@@ -182,13 +184,13 @@ struct Time<'a> {
 }
 
 impl Pages {
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.einvoice.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         self.display.display(&**client, scope, None, locale).await
     }
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.einvoice.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         match crate::authorize(&**client, scope, company(scope)?, capability).await {
             Ok(()) => Ok(true),
             Err(EinvoiceError::Failed(error)) => Err(error),
@@ -225,6 +227,7 @@ impl Page<Scope, Error> for Pages {
                 let mut detail = detail::Detail::new(self, request.path, request.framed)?;
                 let body = detail
                     .update(LiveRequest {
+                        db: request.db,
                         scope: request.scope.ok_or(Error::Unauthorized)?,
                         credential: "",
                         input: LiveInput::Refresh,
@@ -238,10 +241,11 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut index = index::Index::new(self, request.query, request.framed)?;
-            index.open_requested(scope).await?;
+            index.open_requested(request.db, scope).await?;
             let mut state: Box<dyn LiveState<Scope, Error>> = Box::new(index);
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope: request.scope.ok_or(Error::Unauthorized)?,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -261,7 +265,7 @@ impl Page<Scope, Error> for Pages {
             }
             let mut index = index::Index::new(self, request.query, request.framed)?;
             index
-                .open_requested(request.scope.ok_or(Error::Unauthorized)?)
+                .open_requested(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(Some(Box::new(index) as Box<dyn LiveState<Scope, Error>>))
         })
@@ -282,7 +286,7 @@ impl Download<Scope, Error> for Downloads {
             // actual document; the cosmetic document path never grants access.
             match self
                 .einvoice
-                .read_pdf(request.scope, company(request.scope)?, artifact)
+                .read_pdf(request.db, request.scope, company(request.scope)?, artifact)
                 .await
             {
                 Ok(file) => Ok(FileBody::attachment(

@@ -149,7 +149,11 @@ async fn raw(client: &Client, label: &str, sql: &str) {
     }
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<()> {
     let reconciliation = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let attachments = services.get::<Attachments>(bilibi_finance_attachments::SERVICE)?;
@@ -166,13 +170,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         ("7000", "Interest income", AccountType::Income),
     ] {
         if ledger
-            .list_accounts(&manager, COMPANY)
+            .list_accounts(db, &manager, COMPANY)
             .await?
             .iter()
             .all(|a| a.code != code)
         {
             ledger
                 .create_account(
+                    db,
                     &manager,
                     COMPANY,
                     &NewAccount::new(code, name, account_type),
@@ -180,7 +185,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
                 .await?;
         }
     }
-    let chart = ledger.list_accounts(&manager, COMPANY).await?;
+    let chart = ledger.list_accounts(db, &manager, COMPANY).await?;
     println!(
         "asset accounts a bank account may map: {:?}",
         chart
@@ -208,6 +213,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "viewer adds a bank account",
         reconciliation
             .create_bank_account(
+                db,
                 &viewer,
                 COMPANY,
                 &new_account("Operating account", cash, operating_mapping.clone()),
@@ -218,6 +224,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the other tenant's manager adds one to Company 001",
         reconciliation
             .create_bank_account(
+                db,
                 &other,
                 COMPANY,
                 &new_account("Operating account", cash, operating_mapping.clone()),
@@ -228,6 +235,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "blank name",
         reconciliation
             .create_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 &new_account("   ", cash, operating_mapping.clone()),
@@ -238,6 +246,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "name over 200 characters",
         reconciliation
             .create_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 &new_account(&"n".repeat(201), cash, operating_mapping.clone()),
@@ -248,6 +257,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "mapped to a liability account",
         reconciliation
             .create_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 &new_account("Payables", payables, operating_mapping.clone()),
@@ -258,6 +268,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "mapped to an account that is not in the chart",
         reconciliation
             .create_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 &new_account("Nowhere", 999_999, operating_mapping.clone()),
@@ -271,7 +282,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "charges on an income account, interest on an expense account, window 91",
         reconciliation
-            .create_bank_account(&manager, COMPANY, &wrong_counters)
+            .create_bank_account(db, &manager, COMPANY, &wrong_counters)
             .await,
     );
     for (step, mapping) in [
@@ -320,7 +331,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             step,
             reconciliation
-                .create_bank_account(&manager, COMPANY, &new_account("Mapped", cash, mapping))
+                .create_bank_account(db, &manager, COMPANY, &new_account("Mapped", cash, mapping))
                 .await,
         );
     }
@@ -331,13 +342,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     operating.interest_account_id = Some(interest);
     operating.reason = Some("  Main current account  ".into());
     let operating = reconciliation
-        .create_bank_account(&manager, COMPANY, &operating)
+        .create_bank_account(db, &manager, COMPANY, &operating)
         .await?;
     println!("manager adds: {}", account(&operating));
     show(
         "the same ledger account again",
         reconciliation
             .create_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 &new_account(
@@ -352,6 +364,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the same name again",
         reconciliation
             .create_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 &new_account(
@@ -363,7 +376,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .await,
     );
     let savings_account = reconciliation
-        .create_bank_account(
+        .create_bank_account(db,
             &manager,
             COMPANY,
             &new_account(
@@ -378,7 +391,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     println!("manager adds: {}", account(&savings_account));
     let petty_account = reconciliation
-        .create_bank_account(
+        .create_bank_account(db,
             &manager,
             COMPANY,
             &new_account(
@@ -393,7 +406,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     println!("manager adds: {}", account(&petty_account));
     let foreign_account = reconciliation
-        .create_bank_account(
+        .create_bank_account(db,
             &manager,
             COMPANY,
             &new_account(
@@ -408,6 +421,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "viewer changes the name",
         reconciliation
             .update_bank_account(
+                db,
                 &viewer,
                 COMPANY,
                 operating.id,
@@ -422,6 +436,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager changes nothing",
         reconciliation
             .update_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 operating.id,
@@ -437,6 +452,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager renames it to another account's name",
         reconciliation
             .update_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 operating.id,
@@ -451,6 +467,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager sets the window to 91 and a liability as charges account",
         reconciliation
             .update_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 operating.id,
@@ -466,6 +483,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager changes the window and drops the interest account",
         reconciliation
             .update_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 operating.id,
@@ -483,6 +501,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager puts the interest account back, with a reason",
         reconciliation
             .update_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 operating.id,
@@ -498,20 +517,20 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "the other tenant reads bank account 1",
         reconciliation
-            .get_bank_account(&other, COMPANY, operating.id)
+            .get_bank_account(db, &other, COMPANY, operating.id)
             .await,
     );
     show(
         "viewer reads the accounts",
         reconciliation
-            .list_bank_accounts(&viewer, COMPANY)
+            .list_bank_accounts(db, &viewer, COMPANY)
             .await
             .map(|accounts| accounts.iter().map(account).collect::<Vec<_>>()),
     );
     show(
         "the change log",
         reconciliation
-            .list_bank_account_changes(&viewer, COMPANY, operating.id, &PageOptions::default())
+            .list_bank_account_changes(db, &viewer, COMPANY, operating.id, &PageOptions::default())
             .await
             .map(|log| {
                 log.iter()
@@ -528,6 +547,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the change log, a page after the third entry",
         reconciliation
             .list_bank_account_changes(
+                db,
                 &viewer,
                 COMPANY,
                 operating.id,
@@ -543,6 +563,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the change log with a limit of 0",
         reconciliation
             .list_bank_account_changes(
+                db,
                 &viewer,
                 COMPANY,
                 operating.id,
@@ -564,48 +585,49 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer imports",
         reconciliation
-            .import_statement(&viewer, COMPANY, operating.id, &file("jan.csv", first))
+            .import_statement(db, &viewer, COMPANY, operating.id, &file("jan.csv", first))
             .await
             .map(|s| s.statement.statement_number),
     );
     show(
         "the other tenant imports into Company 001",
         reconciliation
-            .import_statement(&other, COMPANY, operating.id, &file("jan.csv", first))
+            .import_statement(db, &other, COMPANY, operating.id, &file("jan.csv", first))
             .await
             .map(|s| s.statement.statement_number),
     );
     show(
         "an unknown bank account",
         reconciliation
-            .import_statement(&manager, COMPANY, 999, &file("jan.csv", first))
+            .import_statement(db, &manager, COMPANY, 999, &file("jan.csv", first))
             .await
             .map(|s| s.statement.statement_number),
     );
     show(
         "a blank file name",
         reconciliation
-            .import_statement(&manager, COMPANY, operating.id, &file("  ", first))
+            .import_statement(db, &manager, COMPANY, operating.id, &file("  ", first))
             .await
             .map(|s| s.statement.statement_number),
     );
     println!(
         "statements before any import: {:?}",
         reconciliation
-            .list_statements(&manager, COMPANY, operating.id, &PageOptions::default())
+            .list_statements(db, &manager, COMPANY, operating.id, &PageOptions::default())
             .await?
             .len()
     );
     imported(
         "staff imports a file written newest first, with a zero row and a quoted comma",
         reconciliation
-            .import_statement(&staff, COMPANY, operating.id, &file("jan.csv", first))
+            .import_statement(db, &staff, COMPANY, operating.id, &file("jan.csv", first))
             .await,
     );
     show(
         "the same file again",
         reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 operating.id,
@@ -618,6 +640,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the same file, but for another bank account",
         reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 savings_account.id,
@@ -634,6 +657,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "an overlapping export (12.5 and 12.50 are the same line)",
         reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 operating.id,
@@ -648,7 +672,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     imported(
         "manager imports the part after the first statement",
         reconciliation
-            .import_statement(&manager, COMPANY, operating.id, &file("jan-2.csv", next))
+            .import_statement(
+                db,
+                &manager,
+                COMPANY,
+                operating.id,
+                &file("jan-2.csv", next),
+            )
             .await,
     );
     for (step, content) in [
@@ -688,7 +718,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             step,
             reconciliation
-                .import_statement(&manager, COMPANY, operating.id, &file("bad.csv", content))
+                .import_statement(db, &manager, COMPANY, operating.id, &file("bad.csv", content))
                 .await
                 .map(|s| s.statement.statement_number),
         );
@@ -697,6 +727,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "a file that is not UTF-8 text",
         reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 operating.id,
@@ -709,6 +740,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "an empty file",
         reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 operating.id,
@@ -721,6 +753,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "a file over 5 MiB",
         reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 operating.id,
@@ -736,6 +769,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "a file of 10,001 rows",
         reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 petty_account.id,
@@ -751,7 +785,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     imported(
         "debit and credit columns, semicolons, decimal commas, two header rows, two identical fees on one day",
         reconciliation
-            .import_statement(
+            .import_statement(db,
                 &manager,
                 COMPANY,
                 savings_account.id,
@@ -763,6 +797,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the same savings file again",
         reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 savings_account.id,
@@ -777,6 +812,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "no header row, columns by position, withdrawals positive",
         reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 petty_account.id,
@@ -788,6 +824,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "month names and a two-digit year, with CR and DR markers",
         reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 foreign_account.id,
@@ -804,7 +841,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .collect();
     let started = std::time::Instant::now();
     let big_done = reconciliation
-        .import_statement(&manager, COMPANY, petty_account.id, &file("batch.psv", big))
+        .import_statement(
+            db,
+            &manager,
+            COMPANY,
+            petty_account.id,
+            &file("batch.psv", big),
+        )
         .await;
     println!(
         "a 10,000 line file into the petty cash book: {} in {:?}",
@@ -822,7 +865,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "list statements of the operating account",
         reconciliation
-            .list_statements(&viewer, COMPANY, operating.id, &PageOptions::default())
+            .list_statements(db, &viewer, COMPANY, operating.id, &PageOptions::default())
             .await
             .map(|list| {
                 list.iter()
@@ -841,6 +884,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "list statements after statement 1",
         reconciliation
             .list_statements(
+                db,
                 &viewer,
                 COMPANY,
                 operating.id,
@@ -852,7 +896,9 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .await
             .map(|list| list.iter().map(|s| s.statement_number).collect::<Vec<_>>()),
     );
-    let one = reconciliation.get_statement(&viewer, COMPANY, 1).await?;
+    let one = reconciliation
+        .get_statement(db, &viewer, COMPANY, 1)
+        .await?;
     println!("viewer reads {}\n{}", statement(&one), lines(&one));
     println!(
         "  mapping it was read through: {}",
@@ -861,19 +907,20 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer reads statement 999",
         reconciliation
-            .get_statement(&viewer, COMPANY, 999)
+            .get_statement(db, &viewer, COMPANY, 999)
             .await
             .map(|s| s.statement_number),
     );
     show(
         "the other tenant reads statement 1",
         reconciliation
-            .get_statement(&other, COMPANY, 1)
+            .get_statement(db, &other, COMPANY, 1)
             .await
             .map(|s| s.statement_number),
     );
     let kept = attachments
         .list_company_attachments(
+            db,
             &manager,
             COMPANY,
             &AttachmentQuery {
@@ -896,7 +943,9 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         );
     }
     if let Some(a) = kept.first() {
-        let bytes = attachments.read_attachment(&manager, COMPANY, a.id).await?;
+        let bytes = attachments
+            .read_attachment(db, &manager, COMPANY, a.id)
+            .await?;
         println!(
             "the first attachment's bytes equal the uploaded file: {}; its sha256 is statement 1's: {}",
             bytes.bytes == first.as_bytes(),
@@ -925,14 +974,15 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         let reconciliation = reconciliation.clone();
         let staff = staff.clone();
         let account_id = operating.id;
+        let mut work = pool.open();
         tokio::spawn(async move {
             reconciliation
-                .import_statement(&staff, COMPANY, account_id, &race_b)
+                .import_statement(&mut work, &staff, COMPANY, account_id, &race_b)
                 .await
         })
     };
     let one = reconciliation
-        .import_statement(&manager, COMPANY, operating.id, &race_a)
+        .import_statement(db, &manager, COMPANY, operating.id, &race_a)
         .await;
     let two = competing.await?;
     println!(
@@ -944,13 +994,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         }
     );
 
-    crate::reconciliation_first_import::run(&reconciliation, &ledger, &manager, &staff).await?;
+    crate::reconciliation_first_import::run(db, &reconciliation, &ledger, &manager, &staff).await?;
 
     println!("\n== Deactivated bank accounts import no more");
     show(
         "manager deactivates the foreign currency account",
         reconciliation
             .update_bank_account(
+                db,
                 &manager,
                 COMPANY,
                 foreign_account.id,
@@ -967,6 +1018,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "import into it",
         reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 foreign_account.id,
@@ -979,48 +1031,48 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== The database's own refusals");
     let raw_client = db.get().await?;
     raw(
-        &raw_client,
+        raw_client,
         "UPDATE of a statement",
         "UPDATE finance_reconciliation_statements SET file_name = 'x'",
     )
     .await;
     raw(
-        &raw_client,
+        raw_client,
         "DELETE of a statement line",
         "DELETE FROM finance_reconciliation_statement_lines",
     )
     .await;
     raw(
-        &raw_client,
+        raw_client,
         "TRUNCATE of the statements",
         "TRUNCATE finance_reconciliation_statements CASCADE",
     )
     .await;
     raw(
-        &raw_client,
+        raw_client,
         "UPDATE of a change-log row",
         "UPDATE finance_reconciliation_bank_account_changes SET new_value = 'x'",
     )
     .await;
     raw(
-        &raw_client,
+        raw_client,
         "DELETE of a bank account",
         "DELETE FROM finance_reconciliation_bank_accounts",
     )
     .await;
     raw(
-        &raw_client,
+        raw_client,
         "moving a bank account to another ledger account",
         "UPDATE finance_reconciliation_bank_accounts SET ledger_account_id = 1 + ledger_account_id",
     )
     .await;
-    raw(&raw_client, "a statement line added to a recorded statement", "INSERT INTO finance_reconciliation_statement_lines(tenant_id,company_id,statement_id,bank_account_id,line_number,line_date,description,amount,fingerprint) SELECT tenant_id,company_id,id,bank_account_id,99,start_date,'late',1,repeat('a',64) FROM finance_reconciliation_statements WHERE statement_number = 1").await;
-    raw(&raw_client, "a statement that counts lines it does not hold", "BEGIN; INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,file_name,file_sha256,import_mapping,line_count,start_date,end_date,imported_by_user_id,imported_at) SELECT tenant_id,company_id,bank_account_id,NULL,'x.csv',repeat('b',64),import_mapping,3,start_date,end_date,1,NULL FROM finance_reconciliation_statements WHERE statement_number = 1; COMMIT").await;
+    raw(raw_client, "a statement line added to a recorded statement", "INSERT INTO finance_reconciliation_statement_lines(tenant_id,company_id,statement_id,bank_account_id,line_number,line_date,description,amount,fingerprint) SELECT tenant_id,company_id,id,bank_account_id,99,start_date,'late',1,repeat('a',64) FROM finance_reconciliation_statements WHERE statement_number = 1").await;
+    raw(raw_client, "a statement that counts lines it does not hold", "BEGIN; INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,file_name,file_sha256,import_mapping,line_count,start_date,end_date,imported_by_user_id,imported_at) SELECT tenant_id,company_id,bank_account_id,NULL,'x.csv',repeat('b',64),import_mapping,3,start_date,end_date,1,NULL FROM finance_reconciliation_statements WHERE statement_number = 1; COMMIT").await;
     raw_client.batch_execute("ROLLBACK").await.ok();
-    raw(&raw_client, "a second statement for a file already imported", "INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,file_name,file_sha256,import_mapping,line_count,start_date,end_date,imported_by_user_id,imported_at) SELECT tenant_id,company_id,bank_account_id,NULL,'copy.csv',file_sha256,import_mapping,1,start_date,end_date,1,NULL FROM finance_reconciliation_statements WHERE statement_number = 1").await;
-    raw(&raw_client, "a match with no lines or entries, at commit", "BEGIN; INSERT INTO finance_reconciliation_matches(tenant_id,company_id,bank_account_id,match_number,matched_by_user_id,matched_at) SELECT tenant_id,company_id,id,NULL,1,NULL FROM finance_reconciliation_bank_accounts WHERE name = 'Operating account'; COMMIT").await;
+    raw(raw_client, "a second statement for a file already imported", "INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,file_name,file_sha256,import_mapping,line_count,start_date,end_date,imported_by_user_id,imported_at) SELECT tenant_id,company_id,bank_account_id,NULL,'copy.csv',file_sha256,import_mapping,1,start_date,end_date,1,NULL FROM finance_reconciliation_statements WHERE statement_number = 1").await;
+    raw(raw_client, "a match with no lines or entries, at commit", "BEGIN; INSERT INTO finance_reconciliation_matches(tenant_id,company_id,bank_account_id,match_number,matched_by_user_id,matched_at) SELECT tenant_id,company_id,id,NULL,1,NULL FROM finance_reconciliation_bank_accounts WHERE name = 'Operating account'; COMMIT").await;
     raw_client.batch_execute("ROLLBACK").await.ok();
-    raw(&raw_client, "a reconciliation with no opened event, at commit", "BEGIN; INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) SELECT tenant_id,company_id,id,NULL,date '2026-01-31',0,1,NULL FROM finance_reconciliation_bank_accounts WHERE name = 'Operating account'; COMMIT").await;
+    raw(raw_client, "a reconciliation with no opened event, at commit", "BEGIN; INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) SELECT tenant_id,company_id,id,NULL,date '2026-01-31',0,1,NULL FROM finance_reconciliation_bank_accounts WHERE name = 'Operating account'; COMMIT").await;
     raw_client.batch_execute("ROLLBACK").await.ok();
     let numbers: Vec<i64> = raw_client
         .query("SELECT statement_number FROM finance_reconciliation_statements WHERE company_id = 1 ORDER BY statement_number", &[])
@@ -1048,11 +1100,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .get(0);
         println!("audit mutations recorded for finance.reconciliation.{kind}: {count}");
     }
-    drop(raw_client);
     show(
         "viewer reads the statement evidence page",
         reconciliation
-            .evidence_page(&viewer, COMPANY, "statement", Some(2), None)
+            .evidence_page(db, &viewer, COMPANY, "statement", Some(2), None)
             .await
             .map(|page| {
                 (
@@ -1066,28 +1117,28 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer reads the statement-line evidence page after line 5",
         reconciliation
-            .evidence_page(&viewer, COMPANY, "statement_line", Some(2), Some(5))
+            .evidence_page(db, &viewer, COMPANY, "statement_line", Some(2), Some(5))
             .await
             .map(|page| (page.rows.len(), page.next, page.rows.first().cloned())),
     );
     show(
         "an unknown dataset",
         reconciliation
-            .evidence_page(&viewer, COMPANY, "secret", None, None)
+            .evidence_page(db, &viewer, COMPANY, "secret", None, None)
             .await
             .map(|_| ()),
     );
     show(
         "a limit of 501",
         reconciliation
-            .evidence_page(&viewer, COMPANY, "match", Some(501), None)
+            .evidence_page(db, &viewer, COMPANY, "match", Some(501), None)
             .await
             .map(|_| ()),
     );
     show(
         "the other tenant reads the evidence",
         reconciliation
-            .evidence_page(&other, COMPANY, "statement", None, None)
+            .evidence_page(db, &other, COMPANY, "statement", None, None)
             .await
             .map(|_| ()),
     );

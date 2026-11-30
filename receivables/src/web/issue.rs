@@ -29,6 +29,7 @@ pub(super) enum Asked {
 impl Issue {
     /// Reviews the issue of `id` under the live `event` the person raised.
     pub(super) async fn ask(
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
@@ -39,7 +40,7 @@ impl Issue {
         Ok(
             match pages
                 .party_picker()
-                .review_core(scope, credential, event, CONTRACT, input)
+                .review_core(db, scope, credential, event, CONTRACT, input)
                 .await?
             {
                 PartyReview::Valid { review } => Asked::Ready(Self {
@@ -47,7 +48,7 @@ impl Issue {
                     review,
                     banner: pages
                         .plans
-                        .instance()
+                        .instance(db)
                         .await?
                         .banner("receivables-issue-instance", "mb-4")
                         .map_err(|_| Error::Internal)?,
@@ -153,6 +154,7 @@ impl Issue {
     /// Issues the reviewed draft under the live `event` (the confirmation).
     pub(super) async fn commit(
         self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
@@ -161,7 +163,7 @@ impl Issue {
         let input = json!({"company_id": Pages::company(scope), "document_id": self.id});
         let answer = pages
             .contracts
-            .commit(&Pages::call(scope, credential, event, CONTRACT), input)
+            .commit(db, &Pages::call(scope, credential, event, CONTRACT), input)
             .await
             .map(|mut value| value["results"][0]["result"].take());
         Pages::written(CONTRACT, event, answer)
