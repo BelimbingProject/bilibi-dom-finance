@@ -331,13 +331,12 @@ impl Download<Scope, Error> for Downloads {
                     let html = sheet.render().map_err(|_| Error::Internal)?;
                     let owner = Printable { html };
                     let company = request.scope.current_company().ok_or(Error::NotFound)?;
-                    let client = request.db.get_mut().await?;
                     let owned = self
                         .reports
                         .artifacts
                         .for_owner(request.scope, company, &owner);
                     let artifact = Box::pin(owned.render_inline(
-                        client,
+                        request.db,
                         Reference {
                             subject: "report".into(),
                             kind: "management-report".into(),
@@ -346,6 +345,7 @@ impl Download<Scope, Error> for Downloads {
                     ))
                     .await
                     .map_err(|_| Error::Internal)?;
+                    let client = request.db.get_mut().await?;
                     let file = Box::pin(owned.read(client, &artifact.id))
                         .await
                         .map_err(|_| Error::Internal)?;
