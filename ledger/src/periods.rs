@@ -12,6 +12,7 @@ use crate::{
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Result};
+use bilibi_tenancy::Scope;
 use jiff::{civil::Date, Timestamp, ToSpan};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -492,4 +493,21 @@ fn date(text: String) -> Result<Date> {
 
 fn instant(text: String) -> Result<Timestamp> {
     text.parse().map_err(|_| bilibi_database::Error::Internal)
+}
+
+impl crate::Ledger {
+    /// Authorized closing log on a caller's connection, preserving historical
+    /// close and reopen entries across later year reopenings.
+    pub async fn list_closing_events_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        fiscal_year_id: i64,
+    ) -> crate::Result<Vec<ClosingEvent>> {
+        crate::authorize(client, scope, company_id, crate::VIEW).await?;
+        let tenant = scope.tenant();
+        crate::fiscal_year(client, tenant, company_id, fiscal_year_id).await?;
+        Ok(events(client, tenant, company_id, fiscal_year_id).await?)
+    }
 }

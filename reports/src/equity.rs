@@ -7,7 +7,7 @@ use crate::{
     ReportsError, Result, VIEW,
 };
 use bilibi_database::Error;
-use bilibi_finance_ledger::{Account, AccountType, Money};
+use bilibi_finance_ledger::{Account, AccountType, ClosingAction, ClosingEvent, Money};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use serde::Serialize;
@@ -201,41 +201,71 @@ impl Reports {
             .ledger
             .list_fiscal_years_on(client, scope, company_id)
             .await?;
+        let mut events_by_year: HashMap<i64, Vec<ClosingEvent>> = HashMap::new();
         let mut entry_cache: HashMap<i64, bilibi_finance_ledger::Entry> = HashMap::new();
         let mut closing_entries = Vec::with_capacity(n);
         for period in periods {
             let mut ties = Vec::new();
             for year in &years {
-                let Some(entry_id) = year.closing_entry_id else {
-                    continue;
-                };
                 if year.end_date < period.from || year.end_date > period.to {
                     continue;
                 }
-                let entry = match entry_cache.get(&entry_id) {
-                    Some(entry) => entry,
+                let events = match events_by_year.get(&year.id) {
+                    Some(events) => events,
                     None => {
+                        let loaded = self
+                            .ledger
+                            .list_closing_events_on(client, scope, company_id, year.id)
+                            .await?;
+                        events_by_year.entry(year.id).or_insert(loaded)
+                    }
+                };
+                for event in events {
+                    if event.period_id.is_some() || event.action != ClosingAction::Close {
+                        continue;
+                    }
+                    let Some(entry_id) = event.entry_id else {
+                        continue;
+                    };
+                    if let std::collections::hash_map::Entry::Vacant(e) =
+                        entry_cache.entry(entry_id)
+                    {
                         let loaded = self
                             .ledger
                             .get_entry_on(client, scope, company_id, entry_id)
                             .await?;
-                        entry_cache.entry(entry_id).or_insert(loaded)
+                        e.insert(loaded);
                     }
-                };
-                if entry.entry_number > read.through_entry_number {
-                    continue;
-                }
-                for line in &entry.lines {
-                    if equity_ids.contains(&line.account_id) {
-                        ties.push(EquityClosingTie {
-                            fiscal_year_id: year.id,
-                            start_date: year.start_date,
-                            end_date: year.end_date,
-                            closing_entry_id: entry.id,
-                            closing_entry_number: entry.entry_number,
-                            retained_earnings_account_id: line.account_id,
-                            amount: line.credit - line.debit,
-                        });
+                    let entry = entry_cache[&entry_id].clone();
+                    if entry.entry_number > read.through_entry_number {
+                        continue;
+                    }
+                    if let Some(rev_id) = entry.reversed_by_entry_id {
+                        if let std::collections::hash_map::Entry::Vacant(e) =
+                            entry_cache.entry(rev_id)
+                        {
+                            let loaded = self
+                                .ledger
+                                .get_entry_on(client, scope, company_id, rev_id)
+                                .await?;
+                            e.insert(loaded);
+                        }
+                        if entry_cache[&rev_id].entry_number <= read.through_entry_number {
+                            continue;
+                        }
+                    }
+                    for line in &entry.lines {
+                        if equity_ids.contains(&line.account_id) {
+                            ties.push(EquityClosingTie {
+                                fiscal_year_id: year.id,
+                                start_date: year.start_date,
+                                end_date: year.end_date,
+                                closing_entry_id: entry.id,
+                                closing_entry_number: entry.entry_number,
+                                retained_earnings_account_id: line.account_id,
+                                amount: line.credit - line.debit,
+                            });
+                        }
                     }
                 }
             }

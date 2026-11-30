@@ -4,7 +4,7 @@ use super::figures::{
     amount, heading, render, row, statement, text, total, AccountName, EntryLink, Italic,
 };
 use super::PATH;
-use crate::{CashFlow, CashFlowRow, ChangesInEquity, Column, Header};
+use crate::{CashFlow, CashFlowDirection, CashFlowRow, ChangesInEquity, Column, Header};
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::Money;
@@ -56,11 +56,24 @@ fn cash_flow_rows(
     framed: bool,
 ) -> Result<()> {
     for item in items {
-        let dom_id = format!("{prefix}-account-{}", item.account_id);
+        let (dom_id, label_name) = match item.direction {
+            CashFlowDirection::Receipt => (
+                format!("{prefix}-account-{}-receipt", item.account_id),
+                format!("{} — receipts", item.name),
+            ),
+            CashFlowDirection::Payment => (
+                format!("{prefix}-account-{}-payment", item.account_id),
+                format!("{} — payments", item.name),
+            ),
+            CashFlowDirection::Net => (
+                format!("{prefix}-account-{}", item.account_id),
+                item.name.clone(),
+            ),
+        };
         let mut r = row(&dom_id).slot(
             "account",
             render(AccountName {
-                name: &item.name,
+                name: &label_name,
                 code: &item.code,
             })?,
         );
@@ -567,21 +580,11 @@ pub(super) fn view_label(view: &str) -> &'static str {
     }
 }
 
-pub(super) fn issue_input(
+pub(super) fn issue_target(
     view: &str,
     query: &HashMap<String, String>,
     current: crate::Period,
-    through: Option<i64>,
-    company_id: i64,
-) -> Option<serde_json::Value> {
-    let kind = match view {
-        "profit-and-loss" => "profit_and_loss",
-        "balance-sheet" => "balance_sheet",
-        "cash-position" => "cash_position",
-        "cash-flow" => "cash_flow",
-        "changes-in-equity" => "changes_in_equity",
-        _ => return None,
-    };
+) -> Option<crate::Issue> {
     let compare = query.get("compare").map(String::as_str);
     let periods = if compare == Some("none") {
         vec![current]
@@ -593,18 +596,78 @@ pub(super) fn issue_input(
         };
         vec![current, prev]
     };
-    let mut input = if matches!(kind, "balance_sheet" | "cash_position") {
-        let dates: Vec<String> = periods.iter().map(|p| p.to.to_string()).collect();
-        serde_json::json!({ "company_id": company_id, "kind": kind, "dates": dates })
-    } else {
-        let ps: Vec<serde_json::Value> = periods
-            .iter()
-            .map(|p| serde_json::json!({ "from": p.from.to_string(), "to": p.to.to_string() }))
-            .collect();
-        serde_json::json!({ "company_id": company_id, "kind": kind, "periods": ps })
+    Some(match view {
+        "profit-and-loss" => crate::Issue::ProfitAndLoss(periods),
+        "balance-sheet" => crate::Issue::BalanceSheet(periods.iter().map(|p| p.to).collect()),
+        "cash-position" => crate::Issue::CashPosition(periods.iter().map(|p| p.to).collect()),
+        "cash-flow" => crate::Issue::CashFlow(periods),
+        "changes-in-equity" => crate::Issue::ChangesInEquity(periods),
+        _ => return None,
+    })
+}
+
+pub(super) async fn displayed_fingerprint(
+    reports: &crate::Reports,
+    scope: &bilibi_tenancy::Scope,
+    company_id: i64,
+    view: &str,
+    query: &HashMap<String, String>,
+    current: crate::Period,
+    through: i64,
+) -> Option<String> {
+    let issue = issue_target(view, query, current)?;
+    let client = reports.db.get().await.ok()?;
+    reports
+        .build_issued_payload(&**client, scope, company_id, &issue, Some(through))
+        .await
+        .ok()
+        .map(|payload| payload.fingerprint)
+}
+
+pub(super) fn issue_input(
+    view: &str,
+    query: &HashMap<String, String>,
+    current: crate::Period,
+    through: Option<i64>,
+    expected_fingerprint: Option<&str>,
+    company_id: i64,
+) -> Option<serde_json::Value> {
+    let issue = issue_target(view, query, current)?;
+    let mut input = match issue {
+        crate::Issue::BalanceSheet(dates) => {
+            serde_json::json!({ "company_id": company_id, "kind": "balance_sheet", "dates": dates.iter().map(ToString::to_string).collect::<Vec<_>>() })
+        }
+        crate::Issue::CashPosition(dates) => {
+            serde_json::json!({ "company_id": company_id, "kind": "cash_position", "dates": dates.iter().map(ToString::to_string).collect::<Vec<_>>() })
+        }
+        crate::Issue::ProfitAndLoss(periods) => {
+            let ps: Vec<serde_json::Value> = periods
+                .iter()
+                .map(|p| serde_json::json!({ "from": p.from.to_string(), "to": p.to.to_string() }))
+                .collect();
+            serde_json::json!({ "company_id": company_id, "kind": "profit_and_loss", "periods": ps })
+        }
+        crate::Issue::CashFlow(periods) => {
+            let ps: Vec<serde_json::Value> = periods
+                .iter()
+                .map(|p| serde_json::json!({ "from": p.from.to_string(), "to": p.to.to_string() }))
+                .collect();
+            serde_json::json!({ "company_id": company_id, "kind": "cash_flow", "periods": ps })
+        }
+        crate::Issue::ChangesInEquity(periods) => {
+            let ps: Vec<serde_json::Value> = periods
+                .iter()
+                .map(|p| serde_json::json!({ "from": p.from.to_string(), "to": p.to.to_string() }))
+                .collect();
+            serde_json::json!({ "company_id": company_id, "kind": "changes_in_equity", "periods": ps })
+        }
+        crate::Issue::TrialBalance(_) => return None,
     };
     if let Some(pin) = through {
         input["through_entry_number"] = serde_json::json!(pin);
+    }
+    if let Some(fp) = expected_fingerprint {
+        input["expected_fingerprint"] = serde_json::json!(fp);
     }
     Some(input)
 }
@@ -617,9 +680,19 @@ pub(super) async fn submit_issue_snapshot(
     query: &HashMap<String, String>,
     current: crate::Period,
     through: Option<i64>,
+    expected_fingerprint: Option<&str>,
     company_id: i64,
-) -> Option<(bilibi_ui::StatusKind, String)> {
-    let input = issue_input(view, query, current, through, company_id)?;
+) -> (Option<(bilibi_ui::StatusKind, String)>, bool) {
+    let Some(input) = issue_input(
+        view,
+        query,
+        current,
+        through,
+        expected_fingerprint,
+        company_id,
+    ) else {
+        return (None, false);
+    };
     let call = bilibi_agent_api::page::Call {
         scope,
         credential,
@@ -627,26 +700,42 @@ pub(super) async fn submit_issue_snapshot(
         event: "confirm_issue_snapshot",
         contract: "finance.reports.issue",
     };
-    Some(match pages.contracts.submit(&call, input).await {
+    match pages.contracts.submit(&call, input).await {
         Ok(res) => {
             let id = res["result"]["id"].as_i64().unwrap_or_default();
             let pin = res["result"]["through_entry_number"]
                 .as_i64()
                 .unwrap_or_default();
             (
-                bilibi_ui::StatusKind::Success,
-                format!("Issued snapshot #{id} through entry {pin}."),
+                Some((
+                    bilibi_ui::StatusKind::Success,
+                    format!("Issued snapshot #{id} through entry {pin}."),
+                )),
+                false,
             )
         }
+        Err(bilibi_agent_api::Error::Backend(bilibi_database::Error::Conflict)) => (
+            Some((
+                bilibi_ui::StatusKind::Error,
+                "The report or its configuration changed while the dialog was open. The page has been reloaded so you can review the updated figures before issuing.".into(),
+            )),
+            true,
+        ),
         Err(bilibi_agent_api::Error::Forbidden) => (
-            bilibi_ui::StatusKind::Error,
-            "You do not have permission to do that.".into(),
+            Some((
+                bilibi_ui::StatusKind::Error,
+                "You do not have permission to do that.".into(),
+            )),
+            false,
         ),
         Err(_) => (
-            bilibi_ui::StatusKind::Error,
-            "The snapshot could not be issued. Reload the page and try again.".into(),
+            Some((
+                bilibi_ui::StatusKind::Error,
+                "The snapshot could not be issued. Reload the page and try again.".into(),
+            )),
+            false,
         ),
-    })
+    }
 }
 
 pub(super) fn issue_snapshot_dialog(view_label: &str, through: Option<i64>) -> Result<Html> {

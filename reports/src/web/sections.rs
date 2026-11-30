@@ -1,10 +1,11 @@
 //! Form for report sections and inline cash flow classifications.
 use super::classifications;
 use super::*;
+use askama::Template;
 use bilibi_agent_api::page::Call;
 use bilibi_ui::{
-    BackLink, Button, ButtonVariant, Card, Choice, Combobox, EmptyState, Field, Form, Header,
-    InputKind, PageVariant, Tab, Tabs,
+    BackLink, Button, ButtonVariant, Card, Choice, Combobox, EmptyState, Field, FlashMap, Form,
+    Header, InputKind, PageVariant, Tab, Tabs,
 };
 use serde_json::json;
 
@@ -65,7 +66,9 @@ impl State {
         let next_key = sections.len();
         let tab = classifications::tab_from_query(query);
         let mut cf = classifications::View::empty()?;
-        cf.load(&pages, scope).await?;
+        if tab == "cash-flow" {
+            cf.load(&pages, scope).await?;
+        }
         Ok(Self {
             pages,
             tab,

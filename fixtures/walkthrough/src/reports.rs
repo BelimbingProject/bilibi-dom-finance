@@ -9,15 +9,16 @@
 use crate::{sign_in, COMPANY};
 use bilibi_database::{Db, MutationBoundary};
 use bilibi_finance_fixed_assets::{
-    AcquisitionInput, Assumptions, FixedAssets, Method, RevisionInput,
+    AcquisitionInput, Assumptions, DisposalInput, EventInput, FixedAssets, Method, RevisionInput,
 };
 use bilibi_finance_ledger::{
-    AccountChange, AccountType, Ledger, MinorUnits, Money, NewAccount, NewEntry, NewLine,
-    PeriodStatus, PostOptions, YearClose, SERVICE as LEDGER,
+    AccountChange, AccountType, EntryQuery, Ledger, MinorUnits, Money, NewAccount, NewEntry,
+    NewLine, PeriodStatus, PostOptions, YearClose, SERVICE as LEDGER,
 };
 use bilibi_finance_reports::{
-    previous_period, ActivityQuery, BalanceSheet, CashPosition, Group, Issue, Overview, Period,
-    PostingEvent, ProfitAndLoss, Reports, ReportsError, Section, SECTIONS, SERVICE,
+    previous_period, ActivityQuery, BalanceSheet, CashFlowDirection, CashPosition, Group, Issue,
+    Overview, Period, PostingEvent, ProfitAndLoss, Reports, ReportsError, Section, SECTIONS,
+    SERVICE,
 };
 use bilibi_module_registry::Services;
 use bilibi_party_ids::OrganisationId;
@@ -1119,6 +1120,16 @@ pub async fn seed_statutory_scenario(
     services: &Services,
     with_comparative: bool,
 ) -> Outcome<(Date, Date)> {
+    let (prior_date, current_date, _) =
+        seed_statutory_with_asset(db, services, with_comparative).await?;
+    Ok((prior_date, current_date))
+}
+
+async fn seed_statutory_with_asset(
+    db: &Db,
+    services: &Services,
+    with_comparative: bool,
+) -> Outcome<(Date, Date, i64)> {
     let ledger = services.get::<Ledger>(LEDGER)?;
     let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
     let manager = sign_in(db, services, 1, 1).await?;
@@ -1406,7 +1417,7 @@ pub async fn seed_statutory_scenario(
             },
         )
         .await?;
-    assets
+    let workstation = assets
         .acquire_from_entry(
             &manager,
             COMPANY,
@@ -1428,12 +1439,12 @@ pub async fn seed_statutory_scenario(
         "fixed assets depreciation run {} posted entry {:?}",
         dep_run.id, dep_run.entry_id
     );
-    Ok((prior_date, current_date))
+    Ok((prior_date, current_date, workstation.id))
 }
 
 async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Statutory statements: Cash Flow & Changes in Equity (company 1)");
-    let (_, post_date) = seed_statutory_scenario(db, services, false).await?;
+    let (_, post_date, workstation_id) = seed_statutory_with_asset(db, services, false).await?;
     let reports = services.get::<Reports>(SERVICE)?;
     let ledger = services.get::<Ledger>(LEDGER)?;
     let manager = sign_in(db, services, 1, 1).await?;
@@ -1488,18 +1499,18 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
         .any(|r| r.code == "1510" && r.amounts[0] == money("100.00")));
     assert!(cf.working_capital_changes.iter().any(|r| r.code == "1100"));
     assert!(cf.working_capital_changes.iter().any(|r| r.code == "2000"));
-    assert!(cf
-        .investing_activities
-        .iter()
-        .any(|r| r.code == "1500" && r.amounts[0] == money("-1200.00")));
-    assert!(cf
-        .financing_activities
-        .iter()
-        .any(|r| r.code == "2300" && r.amounts[0] == money("4500.00")));
-    assert!(cf
-        .financing_activities
-        .iter()
-        .any(|r| r.code == "3200" && r.amounts[0] == money("-300.00")));
+    assert!(cf.investing_activities.iter().any(|r| r.code == "1500"
+        && r.direction == CashFlowDirection::Payment
+        && r.amounts[0] == money("-1200.00")));
+    assert!(cf.financing_activities.iter().any(|r| r.code == "2300"
+        && r.direction == CashFlowDirection::Receipt
+        && r.amounts[0] == money("5000.00")));
+    assert!(cf.financing_activities.iter().any(|r| r.code == "2300"
+        && r.direction == CashFlowDirection::Payment
+        && r.amounts[0] == money("-500.00")));
+    assert!(cf.financing_activities.iter().any(|r| r.code == "3200"
+        && r.direction == CashFlowDirection::Payment
+        && r.amounts[0] == money("-300.00")));
     println!(
         "cash flow ties to cash position with zero unexplained difference (operating {:?}, investing {:?}, financing {:?}, net change {:?})",
         cf.operating_totals, cf.investing_totals, cf.financing_totals, cf.net_change_in_cash
@@ -1768,6 +1779,342 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
         )
         .await?;
     assert_eq!(get_api["result"]["kind"], "cash_flow");
+    drop(c);
+
+    // Omar review reproductions (Findings 1, 2, 4, 5, 6, 7) on isolated empty open months.
+    let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    let equip = accounts.iter().find(|a| a.code == "1500").unwrap().id;
+    let ap = accounts.iter().find(|a| a.code == "2000").unwrap().id;
+    let loan = accounts.iter().find(|a| a.code == "2300").unwrap().id;
+    let charges = accounts.iter().find(|a| a.code == "6000").unwrap().id;
+    let year_periods = ledger
+        .list_fiscal_years(&manager, COMPANY)
+        .await?
+        .into_iter()
+        .find(|y| y.start_date == date(2026, 1, 1))
+        .ok_or("2026 fiscal year")?
+        .periods;
+    let mut clean_months = Vec::new();
+    for p in year_periods.iter().rev() {
+        if p.status == PeriodStatus::Open
+            && p.start_date > post_date
+            && ledger
+                .list_entries(
+                    &manager,
+                    COMPANY,
+                    &EntryQuery {
+                        from: Some(p.start_date),
+                        to: Some(p.end_date),
+                        ..Default::default()
+                    },
+                )
+                .await?
+                .is_empty()
+        {
+            clean_months.push(Period {
+                from: p.start_date,
+                to: p.end_date,
+            });
+            if clean_months.len() == 3 {
+                break;
+            }
+        }
+    }
+    assert_eq!(clean_months.len(), 3, "expected 3 empty open 2026 months");
+    let (m1, _m2, m3) = (clean_months[2], clean_months[1], clean_months[0]);
+
+    // Finding 1a: unpaid equipment (Dr Equipment 100 / Cr AP 100) has zero cash impact.
+    ledger
+        .post_entry(
+            &manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: m1.from,
+                description: "Unpaid equipment".into(),
+                reference: None,
+                lines: vec![
+                    NewLine::debit(equip, money("100.00")),
+                    NewLine::credit(ap, money("100.00")),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let cf_unpaid = reports.cash_flow(&manager, COMPANY, &[m1], None).await?;
+    assert_eq!(cf_unpaid.operating_totals[0], Money::ZERO);
+    assert_eq!(cf_unpaid.investing_totals[0], Money::ZERO);
+    assert_eq!(cf_unpaid.financing_totals[0], Money::ZERO);
+    assert_eq!(cf_unpaid.unexplained_difference[0], Money::ZERO);
+
+    // Finding 1b: fixed asset disposal (cost 1200, accum dep 100, proceeds 1150 -> gain 50).
+    let mut disposal_date = None;
+    let next_start = post_date.last_of_month().tomorrow()?;
+    let next_before_end = next_start.last_of_month();
+    let mut probe = next_start;
+    while probe < next_before_end {
+        if year_periods
+            .iter()
+            .any(|p| p.status == PeriodStatus::Open && p.start_date <= probe && probe <= p.end_date)
+            && ledger
+                .list_entries(
+                    &manager,
+                    COMPANY,
+                    &EntryQuery {
+                        from: Some(probe),
+                        to: Some(probe),
+                        ..Default::default()
+                    },
+                )
+                .await?
+                .is_empty()
+        {
+            disposal_date = Some(probe);
+            break;
+        }
+        probe = probe.tomorrow()?;
+    }
+    let disposal_date = disposal_date.ok_or("empty disposal date after dep_month")?;
+    let disposal_period = Period {
+        from: disposal_date,
+        to: disposal_date,
+    };
+    assets
+        .dispose(
+            &manager,
+            COMPANY,
+            workstation_id,
+            &DisposalInput {
+                event: EventInput {
+                    effective_date: disposal_date,
+                    reason: "Statutory disposal proof".into(),
+                },
+                proceeds: money("1150.00"),
+                settlement_account_id: Some(cash),
+            },
+        )
+        .await?;
+    let cf_disposal = reports
+        .cash_flow(&manager, COMPANY, &[disposal_period], None)
+        .await?;
+    assert_eq!(cf_disposal.profit_or_loss[0], money("50.00"));
+    assert_eq!(cf_disposal.operating_totals[0], Money::ZERO);
+    assert!(cf_disposal
+        .non_cash_adjustments
+        .iter()
+        .any(|r| r.code == "4200" && r.amounts[0] == money("-50.00")));
+    assert!(cf_disposal.investing_activities.iter().any(|r| {
+        r.code == "1500"
+            && r.direction == CashFlowDirection::Receipt
+            && r.amounts[0] == money("1150.00")
+    }));
+    assert_eq!(cf_disposal.investing_totals[0], money("1150.00"));
+    assert_eq!(cf_disposal.unexplained_difference[0], Money::ZERO);
+    let mut c = db.get().await?;
+    let cls_after_disposal = registry
+        .call(
+            &mut **c,
+            &manager,
+            "finance.reports.cash_flow_classifications.get",
+            &json!({"company_id": COMPANY}),
+        )
+        .await?;
+    assert_eq!(
+        cls_after_disposal["result"]["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["code"] == "1500")
+            .unwrap()["classification"],
+        "investing"
+    );
+    drop(c);
+
+    // Finding 1c & 2: P&L override to Financing + gross loan draw & repayment in m3.
+    for (desc, lines) in [
+        (
+            "Overridden financing charge",
+            vec![
+                NewLine::debit(charges, money("75.00")),
+                NewLine::credit(cash, money("75.00")),
+            ],
+        ),
+        (
+            "Gross loan draw",
+            vec![
+                NewLine::debit(cash, money("1000.00")),
+                NewLine::credit(loan, money("1000.00")),
+            ],
+        ),
+        (
+            "Gross loan repayment",
+            vec![
+                NewLine::debit(loan, money("400.00")),
+                NewLine::credit(cash, money("400.00")),
+            ],
+        ),
+    ] {
+        ledger
+            .post_entry(
+                &manager,
+                COMPANY,
+                &NewEntry {
+                    entry_date: m3.from,
+                    description: desc.into(),
+                    reference: None,
+                    lines,
+                },
+                &PostOptions::default(),
+            )
+            .await?;
+    }
+    call_safe_write(
+        db,
+        services,
+        &manager,
+        "finance.reports.cash_flow_classifications.update",
+        &json!({"company_id": COMPANY, "account": "6000", "classification": "financing"}),
+    )
+    .await?;
+    let cf_gross = reports.cash_flow(&manager, COMPANY, &[m3], None).await?;
+    assert_eq!(cf_gross.operating_totals[0], Money::ZERO);
+    assert!(cf_gross.financing_activities.iter().any(|r| {
+        r.code == "6000"
+            && r.direction == CashFlowDirection::Payment
+            && r.amounts[0] == money("-75.00")
+    }));
+    assert!(cf_gross.financing_activities.iter().any(|r| {
+        r.code == "2300"
+            && r.direction == CashFlowDirection::Receipt
+            && r.amounts[0] == money("1000.00")
+    }));
+    assert!(cf_gross.financing_activities.iter().any(|r| {
+        r.code == "2300"
+            && r.direction == CashFlowDirection::Payment
+            && r.amounts[0] == money("-400.00")
+    }));
+    assert_eq!(cf_gross.unexplained_difference[0], Money::ZERO);
+    call_safe_write(
+        db,
+        services,
+        &manager,
+        "finance.reports.cash_flow_classifications.update",
+        &json!({"company_id": COMPANY, "account": "6000", "classification": "default"}),
+    )
+    .await?;
+
+    // Finding 4: stale expected_fingerprint refused on finance.reports.issue.
+    let stale = call_safe_write(
+        db,
+        services,
+        &manager,
+        "finance.reports.issue",
+        &json!({
+            "company_id": COMPANY,
+            "kind": "cash_flow",
+            "periods": [{"from": "2026-01-01", "to": "2026-12-31"}],
+            "through_entry_number": pin,
+            "expected_fingerprint": "0".repeat(64),
+        }),
+    )
+    .await;
+    assert!(matches!(
+        stale,
+        Err(bilibi_agent_api::Error::Backend(
+            bilibi_database::Error::Conflict
+        ))
+    ));
+
+    // Finding 5: single-account atomic update preserves unrelated overrides.
+    call_safe_write(
+        db,
+        services,
+        &manager,
+        "finance.reports.cash_flow_classifications.update",
+        &json!({"company_id": COMPANY, "account": "4000", "classification": "investing"}),
+    )
+    .await?;
+    call_safe_write(
+        db,
+        services,
+        &manager,
+        "finance.reports.cash_flow_classifications.update",
+        &json!({"company_id": COMPANY, "account": "5000", "classification": "financing"}),
+    )
+    .await?;
+    let mut c = db.get().await?;
+    let both = registry
+        .call(
+            &mut **c,
+            &manager,
+            "finance.reports.cash_flow_classifications.get",
+            &json!({"company_id": COMPANY}),
+        )
+        .await?;
+    let rows_both = both["result"]["accounts"].as_array().unwrap();
+    assert_eq!(
+        rows_both.iter().find(|a| a["code"] == "4000").unwrap()["classification"],
+        "investing"
+    );
+    assert_eq!(
+        rows_both.iter().find(|a| a["code"] == "5000").unwrap()["classification"],
+        "financing"
+    );
+    drop(c);
+    for code in ["4000", "5000"] {
+        call_safe_write(
+            db,
+            services,
+            &manager,
+            "finance.reports.cash_flow_classifications.update",
+            &json!({"company_id": COMPANY, "account": code, "classification": "default"}),
+        )
+        .await?;
+    }
+
+    // Finding 6 & 7: unopened book returns empty accounts cleanly, and archived company refuses writes via require_writable.
+    {
+        use bilibi_company::{CompanyService, CreateOutcome, NewCompany};
+        let companies = services.get::<CompanyService>(bilibi_company::SERVICE)?;
+        let arch = match companies
+            .create_company(
+                &admin,
+                &NewCompany {
+                    name: "Unopened and archived CF check".into(),
+                    ..NewCompany::default()
+                },
+            )
+            .await?
+        {
+            CreateOutcome::Created(c) => c.id,
+            other => return Err(format!("company create refused: {other:?}").into()),
+        };
+        crate::give_desk(db, 1, 4, arch).await?;
+        let mut c = db.get().await?;
+        let unopened = registry
+            .call(
+                &mut **c,
+                &admin,
+                "finance.reports.cash_flow_classifications.get",
+                &json!({"company_id": arch}),
+            )
+            .await?;
+        assert_eq!(unopened["result"]["accounts"], json!([]));
+        drop(c);
+        companies
+            .archive_company(&admin, arch, Some("Finding 7 archived proof"))
+            .await?;
+        let archived_write = call_safe_write(
+            db,
+            services,
+            &admin,
+            "finance.reports.cash_flow_classifications.update",
+            &json!({"company_id": arch, "account": "1000", "classification": "excluded"}),
+        )
+        .await;
+        assert!(archived_write.is_err());
+    }
+
     println!("PASS statutory statements proof: cash flow, changes in equity, snapshots & agent contracts");
     Ok(())
 }
@@ -1831,8 +2178,36 @@ pub async fn prove_closed_year_equity(db: &Db, services: &Services) -> Outcome<(
     assert!(cie.closing_entries[0]
         .iter()
         .any(|t| t.closing_entry_id == eid && t.closing_entry_number == entry.entry_number));
+
+    // Finding 3: reopening the fiscal year preserves the closing-entry tie when pinned at/before close.
+    ledger
+        .reopen_fiscal_year(
+            &manager,
+            COMPANY,
+            year_2026.id,
+            "Walkthrough reopen tie proof",
+        )
+        .await?;
+    let pinned_after_reopen = reports
+        .changes_in_equity(&manager, COMPANY, &[full], Some(entry.entry_number))
+        .await?;
+    assert_eq!(
+        pinned_after_reopen.closing_entry_transfers[0],
+        cie.closing_entry_transfers[0]
+    );
+    assert!(pinned_after_reopen.closing_entries[0]
+        .iter()
+        .any(|t| t.closing_entry_id == eid && t.closing_entry_number == entry.entry_number));
+    let unpinned_after_reopen = reports
+        .changes_in_equity(&manager, COMPANY, &[full], None)
+        .await?;
+    assert_eq!(
+        unpinned_after_reopen.closing_entry_transfers[0],
+        Money::ZERO
+    );
+    assert!(unpinned_after_reopen.closing_entries[0].is_empty());
     println!(
-        "PASS Company 001 year-end close equity tie: entry #{} transferred {}, closing equity {}",
+        "PASS Company 001 year-end close equity tie: entry #{} transferred {}, closing equity {} (reopen tie preserved at cutoff)",
         entry.entry_number, cie.closing_entry_transfers[0], cie.closing_total_equity[0]
     );
     Ok(())

@@ -1,8 +1,9 @@
 //! Statement of cash flows (MFRS 107 / IAS 7, indirect method) and per-account
-//! cash flow classification rules. Every figure comes from `Ledger` totals
-//! read at one `through_entry_number`, reconciled to the opening and closing
-//! `CashPosition` balances.
-use crate::statement::{self, add, Column as Totals};
+//! cash flow classification rules. Every figure comes from `Ledger` facade
+//! totals and entry evidence at one `through_entry_number`, reconciled to
+//! opening and closing `CashPosition` balances.
+use crate::cash_flow_engine;
+use crate::statement::add;
 use crate::{
     authorize, balance, flow, json, layout, periods_checked, Header, Period, Read, Reports,
     ReportsError, Result, CASH_FLOW_CLASSIFICATIONS, VIEW,
@@ -18,7 +19,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use tokio_postgres::GenericClient;
 
 const CODE_LIMIT: usize = 50;
-const FIXED_ASSETS_MODULE: &str = "finance/fixed_assets";
 
 /// How an account's movement is treated on the indirect statement of cash flows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -71,6 +71,16 @@ impl CashFlowClassification {
     }
 }
 
+/// Whether a cash flow row aggregates gross receipts, gross payments, or a
+/// net adjustment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CashFlowDirection {
+    Net,
+    Receipt,
+    Payment,
+}
+
 /// One account line inside operating adjustments, working capital, investing,
 /// or financing activities, signed by its cash effect (credits less debits).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -82,6 +92,7 @@ pub struct CashFlowRow {
     pub parent_id: Option<i64>,
     pub active: bool,
     pub classification: CashFlowClassification,
+    pub direction: CashFlowDirection,
     pub amounts: Vec<Money>,
 }
 
@@ -319,199 +330,9 @@ fn nearest_classification(
     None
 }
 
-fn net_credit(totals: &Totals, account_id: i64) -> Money {
-    totals
-        .get(&account_id)
-        .map_or(Money::ZERO, |(debits, credits)| *credits - *debits)
-}
-
-fn sum_rows(rows: &[CashFlowRow], width: usize) -> Vec<Money> {
+pub(crate) fn sum_rows(rows: &[CashFlowRow], width: usize) -> Vec<Money> {
     rows.iter()
         .fold(vec![Money::ZERO; width], |acc, r| add(&acc, &r.amounts))
-}
-
-fn build_cash_flow(
-    accounts: &[Account],
-    flow_non_closing: &[Totals],
-    opening_balances: &[Totals],
-    closing_balances: &[Totals],
-    period_all_entries: &[Totals],
-    cash_sections: &[layout::Section],
-    cash_membership: &BTreeMap<i64, usize>,
-    classifications: &HashMap<i64, CashFlowClassification>,
-    unmatched_codes: Vec<String>,
-    header: Header,
-) -> CashFlow {
-    let width = flow_non_closing.len();
-    let mut posting: Vec<&Account> = accounts.iter().filter(|a| !a.is_group).collect();
-    posting.sort_by(|a, b| a.code.cmp(&b.code));
-
-    let profit_or_loss: Vec<Money> = (0..width)
-        .map(|i| {
-            posting
-                .iter()
-                .filter(|a| matches!(a.account_type, AccountType::Income | AccountType::Expense))
-                .map(|a| net_credit(&flow_non_closing[i], a.id))
-                .sum()
-        })
-        .collect();
-
-    let mut non_cash_adjustments = Vec::new();
-    let mut working_capital_changes = Vec::new();
-    let mut investing_activities = Vec::new();
-    let mut financing_activities = Vec::new();
-    let mut unexplained_accounts = Vec::new();
-
-    for account in &posting {
-        let is_ie = matches!(
-            account.account_type,
-            AccountType::Income | AccountType::Expense
-        );
-        let cls = classifications
-            .get(&account.id)
-            .copied()
-            .unwrap_or(CashFlowClassification::Excluded);
-        let amounts: Vec<Money> = (0..width)
-            .map(|i| net_credit(&flow_non_closing[i], account.id))
-            .collect();
-        let any_nonzero = amounts.iter().any(|m| !m.is_zero());
-
-        if !is_ie && any_nonzero {
-            let row = CashFlowRow {
-                account_id: account.id,
-                code: account.code.clone(),
-                name: account.name.clone(),
-                account_type: account.account_type,
-                parent_id: account.parent_id,
-                active: account.active,
-                classification: cls,
-                amounts: amounts.clone(),
-            };
-            match cls {
-                CashFlowClassification::NonCashAdjustment => non_cash_adjustments.push(row),
-                CashFlowClassification::OperatingWorkingCapital => {
-                    working_capital_changes.push(row)
-                }
-                CashFlowClassification::Investing => investing_activities.push(row),
-                CashFlowClassification::Financing => financing_activities.push(row),
-                CashFlowClassification::CashAndCashEquivalents
-                | CashFlowClassification::Excluded => {}
-            }
-        }
-
-        let in_cash_pos = cash_membership.contains_key(&account.id);
-        let in_activity = !is_ie
-            && matches!(
-                cls,
-                CashFlowClassification::NonCashAdjustment
-                    | CashFlowClassification::OperatingWorkingCapital
-                    | CashFlowClassification::Investing
-                    | CashFlowClassification::Financing
-            );
-        let mut diff_amounts = Vec::with_capacity(width);
-        let mut reason: Option<&'static str> = None;
-        for i in 0..width {
-            let m_nc = amounts[i];
-            let m_all = net_credit(&period_all_entries[i], account.id);
-            let closing_delta = if in_cash_pos {
-                m_nc - m_all
-            } else {
-                Money::ZERO
-            };
-            let base_delta = if is_ie {
-                if in_cash_pos {
-                    if !m_nc.is_zero() {
-                        reason = Some("Income or expense account is listed in Cash position");
-                    }
-                    -m_nc
-                } else {
-                    Money::ZERO
-                }
-            } else if in_cash_pos && in_activity {
-                if !m_nc.is_zero() {
-                    reason = Some("In Cash position, but classified under cash flow activities");
-                }
-                -m_nc
-            } else if !in_cash_pos && !in_activity {
-                if !m_nc.is_zero() {
-                    reason = Some(if cls == CashFlowClassification::Excluded {
-                        "Excluded from cash flow activities"
-                    } else {
-                        "Classified as cash and cash equivalents, but not in Cash position"
-                    });
-                }
-                m_nc
-            } else {
-                Money::ZERO
-            };
-            if reason.is_none() && !closing_delta.is_zero() {
-                reason = Some("Year-end closing entry posted to a Cash position account");
-            }
-            diff_amounts.push(base_delta + closing_delta);
-        }
-        if diff_amounts.iter().any(|m| !m.is_zero()) {
-            unexplained_accounts.push(CashFlowDifference {
-                account_id: account.id,
-                code: account.code.clone(),
-                name: account.name.clone(),
-                account_type: account.account_type,
-                classification: cls,
-                reason: reason
-                    .unwrap_or("Does not reconcile between Cash position and cash flow activities")
-                    .to_owned(),
-                amounts: diff_amounts,
-            });
-        }
-    }
-
-    let non_cash_adjustments_totals = sum_rows(&non_cash_adjustments, width);
-    let working_capital_totals = sum_rows(&working_capital_changes, width);
-    let operating_totals = add(
-        &add(&profit_or_loss, &non_cash_adjustments_totals),
-        &working_capital_totals,
-    );
-    let investing_totals = sum_rows(&investing_activities, width);
-    let financing_totals = sum_rows(&financing_activities, width);
-    let net_change_in_cash = add(
-        &add(&operating_totals, &investing_totals),
-        &financing_totals,
-    );
-
-    let (_, opening_cash) =
-        statement::cash_position(accounts, cash_sections, cash_membership, opening_balances);
-    let (_, closing_cash) =
-        statement::cash_position(accounts, cash_sections, cash_membership, closing_balances);
-    let actual_change_in_cash: Vec<Money> = closing_cash
-        .iter()
-        .zip(&opening_cash)
-        .map(|(close, open)| *close - *open)
-        .collect();
-    let unexplained_difference: Vec<Money> = actual_change_in_cash
-        .iter()
-        .zip(&net_change_in_cash)
-        .map(|(actual, net)| *actual - *net)
-        .collect();
-
-    CashFlow {
-        header,
-        unmatched_codes,
-        profit_or_loss,
-        non_cash_adjustments,
-        non_cash_adjustments_totals,
-        working_capital_changes,
-        working_capital_totals,
-        operating_totals,
-        investing_activities,
-        investing_totals,
-        financing_activities,
-        financing_totals,
-        net_change_in_cash,
-        opening_cash,
-        closing_cash,
-        actual_change_in_cash,
-        unexplained_difference,
-        unexplained_accounts,
-    }
 }
 
 impl Reports {
@@ -567,47 +388,16 @@ impl Reports {
         }
     }
 
-    async fn fixed_asset_non_cash_accounts(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        company_id: i64,
-        to: Option<jiff::civil::Date>,
-        through_entry_number: Option<i64>,
-    ) -> Result<HashSet<i64>> {
-        let totals = self
-            .ledger
-            .account_totals_by_owner_on(
-                client,
-                scope,
-                company_id,
-                &TotalsQuery {
-                    from: None,
-                    to,
-                    through_entry_number,
-                    exclude_closing: true,
-                },
-            )
-            .await?;
-        Ok(totals
-            .rows
-            .into_iter()
-            .filter(|row| {
-                row.account.account_type == AccountType::Asset
-                    && row.owner_module.as_deref() == Some(FIXED_ASSETS_MODULE)
-                    && row.credits > row.debits
-            })
-            .map(|row| row.account.id)
-            .collect())
-    }
-
     pub(crate) async fn cash_flow_classifications_read(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         company_id: i64,
     ) -> Result<(Value, Vec<AccountCashFlowClassification>, Vec<String>)> {
-        let read = self
+        let configured = self
+            .classifications_setting(client, scope, company_id)
+            .await?;
+        let read = match self
             .read(
                 client,
                 scope,
@@ -615,19 +405,32 @@ impl Reports {
                 vec![TotalsQuery::default()],
                 None,
             )
-            .await?;
-        let fixed_asset_non_cash_ids = self
-            .fixed_asset_non_cash_accounts(
-                client,
-                scope,
-                company_id,
-                None,
-                Some(read.through_entry_number),
-            )
-            .await?;
-        let configured = self
-            .classifications_setting(client, scope, company_id)
-            .await?;
+            .await
+        {
+            Ok(read) => read,
+            Err(ReportsError::BookNotOpen) => {
+                let mut unmatched = Vec::new();
+                for (code, _) in parse_configured(&configured) {
+                    if !unmatched.contains(&code) {
+                        unmatched.push(code);
+                    }
+                }
+                return Ok((configured, Vec::new(), unmatched));
+            }
+            Err(error) => return Err(error),
+        };
+        let entries = cash_flow_engine::list_non_closing_entries(
+            &self.ledger,
+            client,
+            scope,
+            company_id,
+            None,
+            None,
+            read.through_entry_number,
+        )
+        .await?;
+        let fixed_asset_non_cash_ids =
+            cash_flow_engine::fixed_asset_depreciation_accounts(&entries, &read.accounts);
         let cash = read.arrange("cash_position");
         let bs = read.arrange("balance_sheet");
         let resolved = resolve_classifications(
@@ -689,15 +492,18 @@ impl Reports {
             .read(client, scope, company_id, windows, through)
             .await?;
         let max_to = periods.iter().map(|p| p.to).max();
-        let fixed_asset_non_cash_ids = self
-            .fixed_asset_non_cash_accounts(
-                client,
-                scope,
-                company_id,
-                max_to,
-                Some(read.through_entry_number),
-            )
-            .await?;
+        let entries = cash_flow_engine::list_non_closing_entries(
+            &self.ledger,
+            client,
+            scope,
+            company_id,
+            None,
+            max_to,
+            read.through_entry_number,
+        )
+        .await?;
+        let fixed_asset_non_cash_ids =
+            cash_flow_engine::fixed_asset_depreciation_accounts(&entries, &read.accounts);
         let configured = self
             .classifications_setting(client, scope, company_id)
             .await?;
@@ -729,8 +535,10 @@ impl Reports {
         let (flow_non_closing, rest) = read.columns.split_at(n);
         let (opening_balances, rest) = rest.split_at(n);
         let (closing_balances, period_all_entries) = rest.split_at(n);
-        let report = build_cash_flow(
+        let report = cash_flow_engine::build_cash_flow(
             &read.accounts,
+            periods,
+            &entries,
             flow_non_closing,
             opening_balances,
             closing_balances,

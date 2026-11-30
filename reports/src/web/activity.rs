@@ -1,6 +1,6 @@
 //! Account entries drill-down view (`Bilimbi Reports.Web.AccountActivityLive`).
-use super::figures::{amount, render, row, table, text, EntryLink};
-use super::{company, Pages, PATH};
+use super::figures::{amount, render as fig_render, row, table, text, EntryLink};
+use super::{Pages, PATH};
 use crate::AccountActivity;
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -8,7 +8,8 @@ use bilibi_datetime::{Clock, DisplayContext, FinancialYears, Format, Period, Pre
 use bilibi_finance_ledger::People;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    params, Button, Card, EmptyState, Fact, Facts, Html, ListColumns, ListState, StatusKind,
+    params, Button, Card, Choice, EmptyState, Fact, Facts, FilterToolbar, FlashMap, Html,
+    ListColumns, ListState, StatusKind, ToolbarControl,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -44,7 +45,7 @@ pub(super) fn activity(
     names: &People,
 ) -> Result<Vec<Html>> {
     let units = a.minor_units;
-    let totals = render(Facts {
+    let totals = fig_render(Facts {
         id: "activity-totals",
         items: vec![
             Fact {
@@ -82,7 +83,7 @@ pub(super) fn activity(
             desc.push_str(" · reversed");
         }
         let instant = display.render(e.posted_at, Format::DateTime, Precision::Minute);
-        let posted = render(Posted {
+        let posted = fig_render(Posted {
             id: &format!("activity-entry-{}-posted", e.id),
             instant: bilibi_ui::flex_table::Instant::new(
                 &instant.iso,
@@ -98,7 +99,7 @@ pub(super) fn activity(
             row(&format!("activity-entry-{}", e.id))
                 .slot(
                     "entry",
-                    render(EntryLink {
+                    fig_render(EntryLink {
                         id: e.id,
                         number: e.entry_number,
                     })?,
@@ -141,7 +142,7 @@ pub(super) fn activity(
     )?;
     let mut parts = vec![
         totals,
-        render(Card {
+        fig_render(Card {
             id: "activity-entries-card",
             class: "mt-4",
             inner_class: "p-0",
@@ -165,7 +166,7 @@ pub(super) fn activity(
             if query.get("closing").is_some_and(|v| v == "excluded") {
                 q.insert("closing".into(), "excluded".into());
             }
-            parts.push(render(Button {
+            parts.push(fig_render(Button {
                 id: "activity-next",
                 href: &params::address(&format!("{PATH}/accounts/{}", a.account.id), &q),
                 body: Html::text("Next entries"),
@@ -305,4 +306,49 @@ pub(crate) fn clear_flash(flash: &mut Option<(StatusKind, String)>, value: &Valu
     {
         *flash = None;
     }
+}
+
+pub(crate) fn company(scope: &Scope) -> Result<i64> {
+    scope
+        .current_company()
+        .map(|id| id.get())
+        .ok_or(Error::Forbidden)
+}
+
+pub(crate) fn render(template: impl Template) -> Result<Html> {
+    Html::render(&template).map_err(|_| Error::Internal)
+}
+
+pub(super) fn compare_toolbar(view: &str, selected: &str) -> Result<Html> {
+    let mut choices = vec![
+        Choice::new("Same dates last year", "year"),
+        Choice::new("Previous period", "previous"),
+    ];
+    if view != "overview" {
+        choices.push(Choice::new("No comparison", "none"));
+    }
+    let mut toolbar = FilterToolbar::new(
+        "report-comparison",
+        vec![ToolbarControl::select(
+            "report-comparison-choice",
+            "compare",
+            "Compare with",
+            selected,
+            choices,
+        )],
+    );
+    toolbar.event = "compare";
+    render(toolbar)
+}
+
+#[derive(Template)]
+#[template(path = "page.html")]
+pub(super) struct PageView<'a> {
+    pub(super) id: &'a str,
+    pub(super) before: Vec<Html>,
+    pub(super) after: Vec<Html>,
+    pub(super) filter: Option<Html>,
+    pub(super) compare: Option<Html>,
+    pub(super) timezone_request: &'a str,
+    pub(super) flash: FlashMap<'a>,
 }

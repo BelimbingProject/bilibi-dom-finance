@@ -7,7 +7,8 @@ mod sections;
 mod statements;
 
 pub(crate) use self::activity::clear_flash;
-use self::activity::{period, period_event};
+pub(super) use self::activity::{company, render};
+use self::activity::{period, period_event, PageView};
 use crate::{ActivityQuery, Reports, ReportsError};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -21,8 +22,7 @@ use bilibi_ui::{
         self, LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest, Subscription,
     },
-    params, Choice, FilterToolbar, FlashMap, Html, ListColumns, ListSpec, ListState, StatusKind,
-    Tab, Tabs, ToolbarControl, NO_FLASH,
+    params, Html, ListColumns, ListSpec, ListState, StatusKind, Tab, Tabs, NO_FLASH,
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -78,7 +78,8 @@ struct State {
     framed: bool,
     auditor_pack: Option<String>,
     can_issue: bool,
-    issue_confirm: bool,
+    displayed_fingerprint: Option<String>,
+    issue_confirm: Option<(i64, String)>,
     flash: Option<(StatusKind, String)>,
 }
 
@@ -135,7 +136,8 @@ impl State {
             framed: request.framed,
             auditor_pack: None,
             can_issue: false,
-            issue_confirm: false,
+            displayed_fingerprint: None,
+            issue_confirm: None,
             flash: None,
         };
         state.canonicalize();
@@ -153,6 +155,14 @@ impl State {
     }
     fn compare(&self) -> bool {
         self.query.get("compare").is_none_or(|s| s != "none")
+    }
+
+    fn loaded_through(&self) -> Option<i64> {
+        self.loaded
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(figures::Report::header)
+            .map(|h| h.through_entry_number)
     }
 
     fn canonicalize(&mut self) {
@@ -192,6 +202,7 @@ impl State {
         // Clear before reading: a commit during the read schedules another pass.
         self.dirty.store(false, Ordering::SeqCst);
         self.can_issue = self.may(scope, crate::ISSUE).await?;
+        self.displayed_fingerprint = None;
         let company = company(scope)?;
         let through = self.pinned();
         let reports = &self.pages.reports;
@@ -288,6 +299,25 @@ impl State {
                 }
             }
         });
+        self.displayed_fingerprint = None;
+        if !self.activity && self.can_issue {
+            if let Some(loaded_through) = self.loaded_through() {
+                let current = crate::Period {
+                    from: self.filter.period.from,
+                    to: self.filter.period.to,
+                };
+                self.displayed_fingerprint = statements::displayed_fingerprint(
+                    reports,
+                    scope,
+                    company,
+                    self.view(),
+                    &self.query,
+                    current,
+                    loaded_through,
+                )
+                .await;
+            }
+        }
         Ok(())
     }
 
@@ -317,15 +347,20 @@ impl State {
                 ));
                 return Ok(());
             }
-            self.issue_confirm = true;
+            if let (Some(through), Some(fp)) = (
+                self.pinned().or_else(|| self.loaded_through()),
+                self.displayed_fingerprint.clone(),
+            ) {
+                self.issue_confirm = Some((through, fp));
+            }
             return Ok(());
         }
         if kind == "cancel_issue_snapshot" {
-            self.issue_confirm = false;
+            self.issue_confirm = None;
             return Ok(());
         }
         if kind == "confirm_issue_snapshot" {
-            self.issue_confirm = false;
+            let confirm = self.issue_confirm.take();
             if !self.may(scope, crate::ISSUE).await? {
                 self.flash = Some((
                     StatusKind::Error,
@@ -337,14 +372,15 @@ impl State {
                 from: self.filter.period.from,
                 to: self.filter.period.to,
             };
-            let through = self.pinned().or_else(|| {
-                self.loaded
-                    .as_ref()
-                    .and_then(|r| r.as_ref().ok())
-                    .and_then(figures::Report::header)
-                    .map(|h| h.through_entry_number)
-            });
-            if let Some(flash) = statements::submit_issue_snapshot(
+            let through = confirm
+                .as_ref()
+                .map(|(pin, _)| *pin)
+                .or_else(|| self.pinned())
+                .or_else(|| self.loaded_through());
+            let fp = confirm
+                .map(|(_, fp)| fp)
+                .or_else(|| self.displayed_fingerprint.clone());
+            let (flash, needs_reload) = statements::submit_issue_snapshot(
                 &self.pages,
                 scope,
                 credential,
@@ -352,11 +388,15 @@ impl State {
                 &self.query,
                 current,
                 through,
+                fp.as_deref(),
                 company(scope)?,
             )
-            .await
-            {
+            .await;
+            if let Some(flash) = flash {
                 self.flash = Some(flash);
+            }
+            if needs_reload {
+                self.load(scope).await?;
             }
             return Ok(());
         }
@@ -529,15 +569,10 @@ impl State {
                 self.framed,
             )?);
         }
-        if self.issue_confirm {
-            let through = self.pinned().or_else(|| {
-                report
-                    .and_then(figures::Report::header)
-                    .map(|h| h.through_entry_number)
-            });
+        if let Some((through, _)) = &self.issue_confirm {
             after.push(statements::issue_snapshot_dialog(
                 statements::view_label(self.view()),
-                through,
+                Some(*through),
             )?);
         }
         let mut flash = NO_FLASH;
@@ -571,25 +606,7 @@ impl State {
                     .get("compare")
                     .map(String::as_str)
                     .unwrap_or("year");
-                let mut choices = vec![
-                    Choice::new("Same dates last year", "year"),
-                    Choice::new("Previous period", "previous"),
-                ];
-                if self.view() != "overview" {
-                    choices.push(Choice::new("No comparison", "none"));
-                }
-                let mut toolbar = FilterToolbar::new(
-                    "report-comparison",
-                    vec![ToolbarControl::select(
-                        "report-comparison-choice",
-                        "compare",
-                        "Compare with",
-                        selected,
-                        choices,
-                    )],
-                );
-                toolbar.event = "compare";
-                Some(render(toolbar)?)
+                Some(activity::compare_toolbar(self.view(), selected)?)
             },
             timezone_request: &self.timezone_request,
         }
@@ -708,7 +725,7 @@ impl LiveState<Scope, Error> for State {
                 LiveInput::Params(query) => {
                     // A patch keeps the flash, as Bilimbi's handle_params does.
                     self.auditor_pack = None;
-                    self.issue_confirm = false;
+                    self.issue_confirm = None;
                     self.query = query.clone();
                     self.list = ListState::parse(query, self.list.spec().clone().into())
                         .map_err(|_| Error::Internal)?;
@@ -753,27 +770,4 @@ impl State {
             Err(error) => Err(error),
         }
     }
-}
-
-fn company(scope: &Scope) -> Result<i64> {
-    scope
-        .current_company()
-        .map(|id| id.get())
-        .ok_or(Error::Forbidden)
-}
-
-fn render(template: impl Template) -> Result<Html> {
-    Html::render(&template).map_err(|_| Error::Internal)
-}
-
-#[derive(Template)]
-#[template(path = "page.html")]
-struct PageView<'a> {
-    id: &'a str,
-    before: Vec<Html>,
-    after: Vec<Html>,
-    filter: Option<Html>,
-    compare: Option<Html>,
-    timezone_request: &'a str,
-    flash: FlashMap<'a>,
 }

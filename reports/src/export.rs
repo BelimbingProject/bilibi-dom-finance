@@ -16,6 +16,14 @@ pub(crate) struct Downloads {
     pub locales: Arc<Locales>,
 }
 
+fn cash_flow_row_label(row: &crate::CashFlowRow) -> String {
+    match row.direction {
+        crate::CashFlowDirection::Receipt => format!("{} · {} — receipts", row.name, row.code),
+        crate::CashFlowDirection::Payment => format!("{} · {} — payments", row.name, row.code),
+        crate::CashFlowDirection::Net => format!("{} · {}", row.name, row.code),
+    }
+}
+
 #[derive(Template)]
 #[template(
     source = r#"<!doctype html><html><head><meta charset="utf-8"><title>{{ title }}</title></head><body><h1>{{ title }}</h1><p>Management reports, not audited statements. {{ currency }}</p><table width="100%" cellpadding="6"><thead><tr>{% for cell in headers %}<th align="{% if loop.first %}left{% else %}right{% endif %}">{{ cell }}</th>{% endfor %}</tr></thead><tbody>{% for row in pdf_rows %}<tr>{% for cell in row %}<td align="{% if loop.first %}left{% else %}right{% endif %}">{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></body></html>"#,
@@ -330,11 +338,7 @@ impl Downloads {
                 );
                 s.heading("Investing activities", &r.header);
                 for row in &r.investing_activities {
-                    s.line(
-                        &format!("{} · {}", row.name, row.code),
-                        &row.amounts,
-                        &r.header,
-                    );
+                    s.line(&cash_flow_row_label(row), &row.amounts, &r.header);
                 }
                 s.line(
                     "Net cash from investing activities",
@@ -343,11 +347,7 @@ impl Downloads {
                 );
                 s.heading("Financing activities", &r.header);
                 for row in &r.financing_activities {
-                    s.line(
-                        &format!("{} · {}", row.name, row.code),
-                        &row.amounts,
-                        &r.header,
-                    );
+                    s.line(&cash_flow_row_label(row), &row.amounts, &r.header);
                 }
                 s.line(
                     "Net cash from financing activities",

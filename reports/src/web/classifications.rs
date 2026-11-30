@@ -89,23 +89,21 @@ impl View {
     ) -> Result<Option<(StatusKind, String)>> {
         let code = value["id"].as_str().unwrap_or_default().trim();
         let chosen = value["value"].as_str().unwrap_or_default().trim();
-        let mut next = self.configured.clone();
-        next.retain(|item| item["account"].as_str().map(str::trim) != Some(code));
-        if chosen != "default" && !chosen.is_empty() {
-            next.push(json!({"account": code, "classification": chosen}));
-        }
         let cid = company(scope)?;
         let call = Call {
             scope,
             credential,
             service: "finance/reports.section-pages",
             event: "save_classification",
-            contract: "finance.reports.cash_flow_classifications.set",
+            contract: "finance.reports.cash_flow_classifications.update",
         };
         let key = format!("cf_{code}");
         match pages
             .contracts
-            .submit(&call, json!({"company_id": cid, "classifications": next}))
+            .submit(
+                &call,
+                json!({"company_id": cid, "account": code, "classification": chosen}),
+            )
             .await
         {
             Ok(_) => {
