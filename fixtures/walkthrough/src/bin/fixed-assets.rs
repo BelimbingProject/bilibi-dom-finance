@@ -1,7 +1,7 @@
 //! NX1 running proof against a fresh disposable PostgreSQL database. All
 //! business records are created through the real facades, never seed SQL.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Db, Error};
+use bilibi_database::{Db, Error};
 use bilibi_finance_fixed_assets::{
     AcquisitionInput, Assumptions, FixedAssets, FixedAssetsError as F, Method, RevisionInput,
 };
@@ -27,7 +27,7 @@ inventory::submit! { Contribution::new(bilibi_authz::VOCABULARY,"walkthrough.fix
     domains:&[],verbs:&[],capabilities:&[],system_principals:&[],
     roles:&[
         bilibi_authz::RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&bilibi_finance_fixed_assets::CAPABILITIES},
-        bilibi_authz::RoleDefinition {code:"staff",name:"staff",description:"Walkthrough fixture role",grant_all:false,capabilities:&[bilibi_finance_fixed_assets::VIEW]},
+        bilibi_authz::RoleDefinition {code:"clerk",name:"clerk",description:"Walkthrough fixture role",grant_all:false,capabilities:&[bilibi_finance_fixed_assets::VIEW]},
     ],
 }) }
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
@@ -58,8 +58,16 @@ fn input(revision: i64) -> AcquisitionInput {
         annual_rate: None,
     }
 }
-async fn post(l: &Ledger, s: &Scope, cost: i64, credit: i64, amount: &str) -> Outcome<Entry> {
+async fn post(
+    db: &mut bilibi_database::Db,
+    l: &Ledger,
+    s: &Scope,
+    cost: i64,
+    credit: i64,
+    amount: &str,
+) -> Outcome<Entry> {
     Ok(l.post_entry(
+        db,
         s,
         COMPANY,
         &NewEntry {
@@ -100,17 +108,19 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    bilibi_database::migrate(&db, &modules).await?;
-    let services = bilibi_finance_walkthrough_fixture::services(&db, &modules)?;
-    install(&db, &services).await?;
-    run(&db, &services).await?;
+    bilibi_web::verify_composition(db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    let services = bilibi_finance_walkthrough_fixture::services(&pool, &modules)?;
+    install(db, &services).await?;
+    run(&pool, db, &services).await?;
     println!("NX1: all acquisition, schedule, scope, concurrency, audit and SQL proofs passed");
     Ok(())
 }
-async fn run(db: &Db, services: &Services) -> Outcome<()> {
+async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services) -> Outcome<()> {
     let f = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
     let l = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let p = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
@@ -119,7 +129,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let admin = sign_in(db, services, 1, 4).await?;
     let staff = sign_in(db, services, 1, 3).await?;
     let other = sign_in(db, services, 2, 5).await?;
-    let chart = l.list_accounts(&manager, COMPANY).await?;
+    let chart = l.list_accounts(db, &manager, COMPANY).await?;
     let find = |code: &str| {
         chart
             .iter()
@@ -130,6 +140,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let capital = find("3000")?;
     let cost = l
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("1200", "Asset cost", AccountType::Asset),
@@ -137,6 +148,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let accumulated = l
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("1290", "Accumulated depreciation", AccountType::Asset),
@@ -157,7 +169,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     refused(
         "staff cannot configure",
-        f.create_category(&staff, COMPANY, "Denied", &defaults)
+        f.create_category(db, &staff, COMPANY, "Denied", &defaults)
             .await,
         |e| matches!(e, F::Unauthorized),
     )?;
@@ -165,46 +177,49 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     bad.reason = " ".into();
     refused(
         "reason required before SQL",
-        f.create_category(&manager, COMPANY, "Invalid", &bad).await,
+        f.create_category(db, &manager, COMPANY, "Invalid", &bad)
+            .await,
         |e| matches!(e,F::Invalid(v) if v[0].field=="reason"),
     )?;
     bad = defaults.clone();
     bad.accumulated_account_id = cost.id;
     refused(
         "distinct cost and accumulated",
-        f.create_category(&manager, COMPANY, "Invalid", &bad).await,
+        f.create_category(db, &manager, COMPANY, "Invalid", &bad)
+            .await,
         |e| matches!(e, F::Invalid(_)),
     )?;
     bad = defaults.clone();
     bad.gain_account_id = cost.id;
     refused(
         "gain must be income",
-        f.create_category(&manager, COMPANY, "Invalid", &bad).await,
+        f.create_category(db, &manager, COMPANY, "Invalid", &bad)
+            .await,
         |e| matches!(e, F::Invalid(_)),
     )?;
     let original = f
-        .create_category(&manager, COMPANY, "  Equipment  ", &defaults)
+        .create_category(db, &manager, COMPANY, "  Equipment  ", &defaults)
         .await?;
     assert_eq!(original.name, "Equipment");
     assert_eq!(original.defaults.assumptions.annual_rate, None);
     refused(
         "duplicate trimmed name",
-        f.create_category(&manager, COMPANY, "Equipment", &defaults)
+        f.create_category(db, &manager, COMPANY, "Equipment", &defaults)
             .await,
         |e| matches!(e, F::Invalid(_)),
     )?;
-    let source = post(&l, &manager, cost.id, capital, "100.01").await?;
+    let source = post(db, &l, &manager, cost.id, capital, "100.01").await?;
     let mut a = input(original.id);
     refused(
         "staff cannot acquire",
-        f.acquire_from_entry(&staff, COMPANY, source.id, 1, &a)
+        f.acquire_from_entry(db, &staff, COMPANY, source.id, 1, &a)
             .await,
         |e| matches!(e, F::Unauthorized),
     )?;
     a.in_service_date = date(2026, 1, 16);
     refused(
         "service cannot precede acquisition",
-        f.acquire_from_entry(&manager, COMPANY, source.id, 1, &a)
+        f.acquire_from_entry(db, &manager, COMPANY, source.id, 1, &a)
             .await,
         |e| matches!(e, F::Invalid(_)),
     )?;
@@ -212,27 +227,27 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     a.residual_value = Some(Money::parse("0.001", MinorUnits::new(4).unwrap())?);
     refused(
         "residual book precision",
-        f.acquire_from_entry(&manager, COMPANY, source.id, 1, &a)
+        f.acquire_from_entry(db, &manager, COMPANY, source.id, 1, &a)
             .await,
         |e| matches!(e, F::Invalid(_)),
     )?;
     a.residual_value = Some(money("101"));
     refused(
         "residual cannot exceed cost",
-        f.acquire_from_entry(&manager, COMPANY, source.id, 1, &a)
+        f.acquire_from_entry(db, &manager, COMPANY, source.id, 1, &a)
             .await,
         |e| matches!(e, F::Invalid(_)),
     )?;
     a.residual_value = None;
     refused(
         "credit is not acquisition",
-        f.acquire_from_entry(&manager, COMPANY, source.id, 2, &a)
+        f.acquire_from_entry(db, &manager, COMPANY, source.id, 2, &a)
             .await,
         |e| matches!(e, F::NotAcquisitionDebit),
     )?;
     refused(
         "missing line",
-        f.acquire_from_entry(&manager, COMPANY, source.id, 7, &a)
+        f.acquire_from_entry(db, &manager, COMPANY, source.id, 7, &a)
             .await,
         |e| matches!(e, F::EntryLineNotFound),
     )?;
@@ -240,19 +255,19 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         a.life_months = Some(life);
         refused(
             "useful life bounds",
-            f.acquire_from_entry(&manager, COMPANY, source.id, 1, &a)
+            f.acquire_from_entry(db, &manager, COMPANY, source.id, 1, &a)
                 .await,
             |e| matches!(e, F::Invalid(v) if v[0].field == "life_months"),
         )?;
     }
     a.life_months = None;
     let acquired = f
-        .acquire_from_entry(&manager, COMPANY, source.id, 1, &a)
+        .acquire_from_entry(db, &manager, COMPANY, source.id, 1, &a)
         .await?;
     assert_eq!(acquired.asset_number, 1);
     assert_eq!(acquired.cost, money("100.01"));
     assert_eq!(acquired.acquisition_date, date(2026, 1, 17));
-    let detail = f.get_asset(&manager, COMPANY, acquired.id).await?;
+    let detail = f.get_asset(db, &manager, COMPANY, acquired.id).await?;
     assert_eq!(detail.schedule.len(), 2);
     assert_eq!(detail.schedule[0].period, date(2026, 1, 1));
     assert_eq!(detail.schedule[0].amount, money("50.01"));
@@ -270,7 +285,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     refused(
         "whole source consumed once",
-        f.acquire_from_entry(&manager, COMPANY, source.id, 1, &a)
+        f.acquire_from_entry(db, &manager, COMPANY, source.id, 1, &a)
             .await,
         |e| matches!(e, F::Invalid(_)),
     )?;
@@ -291,33 +306,39 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         invalid_revision.assumptions.annual_rate = rate;
         refused(
             "invalid reducing rate",
-            f.revise_category(&manager, COMPANY, original.category_id, &invalid_revision)
-                .await,
+            f.revise_category(
+                db,
+                &manager,
+                COMPANY,
+                original.category_id,
+                &invalid_revision,
+            )
+            .await,
             |e| matches!(e, F::Invalid(_)),
         )?;
     }
     let revision = f
-        .revise_category(&manager, COMPANY, original.category_id, &revised)
+        .revise_category(db, &manager, COMPANY, original.category_id, &revised)
         .await?;
-    let history = f.list_categories(&manager, COMPANY).await?;
+    let history = f.list_categories(db, &manager, COMPANY).await?;
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].revisions.len(), 2);
     assert_eq!(history[0].revision.id, revision.id);
     assert_eq!(
-        f.get_asset(&manager, COMPANY, acquired.id)
+        f.get_asset(db, &manager, COMPANY, acquired.id)
             .await?
             .asset
             .assumptions
             .life_months,
         2
     );
-    let rb_source = post(&l, &manager, cost.id, capital, "1200").await?;
+    let rb_source = post(db, &l, &manager, cost.id, capital, "1200").await?;
     let mut rb = input(revision.id);
     rb.residual_value = Some(money("100"));
     let rb_asset = f
-        .acquire_from_entry(&manager, COMPANY, rb_source.id, 1, &rb)
+        .acquire_from_entry(db, &manager, COMPANY, rb_source.id, 1, &rb)
         .await?;
-    let rb_detail = f.get_asset(&manager, COMPANY, rb_asset.id).await?;
+    let rb_detail = f.get_asset(db, &manager, COMPANY, rb_asset.id).await?;
     let amounts = rb_detail
         .schedule
         .iter()
@@ -330,11 +351,12 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     // Category validation happens when a revision is recorded. Historical
     // registration remains valid after the source cost account is deactivated.
-    let historical_source = post(&l, &manager, cost.id, capital, "10").await?;
+    let historical_source = post(db, &l, &manager, cost.id, capital, "10").await?;
     // Ledger requires a zero balance before deactivation. Clear these three
     // fixture debits without reversing any of their acquisition sources.
-    post(&l, &manager, capital, cost.id, "1310.01").await?;
+    post(db, &l, &manager, capital, cost.id, "1310.01").await?;
     l.update_account(
+        db,
         &manager,
         COMPANY,
         cost.id,
@@ -348,20 +370,21 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     old.life_months = Some(7);
     old.residual_value = Some(money("1"));
     let old_asset = f
-        .acquire_from_entry(&manager, COMPANY, historical_source.id, 1, &old)
+        .acquire_from_entry(db, &manager, COMPANY, historical_source.id, 1, &old)
         .await?;
-    let old_detail = f.get_asset(&manager, COMPANY, old_asset.id).await?;
+    let old_detail = f.get_asset(db, &manager, COMPANY, old_asset.id).await?;
     assert_eq!(old_detail.schedule.len(), 7);
     assert_eq!(old_detail.schedule[0].amount, money("1.29"));
     assert_eq!(old_detail.schedule[6].amount, money("1.26"));
     assert_eq!(old_detail.schedule[6].carrying_value, money("1"));
     refused(
         "new revision rejects inactive account",
-        f.revise_category(&manager, COMPANY, original.category_id, &defaults)
+        f.revise_category(db, &manager, COMPANY, original.category_id, &defaults)
             .await,
         |e| matches!(e, F::Invalid(_)),
     )?;
     l.update_account(
+        db,
         &manager,
         COMPANY,
         cost.id,
@@ -372,14 +395,14 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     // Exact month boundaries and zero rows: cost fully covered by residual.
-    let zero_source = post(&l, &manager, cost.id, capital, "10").await?;
+    let zero_source = post(db, &l, &manager, cost.id, capital, "10").await?;
     let mut zero = input(original.id);
     zero.in_service_date = date(2028, 2, 29);
     zero.residual_value = Some(money("10"));
     let zero_asset = f
-        .acquire_from_entry(&manager, COMPANY, zero_source.id, 1, &zero)
+        .acquire_from_entry(db, &manager, COMPANY, zero_source.id, 1, &zero)
         .await?;
-    let zero_detail = f.get_asset(&manager, COMPANY, zero_asset.id).await?;
+    let zero_detail = f.get_asset(db, &manager, COMPANY, zero_asset.id).await?;
     assert_eq!(zero_detail.schedule.len(), 2);
     assert_eq!(zero_detail.schedule[0].period, date(2028, 2, 1));
     assert_eq!(zero_detail.schedule[1].period, date(2028, 3, 1));
@@ -387,16 +410,16 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .schedule
         .iter()
         .all(|r| r.amount == Money::ZERO && r.carrying_value == money("10")));
-    let leap_source = post(&l, &manager, cost.id, capital, "9").await?;
+    let leap_source = post(db, &l, &manager, cost.id, capital, "9").await?;
     let mut leap = input(revision.id);
     leap.in_service_date = date(2028, 2, 29);
     leap.method = Some(Method::StraightLine);
     leap.life_months = Some(2);
     leap.residual_value = Some(money("1"));
     let leap_asset = f
-        .acquire_from_entry(&manager, COMPANY, leap_source.id, 1, &leap)
+        .acquire_from_entry(db, &manager, COMPANY, leap_source.id, 1, &leap)
         .await?;
-    let leap_detail = f.get_asset(&manager, COMPANY, leap_asset.id).await?;
+    let leap_detail = f.get_asset(db, &manager, COMPANY, leap_asset.id).await?;
     assert_eq!(leap_detail.asset.assumptions.annual_rate, None);
     assert_eq!(
         leap_detail.scheduled_depreciation(date(2028, 2, 28)),
@@ -408,14 +431,14 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     // A high rate with almost-full residual caps before end of life, retaining
     // later zero rows. An override must not rewrite its category revision.
-    let cap_source = post(&l, &manager, cost.id, capital, "100").await?;
+    let cap_source = post(db, &l, &manager, cost.id, capital, "100").await?;
     let mut cap = input(revision.id);
     cap.annual_rate = Some(Decimal::from(100));
     cap.residual_value = Some(money("99"));
     let cap_asset = f
-        .acquire_from_entry(&manager, COMPANY, cap_source.id, 1, &cap)
+        .acquire_from_entry(db, &manager, COMPANY, cap_source.id, 1, &cap)
         .await?;
-    let cap_detail = f.get_asset(&manager, COMPANY, cap_asset.id).await?;
+    let cap_detail = f.get_asset(db, &manager, COMPANY, cap_asset.id).await?;
     assert_eq!(
         cap_detail
             .schedule
@@ -431,9 +454,10 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!(
         "historical revision after deactivation, residual cap, leap-month and zero rows: correct"
     );
-    let reversed_source = post(&l, &manager, cost.id, capital, "20").await?;
+    let reversed_source = post(db, &l, &manager, cost.id, capital, "20").await?;
     let reversal = l
         .reverse_entry(
+            db,
             &manager,
             COMPANY,
             reversed_source.id,
@@ -446,17 +470,18 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     refused(
         "reversed original",
-        f.acquire_from_entry(&manager, COMPANY, reversed_source.id, 1, &a)
+        f.acquire_from_entry(db, &manager, COMPANY, reversed_source.id, 1, &a)
             .await,
         |e| matches!(e, F::AcquisitionReversed),
     )?;
     refused(
         "reversal entry",
-        f.acquire_from_entry(&manager, COMPANY, reversal.id, 2, &a)
+        f.acquire_from_entry(db, &manager, COMPANY, reversal.id, 2, &a)
             .await,
         |e| matches!(e, F::AcquisitionReversed),
     )?;
     l.reverse_entry(
+        db,
         &manager,
         COMPANY,
         source.id,
@@ -468,31 +493,32 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     assert!(l
-        .get_entry(&manager, COMPANY, source.id)
+        .get_entry(db, &manager, COMPANY, source.id)
         .await?
         .owner
         .is_none());
     assert_eq!(
-        f.get_asset(&manager, COMPANY, acquired.id)
+        f.get_asset(db, &manager, COMPANY, acquired.id)
             .await?
             .asset
             .cost,
         money("100.01")
     );
     // Concurrent duplicate acquisition is serialized and returns a field refusal.
-    let concurrent_source = post(&l, &manager, cost.id, capital, "17").await?;
+    let concurrent_source = post(db, &l, &manager, cost.id, capital, "17").await?;
     let competing = {
         let f = f.clone();
         let manager = manager.clone();
         let a = a.clone();
         let entry_id = concurrent_source.id;
+        let mut work = pool.open();
         tokio::spawn(async move {
-            f.acquire_from_entry(&manager, COMPANY, entry_id, 1, &a)
+            f.acquire_from_entry(&mut work, &manager, COMPANY, entry_id, 1, &a)
                 .await
         })
     };
     let one = f
-        .acquire_from_entry(&manager, COMPANY, concurrent_source.id, 1, &a)
+        .acquire_from_entry(db, &manager, COMPANY, concurrent_source.id, 1, &a)
         .await;
     let two = competing.await?;
     assert!(matches!(
@@ -502,6 +528,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("concurrent registration: one asset, one friendly duplicate refusal");
     // Payables provenance uses net line, not bill total. Approval is independent.
     p.put_settings(
+        db,
         &manager,
         COMPANY,
         &SettingsInput {
@@ -516,6 +543,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     .await?;
     let tax = p
         .create_tax_code(
+            db,
             &manager,
             COMPANY,
             &NewTaxCode {
@@ -530,22 +558,22 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
             },
         )
         .await?;
+    let vendor_id = bilibi_finance_walkthrough_fixture::vendors::vendor(
+        db,
+        services,
+        &manager,
+        COMPANY,
+        "supplier",
+        "Fixture supplier",
+    )
+    .await?;
     let draft = p
         .create_bill(
+            db,
             &manager,
             COMPANY,
             &NewDocument {
-                vendor_id: Some(
-                    bilibi_finance_walkthrough_fixture::vendors::vendor(
-                        db,
-                        services,
-                        &manager,
-                        COMPANY,
-                        "supplier",
-                        "Fixture supplier",
-                    )
-                    .await?,
-                ),
+                vendor_id: Some(vendor_id),
                 party_document_number: Some("asset-bill".into()),
                 document_date: date(2026, 1, 17),
                 due_date: None,
@@ -576,25 +604,25 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     refused(
         "draft bill",
-        f.acquire_from_bill(&manager, COMPANY, draft.id, 1, &a)
+        f.acquire_from_bill(db, &manager, COMPANY, draft.id, 1, &a)
             .await,
         |e| matches!(e, F::BillNotPosted),
     )?;
     let bill = bilibi_finance_walkthrough_fixture::payables::approve_then_post(
-        &p, &admin, &manager, COMPANY, draft.id,
+        db, &p, &admin, &manager, COMPANY, draft.id,
     )
     .await?;
     assert_eq!(bill.total_tax, money("21.60"));
     assert_eq!(bill.total, money("381.60"));
     let from_bill = f
-        .acquire_from_bill(&manager, COMPANY, bill.id, 2, &a)
+        .acquire_from_bill(db, &manager, COMPANY, bill.id, 2, &a)
         .await?;
     assert_eq!(from_bill.cost, money("27"));
     assert_eq!(from_bill.bill_id, Some(bill.id));
     assert_eq!(from_bill.bill_line_number, Some(2));
     assert_eq!(from_bill.entry_line_number, Some(2));
     assert_eq!(
-        l.get_entry(&manager, COMPANY, from_bill.entry_id)
+        l.get_entry(db, &manager, COMPANY, from_bill.entry_id)
             .await?
             .owner
             .unwrap()
@@ -603,17 +631,19 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     refused(
         "bill-entry duplicate crossover",
-        f.acquire_from_entry(&manager, COMPANY, from_bill.entry_id, 2, &a)
+        f.acquire_from_entry(db, &manager, COMPANY, from_bill.entry_id, 2, &a)
             .await,
         |e| matches!(e, F::Invalid(_)),
     )?;
     refused(
         "missing bill line",
-        f.acquire_from_bill(&manager, COMPANY, bill.id, 3, &a).await,
+        f.acquire_from_bill(db, &manager, COMPANY, bill.id, 3, &a)
+            .await,
         |e| matches!(e, F::BillLineNotFound),
     )?;
     // Provider capabilities stay authoritative inside the caller transaction.
     g.set_direct(
+        db,
         &admin,
         1,
         bilibi_finance_payables::VIEW,
@@ -622,7 +652,8 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     .await?;
     refused(
         "revoked Payables view",
-        f.acquire_from_bill(&manager, COMPANY, bill.id, 1, &a).await,
+        f.acquire_from_bill(db, &manager, COMPANY, bill.id, 1, &a)
+            .await,
         |e| {
             matches!(
                 e,
@@ -630,9 +661,10 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
             )
         },
     )?;
-    g.set_direct(&admin, 1, bilibi_finance_payables::VIEW, None)
+    g.set_direct(db, &admin, 1, bilibi_finance_payables::VIEW, None)
         .await?;
     g.set_direct(
+        db,
         &admin,
         1,
         bilibi_finance_ledger::VIEW,
@@ -641,7 +673,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     .await?;
     refused(
         "revoked Ledger view",
-        f.acquire_from_entry(&manager, COMPANY, concurrent_source.id, 1, &a)
+        f.acquire_from_entry(db, &manager, COMPANY, concurrent_source.id, 1, &a)
             .await,
         |e| {
             matches!(
@@ -650,9 +682,10 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
             )
         },
     )?;
-    g.set_direct(&admin, 1, bilibi_finance_ledger::VIEW, None)
+    g.set_direct(db, &admin, 1, bilibi_finance_ledger::VIEW, None)
         .await?;
     g.set_direct(
+        db,
         &admin,
         1,
         bilibi_finance_fixed_assets::ACQUIRE,
@@ -661,19 +694,20 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     .await?;
     refused(
         "revoked acquisition capability",
-        f.acquire_from_bill(&manager, COMPANY, bill.id, 1, &a).await,
+        f.acquire_from_bill(db, &manager, COMPANY, bill.id, 1, &a)
+            .await,
         |e| matches!(e, F::Unauthorized),
     )?;
-    g.set_direct(&admin, 1, bilibi_finance_fixed_assets::ACQUIRE, None)
+    g.set_direct(db, &admin, 1, bilibi_finance_fixed_assets::ACQUIRE, None)
         .await?;
     refused(
         "foreign tenant",
-        f.get_asset(&other, COMPANY, acquired.id).await,
+        f.get_asset(db, &other, COMPANY, acquired.id).await,
         |e| matches!(e, F::CompanyNotFound | F::Unauthorized),
     )?;
     refused(
         "source belongs to another company",
-        f.acquire_from_entry(&admin, 2, source.id, 1, &a).await,
+        f.acquire_from_entry(db, &admin, 2, source.id, 1, &a).await,
         |e| {
             matches!(
                 e,
@@ -683,11 +717,12 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
     services
         .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?
-        .archive_company(&admin, 3, Some("Disposable NX1 archival proof"))
+        .archive_company(db, &admin, 3, Some("Disposable NX1 archival proof"))
         .await?;
     refused(
         "archived company",
-        f.create_category(&admin, 3, "Archived", &defaults).await,
+        f.create_category(db, &admin, 3, "Archived", &defaults)
+            .await,
         |e| matches!(e, F::CompanyArchived),
     )?;
     // Every owned dataset is paged, scoped and exact; no sibling SQL export.
@@ -696,7 +731,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         let mut count = 0;
         loop {
             let page = f
-                .evidence_page(&manager, COMPANY, dataset, Some(1), after)
+                .evidence_page(db, &manager, COMPANY, dataset, Some(1), after)
                 .await?;
             assert!(page.rows.len() <= 1);
             for row in &page.rows {
@@ -720,11 +755,11 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     }
     refused(
         "evidence bounded",
-        f.evidence_page(&manager, COMPANY, "asset", Some(501), None)
+        f.evidence_page(db, &manager, COMPANY, "asset", Some(501), None)
             .await,
         |e| matches!(e, F::InvalidOption),
     )?;
-    four_place_proof(&f, &l, &admin, &defaults).await?;
+    four_place_proof(db, &f, &l, &admin, &defaults).await?;
     let c = db.get().await?;
     let audit: i64 = c
         .query_one(
@@ -751,7 +786,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
             format!("TRUNCATE finance_fixed_assets_{table} CASCADE"),
         ] {
             db_refuses(
-                &c,
+                c,
                 "permanent retention",
                 &sql,
                 "fixed assets retain every record permanently",
@@ -759,16 +794,17 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .await?;
         }
     }
-    db_refuses(&c,"SQL duplicate source",&format!("INSERT INTO finance_fixed_assets_assets SELECT (jsonb_populate_record(NULL::finance_fixed_assets_assets,(SELECT to_jsonb(a) || jsonb_build_object('id',99999) FROM finance_fixed_assets_assets a WHERE id={}))).*",acquired.id),"duplicate key").await?;
-    db_refuses(&c,"SQL null reducing rate",&format!("INSERT INTO finance_fixed_assets_category_revisions SELECT (jsonb_populate_record(NULL::finance_fixed_assets_category_revisions,(SELECT to_jsonb(r) || jsonb_build_object('id',99999,'annual_rate',NULL) FROM finance_fixed_assets_category_revisions r WHERE id={}))).*",revision.id),"check constraint").await?;
+    db_refuses(c,"SQL duplicate source",&format!("INSERT INTO finance_fixed_assets_assets SELECT (jsonb_populate_record(NULL::finance_fixed_assets_assets,(SELECT to_jsonb(a) || jsonb_build_object('id',99999) FROM finance_fixed_assets_assets a WHERE id={}))).*",acquired.id),"duplicate key").await?;
+    db_refuses(c,"SQL null reducing rate",&format!("INSERT INTO finance_fixed_assets_category_revisions SELECT (jsonb_populate_record(NULL::finance_fixed_assets_category_revisions,(SELECT to_jsonb(r) || jsonb_build_object('id',99999,'annual_rate',NULL) FROM finance_fixed_assets_category_revisions r WHERE id={}))).*",revision.id),"check constraint").await?;
     for (field, value) in [("bill_id", 1), ("bill_line_number", 1)] {
-        db_refuses(&c,"SQL partial bill provenance",&format!("INSERT INTO finance_fixed_assets_assets SELECT (jsonb_populate_record(NULL::finance_fixed_assets_assets,(SELECT to_jsonb(a) || jsonb_build_object('id',99999,'{field}',{value}) FROM finance_fixed_assets_assets a WHERE id={}))).*",acquired.id),"check constraint").await?;
+        db_refuses(c,"SQL partial bill provenance",&format!("INSERT INTO finance_fixed_assets_assets SELECT (jsonb_populate_record(NULL::finance_fixed_assets_assets,(SELECT to_jsonb(a) || jsonb_build_object('id',99999,'{field}',{value}) FROM finance_fixed_assets_assets a WHERE id={}))).*",acquired.id),"check constraint").await?;
     }
-    db_refuses(&c,"SQL cross-company revision",&format!("INSERT INTO finance_fixed_assets_assets SELECT (jsonb_populate_record(NULL::finance_fixed_assets_assets,(SELECT to_jsonb(a) || jsonb_build_object('id',99999,'company_id',2) FROM finance_fixed_assets_assets a WHERE id={}))).*",acquired.id),"foreign key constraint").await?;
+    db_refuses(c,"SQL cross-company revision",&format!("INSERT INTO finance_fixed_assets_assets SELECT (jsonb_populate_record(NULL::finance_fixed_assets_assets,(SELECT to_jsonb(a) || jsonb_build_object('id',99999,'company_id',2) FROM finance_fixed_assets_assets a WHERE id={}))).*",acquired.id),"foreign key constraint").await?;
     Ok(())
 }
 
 async fn four_place_proof(
+    db: &mut bilibi_database::Db,
     f: &FixedAssets,
     l: &Ledger,
     s: &Scope,
@@ -776,6 +812,7 @@ async fn four_place_proof(
 ) -> Outcome<()> {
     let book = l
         .open_book(
+            db,
             s,
             2,
             &NewBook {
@@ -785,6 +822,7 @@ async fn four_place_proof(
         )
         .await?;
     l.open_fiscal_year(
+        db,
         s,
         2,
         &NewFiscalYear {
@@ -802,7 +840,7 @@ async fn four_place_proof(
         ("CAP", AccountType::Equity),
     ] {
         accounts.push(
-            l.create_account(s, 2, &NewAccount::new(code, code, kind))
+            l.create_account(db, s, 2, &NewAccount::new(code, code, kind))
                 .await?
                 .id,
         );
@@ -818,11 +856,12 @@ async fn four_place_proof(
         life_months: 3,
         annual_rate: Some(Decimal::from(24)),
     };
-    let revision = f.create_category(s, 2, "Equipment", &revision).await?;
+    let revision = f.create_category(db, s, 2, "Equipment", &revision).await?;
     let m = |v| Money::parse(v, book.minor_units).unwrap();
     let cost = m("9999999999999999.9999");
     let source = l
         .post_entry(
+            db,
             s,
             2,
             &NewEntry {
@@ -839,8 +878,8 @@ async fn four_place_proof(
         .await?;
     let mut a = input(revision.id);
     a.residual_value = Some(m("0.0001"));
-    let asset = f.acquire_from_entry(s, 2, source.id, 1, &a).await?;
-    let detail = f.get_asset(s, 2, asset.id).await?;
+    let asset = f.acquire_from_entry(db, s, 2, source.id, 1, &a).await?;
+    let detail = f.get_asset(db, s, 2, asset.id).await?;
     assert_eq!(asset.asset_number, 1);
     assert_eq!(detail.asset.cost, cost);
     assert_eq!(
@@ -856,7 +895,7 @@ async fn four_place_proof(
         cost - m("0.0001")
     );
     assert_eq!(detail.schedule[2].carrying_value, m("0.0001"));
-    let exported = f.evidence_page(s, 2, "asset", Some(1), None).await?;
+    let exported = f.evidence_page(db, s, 2, "asset", Some(1), None).await?;
     assert_eq!(exported.rows[0]["cost"], "9999999999999999.9999");
     assert_eq!(exported.rows[0]["residual_value"], "0.0001");
     println!(

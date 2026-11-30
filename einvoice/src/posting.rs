@@ -41,7 +41,7 @@ use crate::{
     authorize, Authority, DocumentView, Einvoice, EinvoiceError, PostingAccount, Reconciliation,
     Result, Side, SUBMIT, VIEW,
 };
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{
     Entry, EntryOwner, LedgerError, Money, NewEntry, NewLine, PostOptions, Reversal, POST_ENTRIES,
 };
@@ -98,6 +98,7 @@ impl Einvoice {
     /// joins, and the failure is recorded afterwards.
     pub(crate) async fn bridge(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
@@ -106,11 +107,11 @@ impl Einvoice {
         writer: Writer<'_>,
     ) -> Settled {
         let mut outcome = self
-            .bridge_once(scope, company_id, document_id, bridge, on, writer)
+            .bridge_once(db, scope, company_id, document_id, bridge, on, writer)
             .await;
         if let Err(Refused::Transient(_)) = outcome {
             outcome = self
-                .bridge_once(scope, company_id, document_id, bridge, on, writer)
+                .bridge_once(db, scope, company_id, document_id, bridge, on, writer)
                 .await;
         }
         let message = match outcome {
@@ -127,13 +128,14 @@ impl Einvoice {
         // The failure is recorded only if the database can take it; either
         // way the caller hears it.
         let _ = self
-            .record_follow_up(scope, company_id, document_id, event, writer)
+            .record_follow_up(db, scope, company_id, document_id, event, writer)
             .await;
         Settled::Failed(message)
     }
 
     async fn bridge_once(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
@@ -141,17 +143,13 @@ impl Einvoice {
         on: Date,
         writer: Writer<'_>,
     ) -> std::result::Result<Option<Entry>, Refused> {
-        let mut client = self
-            .db
-            .get()
-            .await
-            .map_err(|error| database(error.into()))?;
+        let client = db.get_mut().await.map_err(|error| database(error.into()))?;
         let action = match bridge {
             Bridge::Post => "finance.einvoice.post_document",
             Bridge::Reverse => "finance.einvoice.reverse_document",
         };
         let mut tx = self
-            .begin(&mut client, scope, company_id, writer, action)
+            .begin(client, scope, company_id, writer, action)
             .await
             .map_err(refused)?;
         let current = documents::fetch(tx.sql(), scope.tenant(), company_id, document_id)
@@ -400,16 +398,17 @@ impl Einvoice {
     /// Records one follow-up event in a transaction of its own.
     async fn record_follow_up(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
         event: NewEvent,
         writer: Writer<'_>,
     ) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 writer,
@@ -427,8 +426,13 @@ impl Einvoice {
     /// posting failed if one did, and `unreversed`, cancelled documents whose
     /// entry stands. A document linked to its source never posts, so it is
     /// never listed.
-    pub async fn reconciliation(&self, scope: &Scope, company_id: i64) -> Result<Reconciliation> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn reconciliation(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Reconciliation> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         Ok(
             documents::reconciliation(&**client, &Self::authority(), scope.tenant(), company_id)
@@ -446,11 +450,13 @@ impl Einvoice {
     /// Each try is the audit action `finance.einvoice.posting.retried`.
     pub async fn retry_posting(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
     ) -> Result<DocumentView> {
         self.retry(
+            db,
             scope,
             company_id,
             document_id,
@@ -466,11 +472,13 @@ impl Einvoice {
     /// document that is not cancelled.
     pub async fn retry_reversal(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
     ) -> Result<DocumentView> {
         self.retry(
+            db,
             scope,
             company_id,
             document_id,
@@ -482,19 +490,19 @@ impl Einvoice {
 
     async fn retry(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
         bridge: Bridge,
         now: Timestamp,
     ) -> Result<DocumentView> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, SUBMIT).await?;
         authorize(&**client, scope, company_id, POST_ENTRIES).await?;
-        drop(client);
-        self.ensure_writable(scope, company_id, Writer::Session(SUBMIT))
+        self.ensure_writable(db, scope, company_id, Writer::Session(SUBMIT))
             .await?;
-        let current = self.fetch(scope, company_id, document_id).await?;
+        let current = self.fetch(db, scope, company_id, document_id).await?;
         let status = current.status();
         let unchanged = current.recognised_by_source()
             || match bridge {
@@ -504,7 +512,7 @@ impl Einvoice {
                 }
             };
         if unchanged {
-            return self.view(scope, company_id, document_id).await;
+            return self.view(db, scope, company_id, document_id).await;
         }
         match bridge {
             Bridge::Post if !VALID_STATUSES.contains(&status) => {
@@ -515,6 +523,7 @@ impl Einvoice {
         }
         let settled = self
             .bridge(
+                db,
                 scope,
                 company_id,
                 document_id,
@@ -544,10 +553,10 @@ impl Einvoice {
         if let Some(reason) = &reason {
             payload.insert("reason".into(), json!(reason));
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let tx = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 Writer::Session(SUBMIT),
@@ -561,10 +570,9 @@ impl Einvoice {
         )
         .await?;
         tx.commit().await?;
-        drop(client);
         match reason {
             Some(reason) => Err(EinvoiceError::LedgerFollowUpFailed(reason)),
-            None => self.view(scope, company_id, document_id).await,
+            None => self.view(db, scope, company_id, document_id).await,
         }
     }
 }

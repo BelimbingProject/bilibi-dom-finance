@@ -66,7 +66,6 @@ const SETUP: &str = "/finance/payables/setup";
 pub(crate) struct Pages {
     pub records: Arc<bilibi_records::Records>,
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
-    pub db: Db,
     pub payables: Arc<Payables>,
     pub ledger: Arc<Ledger>,
     pub contracts: Arc<PageContracts>,
@@ -197,23 +196,24 @@ impl Pages {
     /// The names of the people a page mentions.
     pub(super) async fn people(
         &self,
+        db: &Db,
         scope: &Scope,
         ids: impl IntoIterator<Item = Option<i64>>,
     ) -> Result<bilibi_finance_ledger::People> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Ok(bilibi_finance_ledger::People::read(&self.directory, &**client, scope, ids).await)
     }
 
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let c = self.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let c = db.get().await?;
         Ok(bilibi_authz::decide(&**c, scope, capability).await?.allowed)
     }
 
-    async fn company_name(&self, scope: &Scope) -> String {
+    async fn company_name(&self, db: &Db, scope: &Scope) -> String {
         let Some(company) = scope.current_company() else {
             return "Company unavailable".into();
         };
-        let Ok(client) = self.db.get().await else {
+        let Ok(client) = db.get().await else {
             return "Company unavailable".into();
         };
         self.parties
@@ -224,15 +224,15 @@ impl Pages {
             .map_or_else(|| "Company unavailable".into(), |company| company.name)
     }
 
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let c = self.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let c = db.get().await?;
         let locale = self.locales.resolve(&**c, scope, None).await?.locale;
         self.display.display(&**c, scope, None, locale).await
     }
 
     /// The company's calendar day, for a date a form starts from.
-    async fn today(&self, scope: &Scope) -> Result<jiff::civil::Date> {
-        let display = self.display(scope).await?;
+    async fn today(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<jiff::civil::Date> {
+        let display = self.display(db, scope).await?;
         Ok(Clock::resolve(&display, None, jiff::Timestamp::now()).today)
     }
 
@@ -259,6 +259,7 @@ impl Pages {
     /// the page keeps on the screen.
     async fn write(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -267,7 +268,7 @@ impl Pages {
     ) -> Result<Written> {
         match self
             .contracts
-            .submit(&self.call(scope, credential, event, contract), input)
+            .submit(db, &self.call(scope, credential, event, contract), input)
             .await
         {
             Ok(value) => Ok(Written::Done(value)),
@@ -311,47 +312,47 @@ impl Page<Scope, Error> for Pages {
             let (html, title) = match r.operation {
                 "vendors" => {
                     let mut state = vendors::Vendors::new(self.clone(), r.query)?;
-                    state.reload(scope).await?;
-                    state.open_dropped(scope).await?;
-                    (state.body(scope).await?, None)
+                    state.reload(r.db, scope).await?;
+                    state.open_dropped(r.db, scope).await?;
+                    (state.body(r.db, scope).await?, None)
                 }
                 "bills" => {
                     let mut state = bills::Bills::new(self.clone(), r.query, r.framed)?;
-                    state.reload(scope).await?;
-                    state.open_requested(scope).await?;
-                    (state.body(scope).await?, None)
+                    state.reload(r.db, scope).await?;
+                    state.open_requested(r.db, scope).await?;
+                    (state.body(r.db, scope).await?, None)
                 }
                 "bill" => {
                     let mut state = bill::Bill::new(self.clone(), r.path, r.query)?;
-                    state.reload(scope).await?;
-                    state.open_requested(scope, "").await?;
-                    (state.body(scope).await?, state.title())
+                    state.reload(r.db, scope).await?;
+                    state.open_requested(r.db, scope, "").await?;
+                    (state.body(r.db, scope).await?, state.title())
                 }
                 "payments" => {
                     let mut state = payments::Payments::new(self.clone(), r.query, r.framed)?;
-                    state.reload(scope).await?;
+                    state.reload(r.db, scope).await?;
                     (state.body()?, None)
                 }
                 "payment_new" => {
                     let mut state = payment_form::PaymentForm::new(self.clone(), r.query)?;
-                    state.reload(scope).await?;
+                    state.reload(r.db, scope).await?;
                     (state.body()?, None)
                 }
                 "payment" => {
                     let mut state = payment::Request::new(self.clone(), r.path, r.query)?;
-                    state.reload(scope).await?;
-                    state.open_requested(scope).await?;
-                    (state.body(scope).await?, state.title())
+                    state.reload(r.db, scope).await?;
+                    state.open_requested(r.db, scope).await?;
+                    (state.body(r.db, scope).await?, state.title())
                 }
                 "aged" => {
                     let mut state = aged::Aged::new(self.clone(), r.query)?;
-                    state.reload(scope).await?;
-                    (state.body(scope).await?, None)
+                    state.reload(r.db, scope).await?;
+                    (state.body(r.db, scope).await?, None)
                 }
                 "setup" => {
                     let mut state = setup::Setup::new(self.clone())?;
-                    state.reload(scope).await?;
-                    (state.body(scope).await?, None)
+                    state.reload(r.db, scope).await?;
+                    (state.body(r.db, scope).await?, None)
                 }
                 _ => return Err(Error::NotFound),
             };
@@ -369,7 +370,7 @@ impl Page<Scope, Error> for Pages {
                 "vendors" => {
                     let mut state = vendors::Vendors::new(self.clone(), r.query)?;
                     state
-                        .open_dropped(r.scope.ok_or(Error::Unauthorized)?)
+                        .open_dropped(r.db, r.scope.ok_or(Error::Unauthorized)?)
                         .await?;
                     Box::new(state)
                 }
@@ -440,11 +441,16 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
 impl Pages {
     /// The book's minor units, or none when the person may not read the book
     /// or it cannot be read: a page then shows amounts as stored.
-    async fn units(&self, scope: &Scope) -> Option<bilibi_finance_ledger::MinorUnits> {
+    async fn units(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Option<bilibi_finance_ledger::MinorUnits> {
         let company = scope.current_company()?.get();
         let book = self
             .contracts
             .read(
+                db,
                 scope,
                 "finance.ledger.book.get",
                 &serde_json::json!({"company_id":company}),
@@ -460,6 +466,7 @@ impl Pages {
     /// need not have permission to read the chart, and then has no accounts.
     async fn account_context(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
     ) -> Result<(
         Option<bilibi_finance_ledger::MinorUnits>,
@@ -469,12 +476,12 @@ impl Pages {
             return Ok((None, Vec::new()));
         };
         let mut input = serde_json::json!({"company_id":company});
-        let units = self.units(scope).await;
+        let units = self.units(db, scope).await;
         let mut accounts = Vec::new();
         loop {
             let page = match self
                 .contracts
-                .read(scope, "finance.ledger.account.list", &input)
+                .read(db, scope, "finance.ledger.account.list", &input)
                 .await
             {
                 Ok(page) => page,

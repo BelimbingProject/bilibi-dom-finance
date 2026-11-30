@@ -29,7 +29,6 @@ inventory::submit! {
         dependencies: &["base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/principal_directory", "base/settings", "base/tenancy", "base/ui", "core/company", "finance/ledger"],
         migrations: &[("finance-payroll-001-payroll", include_str!("../migrations/001-payroll.sql")), ("finance-payroll-002-people-source", include_str!("../migrations/002-people-source.sql"))],
         services: &[Service { id: SERVICE, factory: |services| Ok(Arc::new(Payroll {
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             ledger: services.get(bilibi_finance_ledger::SERVICE)?,
             settings: services.get("base/settings.store")?,
             events: services.get(bilibi_events::SERVICE)?,
@@ -47,7 +46,6 @@ inventory::submit! {
 #[derive(Clone)]
 pub struct Payroll {
     events: Arc<bilibi_events::Events>,
-    db: Db,
     ledger: Arc<Ledger>,
     settings: Arc<bilibi_settings::Settings>,
 }
@@ -199,8 +197,13 @@ impl Payroll {
     }
 
     /// People-dependent reads authorize before answering unavailable.
-    pub async fn list_payroll_runs(&self, scope: &Scope, company: i64) -> Result<Vec<Value>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_payroll_runs(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<Value>> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         self.require_source()?;
         let mut rows = source::runs(&**client, scope, company).await?;
@@ -208,8 +211,8 @@ impl Payroll {
             .await?;
         Ok(rows)
     }
-    pub async fn list_claims(&self, scope: &Scope, company: i64) -> Result<Vec<Value>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_claims(&self, db: &Db, scope: &Scope, company: i64) -> Result<Vec<Value>> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         self.require_source()?;
         let claims = source::claims(&**client, scope, company).await?;
@@ -246,33 +249,65 @@ impl Payroll {
         Ok(())
     }
 
-    pub async fn list_postings(&self, scope: &Scope, company: i64) -> Result<Vec<Posting>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_postings(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<Posting>> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         store::postings(&**client, scope.tenant(), company).await
     }
-    pub async fn get_posting(&self, scope: &Scope, company: i64, id: i64) -> Result<Posting> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_posting(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Posting> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         store::posting(&**client, scope.tenant(), company, id).await
     }
-    pub async fn list_posting_events(&self, scope: &Scope, company: i64) -> Result<Vec<Value>> {
-        self.log(scope, company, "posting_event").await
+    pub async fn list_posting_events(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<Value>> {
+        self.log(db, scope, company, "posting_event").await
     }
-    pub async fn list_settings_changes(&self, scope: &Scope, company: i64) -> Result<Vec<Value>> {
-        self.log(scope, company, "settings_change").await
+    pub async fn list_settings_changes(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<Value>> {
+        self.log(db, scope, company, "settings_change").await
     }
-    pub async fn list_mapping_changes(&self, scope: &Scope, company: i64) -> Result<Vec<Value>> {
-        self.log(scope, company, "mapping_change").await
+    pub async fn list_mapping_changes(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<Value>> {
+        self.log(db, scope, company, "mapping_change").await
     }
-    async fn log(&self, scope: &Scope, company: i64, dataset: &str) -> Result<Vec<Value>> {
+    async fn log(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        dataset: &str,
+    ) -> Result<Vec<Value>> {
         // Bilimbi's unpaged operational histories are complete. Evidence
         // retains its bounded contract; walk those pages inside the facade.
         let mut rows = Vec::new();
         let mut after = None;
         loop {
             let page = self
-                .evidence_page(scope, company, dataset, Some(500), after)
+                .evidence_page(db, scope, company, dataset, Some(500), after)
                 .await?;
             rows.extend(page.rows);
             after = page.next;

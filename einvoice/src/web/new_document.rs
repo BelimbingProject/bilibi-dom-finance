@@ -124,10 +124,14 @@ fn key(module: &str, record: &str) -> String {
 
 impl NewDocument {
     /// The dialog with a choice of documents ("+ E-invoice").
-    pub(super) async fn choose(pages: &Pages, scope: &Scope) -> Result<Self> {
+    pub(super) async fn choose(
+        db: &mut bilibi_database::Db,
+        pages: &Pages,
+        scope: &Scope,
+    ) -> Result<Self> {
         let mut dialog = Self::default();
         match pages
-            .read(scope, "finance.einvoice.source.list", json!({}))
+            .read(db, scope, "finance.einvoice.source.list", json!({}))
             .await
         {
             Ok(answer) => {
@@ -159,13 +163,14 @@ impl NewDocument {
 
     /// The dialog for one document, as an invoice's page asks for it.
     pub(super) async fn start(
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
         module: &str,
         record: &str,
     ) -> Result<Self> {
         let mut dialog = Self::default();
-        dialog.load(pages, scope, module, record).await?;
+        dialog.load(db, pages, scope, module, record).await?;
         // The reader's own answer, never the address that asked.
         dialog.back = dialog.record_page.take();
         Ok(dialog)
@@ -187,6 +192,7 @@ impl NewDocument {
 
     async fn load(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
         module: &str,
@@ -197,6 +203,7 @@ impl NewDocument {
         self.notice = None;
         let answer = match pages
             .read(
+                db,
                 scope,
                 "finance.einvoice.document.prefill",
                 json!({"source": {"module": module, "record": record}}),
@@ -223,7 +230,7 @@ impl NewDocument {
             return Ok(());
         }
         self.codes = pages
-            .read(scope, "finance.einvoice.code.list", json!({}))
+            .read(db, scope, "finance.einvoice.code.list", json!({}))
             .await
             .unwrap_or(Value::Null);
         self.draft = answer["draft"].clone();
@@ -289,6 +296,7 @@ impl NewDocument {
     /// One event of the dialog.
     pub(super) async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
@@ -312,13 +320,13 @@ impl NewDocument {
                             back: self.back.take(),
                             ..Self::default()
                         };
-                        self.load(pages, scope, module, record).await?;
+                        self.load(db, pages, scope, module, record).await?;
                     }
                 }
             }
             Some(EVENT) => {
                 self.read(v);
-                return self.save(pages, scope, credential).await;
+                return self.save(db, pages, scope, credential).await;
             }
             _ => return Err(Error::Invalid),
         }
@@ -403,7 +411,13 @@ impl NewDocument {
         input
     }
 
-    async fn save(&mut self, pages: &Pages, scope: &Scope, credential: &str) -> Result<Outcome> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        pages: &Pages,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<Outcome> {
         if self.refused || self.draft.is_null() {
             return Ok(Outcome::Stay);
         }
@@ -418,7 +432,7 @@ impl NewDocument {
             event: EVENT,
             contract,
         };
-        let recorded = match pages.contracts.submit(&call(ISSUE), input).await {
+        let recorded = match pages.contracts.submit(db, &call(ISSUE), input).await {
             Ok(answer) => answer["result"]["record"].clone(),
             Err(error) => {
                 self.refusal(
@@ -435,6 +449,7 @@ impl NewDocument {
         let sent = pages
             .contracts
             .submit(
+                db,
                 &call(SUBMIT),
                 json!({"company_id": company(scope)?, "document_id": id}),
             )

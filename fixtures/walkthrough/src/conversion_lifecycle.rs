@@ -10,7 +10,8 @@ use jiff::civil::date;
 use serde_json::{json, Value};
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 pub async fn prove(
-    db: &Db,
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
     services: &Services,
     config: &Value,
     batches: [Value; 3],
@@ -24,24 +25,24 @@ pub async fn prove(
     let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let day = date(2026, 8, 1);
-    let units = ledger.get_book(&approver, company).await?.minor_units;
+    let units = ledger.get_book(db, &approver, company).await?.minor_units;
     let money = |text| Money::parse(text, units).expect("fixture money");
     let ar_before = ar
-        .aged_receivables(&approver, company, day, &Default::default())
+        .aged_receivables(db, &approver, company, day, &Default::default())
         .await?;
     let ap_before = ap
-        .aged_payables(&approver, company, day, &Default::default())
+        .aged_payables(db, &approver, company, day, &Default::default())
         .await?;
     let invoice = ar_before.customers[0].documents[0].document_id;
     let bill = ap
-        .list_documents(&approver, company, &Default::default())
+        .list_documents(db, &approver, company, &Default::default())
         .await?
         .into_iter()
         .find(|d| d.document_type == "bill")
         .unwrap()
         .id;
     let asset = assets
-        .register_report(&approver, company, day, &Default::default())
+        .register_report(db, &approver, company, day, &Default::default())
         .await?
         .rows[0]
         .asset
@@ -63,40 +64,43 @@ pub async fn prove(
     part1["part"] = json!(1);
     part1["csv"] = json!(chunk(0, 500));
     assert_eq!(
-        ar.stage_opening_import(&preparer, company, &part1).await?["state"],
+        ar.stage_opening_import(db, &preparer, company, &part1)
+            .await?["state"],
         "committed"
     );
     assert_eq!(
-        ar.stage_opening_import(&preparer, company, &part1).await?["already_staged"],
+        ar.stage_opening_import(db, &preparer, company, &part1)
+            .await?["already_staged"],
         true
     );
     let mut finalize_ar = common.clone();
     finalize_ar["staged"] = json!(true);
     finalize_ar["csv"] = json!("");
     assert!(ar
-        .import_opening_invoices(&approver, company, &finalize_ar)
+        .import_opening_invoices(db, &approver, company, &finalize_ar)
         .await
         .is_err());
     let mut changed = part1.clone();
     changed["csv"] = json!(chunk(0, 499));
     assert!(ar
-        .stage_opening_import(&preparer, company, &changed)
+        .stage_opening_import(db, &preparer, company, &changed)
         .await
         .is_err());
     changed = part1.clone();
     changed["part_count"] = json!(21);
     assert!(ar
-        .stage_opening_import(&preparer, company, &changed)
+        .stage_opening_import(db, &preparer, company, &changed)
         .await
         .is_err());
     for part in 2..=20 {
         let mut next = common.clone();
         next["part"] = json!(part);
         next["csv"] = json!(chunk((part - 1) * 500, part * 500));
-        ar.stage_opening_import(&preparer, company, &next).await?;
+        ar.stage_opening_import(db, &preparer, company, &next)
+            .await?;
     }
     assert!(ar
-        .import_opening_invoices(&preparer, company, &finalize_ar)
+        .import_opening_invoices(db, &preparer, company, &finalize_ar)
         .await
         .is_err());
 
@@ -128,7 +132,8 @@ pub async fn prove(
         bills["part"] = json!(part);
         bills["csv"] = json!(ap_chunk((part - 1) * 500, part * 500));
         assert_eq!(
-            ap.stage_opening_import(&preparer, company, &bills).await?["state"],
+            ap.stage_opening_import(db, &preparer, company, &bills)
+                .await?["state"],
             "committed"
         );
         let mut register = assets_common.clone();
@@ -136,7 +141,7 @@ pub async fn prove(
         register["csv"] = json!(asset_chunk((part - 1) * 500, part * 500));
         assert_eq!(
             assets
-                .stage_opening_import(&preparer, company, &register)
+                .stage_opening_import(db, &preparer, company, &register)
                 .await?["state"],
             "committed"
         );
@@ -151,13 +156,13 @@ pub async fn prove(
     bills_retry["part"] = json!(20);
     bills_retry["csv"] = json!(ap_chunk(9500, 10000));
     assert_eq!(
-        ap.stage_opening_import(&preparer, company, &bills_retry)
+        ap.stage_opening_import(db, &preparer, company, &bills_retry)
             .await?["already_staged"],
         true
     );
     bills_retry["csv"] = json!(ap_chunk(9500, 9999));
     assert!(ap
-        .stage_opening_import(&preparer, company, &bills_retry)
+        .stage_opening_import(db, &preparer, company, &bills_retry)
         .await
         .is_err());
     let mut register_retry = assets_common.clone();
@@ -165,32 +170,33 @@ pub async fn prove(
     register_retry["csv"] = json!(asset_chunk(9500, 10000));
     assert_eq!(
         assets
-            .stage_opening_import(&preparer, company, &register_retry)
+            .stage_opening_import(db, &preparer, company, &register_retry)
             .await?["already_staged"],
         true
     );
     register_retry["csv"] = json!(asset_chunk(9500, 9999));
     assert!(assets
-        .stage_opening_import(&preparer, company, &register_retry)
+        .stage_opening_import(db, &preparer, company, &register_retry)
         .await
         .is_err());
     assert!(ap
-        .import_opening_bills(&preparer, company, &part_ap)
+        .import_opening_bills(db, &preparer, company, &part_ap)
         .await
         .is_err());
     assert!(assets
-        .import_opening_register(&preparer, company, &part_assets)
+        .import_opening_register(db, &preparer, company, &part_assets)
         .await
         .is_err());
 
     // Corrections refuse standing dependent receipts and payments. Their own
     // audited reversal paths are the only way to release those dependencies.
-    let receipt=ar.record_payment(&approver,company,&json!({"series_id":config["payment_series"],"customer_id":config["customer_id"],"payment_date":"2026-07-20","amount":"5","deposit_account_id":config["bank"],"allocations":[{"document_id":invoice,"amount":"5"}]})).await?;
+    let receipt=ar.record_payment(db, &approver,company,&json!({"series_id":config["payment_series"],"customer_id":config["customer_id"],"payment_date":"2026-07-20","amount":"5","deposit_account_id":config["bank"],"allocations":[{"document_id":invoice,"amount":"5"}]})).await?;
     assert!(ar
-        .import_opening_invoices(&approver, company, &finalize_ar)
+        .import_opening_invoices(db, &approver, company, &finalize_ar)
         .await
         .is_err());
     ar.reverse_payment(
+        db,
         &approver,
         company,
         receipt.id,
@@ -199,6 +205,7 @@ pub async fn prove(
     .await?;
     let request = ap
         .submit_payment(
+            db,
             &preparer,
             company,
             &NewPayment {
@@ -216,15 +223,18 @@ pub async fn prove(
         )
         .await?;
     assert!(ap
-        .import_opening_bills(&approver, company, &part_ap)
+        .import_opening_bills(db, &approver, company, &part_ap)
         .await
         .is_err());
-    let paid = ap.approve_payment(&approver, company, request.id).await?;
+    let paid = ap
+        .approve_payment(db, &approver, company, request.id)
+        .await?;
     assert!(ap
-        .import_opening_bills(&approver, company, &part_ap)
+        .import_opening_bills(db, &approver, company, &part_ap)
         .await
         .is_err());
     ap.reverse_payment(
+        db,
         &approver,
         company,
         paid.id,
@@ -233,11 +243,12 @@ pub async fn prove(
     )
     .await?;
     assert!(assets
-        .import_opening_register(&approver, company, &part_assets)
+        .import_opening_register(db, &approver, company, &part_assets)
         .await
         .is_err());
     assets
         .dispose(
+            db,
             &approver,
             company,
             asset,
@@ -252,11 +263,12 @@ pub async fn prove(
         )
         .await?;
     assert!(assets
-        .import_opening_register(&approver, company, &part_assets)
+        .import_opening_register(db, &approver, company, &part_assets)
         .await
         .is_err());
     assets
         .reverse_disposal(
+            db,
             &approver,
             company,
             asset,
@@ -268,6 +280,7 @@ pub async fn prove(
         .await?;
     assets
         .reverse_run(
+            db,
             &approver,
             company,
             run_id,
@@ -278,10 +291,10 @@ pub async fn prove(
         )
         .await?;
     let asset_before = assets
-        .register_report(&approver, company, day, &Default::default())
+        .register_report(db, &approver, company, day, &Default::default())
         .await?;
     let before_entry = ledger
-        .trial_balance(&approver, company, day, None)
+        .trial_balance(db, &approver, company, day, None)
         .await?
         .through_entry_number;
 
@@ -289,12 +302,12 @@ pub async fn prove(
     // back the whole register, its recognition and all affected audit changes.
     db.get().await?.batch_execute("CREATE FUNCTION walkthrough_opening_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.description='Opening invoice CORRECTED-9999' THEN RAISE EXCEPTION 'disposable late correction fault'; END IF; RETURN NEW; END $$; CREATE TRIGGER walkthrough_opening_fault BEFORE INSERT ON finance_receivables_documents FOR EACH ROW EXECUTE FUNCTION walkthrough_opening_fault();").await?;
     assert!(ar
-        .import_opening_invoices(&approver, company, &finalize_ar)
+        .import_opening_invoices(db, &approver, company, &finalize_ar)
         .await
         .is_err());
     db.get().await?.batch_execute("DROP TRIGGER walkthrough_opening_fault ON finance_receivables_documents; DROP FUNCTION walkthrough_opening_fault();").await?;
     assert_eq!(
-        ar.aged_receivables(&approver, company, day, &Default::default())
+        ar.aged_receivables(db, &approver, company, day, &Default::default())
             .await?
             .customers[0]
             .documents[0]
@@ -305,35 +318,36 @@ pub async fn prove(
         let ar = ar.clone();
         let approver = approver.clone();
         let finalize_ar = finalize_ar.clone();
+        let mut work = pool.open();
         tokio::spawn(async move {
-            ar.import_opening_invoices(&approver, company, &finalize_ar)
+            ar.import_opening_invoices(&mut work, &approver, company, &finalize_ar)
                 .await
         })
     };
     let left = ar
-        .import_opening_invoices(&approver, company, &finalize_ar)
+        .import_opening_invoices(db, &approver, company, &finalize_ar)
         .await;
     let right = competing.await?;
     let replaced_ar = left?;
     assert_eq!(replaced_ar, right?);
     let replaced_ap = ap
-        .import_opening_bills(&approver, company, &part_ap)
+        .import_opening_bills(db, &approver, company, &part_ap)
         .await?;
     let replaced_assets = assets
-        .import_opening_register(&approver, company, &part_assets)
+        .import_opening_register(db, &approver, company, &part_assets)
         .await?;
     assert_ne!(replaced_ar["id"], batches[0]["id"]);
     assert_ne!(replaced_ap["id"], batches[1]["id"]);
     assert_ne!(replaced_assets["id"], batches[2]["id"]);
     assert_eq!(
         ledger
-            .trial_balance(&approver, company, day, None)
+            .trial_balance(db, &approver, company, day, None)
             .await?
             .through_entry_number,
         before_entry
     );
     let ar_after = ar
-        .aged_receivables(&approver, company, day, &Default::default())
+        .aged_receivables(db, &approver, company, day, &Default::default())
         .await?;
     assert_eq!(ar_after.customers[0].documents.len(), 10_000);
     assert_eq!(ar_after.total, ar_before.total);
@@ -342,6 +356,7 @@ pub async fn prove(
     // These pins preceded the extra payment/reversal proof too.
     let ar_old = ar
         .aged_receivables(
+            db,
             &approver,
             company,
             day,
@@ -359,6 +374,7 @@ pub async fn prove(
     );
     let ap_old = ap
         .aged_payables(
+            db,
             &approver,
             company,
             day,
@@ -375,13 +391,13 @@ pub async fn prove(
         serde_json::to_value(&ap_before)?
     );
     let asset_old = assets
-        .register_report(&approver, company, day, &asset_before.pins())
+        .register_report(db, &approver, company, day, &asset_before.pins())
         .await?;
     assert_eq!(asset_old.rows[0].asset.id, asset);
     assert_eq!(asset_old.reconciliation, asset_before.reconciliation);
     assert_ne!(
         assets
-            .register_report(&approver, company, day, &Default::default())
+            .register_report(db, &approver, company, day, &Default::default())
             .await?
             .rows[0]
             .asset
@@ -389,23 +405,24 @@ pub async fn prove(
         asset
     );
     assert!(
-        ar.tie_out_control_accounts(&approver, company, day, &Default::default())
+        ar.tie_out_control_accounts(db, &approver, company, day, &Default::default())
             .await?
             .tied_out
     );
     assert!(
-        ap.tie_out_control_accounts(&approver, company, day, &Default::default())
+        ap.tie_out_control_accounts(db, &approver, company, day, &Default::default())
             .await?
             .tied_out
     );
-    assert!(ar.record_payment(&approver,company,&json!({"series_id":config["payment_series"],"customer_id":config["customer_id"],"payment_date":"2026-08-01","amount":"5","deposit_account_id":config["bank"],"allocations":[{"document_id":invoice,"amount":"5"}]})).await.is_err());
+    assert!(ar.record_payment(db, &approver, company, &json!({"series_id":config["payment_series"],"customer_id":config["customer_id"],"payment_date":"2026-08-01","amount":"5","deposit_account_id":config["bank"],"allocations":[{"document_id":invoice,"amount":"5"}]})).await.is_err());
     // Old source exports survive and identical historical retries remain safe.
-    assert_eq!(ar.import_opening_invoices(&approver,company,&json!({"source_reference":batches[0]["source_reference"],"currency_code":"MYR","series_id":config["invoice_series"],"csv":batches[0]["source_csv"],"opening_account_classifications":config["opening_account_classifications"]})).await?,batches[0]);
+    assert_eq!(ar.import_opening_invoices(db, &approver, company, &json!({"source_reference":batches[0]["source_reference"],"currency_code":"MYR","series_id":config["invoice_series"],"csv":batches[0]["source_csv"],"opening_account_classifications":config["opening_account_classifications"]})).await?,batches[0]);
     let opening = ledger
         .opening_context_on(&**db.get().await?, &approver, company)
         .await?;
     assert!(ledger
         .reverse_entry(
+            db,
             &approver,
             company,
             opening.entry.id,
@@ -439,12 +456,12 @@ pub async fn prove(
             .is_err());
     }
     let bills = ap
-        .aged_payables(&approver, company, day, &Default::default())
+        .aged_payables(db, &approver, company, day, &Default::default())
         .await?;
     assert_eq!(bills.parties[0].documents.len(), 10_000);
     assert_eq!(bills.total, ap_before.total);
     let register = assets
-        .register_report(&approver, company, day, &Default::default())
+        .register_report(db, &approver, company, day, &Default::default())
         .await?;
     assert_eq!(register.rows.len(), 10_000);
     let first_ids: std::collections::HashSet<i64> =
@@ -466,7 +483,7 @@ pub async fn prove(
         stage["csv"] = json!(second_asset_chunk((part - 1) * 500, part * 500));
         assert_eq!(
             assets
-                .stage_opening_import(&preparer, company, &stage)
+                .stage_opening_import(db, &preparer, company, &stage)
                 .await?["state"],
             "committed"
         );
@@ -475,26 +492,26 @@ pub async fn prove(
     finalize_again["staged"] = json!(true);
     finalize_again["csv"] = json!("");
     assert!(assets
-        .import_opening_register(&preparer, company, &finalize_again)
+        .import_opening_register(db, &preparer, company, &finalize_again)
         .await
         .is_err());
     let replaced_again = assets
-        .import_opening_register(&approver, company, &finalize_again)
+        .import_opening_register(db, &approver, company, &finalize_again)
         .await?;
     assert_ne!(replaced_again["id"], replaced_assets["id"]);
     assert_eq!(
         assets
-            .import_opening_register(&approver, company, &finalize_again)
+            .import_opening_register(db, &approver, company, &finalize_again)
             .await?,
         replaced_again
     );
     let again = assets
-        .register_report(&approver, company, day, &Default::default())
+        .register_report(db, &approver, company, day, &Default::default())
         .await?;
     assert_eq!(again.rows.len(), 10_000);
     assert!(again.rows.iter().all(|r| !first_ids.contains(&r.asset.id)));
     let first_old = assets
-        .register_report(&approver, company, day, &register.pins())
+        .register_report(db, &approver, company, day, &register.pins())
         .await?;
     assert_eq!(
         first_old
@@ -506,19 +523,19 @@ pub async fn prove(
     );
     assert_eq!(first_old.reconciliation, register.reconciliation);
     let original_old = assets
-        .register_report(&approver, company, day, &asset_before.pins())
+        .register_report(db, &approver, company, day, &asset_before.pins())
         .await?;
     assert_eq!(original_old.rows.len(), 2);
     assert_eq!(original_old.rows[0].asset.id, asset);
     assert_eq!(
         ledger
-            .trial_balance(&approver, company, day, None)
+            .trial_balance(db, &approver, company, day, None)
             .await?
             .through_entry_number,
         before_entry
     );
     let run = assets
-        .depreciate(&approver, company, date(2026, 8, 1))
+        .depreciate(db, &approver, company, date(2026, 8, 1))
         .await?;
     assert_eq!(run.total, money("400"));
     println!("Opening lifecycle: interrupted twenty-batch/10,000-invoice, bill and asset corrections resumed, then a second 10,000-asset replacement of the first; identical/concurrent retries, changed-source and self-approval refusals, late correction rollback, dependent receipts/payments/depreciation/disposal and owner reversals, accounting-date and original report boundaries, unchanged opening postings and prospective catch-up passed.");

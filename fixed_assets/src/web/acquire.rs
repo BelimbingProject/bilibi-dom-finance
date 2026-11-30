@@ -24,10 +24,15 @@ fn key(s: &AcquisitionSource) -> String {
 }
 
 impl Acquire {
-    pub(super) async fn open(pages: &Pages, s: &Scope) -> crate::Result<Self> {
+    pub(super) async fn open(
+        db: &mut bilibi_database::Db,
+        pages: &Pages,
+        s: &Scope,
+    ) -> crate::Result<Self> {
         let c = company(s).ok_or(FixedAssetsError::CompanyNotFound)?;
         let categories = pages
             .read::<Vec<Category>>(
+                db,
                 s,
                 "finance.fixed_assets.category.list",
                 serde_json::json!({"company_id":c}),
@@ -48,12 +53,13 @@ impl Acquire {
             sources_for: None,
             alert: String::new(),
         };
-        this.load_sources(pages, s).await?;
+        this.load_sources(db, pages, s).await?;
         Ok(this)
     }
 
     pub(super) async fn select_category(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         s: &Scope,
         id: i64,
@@ -62,7 +68,7 @@ impl Acquire {
             self.draft
                 .values
                 .insert("category_revision_id".into(), id.to_string());
-            self.load_sources(pages, s).await?;
+            self.load_sources(db, pages, s).await?;
         }
         Ok(())
     }
@@ -71,7 +77,12 @@ impl Acquire {
         self.draft.value("category_revision_id").parse().ok()
     }
 
-    async fn load_sources(&mut self, pages: &Pages, s: &Scope) -> crate::Result<()> {
+    async fn load_sources(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        pages: &Pages,
+        s: &Scope,
+    ) -> crate::Result<()> {
         let revision = self
             .revision()
             .filter(|r| self.categories.iter().any(|c| c.revision.id == *r));
@@ -83,6 +94,7 @@ impl Acquire {
                 let c = company(s).ok_or(FixedAssetsError::CompanyNotFound)?;
                 pages
                     .read(
+                        db,
                         s,
                         "finance.fixed_assets.acquisition.sources",
                         serde_json::json!({"company_id":c,"category_revision_id":r}),
@@ -107,6 +119,7 @@ impl Acquire {
     /// person has not typed their own.
     pub(super) async fn change(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         s: &Scope,
         v: &serde_json::Value,
@@ -125,7 +138,7 @@ impl Acquire {
         }
         self.draft = posted;
         self.alert.clear();
-        self.load_sources(pages, s).await?;
+        self.load_sources(db, pages, s).await?;
         if self.source().is_none() {
             self.draft.values.remove("source");
         }
@@ -191,13 +204,14 @@ impl Acquire {
     /// Registers the asset through the same contract the agent doors call.
     pub(super) async fn submit(
         &self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         s: &Scope,
         credential: &str,
     ) -> crate::Result<String> {
         let c = company(s).ok_or(FixedAssetsError::CompanyNotFound)?;
         let d = &self.draft;
-        let units = pages.minor_units(s, c).await?;
+        let units = pages.minor_units(db, s, c).await?;
         let mut errors = Vec::new();
         let source = self.source();
         if source.is_none() {
@@ -226,6 +240,7 @@ impl Acquire {
         input["line_number"] = source.line_number.into();
         pages
             .submit(
+                db,
                 s,
                 credential,
                 "register_asset",

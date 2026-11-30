@@ -15,6 +15,7 @@
 use crate::clearance::{Writer, POLL_WORKER, SUBMIT_WORKER};
 use crate::contributions::provenance;
 use crate::{Einvoice, MODULE, SUBMIT};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{
@@ -75,7 +76,12 @@ pub(crate) struct ClearanceJob {
 }
 
 impl Handler for ClearanceJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Identity::User(scope) = execution.identity() else {
                 return Outcome::Cancel("actor_unavailable");
@@ -91,12 +97,12 @@ impl Handler for ClearanceJob {
             match self.job {
                 Job::Submit => {
                     self.einvoice
-                        .submission(scope, company_id, document_id, Timestamp::now(), writer)
+                        .submission(db, scope, company_id, document_id, Timestamp::now(), writer)
                         .await
                 }
                 Job::Poll => {
                     self.einvoice
-                        .poll(scope, company_id, document_id, writer)
+                        .poll(db, scope, company_id, document_id, writer)
                         .await
                 }
             }

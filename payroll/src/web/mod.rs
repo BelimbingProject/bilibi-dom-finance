@@ -4,7 +4,7 @@ use crate::{
     MappingChange, Payroll, PayrollError, Reversal, SettingsChange, MANAGE_SETTINGS, POST_POSTINGS,
 };
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_finance_ledger::{
     Account, AccountName, AccountType, EntryLink, FieldError, LedgerError, MinorUnits, Money,
@@ -44,10 +44,11 @@ impl Pages {
     /// The names of the people a page mentions ("Ana Lim", never "#5").
     async fn people(
         &self,
+        db: &Db,
         scope: &Scope,
         ids: impl IntoIterator<Item = Option<i64>>,
     ) -> Result<People> {
-        let client = self.payroll.db.get().await?;
+        let client = db.get().await?;
         Ok(People::read(&self.directory, &**client, scope, ids).await)
     }
 }
@@ -205,8 +206,8 @@ impl State {
         })
     }
 
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.pages.payroll.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         match crate::authorize(&**client, scope, company(scope)?, capability).await {
             Ok(()) => Ok(true),
             Err(PayrollError::Unauthorized) => Ok(false),
@@ -255,7 +256,12 @@ impl State {
         }
     }
 
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        value: &Value,
+    ) -> Result<()> {
         let event = value["type"].as_str().unwrap_or_default();
         if let Some(index) = event
             .strip_prefix("grid_")
@@ -307,8 +313,8 @@ impl State {
         if (settings_event && !self.setup) || (posting_event && self.setup) {
             return Ok(());
         }
-        if (settings_event && !self.allowed(scope, MANAGE_SETTINGS).await?)
-            || (posting_event && !self.allowed(scope, POST_POSTINGS).await?)
+        if (settings_event && !self.allowed(db, scope, MANAGE_SETTINGS).await?)
+            || (posting_event && !self.allowed(db, scope, POST_POSTINGS).await?)
         {
             match event {
                 "save_account" | "save_mapping_account" => {
@@ -324,8 +330,8 @@ impl State {
         let payroll = self.pages.payroll.clone();
         let company = company(scope)?;
         match event {
-            "save_account" => self.save_account(scope, company, value).await?,
-            "save_mapping_account" => self.save_mapping_account(scope, company, value).await?,
+            "save_account" => self.save_account(db, scope, company, value).await?,
+            "save_mapping_account" => self.save_mapping_account(db, scope, company, value).await?,
             "new_mapping" => {
                 self.adding = true;
                 self.mapping = default_mapping();
@@ -362,6 +368,7 @@ impl State {
                         (Ok(expense), Ok(liability)) => {
                             payroll
                                 .put_mapping(
+                                    db,
                                     scope,
                                     company,
                                     &MappingChange {
@@ -425,7 +432,7 @@ impl State {
                     // The dialog is the confirmation: it names the reason the
                     // reversal is recorded with.
                     let result = match reversal(&self.reversal) {
-                        Ok(r) => payroll.reverse_posting(scope, company, id, &r).await,
+                        Ok(r) => payroll.reverse_posting(db, scope, company, id, &r).await,
                         Err(e) => Err(e),
                     };
                     match result {
@@ -448,14 +455,14 @@ impl State {
                 // Resolve the source and standing again for every write.
                 let id = params::positive_id(value["id"].as_str()).unwrap_or(0);
                 if event == "post_all_claims" {
-                    match payroll.list_claims(scope, company).await {
+                    match payroll.list_claims(db, scope, company).await {
                         Ok(claims) => {
                             let ids = claims
                                 .iter()
                                 .filter(|c| c["posting"].is_null())
                                 .filter_map(|c| c["id"].as_i64())
                                 .collect::<Vec<_>>();
-                            match payroll.post_claims(scope, company, &ids).await {
+                            match payroll.post_claims(db, scope, company, &ids).await {
                                 Ok(outcomes) => {
                                     let posted = outcomes.iter().filter(|(_, r)| r.is_ok()).count();
                                     let failed = outcomes.len() - posted;
@@ -475,9 +482,9 @@ impl State {
                     }
                 } else {
                     let result = if event == "post_run" {
-                        payroll.post_payroll_run(scope, company, id).await
+                        payroll.post_payroll_run(db, scope, company, id).await
                     } else {
-                        payroll.post_claim(scope, company, id).await
+                        payroll.post_claim(db, scope, company, id).await
                     };
                     match result {
                         Ok(p) => {
@@ -503,7 +510,7 @@ impl State {
         Ok(())
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
         let mut parts = Vec::new();
         let (title, subtitle, link_id, link, label) = if self.setup {
             (
@@ -528,7 +535,7 @@ impl State {
             body: Html::text(label),
             ..Button::default()
         })?;
-        if self.setup && self.allowed(scope, MANAGE_SETTINGS).await? {
+        if self.setup && self.allowed(db, scope, MANAGE_SETTINGS).await? {
             actions.push(&render(CreateButton {
                 noun: "Mapping",
                 id: "payroll-mapping-new",
@@ -544,9 +551,9 @@ impl State {
             actions,
         })?);
         if self.setup {
-            parts.extend(self.setup_parts(scope).await?);
+            parts.extend(self.setup_parts(db, scope).await?);
         } else {
-            parts.extend(self.postings_parts(scope).await?);
+            parts.extend(self.postings_parts(db, scope).await?);
         }
         let mut flash = NO_FLASH;
         if let Some((kind, text)) = &self.flash {
@@ -884,7 +891,7 @@ impl Page<Scope, Error> for Pages {
             let mut state = State::new(self.clone(), request.operation, request.query)?;
             Ok(PageBody {
                 html: state
-                    .render(request.scope.ok_or(Error::Unauthorized)?)
+                    .render(request.db, request.scope.ok_or(Error::Unauthorized)?)
                     .await?,
                 live: true,
                 title: None,
@@ -903,12 +910,12 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
-                self.event(request.scope, value).await?;
+                self.event(request.db, request.scope, value).await?;
             }
             // Bilimbi Payroll has no URL-driven controls; no inherited page or
             // page_size parameters are published from the shared ListState.
             Ok(LiveBody {
-                html: self.render(request.scope).await?,
+                html: self.render(request.db, request.scope).await?,
                 ..LiveBody::default()
             })
         })

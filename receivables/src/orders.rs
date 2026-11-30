@@ -7,6 +7,7 @@ use crate::{
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_authz::SystemScope;
+use bilibi_database::Db;
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_events::{Event, On, Subscribe, Subscriber, SubscriberFuture, SUBSCRIBERS};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -231,12 +232,13 @@ impl Receivables {
     /// Bounded source rows, authorized for the explicit company, even without Commerce.
     pub async fn sales_orders(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         after: i64,
         limit: i64,
     ) -> Result<Vec<SalesOrder>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.sales_orders_on(&**client, scope, company, after, limit)
             .await
     }
@@ -456,15 +458,16 @@ impl Receivables {
     /// relationship and draft back together, leaving the source available.
     pub async fn invoice_sales_order(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         series: Option<i64>,
     ) -> Result<Document> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 MANAGE_DOCUMENTS,
@@ -498,9 +501,14 @@ pub(crate) struct InvoiceOrders {
     pub queue: Arc<bilibi_queue::Queue>,
 }
 impl Handler for InvoiceOrders {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
-        Box::pin(self.schedule.run(execution, args, |_| async {
-            match self.run(execution).await {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
+        Box::pin(self.schedule.run(db, execution, args, async |db, _| {
+            match self.run(db, execution).await {
                 Ok(()) => Outcome::Completed,
                 Err(_) => Outcome::Retry("order_invoice_sweep_failed"),
             }
@@ -508,30 +516,36 @@ impl Handler for InvoiceOrders {
     }
 }
 impl InvoiceOrders {
-    async fn run(&self, execution: &Execution) -> Result<()> {
+    async fn run(&self, db: &mut Db, execution: &Execution) -> Result<()> {
         let scope = execution.scope().ok_or(R::Unauthorized)?;
         let owner = &self.receivables;
-        let mut client = owner.db.get().await.map_err(Error::from)?;
-        let fence = execution
-            .begin(&mut client, "finance.receivables.order_invoice_sweep")
-            .await?;
-        let capability = if bilibi_authz::in_operator_tenant(fence.sql(), scope.tenant()).await? {
-            EXECUTE
-        } else if scope.principal().is_some() {
-            bilibi_schedule::TENANT_WORK
-        } else {
-            bilibi_schedule::TENANT_RUN
+        let client = db.get_mut().await.map_err(Error::from)?;
+        // The waiting orders, read under the job's fence. Each order is then
+        // queued in its own fenced transaction on the same connection (ADR 37).
+        let (capability, rows) = {
+            let fence = execution
+                .begin(&mut *client, "finance.receivables.order_invoice_sweep")
+                .await?;
+            let capability =
+                if bilibi_authz::in_operator_tenant(fence.sql(), scope.tenant()).await? {
+                    EXECUTE
+                } else if scope.principal().is_some() {
+                    bilibi_schedule::TENANT_WORK
+                } else {
+                    bilibi_schedule::TENANT_RUN
+                };
+            let rows=fence.sql().query("SELECT o.id,o.company_id FROM finance_receivables_sales_orders o JOIN companies c ON c.tenant_id=o.tenant_id AND c.id=o.company_id AND c.deleted_at IS NULL AND c.status<>'archived' WHERE o.tenant_id=$1 AND o.status='confirmed' AND o.document_id IS NULL ORDER BY o.attempted_at NULLS FIRST,o.id LIMIT 100", &[&scope.tenant()]).await.map_err(Error::from)?;
+            fence.commit().await?;
+            (capability, rows)
         };
-        let rows=fence.sql().query("SELECT o.id,o.company_id FROM finance_receivables_sales_orders o JOIN companies c ON c.tenant_id=o.tenant_id AND c.id=o.company_id AND c.deleted_at IS NULL AND c.status<>'archived' WHERE o.tenant_id=$1 AND o.status='confirmed' AND o.document_id IS NULL ORDER BY o.attempted_at NULLS FIRST,o.id LIMIT 100", &[&scope.tenant()]).await.map_err(Error::from)?;
         for row in rows {
             let id: i64 = row.get(0);
             let company: i64 = row.get(1);
-            let mut c = owner.db.get().await.map_err(Error::from)?;
             // Scheduling authority covers this scheduling metadata only. The
             // separately queued worker must prove every Finance permission.
             let mut tx = match owner
                 .write(
-                    &mut c,
+                    &mut *client,
                     scope,
                     company,
                     capability,
@@ -543,6 +557,7 @@ impl InvoiceOrders {
                 Err(R::CompanyArchived | R::CompanyNotFound | R::Unauthorized) => continue,
                 Err(e) => return Err(e),
             };
+            execution.fence(tx.sql()).await?;
             let old = store::find(tx.sql(), ORDERS, scope.tenant(), company, Some(id))
                 .await?
                 .ok_or(Error::NotFound)?;
@@ -590,7 +605,6 @@ impl InvoiceOrders {
             .await?;
             tx.commit().await?;
         }
-        fence.commit().await?;
         Ok(())
     }
 }
@@ -611,9 +625,14 @@ pub(crate) struct InvoiceOrder {
     pub receivables: Arc<Receivables>,
 }
 impl Handler for InvoiceOrder {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
-            match self.run(execution, args).await {
+            match self.run(db, execution, args).await {
                 Ok(()) => Outcome::Completed,
                 Err(R::Unauthorized) => Outcome::Cancel("actor_refused"),
                 Err(_) => Outcome::Retry("order_invoice_failed"),
@@ -622,7 +641,7 @@ impl Handler for InvoiceOrder {
     }
 }
 impl InvoiceOrder {
-    async fn run(&self, execution: &Execution, args: Value) -> Result<()> {
+    async fn run(&self, db: &mut Db, execution: &Execution, args: Value) -> Result<()> {
         let scope = execution.scope().ok_or(R::Unauthorized)?;
         if scope.principal() != Some(PRINCIPAL) {
             return Err(R::Unauthorized);
@@ -630,26 +649,43 @@ impl InvoiceOrder {
         let company = args["company_id"].as_i64().ok_or(R::InvalidOption)?;
         let id = args["sales_order_id"].as_i64().ok_or(R::InvalidOption)?;
         let owner = &self.receivables;
-        let mut client = owner.db.get().await.map_err(Error::from)?;
-        let fence = execution
-            .begin(&mut client, "finance.receivables.order_invoice_attempt")
-            .await?;
-        match owner.invoice_sales_order(scope, company, id, None).await {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        // The invoice and the job's fence share one transaction on the unit's
+        // connection: the job's row stays locked until it commits (ADR 37).
+        let invoiced = async {
+            let mut tx = owner
+                .write(
+                    &mut *client,
+                    scope,
+                    company,
+                    MANAGE_DOCUMENTS,
+                    "finance.receivables.invoice_sales_order",
+                )
+                .await?;
+            execution.fence(tx.sql()).await?;
+            let document = owner
+                .invoice_order_on(&mut tx, scope, company, id, None)
+                .await?;
+            tx.commit().await?;
+            Ok::<_, R>(document)
+        }
+        .await;
+        match invoiced {
             Ok(_) => {}
             Err(R::Failed(e) | R::Ledger(crate::LedgerError::Failed(e))) => return Err(e.into()),
             Err(R::CompanyArchived | R::CompanyNotFound) => return Ok(()),
             Err(e) => {
                 let reason=match e {R::Invalid(fields)=>fields.iter().map(|f|f.message.as_str()).collect::<Vec<_>>().join("; "),R::Ledger(crate::LedgerError::Invalid(fields))=>fields.iter().map(|f|f.message.as_str()).collect::<Vec<_>>().join("; "),R::Unauthorized=>"An administrator must grant invoice preparation and customer access to the Finance order worker.".into(),other=>other.to_string()};
-                let mut c = owner.db.get().await.map_err(Error::from)?;
                 let mut tx = owner
                     .write(
-                        &mut c,
+                        &mut *client,
                         scope,
                         company,
                         MANAGE_DOCUMENTS,
                         "finance.receivables.order_invoice_waiting",
                     )
                     .await?;
+                execution.fence(tx.sql()).await?;
                 let old = store::find(tx.sql(), ORDERS, scope.tenant(), company, Some(id))
                     .await?
                     .ok_or(Error::NotFound)?;
@@ -681,7 +717,6 @@ impl InvoiceOrder {
                 tx.commit().await?;
             }
         }
-        fence.commit().await?;
         Ok(())
     }
 }

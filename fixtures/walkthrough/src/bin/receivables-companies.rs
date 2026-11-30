@@ -4,7 +4,7 @@
 use bilibi_address::{AddressInput, AddressKind, AddressService, AttachmentInput};
 use bilibi_agent_api::{Handler, Registry, WriteHandler};
 use bilibi_company::CompanyService;
-use bilibi_database::{pool, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_finance_ledger::{Ledger, LedgerError};
 use bilibi_finance_receivables::{ReceivableError, Receivables};
 use bilibi_finance_walkthrough_fixture::{install, sign_in};
@@ -85,21 +85,23 @@ fn refused<T: std::fmt::Debug>(answer: Result<T, ReceivableError>, field: &str, 
 }
 #[tokio::main]
 async fn main() -> Outcome<()> {
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").unwrap_or("http://127.0.0.1:43999".into());
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
-    let installed = install(&db, &app.services).await?;
-    let manager = sign_in(&db, &app.services, 1, 1).await?;
-    let admin = sign_in(&db, &app.services, 1, 4).await?;
+    let installed = install(db, &app.services).await?;
+    let manager = sign_in(db, &app.services, 1, 1).await?;
+    let admin = sign_in(db, &app.services, 1, 4).await?;
     if let (Ok(binary), Ok(root)) = (
         std::env::var("BILIBI_PDF_CHROMIUM"),
         std::env::var("BILIBI_ATTACHMENTS_DEMO_ROOT"),
     ) {
         std::fs::create_dir_all(&root)?;
         bilibi_finance_walkthrough_fixture::attachments::configure_storage(
-            &db,
+            db,
             &app.services,
             &admin,
             &root,
@@ -111,12 +113,9 @@ async fn main() -> Outcome<()> {
         let settings = app
             .services
             .get::<bilibi_settings::Settings>("base/settings.store")?;
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         let mut tx = boundary
-            .begin(
-                &mut client,
-                admin.mutation_context("walkthrough.pdf_settings"),
-            )
+            .begin(client, admin.mutation_context("walkthrough.pdf_settings"))
             .await?;
         settings
             .put(
@@ -151,6 +150,7 @@ async fn main() -> Outcome<()> {
     ] {
         grants
             .set_system(
+                db,
                 &admin,
                 "finance-receivables-send-invoice",
                 capability,
@@ -168,18 +168,19 @@ async fn main() -> Outcome<()> {
             .id
     };
     ar.configure(
+        db,
         &manager,
         1,
         &json!({"receivable_account_id":account("1100"),"income_account_id":account("4000")}),
     )
     .await?;
-    let series = ar.create_series(&manager,1,&json!({"code":"CUSTOMER-INV","name":"Customer invoices","kind":"invoice","prefix":"CU-","number_width":4})).await?;
+    let series = ar.create_series(db, &manager,1,&json!({"code":"CUSTOMER-INV","name":"Customer invoices","kind":"invoice","prefix":"CU-","number_width":4})).await?;
     let create_key = "finance.receivables.customer.create";
     let create = handler(&registry, create_key);
     let input = json!({"company_id":1,"new_company":{"name":"Orchid Atelier","tax_id":"C909090","registration_number":"20269999","email":"finance@orchid.example.test","phone":"+6031234567"},"payment_terms_days":30});
-    let mut raw = db.get().await?;
+    let raw = db.get_mut().await?;
     let mut tx = mutations
-        .begin(&mut raw, manager.mutation_context("walkthrough.customer"))
+        .begin(raw, manager.mutation_context("walkthrough.customer"))
         .await?;
     let preview = create
         .preview(tx.sql(), &manager, &input)
@@ -207,12 +208,11 @@ async fn main() -> Outcome<()> {
         .envelope(create_key);
     let customer_id = answer["result"]["record"]["id"].as_i64().unwrap();
     tx.commit().await?;
-    drop(raw);
-    let customer = ar.get_customer(&manager, 1, customer_id).await?;
+    let customer = ar.get_customer(db, &manager, 1, customer_id).await?;
     let company = customer.party.id;
     let owner = PartyId::Organisation(OrganisationId::new(company)?);
     let source = OrganisationId::new(1)?;
-    let mut raw = db.get().await?;
+    let raw = db.get_mut().await?;
     let role = bilibi_company::relationship_role_by_code(&**raw, &manager, "customer")
         .await?
         .unwrap();
@@ -228,7 +228,7 @@ async fn main() -> Outcome<()> {
         .get::<bilibi_settings::Settings>("base/settings.store")?;
     let mut policy = mutations
         .begin(
-            &mut raw,
+            raw,
             manager.mutation_context("walkthrough.duplicate-policy"),
         )
         .await?;
@@ -248,7 +248,7 @@ async fn main() -> Outcome<()> {
     let duplicate =
         json!({"company_id":1,"new_company":{"name":"Orchid Atelier","code":"orchid-second"}});
     let tx = mutations
-        .begin(&mut raw, manager.mutation_context("walkthrough.duplicate"))
+        .begin(raw, manager.mutation_context("walkthrough.duplicate"))
         .await?;
     let review = create
         .preview(tx.sql(), &manager, &duplicate)
@@ -259,15 +259,14 @@ async fn main() -> Outcome<()> {
         .unwrap();
     assert!(candidates.iter().any(|c| c["id"] == company));
     tx.rollback().await?;
-    drop(raw);
     refused(
-        ar.create_customer(&manager, 1, &duplicate).await,
+        ar.create_customer(db, &manager, 1, &duplicate).await,
         "new_company.create_anyway",
         "Matching companies exist",
     );
     let mut accepted = duplicate.clone();
     accepted["new_company"]["create_anyway"] = json!({"candidate_ids":candidates.iter().map(|c|c["id"].clone()).collect::<Vec<_>>(),"reason":"Separate legal entity confirmed"});
-    ar.create_customer(&manager, 1, &accepted).await?;
+    ar.create_customer(db, &manager, 1, &accepted).await?;
     println!("PASS: Core duplicate review and reason survive the composed Finance write");
 
     // Late audit failure occurs after Core wrote its company and relationship.
@@ -278,9 +277,9 @@ async fn main() -> Outcome<()> {
         (r.get(0), r.get(1), r.get(2), r.get(3))
     };
     raw.batch_execute("CREATE FUNCTION customer_capture_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.auditable_type='finance.receivables.customer' THEN RAISE EXCEPTION 'customer composition audit fault'; END IF; RETURN NEW; END $$; CREATE TRIGGER customer_capture_fault BEFORE INSERT ON base_audit_mutations FOR EACH ROW EXECUTE FUNCTION customer_capture_fault()").await?;
-    drop(raw);
     let failed = ar
         .create_customer(
+            db,
             &manager,
             1,
             &json!({"new_company":{"name":"Violet Observatory"}}),
@@ -291,7 +290,6 @@ async fn main() -> Outcome<()> {
     assert!(failed.is_err());
     let r=raw.query_one("SELECT (SELECT count(*) FROM companies),(SELECT count(*) FROM company_relationships),(SELECT count(*) FROM finance_receivables_customers),(SELECT count(*) FROM base_audit_mutations)",&[]).await?;
     assert_eq!(before, (r.get(0), r.get(1), r.get(2), r.get(3)));
-    drop(raw);
     println!(
         "PASS: late Finance audit failure rolls back company, relationship, customer and all captures"
     );
@@ -299,6 +297,7 @@ async fn main() -> Outcome<()> {
     // Existing-company linking records a missing relationship in the same write.
     let existing = ar
         .create_customer(
+            db,
             &manager,
             1,
             &json!({"record_kind":"company","record_id":10}),
@@ -306,27 +305,32 @@ async fn main() -> Outcome<()> {
         .await?;
     assert_eq!(existing.party.id, 10);
     // A consumer is created in Core in the same transaction as its customer.
-    let consumer = ar.create_customer(&manager, 1, &json!({"new_person":{"name":"TV consumer","kind":"human","email":"consumer@example.test","phone":""}})).await?;
+    let consumer = ar.create_customer(db, &manager, 1, &json!({"new_person":{"name":"TV consumer","kind":"human","email":"consumer@example.test","phone":""}})).await?;
     assert_eq!(consumer.party.kind, "person");
     assert_eq!(consumer.code, consumer.party.code);
     assert!(!consumer.code.is_empty());
 
     let invoice = |date: &str| json!({"kind":"invoice","series_id":series.id,"customer_id":customer.id,"issue_date":date,"lines":[{"description":"Professional services","quantity":"1","unit_price":"100"}]});
-    let draft = ar.create_draft(&manager, 1, &invoice("2026-08-31")).await?;
+    let draft = ar
+        .create_draft(db, &manager, 1, &invoice("2026-08-31"))
+        .await?;
     // Ending the customer relationship in Companies does not stop invoicing:
     // only the customer's and its company's status decide, so the draft below
     // still issues.
     companies
-        .unlink_relationship(&manager, current.id, current.version)
+        .unlink_relationship(db, &manager, current.id, current.version)
         .await?;
-    let unrelated = ar.create_draft(&manager, 1, &invoice("2026-08-31")).await?;
-    ar.discard_draft(&manager, 1, unrelated.id).await?;
+    let unrelated = ar
+        .create_draft(db, &manager, 1, &invoice("2026-08-31"))
+        .await?;
+    ar.discard_draft(db, &manager, 1, unrelated.id).await?;
     println!("PASS: a new invoice needs no current customer relationship; status alone decides");
 
     // Billing intervals, kind priority, primary fallback, complete frozen facts.
     // Malaysia and Kuala Lumpur come from the Platform's bundled reference geography.
     let primary = addresses
         .create_and_attach(
+            db,
             &manager,
             owner,
             &AddressInput {
@@ -343,6 +347,7 @@ async fn main() -> Outcome<()> {
     let long_line = "Billing street ".repeat(30).trim_end().to_owned();
     let billing = addresses
         .create_and_attach(
+            db,
             &manager,
             owner,
             &AddressInput {
@@ -365,9 +370,9 @@ async fn main() -> Outcome<()> {
     let issue_key = "finance.receivables.document.issue";
     let issue = handler(&registry, issue_key);
     let issue_input = json!({"company_id":1,"document_id":draft.id});
-    let mut raw = db.get().await?;
+    let raw = db.get_mut().await?;
     let mut tx = mutations
-        .begin(&mut raw, manager.mutation_context("walkthrough.issue"))
+        .begin(raw, manager.mutation_context("walkthrough.issue"))
         .await?;
     let preview = issue
         .preview(tx.sql(), &manager, &issue_input)
@@ -406,10 +411,7 @@ async fn main() -> Outcome<()> {
     let send = handler(&registry, send_key);
     let mail = json!({"company_id":1,"document_id":draft.id,"recipient":"finance@orchid.example.test","subject":"Invoice","body":"Please find your invoice attached."});
     let mut tx = mutations
-        .begin(
-            &mut raw,
-            manager.mutation_context("walkthrough.send_invoice"),
-        )
+        .begin(raw, manager.mutation_context("walkthrough.send_invoice"))
         .await?;
     let preview = send
         .preview(tx.sql(), &manager, &mail)
@@ -447,11 +449,10 @@ async fn main() -> Outcome<()> {
         .iter()
         .map(|r| r.get(0))
         .collect();
-    drop(raw);
     for role in roles {
-        grants.assign_role(&admin, 3, role, false).await?;
+        grants.assign_role(db, &admin, 3, role, false).await?;
     }
-    let mut raw = db.get().await?;
+    let raw = db.get_mut().await?;
     let sales_role: i64 = raw
         .query_one(
             "SELECT id FROM roles WHERE tenant_id=1 AND code='sales_workflow'",
@@ -460,7 +461,7 @@ async fn main() -> Outcome<()> {
         .await?
         .get(0);
     let mut tx = mutations
-        .begin(&mut raw, admin.mutation_context("walkthrough.sales_role"))
+        .begin(raw, admin.mutation_context("walkthrough.sales_role"))
         .await?;
     grants
         .assign_role_with_in(
@@ -477,12 +478,14 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     tx.commit().await?;
-    drop(raw);
-    let sales = sign_in(&db, &app.services, 1, 3).await?;
-    assert_eq!(ar.get_document(&sales, 1, draft.id).await?.status, "issued");
-    let mut raw = db.get().await?;
+    let sales = sign_in(db, &app.services, 1, 3).await?;
+    assert_eq!(
+        ar.get_document(db, &sales, 1, draft.id).await?.status,
+        "issued"
+    );
+    let raw = db.get_mut().await?;
     let mut tx = mutations
-        .begin(&mut raw, sales.mutation_context("walkthrough.sales_send"))
+        .begin(raw, sales.mutation_context("walkthrough.sales_send"))
         .await?;
     assert!(matches!(
         send.preview(tx.sql(), &sales, &mail).await,
@@ -493,14 +496,13 @@ async fn main() -> Outcome<()> {
         Err(bilibi_agent_api::Error::Forbidden)
     ));
     tx.rollback().await?;
-    drop(raw);
     println!("PASS: sales workflow reads the issued invoice but its send is refused");
     let key = statement_cover::SEND;
     let statement = handler(&registry, key);
-    let input = statement_cover::draft(&db, &app.services, &admin, &manager, customer.id).await?;
-    let mut raw = db.get().await?;
+    let input = statement_cover::draft(db, &app.services, &admin, &manager, customer.id).await?;
+    let raw = db.get_mut().await?;
     let mut tx = mutations
-        .begin(&mut raw, manager.mutation_context("walkthrough.statement"))
+        .begin(raw, manager.mutation_context("walkthrough.statement"))
         .await?;
     let preview = statement
         .preview(&PlanPreview(tx.sql()), &manager, &input)
@@ -527,12 +529,9 @@ async fn main() -> Outcome<()> {
     println!(
         "PASS: statement review names the open invoice and its balance; rollback leaves no email"
     );
-    drop(raw);
     if std::env::var_os("BILIBI_PDF_CHROMIUM").is_some() {
-        let mut raw = db.get().await?;
-        let mut tx = mutations
-            .begin(&mut raw, manager.mutation_context(key))
-            .await?;
+        let raw = db.get_mut().await?;
+        let mut tx = mutations.begin(raw, manager.mutation_context(key)).await?;
         let review = statement
             .preview(&PlanPreview(tx.sql()), &manager, &input)
             .await?
@@ -541,29 +540,29 @@ async fn main() -> Outcome<()> {
         assert_eq!(review["result"]["body"], input["body"]);
         statement.commit(&mut tx, &manager, &input).await?;
         tx.commit().await?;
-        drop(raw);
-        statement_cover::delivered(&db, &app.services, &input).await?;
-        let pdf = ar.print_document(&manager, 1, draft.id).await?;
+        statement_cover::delivered(&pool, db, &app.services, &input).await?;
+        let pdf = ar.print_document(db, &manager, 1, draft.id).await?;
         assert!(pdf.bytes.starts_with(b"%PDF-"));
         println!("PASS: the issued invoice renders as a PDF");
     }
-    let frozen = ar.get_document(&manager, 1, draft.id).await?;
+    let frozen = ar.get_document(db, &manager, 1, draft.id).await?;
     assert_eq!(frozen.party_line1.as_deref(), Some(long_line.as_str()));
     println!(
         "PASS: preview equals committed party facts, including >255-character billing line and inclusive end date"
     );
-    let fallback = ar.create_draft(&manager, 1, &invoice("2026-09-01")).await?;
-    let issued = ar.issue_document(&manager, 1, fallback.id).await?;
+    let fallback = ar
+        .create_draft(db, &manager, 1, &invoice("2026-09-01"))
+        .await?;
+    let issued = ar.issue_document(db, &manager, 1, fallback.id).await?;
     assert_eq!(issued.party_line1.as_deref(), Some("Primary office"));
     println!("PASS: expired billing attachment falls back to primary address");
-    let stale_draft = ar.create_draft(&manager, 1, &invoice("2026-08-31")).await?;
+    let stale_draft = ar
+        .create_draft(db, &manager, 1, &invoice("2026-08-31"))
+        .await?;
     let stale_input = json!({"company_id":1,"document_id":stale_draft.id});
-    let mut raw = db.get().await?;
+    let raw = db.get_mut().await?;
     let review_tx = mutations
-        .begin(
-            &mut raw,
-            manager.mutation_context("walkthrough.changed-billing"),
-        )
+        .begin(raw, manager.mutation_context("walkthrough.changed-billing"))
         .await?;
     issue
         .preview(review_tx.sql(), &manager, &stale_input)
@@ -573,9 +572,9 @@ async fn main() -> Outcome<()> {
     // address, then try to commit on a new one. The review is local to the
     // transaction it was taken on, so the old preview cannot authorise it.
     review_tx.rollback().await?;
-    drop(raw);
     addresses
         .update(
+            db,
             &manager,
             billing.address.id,
             &bilibi_address::Update {
@@ -587,10 +586,10 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
-    let mut raw = db.get().await?;
+    let raw = db.get_mut().await?;
     let mut review_tx = mutations
         .begin(
-            &mut raw,
+            raw,
             manager.mutation_context("walkthrough.changed-billing-commit"),
         )
         .await?;
@@ -605,16 +604,19 @@ async fn main() -> Outcome<()> {
         "changed billing must require a fresh issue review"
     );
     review_tx.rollback().await?;
-    drop(raw);
     assert_eq!(
-        ar.get_document(&manager, 1, stale_draft.id).await?.status,
+        ar.get_document(db, &manager, 1, stale_draft.id)
+            .await?
+            .status,
         "draft"
     );
     println!(
         "PASS: a billing address changed after preview refuses the reviewed issue without posting"
     );
     assert_eq!(
-        ar.get_document(&manager, 1, draft.id).await?.party_line1,
+        ar.get_document(db, &manager, 1, draft.id)
+            .await?
+            .party_line1,
         frozen.party_line1
     );
     assert_eq!(
@@ -626,9 +628,12 @@ async fn main() -> Outcome<()> {
         primary.address.id
     );
     println!("PASS: subsequent address changes leave issued snapshots unchanged");
-    let mask_draft = ar.create_draft(&manager, 1, &invoice("2026-08-31")).await?;
+    let mask_draft = ar
+        .create_draft(db, &manager, 1, &invoice("2026-08-31"))
+        .await?;
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             "admin.address.view",
@@ -636,20 +641,22 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     refused(
-        ar.issue_document(&manager, 1, mask_draft.id).await,
+        ar.issue_document(db, &manager, 1, mask_draft.id).await,
         "customer_id",
         "Addresses view permission",
     );
     grants
-        .set_direct(&admin, manager.user(), "admin.address.view", None)
+        .set_direct(db, &admin, manager.user(), "admin.address.view", None)
         .await?;
     assert_eq!(
-        ar.get_document(&manager, 1, mask_draft.id).await?.status,
+        ar.get_document(db, &manager, 1, mask_draft.id)
+            .await?
+            .status,
         "draft"
     );
     assert!(
         ledger
-            .get_entry(&manager, 1, frozen.ledger_entry_id.unwrap())
+            .get_entry(db, &manager, 1, frozen.ledger_entry_id.unwrap())
             .await?
             .id
             > 0
@@ -660,9 +667,12 @@ async fn main() -> Outcome<()> {
         draft.id, customer.id
     );
     if std::env::var("CUSTOMERS_BROWSER").as_deref() == Ok("1") {
-        bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
-        let executor =
-            bilibi_queue::Executor::from_services(&app.services, bilibi_queue::Config::default())?;
+        bilibi_walkthrough_fixture::set_instance_role(db, "development").await?;
+        let executor = bilibi_queue::Executor::from_services(
+            &app.services,
+            &pool,
+            bilibi_queue::Config::default(),
+        )?;
         let (_stop, stopped) = tokio::sync::watch::channel(false);
         tokio::spawn(async move { executor.run(stopped).await });
         let listener = tokio::net::TcpListener::bind(

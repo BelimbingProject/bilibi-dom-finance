@@ -3,6 +3,7 @@
 use crate::{
     authorize, documents, Authority, DocumentSummary, Einvoice, EinvoiceError, Result, VIEW,
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 
@@ -49,11 +50,12 @@ impl Einvoice {
     /// `%`, `_` and backslash in search are text, never SQL wildcards.
     pub async fn list_documents(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         q: &DocumentQuery,
     ) -> Result<DocumentPage> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.list_documents_on(&**client, scope, company, q).await
     }
 
@@ -174,8 +176,13 @@ impl Einvoice {
     /// Count failed documents still to act on, through `finance.einvoice.view`:
     /// the totals of the documents list with `needs_action`, so the count and
     /// the list it links to agree.
-    pub async fn failed_documents(&self, scope: &Scope, company: i64) -> Result<FailedDocuments> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn failed_documents(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<FailedDocuments> {
+        let client = db.get().await.map_err(Error::from)?;
         self.failed_documents_on(&**client, scope, company).await
     }
 

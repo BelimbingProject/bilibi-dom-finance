@@ -1,6 +1,7 @@
 //! Bilimbi.Finance.FixedAssets register: the company lock serializes acquisition
 //! with source reversal and duplicate registration. Sources keep their owners.
 use crate::*;
+use bilibi_database::Db;
 use bilibi_finance_ledger::Entry;
 use jiff::ToSpan;
 use serde_json::json;
@@ -9,30 +10,33 @@ use store::Table;
 impl FixedAssets {
     pub async fn acquire_from_bill(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         bill_id: i64,
         bill_line_number: i32,
         input: &AcquisitionInput,
     ) -> Result<Asset> {
-        self.acquire(s, company, bill_id, bill_line_number, true, input)
+        self.acquire(db, s, company, bill_id, bill_line_number, true, input)
             .await
     }
     /// As in Bilimbi, this path accepts any live original acquisition debit,
     /// not only ownerless entries. It does not infer optional bill provenance.
     pub async fn acquire_from_entry(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         entry_id: i64,
         entry_line_number: i32,
         input: &AcquisitionInput,
     ) -> Result<Asset> {
-        self.acquire(s, company, entry_id, entry_line_number, false, input)
+        self.acquire(db, s, company, entry_id, entry_line_number, false, input)
             .await
     }
     async fn acquire(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         source_id: i64,
@@ -40,9 +44,9 @@ impl FixedAssets {
         bill: bool,
         input: &AcquisitionInput,
     ) -> Result<Asset> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(&mut c, s, company, ACQUIRE, "finance.fixed-assets.acquire")
+            .write(c, s, company, ACQUIRE, "finance.fixed-assets.acquire")
             .await?;
         let asset = self
             .acquire_on(&mut tx, s, company, source_id, line_number, bill, input)
@@ -174,8 +178,14 @@ impl FixedAssets {
         let asset = store::asset(&value, book.minor_units)?;
         Ok(asset)
     }
-    pub async fn get_asset(&self, s: &Scope, company: i64, id: i64) -> Result<AssetDetail> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_asset(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<AssetDetail> {
+        let c = db.get_mut().await.map_err(Error::from)?;
         let tx = c
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
@@ -259,11 +269,12 @@ impl FixedAssets {
     /// every refusal when it is saved.
     pub async fn acquisition_sources(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         category_revision_id: i64,
     ) -> Result<Vec<AcquisitionSource>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         self.acquisition_sources_on(&**c, s, company, category_revision_id)
             .await
     }

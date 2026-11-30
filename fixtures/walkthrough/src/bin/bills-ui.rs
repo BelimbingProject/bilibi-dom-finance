@@ -4,7 +4,7 @@
 //! adds a bill against a real event-fed Supply Chain line when mounted;
 //! `post <bill-id>` records another match for the two-session stale review.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_attachments::{Attachments, NewFile};
 use bilibi_finance_ledger::Money;
 use bilibi_finance_payables::{
@@ -33,14 +33,16 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:4316".into());
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_database::migrate(db, &modules).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     let services = &app.services;
-    let installed = install(&db, services).await?;
+    let installed = install(db, services).await?;
     // Only identity fixtures use SQL; all Finance records below use facades.
     db.get().await?.batch_execute(
         "INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Alex Admin','human','admin@example.test'),(5,1,'person_5','Lee Viewer','human','viewer@example.test') ON CONFLICT DO NOTHING;
@@ -50,11 +52,12 @@ async fn main() -> Outcome<()> {
          SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));
          SELECT setval(pg_get_serial_sequence('person_affiliations','id'),(SELECT max(id) FROM person_affiliations))"
     ).await?;
-    let manager = sign_in(&db, services, 1, 1).await?;
-    let admin = sign_in(&db, services, 1, 4).await?;
+    let manager = sign_in(db, services, 1, 1).await?;
+    let admin = sign_in(db, services, 1, 4).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants
         .set_direct(
+            db,
             &admin,
             2,
             "finance.payables.view",
@@ -65,6 +68,7 @@ async fn main() -> Outcome<()> {
         .await?;
     grants
         .set_system(
+            db,
             &admin,
             "domain-events",
             "events.delivery.deliver",
@@ -82,6 +86,7 @@ async fn main() -> Outcome<()> {
             .ok_or(Error::NotFound)
     };
     p.put_settings(
+        db,
         &manager,
         COMPANY,
         &SettingsInput {
@@ -95,7 +100,7 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     let vendor = bilibi_finance_walkthrough_fixture::vendors::vendor(
-        &db,
+        db,
         services,
         &manager,
         COMPANY,
@@ -128,13 +133,14 @@ async fn main() -> Outcome<()> {
             let line = args.get(1).ok_or(Error::Invalid)?.parse()?;
             let d = p
                 .create_bill(
+                    db,
                     &manager,
                     COMPANY,
                     &draft(&format!("NP4-MATCH-{line}"), "99", Some(line))?,
                 )
                 .await?;
-            p.approve_document(&admin, COMPANY, d.id).await?;
-            let held = p.post_document(&manager, COMPANY, d.id).await?;
+            p.approve_document(db, &admin, COMPANY, d.id).await?;
+            let held = p.post_document(db, &manager, COMPANY, d.id).await?;
             println!(
                 "order-linked bill {}: {} {:?}",
                 held.id, held.status, held.match_status
@@ -143,7 +149,7 @@ async fn main() -> Outcome<()> {
         }
         Some("post") => {
             let id = args.get(1).ok_or(Error::Invalid)?.parse()?;
-            let d = p.post_document(&manager, COMPANY, id).await?;
+            let d = p.post_document(db, &manager, COMPANY, id).await?;
             println!(
                 "bill {}: {} {:?}; last match {:?}",
                 d.id,
@@ -157,6 +163,7 @@ async fn main() -> Outcome<()> {
             let key = args.get(1).ok_or(Error::Invalid)?;
             grants
                 .set_direct(
+                    db,
                     &admin,
                     1,
                     key,
@@ -172,9 +179,9 @@ async fn main() -> Outcome<()> {
     let root = std::env::temp_dir().join("bilibi-np4-source-documents");
     std::fs::create_dir_all(&root)?;
     std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    configure_storage(&db, services, &admin, root.to_str().ok_or(Error::Invalid)?).await?;
+    configure_storage(db, services, &admin, root.to_str().ok_or(Error::Invalid)?).await?;
     let existing = p
-        .page_documents(&manager, COMPANY, &DocumentPageQuery::default())
+        .page_documents(db, &manager, COMPANY, &DocumentPageQuery::default())
         .await?;
     if existing.total == 0 {
         let attachments = services.get::<Attachments>(bilibi_finance_attachments::SERVICE)?;
@@ -185,11 +192,12 @@ async fn main() -> Outcome<()> {
                 format!("NP4-{n:03}")
             };
             let d = p
-                .create_bill(&manager, COMPANY, &draft(&number, "72.50", None)?)
+                .create_bill(db, &manager, COMPANY, &draft(&number, "72.50", None)?)
                 .await?;
             if n == 1 {
                 attachments
                     .attach(
+                        db,
                         &manager,
                         COMPANY,
                         DOCUMENT_SOURCE,
@@ -204,11 +212,11 @@ async fn main() -> Outcome<()> {
             }
             // Approving posts in the same press when the approver may post.
             if n % 7 == 0 {
-                p.void_document(&admin, COMPANY, d.id, "Duplicate party document")
+                p.void_document(db, &admin, COMPANY, d.id, "Duplicate party document")
                     .await?;
             } else if n % 3 == 0 {
                 bilibi_finance_walkthrough_fixture::payables::approve_then_post(
-                    &p, &admin, &manager, COMPANY, d.id,
+                    db, &p, &admin, &manager, COMPANY, d.id,
                 )
                 .await?;
             }
@@ -216,6 +224,7 @@ async fn main() -> Outcome<()> {
         }
         let bill = p
             .page_documents(
+                db,
                 &manager,
                 COMPANY,
                 &DocumentPageQuery {
@@ -228,6 +237,7 @@ async fn main() -> Outcome<()> {
             .remove(0);
         let note = p
             .create_debit_note(
+                db,
                 &manager,
                 COMPANY,
                 bill.id,
@@ -242,6 +252,7 @@ async fn main() -> Outcome<()> {
     for search in ["mixed", "%_\\", "NP4-MiXeD%_\\-17"] {
         let page = p
             .page_documents(
+                db,
                 &manager,
                 COMPANY,
                 &DocumentPageQuery {
@@ -262,6 +273,7 @@ async fn main() -> Outcome<()> {
     }
     let page = p
         .page_documents(
+            db,
             &manager,
             COMPANY,
             &DocumentPageQuery {
@@ -283,6 +295,7 @@ async fn main() -> Outcome<()> {
     );
     let page = p
         .page_documents(
+            db,
             &manager,
             COMPANY,
             &DocumentPageQuery {
@@ -301,8 +314,9 @@ async fn main() -> Outcome<()> {
     let pages = services.get::<PageService<Scope, Error>>("finance/payables.pages")?;
     let path = HashMap::from([("id".into(), "1".into())]);
     let query = HashMap::new();
-    let viewer = sign_in(&db, services, 1, 2).await?;
+    let viewer = sign_in(db, services, 1, 2).await?;
     let request = PageRequest {
+        db,
         operation: "bill",
         scope: Some(&viewer),
         path: &path,
@@ -314,6 +328,7 @@ async fn main() -> Outcome<()> {
     assert!(html.contains("payables-bill-lines-table"));
     assert!(!html.contains("id=\"payables-bill-approve\""));
     let request = PageRequest {
+        db,
         operation: "bill",
         scope: Some(&viewer),
         path: &path,
@@ -322,9 +337,10 @@ async fn main() -> Outcome<()> {
         framed: false,
     };
     let mut state = pages.0.mount(request).await?.ok_or(Error::Internal)?;
-    let before = p.get_document(&manager, COMPANY, 1).await?.status;
+    let before = p.get_document(db, &manager, COMPANY, 1).await?.status;
     state
         .update(LiveRequest {
+            db,
             scope: &viewer,
             credential: "",
             input: LiveInput::Refresh,
@@ -333,6 +349,7 @@ async fn main() -> Outcome<()> {
     let event = serde_json::json!({"type":"approve"});
     let body = state
         .update(LiveRequest {
+            db,
             scope: &viewer,
             credential: "",
             input: LiveInput::Event(&event),
@@ -343,6 +360,7 @@ async fn main() -> Outcome<()> {
         .contains("You do not have permission to approve documents."));
     let body = state
         .update(LiveRequest {
+            db,
             scope: &viewer,
             credential: "",
             input: LiveInput::Refresh,
@@ -354,6 +372,7 @@ async fn main() -> Outcome<()> {
     let expired_success = serde_json::json!({"type":"clear-flash", "key":"success"});
     let body = state
         .update(LiveRequest {
+            db,
             scope: &viewer,
             credential: "",
             input: LiveInput::Event(&expired_success),
@@ -365,6 +384,7 @@ async fn main() -> Outcome<()> {
     let dismiss = serde_json::json!({"type":"clear-flash", "key":"error"});
     let body = state
         .update(LiveRequest {
+            db,
             scope: &viewer,
             credential: "",
             input: LiveInput::Event(&dismiss),
@@ -373,7 +393,10 @@ async fn main() -> Outcome<()> {
     assert!(!body
         .html
         .contains("You do not have permission to approve documents."));
-    assert_eq!(p.get_document(&manager, COMPANY, 1).await?.status, before);
+    assert_eq!(
+        p.get_document(db, &manager, COMPANY, 1).await?.status,
+        before
+    );
     println!("read-only page: controls absent; forged approval refused; bill unchanged");
     println!(
         "refusal survives refresh and an old success dismissal; matching error dismissal succeeds"
@@ -389,7 +412,7 @@ async fn main() -> Outcome<()> {
         ("setup", "id=\"payables-tax-add\""),
     ] {
         assert!(
-            page_html(&pages, operation, &manager, &path, &query)
+            page_html(db, &pages, operation, &manager, &path, &query)
                 .await?
                 .contains(marker),
             "{operation} renders {marker} for the recorder"
@@ -401,7 +424,7 @@ async fn main() -> Outcome<()> {
         ("payments", "id=\"payables-payments-new\""),
     ] {
         assert!(
-            !page_html(&pages, operation, &viewer, &path, &query)
+            !page_html(db, &pages, operation, &viewer, &path, &query)
                 .await?
                 .contains(marker),
             "{operation} hides {marker} from a reader"
@@ -416,7 +439,7 @@ async fn main() -> Outcome<()> {
     // The real queue executor delivers mounted Supply Chain events into
     // Payables' own copy; the fixture never writes order or receipt facts.
     let executor =
-        bilibi_queue::Executor::from_services(services, bilibi_queue::Config::default())?;
+        bilibi_queue::Executor::from_services(services, &pool, bilibi_queue::Config::default())?;
     let (stop, shutdown) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(executor.run(shutdown));
     let listener = tokio::net::TcpListener::bind(
@@ -433,6 +456,7 @@ async fn main() -> Outcome<()> {
 
 /// One page's first render for a signed-in person (NP5).
 async fn page_html(
+    db: &mut bilibi_database::Db,
     pages: &PageService<Scope, Error>,
     operation: &'static str,
     scope: &Scope,
@@ -442,6 +466,7 @@ async fn page_html(
     Ok(pages
         .0
         .render(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path,

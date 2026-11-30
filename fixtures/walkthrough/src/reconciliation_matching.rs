@@ -197,7 +197,11 @@ fn statement_balance(lines: &[StatementLineItem], day: Date) -> Money {
         .sum()
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<()> {
     let reconciliation = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
@@ -214,25 +218,26 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .authenticate_session(&**client, 1, 1, Some(4), None, String::new())
             .await?
     };
-    let units = ledger.get_book(&manager, COMPANY).await?.minor_units;
+    let units = ledger.get_book(db, &manager, COMPANY).await?.minor_units;
     let money = |text: &str| Money::parse(text, units).expect("fixture amount");
 
     println!("\n== Matching: a bank account and its postings");
     if ledger
-        .list_accounts(&manager, COMPANY)
+        .list_accounts(db, &manager, COMPANY)
         .await?
         .iter()
         .all(|a| a.code != "1840")
     {
         ledger
             .create_account(
+                db,
                 &manager,
                 COMPANY,
                 &NewAccount::new("1840", "Collections at bank", AccountType::Asset),
             )
             .await?;
     }
-    let chart = ledger.list_accounts(&manager, COMPANY).await?;
+    let chart = ledger.list_accounts(db, &manager, COMPANY).await?;
     let id = |code: &str| {
         chart
             .iter()
@@ -249,6 +254,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let collections = reconciliation
         .create_bank_account(
+            db,
             &manager,
             COMPANY,
             &NewBankAccount {
@@ -331,7 +337,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         ),
     ] {
         let entry = ledger
-            .post_entry(&manager, COMPANY, &new, &PostOptions::default())
+            .post_entry(db, &manager, COMPANY, &new, &PostOptions::default())
             .await?;
         println!("manager posts {}", brief_entry(&entry));
         entries.push(entry);
@@ -360,6 +366,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     ] {
         let done = reconciliation
             .import_statement(
+                db,
                 &manager,
                 COMPANY,
                 collections.id,
@@ -378,7 +385,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
 
     println!("\n== Unmatched items and suggestions");
     let unmatched = reconciliation
-        .unmatched_items(&viewer, COMPANY, collections.id, None)
+        .unmatched_items(db, &viewer, COMPANY, collections.id, None)
         .await?;
     for item in &unmatched.lines {
         println!(
@@ -408,26 +415,32 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer reads the unmatched items through 2026-02-10",
         reconciliation
-            .unmatched_items(&viewer, COMPANY, collections.id, Some(date(2026, 2, 10)))
+            .unmatched_items(
+                db,
+                &viewer,
+                COMPANY,
+                collections.id,
+                Some(date(2026, 2, 10)),
+            )
             .await
             .map(|u| (u.lines.len(), u.entries.len(), u.suggestions.len())),
     );
     show(
         "an unknown bank account",
         reconciliation
-            .unmatched_items(&viewer, COMPANY, 999, None)
+            .unmatched_items(db, &viewer, COMPANY, 999, None)
             .await
             .map(|_| ()),
     );
     show(
         "the other tenant reads Company 001's unmatched items",
         reconciliation
-            .unmatched_items(&other, COMPANY, collections.id, None)
+            .unmatched_items(db, &other, COMPANY, collections.id, None)
             .await
             .map(|_| ()),
     );
     let lines = reconciliation
-        .list_statement_lines(&viewer, COMPANY, collections.id, None)
+        .list_statement_lines(db, &viewer, COMPANY, collections.id, None)
         .await?;
     let (inv, pay, batch, fee, interest, unknown, dep, march_fee) = (
         line_id(&lines, "Receipt INV-201")?,
@@ -447,13 +460,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         note: None,
     };
     let other_line = reconciliation
-        .list_bank_accounts(&manager, COMPANY)
+        .list_bank_accounts(db, &manager, COMPANY)
         .await?
         .into_iter()
         .find(|a| a.name == "Operating account")
         .ok_or("operating account")?;
     let other_line = reconciliation
-        .list_statement_lines(&manager, COMPANY, other_line.id, None)
+        .list_statement_lines(db, &manager, COMPANY, other_line.id, None)
         .await?
         .first()
         .ok_or("operating line")?
@@ -461,6 +474,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .id;
     let cash_only = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &post(date(2026, 2, 3), "Cash sale", "CS-1", cash, sales, "300.00"),
@@ -507,7 +521,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             step,
             reconciliation
-                .record_match(scope, COMPANY, collections.id, &selection)
+                .record_match(db, scope, COMPANY, collections.id, &selection)
                 .await
                 .map(|m| brief_match(&m)),
         );
@@ -516,6 +530,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Matching: one to one, and one line to many entries");
     let matched = reconciliation
         .record_match(
+            db,
             &manager,
             COMPANY,
             collections.id,
@@ -528,6 +543,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("manager matches {}", brief_match(&matched));
     let pay_match = reconciliation
         .record_match(
+            db,
             &manager,
             COMPANY,
             collections.id,
@@ -538,7 +554,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager matches the batch deposit to both counter receipts (the same id twice counts once)",
         reconciliation
-            .record_match(
+            .record_match(db,
                 &manager,
                 COMPANY,
                 collections.id,
@@ -551,6 +567,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the matched line again",
         reconciliation
             .record_match(
+                db,
                 &manager,
                 COMPANY,
                 collections.id,
@@ -563,6 +580,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the matched entry with another line",
         reconciliation
             .record_match(
+                db,
                 &manager,
                 COMPANY,
                 collections.id,
@@ -576,14 +594,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "unmatch without a reason",
         reconciliation
-            .unmatch(&manager, COMPANY, pay_match.id, Some("   "))
+            .unmatch(db, &manager, COMPANY, pay_match.id, Some("   "))
             .await
             .map(|m| brief_match(&m)),
     );
     show(
         "viewer unmatches",
         reconciliation
-            .unmatch(&viewer, COMPANY, pay_match.id, Some("Wrong"))
+            .unmatch(db, &viewer, COMPANY, pay_match.id, Some("Wrong"))
             .await
             .map(|m| brief_match(&m)),
     );
@@ -591,6 +609,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "admin, impersonating the manager, unmatches the payment",
         reconciliation
             .unmatch(
+                db,
                 &admin_as_manager,
                 COMPANY,
                 pay_match.id,
@@ -602,14 +621,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "unmatch it again",
         reconciliation
-            .unmatch(&manager, COMPANY, pay_match.id, Some("Again"))
+            .unmatch(db, &manager, COMPANY, pay_match.id, Some("Again"))
             .await
             .map(|m| brief_match(&m)),
     );
     show(
         "an unknown match",
         reconciliation
-            .unmatch(&manager, COMPANY, 999_999, Some("Gone"))
+            .unmatch(db, &manager, COMPANY, 999_999, Some("Gone"))
             .await
             .map(|m| brief_match(&m)),
     );
@@ -617,6 +636,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager matches the payment again, as a new match",
         reconciliation
             .record_match(
+                db,
                 &manager,
                 COMPANY,
                 collections.id,
@@ -628,7 +648,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer reads the first match",
         reconciliation
-            .get_match(&viewer, COMPANY, matched.id)
+            .get_match(db, &viewer, COMPANY, matched.id)
             .await
             .map(|m| brief_match(&m)),
     );
@@ -636,6 +656,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "viewer lists the bank account's matches, two per page, after the first",
         reconciliation
             .list_matches(
+                db,
                 &viewer,
                 COMPANY,
                 collections.id,
@@ -660,14 +681,15 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         let admin = admin.clone();
         let racing = racing.clone();
         let account_id = collections.id;
+        let mut work = pool.open();
         tokio::spawn(async move {
             reconciliation
-                .record_match(&admin, COMPANY, account_id, &racing)
+                .record_match(&mut work, &admin, COMPANY, account_id, &racing)
                 .await
         })
     };
     let one = reconciliation
-        .record_match(&manager, COMPANY, collections.id, &racing)
+        .record_match(db, &manager, COMPANY, collections.id, &racing)
         .await;
     let two = competing.await?;
     println!(
@@ -681,13 +703,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
 
     println!("\n== Posting charges and interest from statement lines");
     let savings = reconciliation
-        .list_bank_accounts(&manager, COMPANY)
+        .list_bank_accounts(db, &manager, COMPANY)
         .await?
         .into_iter()
         .find(|a| a.name == "Savings account")
         .ok_or("savings account")?;
     let savings_fee = reconciliation
-        .list_statement_lines(&manager, COMPANY, savings.id, None)
+        .list_statement_lines(db, &manager, COMPANY, savings.id, None)
         .await?
         .into_iter()
         .find(|l| l.line.description == "Fee")
@@ -715,13 +737,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             step,
             reconciliation
-                .post_statement_line(scope, COMPANY, line, &as_kind(kind))
+                .post_statement_line(db, scope, COMPANY, line, &as_kind(kind))
                 .await
                 .map(|p| brief_entry(&p.entry)),
         );
     }
     grants
         .set_direct(
+            db,
             &admin,
             3,
             POST_STATEMENT_LINES,
@@ -739,7 +762,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "staff, granted statement-line posting but not the ledger's posting, posts the fee",
         reconciliation
-            .post_statement_line(&staff, COMPANY, fee, &as_kind("charge"))
+            .post_statement_line(db, &staff, COMPANY, fee, &as_kind("charge"))
             .await
             .map(|p| brief_entry(&p.entry)),
     );
@@ -751,10 +774,11 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .get(0);
     println!("matches before and after the ledger's refusal: {before} / {after}");
     grants
-        .set_direct(&admin, 3, POST_STATEMENT_LINES, None)
+        .set_direct(db, &admin, 3, POST_STATEMENT_LINES, None)
         .await?;
     let posted = reconciliation
         .post_statement_line(
+            db,
             &manager,
             COMPANY,
             fee,
@@ -772,19 +796,19 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "post the fee again",
         reconciliation
-            .post_statement_line(&manager, COMPANY, fee, &as_kind("charge"))
+            .post_statement_line(db, &manager, COMPANY, fee, &as_kind("charge"))
             .await
             .map(|p| brief_entry(&p.entry)),
     );
     let interest_posted = reconciliation
-        .post_statement_line(&manager, COMPANY, interest, &as_kind("interest"))
+        .post_statement_line(db, &manager, COMPANY, interest, &as_kind("interest"))
         .await?;
     println!(
         "manager posts the interest: {}",
         brief_entry(&interest_posted.entry)
     );
     let march_posted = reconciliation
-        .post_statement_line(&manager, COMPANY, march_fee, &as_kind("charge"))
+        .post_statement_line(db, &manager, COMPANY, march_fee, &as_kind("charge"))
         .await?;
     println!(
         "manager posts the March fee: {}",
@@ -832,13 +856,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             step,
             reconciliation
-                .reverse_statement_line(scope, COMPANY, line, &reverse)
+                .reverse_statement_line(db, scope, COMPANY, line, &reverse)
                 .await
                 .map(|r| brief_entry(&r.reversal)),
         );
     }
     let reversed = reconciliation
         .reverse_statement_line(
+            db,
             &manager,
             COMPANY,
             march_fee,
@@ -853,14 +878,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "post the March fee again",
         reconciliation
-            .post_statement_line(&manager, COMPANY, march_fee, &as_kind("charge"))
+            .post_statement_line(db, &manager, COMPANY, march_fee, &as_kind("charge"))
             .await
             .map(|p| brief_entry(&p.entry)),
     );
     show(
         "reverse the March fee again",
         reconciliation
-            .reverse_statement_line(&manager, COMPANY, march_fee, &reason("Again", None))
+            .reverse_statement_line(db, &manager, COMPANY, march_fee, &reason("Again", None))
             .await
             .map(|r| brief_entry(&r.reversal)),
     );
@@ -870,6 +895,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let feb_balance = statement_balance(&lines, feb_end);
     let preview = reconciliation
         .preview_reconciliation(
+            db,
             &viewer,
             COMPANY,
             collections.id,
@@ -903,6 +929,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             step,
             reconciliation
                 .preview_reconciliation(
+                    db,
                     &viewer,
                     COMPANY,
                     collections.id,
@@ -917,7 +944,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         );
     }
     let foreign = reconciliation
-        .list_bank_accounts(&manager, COMPANY)
+        .list_bank_accounts(db, &manager, COMPANY)
         .await?
         .into_iter()
         .find(|a| !a.active)
@@ -955,13 +982,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             step,
             reconciliation
-                .open_reconciliation(scope, COMPANY, account, &new)
+                .open_reconciliation(db, scope, COMPANY, account, &new)
                 .await
                 .map(|r| brief_reconciliation(&r)),
         );
     }
     let mistyped = reconciliation
         .open_reconciliation(
+            db,
             &manager,
             COMPANY,
             collections.id,
@@ -976,6 +1004,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "a second open reconciliation",
         reconciliation
             .open_reconciliation(
+                db,
                 &manager,
                 COMPANY,
                 collections.id,
@@ -987,21 +1016,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer reads it, with its figures read now",
         reconciliation
-            .get_reconciliation(&viewer, COMPANY, mistyped.id)
+            .get_reconciliation(db, &viewer, COMPANY, mistyped.id)
             .await
             .map(|r| brief_reconciliation(&r)),
     );
     show(
         "admin finalises it",
         reconciliation
-            .finalise_reconciliation(&admin, COMPANY, mistyped.id, None)
+            .finalise_reconciliation(db, &admin, COMPANY, mistyped.id, None)
             .await
             .map(|r| brief_reconciliation(&r)),
     );
     show(
         "abandon it without a reason",
         reconciliation
-            .abandon_reconciliation(&manager, COMPANY, mistyped.id, None)
+            .abandon_reconciliation(db, &manager, COMPANY, mistyped.id, None)
             .await
             .map(|r| brief_reconciliation(&r)),
     );
@@ -1009,6 +1038,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager abandons it",
         reconciliation
             .abandon_reconciliation(
+                db,
                 &manager,
                 COMPANY,
                 mistyped.id,
@@ -1020,21 +1050,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "abandon it again",
         reconciliation
-            .abandon_reconciliation(&manager, COMPANY, mistyped.id, Some("Again"))
+            .abandon_reconciliation(db, &manager, COMPANY, mistyped.id, Some("Again"))
             .await
             .map(|r| brief_reconciliation(&r)),
     );
     show(
         "finalise the abandoned one",
         reconciliation
-            .finalise_reconciliation(&admin, COMPANY, mistyped.id, None)
+            .finalise_reconciliation(db, &admin, COMPANY, mistyped.id, None)
             .await
             .map(|r| brief_reconciliation(&r)),
     );
     show(
         "read the abandoned one: no figures",
         reconciliation
-            .get_reconciliation(&viewer, COMPANY, mistyped.id)
+            .get_reconciliation(db, &viewer, COMPANY, mistyped.id)
             .await
             .map(|r| brief_reconciliation(&r)),
     );
@@ -1042,6 +1072,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Reconciliations: finalising by someone other than whoever opened it");
     let february_open = reconciliation
         .open_reconciliation(
+            db,
             &manager,
             COMPANY,
             collections.id,
@@ -1060,7 +1091,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             step,
             reconciliation
-                .finalise_reconciliation(scope, COMPANY, february_open.id, None)
+                .finalise_reconciliation(db, scope, COMPANY, february_open.id, None)
                 .await
                 .map(|r| brief_reconciliation(&r)),
         );
@@ -1068,6 +1099,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // Outstanding items never block: a reason is kept when lines wait.
     let finalised = reconciliation
         .finalise_reconciliation(
+            db,
             &admin,
             COMPANY,
             february_open.id,
@@ -1088,28 +1120,28 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "finalise it again",
         reconciliation
-            .finalise_reconciliation(&admin, COMPANY, february_open.id, None)
+            .finalise_reconciliation(db, &admin, COMPANY, february_open.id, None)
             .await
             .map(|r| brief_reconciliation(&r)),
     );
     show(
         "abandon the finalised one",
         reconciliation
-            .abandon_reconciliation(&manager, COMPANY, february_open.id, Some("Late"))
+            .abandon_reconciliation(db, &manager, COMPANY, february_open.id, Some("Late"))
             .await
             .map(|r| brief_reconciliation(&r)),
     );
     show(
         "unmatch a match the finalised reconciliation counted",
         reconciliation
-            .unmatch(&manager, COMPANY, matched.id, Some("Late"))
+            .unmatch(db, &manager, COMPANY, matched.id, Some("Late"))
             .await
             .map(|m| brief_match(&m)),
     );
     show(
         "reverse the February fee, which the finalised reconciliation counted",
         reconciliation
-            .reverse_statement_line(&manager, COMPANY, fee, &reason("Late", None))
+            .reverse_statement_line(db, &manager, COMPANY, fee, &reason("Late", None))
             .await
             .map(|r| brief_entry(&r.reversal)),
     );
@@ -1117,6 +1149,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "a reconciliation ending on or before the last finalised one",
         reconciliation
             .open_reconciliation(
+                db,
                 &manager,
                 COMPANY,
                 collections.id,
@@ -1129,6 +1162,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== A finalised reconciliation reproduces at its numbers");
     let late = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &post(
@@ -1144,12 +1178,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     println!("manager posts, after finalising, {}", brief_entry(&late));
     let stored = reconciliation
-        .get_reconciliation(&viewer, COMPANY, february_open.id)
+        .get_reconciliation(db, &viewer, COMPANY, february_open.id)
         .await?
         .figures
         .ok_or("stored figures")?;
     let pinned = reconciliation
         .preview_reconciliation(
+            db,
             &viewer,
             COMPANY,
             collections.id,
@@ -1167,6 +1202,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let now = reconciliation
         .preview_reconciliation(
+            db,
             &viewer,
             COMPANY,
             collections.id,
@@ -1197,6 +1233,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let march_balance = statement_balance(&lines, march_end);
     let march_open = reconciliation
         .open_reconciliation(
+            db,
             &manager,
             COMPANY,
             collections.id,
@@ -1208,6 +1245,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the manager who opened it finalises while duties are separated",
         reconciliation
             .finalise_reconciliation(
+                db,
                 &manager,
                 COMPANY,
                 march_open.id,
@@ -1217,16 +1255,17 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .map(|r| brief_reconciliation(&r)),
     );
     let exceptions_before = ledger
-        .list_approval_exceptions(&manager, COMPANY, &ApprovalExceptionQuery::default())
+        .list_approval_exceptions(db, &manager, COMPANY, &ApprovalExceptionQuery::default())
         .await?
         .len();
     ledger
-        .set_duty_separation(&manager, COMPANY, false, Some("Reconciliation proof"))
+        .set_duty_separation(db, &manager, COMPANY, false, Some("Reconciliation proof"))
         .await?;
     show(
         "the manager who opened it finalises while duties are not separated",
         reconciliation
             .finalise_reconciliation(
+                db,
                 &manager,
                 COMPANY,
                 march_open.id,
@@ -1236,10 +1275,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .map(|r| brief_reconciliation(&r)),
     );
     ledger
-        .set_duty_separation(&manager, COMPANY, true, None)
+        .set_duty_separation(db, &manager, COMPANY, true, None)
         .await?;
     let exceptions = ledger
-        .list_approval_exceptions(&manager, COMPANY, &ApprovalExceptionQuery::default())
+        .list_approval_exceptions(db, &manager, COMPANY, &ApprovalExceptionQuery::default())
         .await?;
     for exception in exceptions.iter().skip(exceptions_before) {
         println!(
@@ -1259,27 +1298,27 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer lists the bank account's reconciliations",
         reconciliation
-            .list_reconciliations(&viewer, COMPANY, collections.id)
+            .list_reconciliations(db, &viewer, COMPANY, collections.id)
             .await
             .map(|rs| rs.iter().map(brief_reconciliation).collect::<Vec<_>>()),
     );
 
     println!("\n== The database's own refusals");
     let raw_client = db.get().await?;
-    raw(&raw_client, "a second standing match of a matched statement line", &format!(
+    raw(raw_client, "a second standing match of a matched statement line", &format!(
         "BEGIN; WITH m AS (INSERT INTO finance_reconciliation_matches(tenant_id,company_id,bank_account_id,match_number,matched_by_user_id,matched_at) \
          VALUES(1,{COMPANY},{},NULL,1,NULL) RETURNING id) \
          INSERT INTO finance_reconciliation_match_lines(tenant_id,company_id,match_id,statement_line_id) SELECT 1,{COMPANY},id,{inv} FROM m; COMMIT",
         collections.id
     )).await;
-    raw(&raw_client, "a second standing match of a matched entry", &format!(
+    raw(raw_client, "a second standing match of a matched entry", &format!(
         "BEGIN; WITH m AS (INSERT INTO finance_reconciliation_matches(tenant_id,company_id,bank_account_id,match_number,matched_by_user_id,matched_at) \
          VALUES(1,{COMPANY},{},NULL,1,NULL) RETURNING id) \
          INSERT INTO finance_reconciliation_match_entries(tenant_id,company_id,match_id,bank_account_id,entry_id,entry_number,entry_date,description,amount) \
          SELECT 1,{COMPANY},id,{},{},{},date '2026-02-02','x',300 FROM m; COMMIT",
         collections.id, collections.id, receipt.id, receipt.entry_number
     )).await;
-    raw(&raw_client, "a match whose sides differ, at commit", &format!(
+    raw(raw_client, "a match whose sides differ, at commit", &format!(
         "BEGIN; WITH m AS (INSERT INTO finance_reconciliation_matches(tenant_id,company_id,bank_account_id,match_number,matched_by_user_id,matched_at) \
          VALUES(1,{COMPANY},{},NULL,1,NULL) RETURNING id), \
          l AS (INSERT INTO finance_reconciliation_match_lines(tenant_id,company_id,match_id,statement_line_id) SELECT 1,{COMPANY},id,{unknown} FROM m RETURNING match_id), \
@@ -1289,42 +1328,42 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
          SELECT 1,{COMPANY},NULL,id,'matched',1,NULL FROM m; COMMIT",
         collections.id, collections.id, cheque.id, cheque.entry_number
     )).await;
-    raw(&raw_client, "an unmatched event for a match a finalised reconciliation counted", &format!(
+    raw(raw_client, "an unmatched event for a match a finalised reconciliation counted", &format!(
         "INSERT INTO finance_reconciliation_match_events(tenant_id,company_id,event_number,match_id,action,reason,recorded_by_user_id,recorded_at) \
          VALUES(1,{COMPANY},NULL,{},'unmatched','Late',1,NULL)", matched.id
     )).await;
-    raw(&raw_client, "a second matched event for a recorded match", &format!(
+    raw(raw_client, "a second matched event for a recorded match", &format!(
         "INSERT INTO finance_reconciliation_match_events(tenant_id,company_id,event_number,match_id,action,recorded_by_user_id,recorded_at) \
          VALUES(1,{COMPANY},NULL,{},'matched',1,NULL)", reversed.unmatched_match.id
     )).await;
-    raw(&raw_client, "a line added to a recorded match", &format!(
+    raw(raw_client, "a line added to a recorded match", &format!(
         "INSERT INTO finance_reconciliation_match_lines(tenant_id,company_id,match_id,statement_line_id) VALUES(1,{COMPANY},{},{unknown})",
         matched.id
     )).await;
     raw(
-        &raw_client,
+        raw_client,
         "UPDATE of a match event",
         "UPDATE finance_reconciliation_match_events SET reason = 'x'",
     )
     .await;
     raw(
-        &raw_client,
+        raw_client,
         "DELETE of a match",
         "DELETE FROM finance_reconciliation_matches",
     )
     .await;
-    raw(&raw_client, "a second open reconciliation", &format!(
+    raw(raw_client, "a second open reconciliation", &format!(
         "BEGIN; INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) \
          VALUES(1,{COMPANY},{},NULL,date '2026-04-30',0,1,NULL); \
          INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) \
          VALUES(1,{COMPANY},{},NULL,date '2026-05-31',0,1,NULL); COMMIT",
         collections.id, collections.id
     )).await;
-    raw(&raw_client, "a reconciliation ending before the last finalised one", &format!(
+    raw(raw_client, "a reconciliation ending before the last finalised one", &format!(
         "INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) \
          VALUES(1,{COMPANY},{},NULL,date '2026-03-01',0,1,NULL)", collections.id
     )).await;
-    raw(&raw_client, "a finalised event with a difference", &format!(
+    raw(raw_client, "a finalised event with a difference", &format!(
         "BEGIN; WITH r AS (INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) \
          VALUES(1,{COMPANY},{},NULL,date '2026-04-30',0,1,NULL) RETURNING id), \
          o AS (INSERT INTO finance_reconciliation_reconciliation_events(tenant_id,company_id,event_number,reconciliation_id,action,recorded_by_user_id,recorded_at) SELECT 1,{COMPANY},NULL,id,'opened',1,NULL FROM r) \
@@ -1332,15 +1371,15 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
          SELECT 1,{COMPANY},NULL,id,'finalised',0,5,1,1,1,1,NULL FROM r; COMMIT",
         collections.id
     )).await;
-    raw(&raw_client, "an item added to a finalised reconciliation", &format!(
+    raw(raw_client, "an item added to a finalised reconciliation", &format!(
         "INSERT INTO finance_reconciliation_reconciliation_items(tenant_id,company_id,reconciliation_id,item_number,kind,statement_line_id,item_date,description,amount) \
          VALUES(1,{COMPANY},{},99,'statement_line',{unknown},date '2026-02-28','late',10)", february_open.id
     )).await;
-    raw(&raw_client, "an abandoned event for a finalised reconciliation", &format!(
+    raw(raw_client, "an abandoned event for a finalised reconciliation", &format!(
         "INSERT INTO finance_reconciliation_reconciliation_events(tenant_id,company_id,event_number,reconciliation_id,action,reason,recorded_by_user_id,recorded_at) \
          VALUES(1,{COMPANY},NULL,{},'abandoned','Late',1,NULL)", february_open.id
     )).await;
-    raw(&raw_client, "an abandoned event without a reason", &format!(
+    raw(raw_client, "an abandoned event without a reason", &format!(
         "BEGIN; WITH r AS (INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) \
          VALUES(1,{COMPANY},{},NULL,date '2026-04-30',0,1,NULL) RETURNING id), \
          o AS (INSERT INTO finance_reconciliation_reconciliation_events(tenant_id,company_id,event_number,reconciliation_id,action,recorded_by_user_id,recorded_at) SELECT 1,{COMPANY},NULL,id,'opened',1,NULL FROM r) \
@@ -1349,7 +1388,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         collections.id
     )).await;
     raw(
-        &raw_client,
+        raw_client,
         "UPDATE of a reconciliation item",
         "UPDATE finance_reconciliation_reconciliation_items SET amount = 0",
     )
@@ -1367,7 +1406,6 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "the company's match-event numbers, with the refused attempts above leaving no gap: {numbers:?}"
     );
 
-    drop(raw_client);
     println!("\n== Audit and evidence");
     for kind in [
         "match",
@@ -1388,7 +1426,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .await?
             .get(0);
         let page = reconciliation
-            .evidence_page(&viewer, COMPANY, kind, Some(500), None)
+            .evidence_page(db, &viewer, COMPANY, kind, Some(500), None)
             .await?;
         println!(
             "finance.reconciliation.{kind}: {count} audited mutations, {} evidence rows",
@@ -1398,7 +1436,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer reads the first reconciliation-item evidence row",
         reconciliation
-            .evidence_page(&viewer, COMPANY, "reconciliation_item", Some(1), None)
+            .evidence_page(db, &viewer, COMPANY, "reconciliation_item", Some(1), None)
             .await
             .map(|page| (page.next, page.rows.first().cloned())),
     );

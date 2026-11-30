@@ -3,7 +3,7 @@
 use crate::clearance::{certificate, draft, save, serve, StandIn, CLIENT_ID, CLIENT_SECRET};
 use crate::{install, sign_in, COMPANY};
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Db, Error};
+use bilibi_database::{Db, Error};
 use bilibi_finance_einvoice::{
     Authority, ConsolidationRequest, Einvoice, SERVICE, SETTINGS, SUBMIT,
 };
@@ -21,6 +21,7 @@ type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 type State = Box<dyn LiveState<Scope, Error>>;
 
 async fn mount(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &Scope,
     operation: &'static str,
@@ -30,6 +31,7 @@ async fn mount(
     Ok(pages
         .0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &HashMap::new(),
@@ -40,24 +42,35 @@ async fn mount(
         .await?
         .unwrap())
 }
-async fn update(state: &mut State, scope: &Scope, input: LiveInput<'_>) -> Outcome<LiveBody> {
+async fn update(
+    db: &mut bilibi_database::Db,
+    state: &mut State,
+    scope: &Scope,
+    input: LiveInput<'_>,
+) -> Outcome<LiveBody> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input,
         })
         .await?)
 }
-async fn event(state: &mut State, scope: &Scope, value: Value) -> Outcome<LiveBody> {
-    update(state, scope, LiveInput::Event(&value)).await
+async fn event(
+    db: &mut bilibi_database::Db,
+    state: &mut State,
+    scope: &Scope,
+    value: Value,
+) -> Outcome<LiveBody> {
+    update(db, state, scope, LiveInput::Event(&value)).await
 }
 fn has(body: &LiveBody, text: &str) {
     assert!(body.html.contains(text), "missing {text}");
 }
 
 async fn setting(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     target: Target,
@@ -73,6 +86,7 @@ async fn setting(
 }
 
 async fn issue(
+    db: &mut bilibi_database::Db,
     einvoice: &Einvoice,
     scope: &Scope,
     code: &str,
@@ -85,20 +99,25 @@ async fn issue(
         draft.lines[0].quantity = Some(crate::clearance::d("1000"));
     }
     Ok(einvoice
-        .issue_document(scope, COMPANY, &draft)
+        .issue_document(db, scope, COMPANY, &draft)
         .await?
         .document
         .id)
 }
-async fn clear(einvoice: &Einvoice, scope: &Scope, id: i64) -> Outcome<()> {
+async fn clear(
+    db: &mut bilibi_database::Db,
+    einvoice: &Einvoice,
+    scope: &Scope,
+    id: i64,
+) -> Outcome<()> {
     einvoice
-        .run_submission(scope, COMPANY, id, Timestamp::now())
+        .run_submission(db, scope, COMPANY, id, Timestamp::now())
         .await;
     for _ in 0..3 {
-        einvoice.run_poll(scope, COMPANY, id).await;
+        einvoice.run_poll(db, scope, COMPANY, id).await;
     }
     assert_eq!(
-        einvoice.get_document(scope, COMPANY, id).await?.status,
+        einvoice.get_document(db, scope, COMPANY, id).await?.status,
         "valid"
     );
     Ok(())
@@ -112,23 +131,25 @@ pub async fn run() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:4396".into());
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     crate::without_step_up(&app.services)?;
     let services = &app.services;
-    install(&db, services).await?;
-    let manager = sign_in(&db, services, 1, 1).await?;
-    let admin = sign_in(&db, services, 1, 4).await?;
+    install(db, services).await?;
+    let manager = sign_in(db, services, 1, 1).await?;
+    let admin = sign_in(db, services, 1, 4).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let einvoice = services.get::<Einvoice>(SERVICE)?;
     let target = Target::Company(OrganisationId::new(COMPANY)?);
     if std::env::args().any(|a| a == "--serve-existing") {
         let url = serve(Arc::new(StandIn::default())).await?;
         setting(
-            &db,
+            db,
             services,
             &admin,
             Target::Global,
@@ -152,17 +173,17 @@ pub async fn run() -> Outcome<()> {
         .yesterday()?
         .first_of_month();
     let window = Einvoice::authority().consolidation_window(month);
-    let mut setup = mount(services, &manager, "setup", month).await?;
-    let initial = update(&mut setup, &manager, LiveInput::Refresh).await?;
+    let mut setup = mount(db, services, &manager, "setup", month).await?;
+    let initial = update(db, &mut setup, &manager, LiveInput::Refresh).await?;
     has(&initial, "einvoice-certificate-missing");
     has(&initial, "Supplier profile incomplete");
     has(
-        &event(&mut setup, &manager, json!({"type":"test_connection"})).await?,
+        &event(db, &mut setup, &manager, json!({"type":"test_connection"})).await?,
         "set the client ID and client secret",
     );
     let url = serve(Arc::new(StandIn::default())).await?;
     setting(
-        &db,
+        db,
         services,
         &admin,
         Target::Global,
@@ -188,7 +209,7 @@ pub async fn run() -> Outcome<()> {
         ),
     ] {
         setting(
-            &db,
+            db,
             services,
             &manager,
             target,
@@ -198,11 +219,11 @@ pub async fn run() -> Outcome<()> {
         .await?;
     }
     has(
-        &event(&mut setup, &manager, json!({"type":"test_connection"})).await?,
+        &event(db, &mut setup, &manager, json!({"type":"test_connection"})).await?,
         "MyInvois did not accept the client ID and secret.",
     );
     setting(
-        &db,
+        db,
         services,
         &manager,
         target,
@@ -211,7 +232,7 @@ pub async fn run() -> Outcome<()> {
     )
     .await?;
     has(
-        &event(&mut setup, &manager, json!({"type":"test_connection"})).await?,
+        &event(db, &mut setup, &manager, json!({"type":"test_connection"})).await?,
         "Connected: the authority accepted the sandbox credentials.",
     );
     // HTTP 429 with Retry-After, through Base Integration, not a mocked facade.
@@ -231,7 +252,7 @@ pub async fn run() -> Outcome<()> {
         let _ = axum::serve(rate, router).await;
     });
     setting(
-        &db,
+        db,
         services,
         &admin,
         Target::Global,
@@ -240,11 +261,11 @@ pub async fn run() -> Outcome<()> {
     )
     .await?;
     has(
-        &event(&mut setup, &manager, json!({"type":"test_connection"})).await?,
+        &event(db, &mut setup, &manager, json!({"type":"test_connection"})).await?,
         "The authority is limiting logins. Try again in 37 seconds.",
     );
     setting(
-        &db,
+        db,
         services,
         &admin,
         Target::Global,
@@ -254,7 +275,7 @@ pub async fn run() -> Outcome<()> {
     .await?;
     let (cert, key) = certificate()?;
     setting(
-        &db,
+        db,
         services,
         &manager,
         target,
@@ -262,10 +283,10 @@ pub async fn run() -> Outcome<()> {
         json!(cert),
     )
     .await?;
-    let missing_key = update(&mut setup, &manager, LiveInput::Refresh).await?;
+    let missing_key = update(db, &mut setup, &manager, LiveInput::Refresh).await?;
     has(&missing_key, "Missing or does not match the certificate");
     setting(
-        &db,
+        db,
         services,
         &manager,
         target,
@@ -273,14 +294,14 @@ pub async fn run() -> Outcome<()> {
         json!(key),
     )
     .await?;
-    let configured = update(&mut setup, &manager, LiveInput::Refresh).await?;
+    let configured = update(db, &mut setup, &manager, LiveInput::Refresh).await?;
     has(&configured, "Matches the certificate");
     has(&configured, "Renew soon");
     has(&configured, "Every field a document needs is set.");
     assert!(!configured.html.contains(CLIENT_SECRET));
     assert!(!configured.html.contains("PRIVATE KEY"));
     setting(
-        &db,
+        db,
         services,
         &manager,
         target,
@@ -289,11 +310,11 @@ pub async fn run() -> Outcome<()> {
     )
     .await?;
     has(
-        &update(&mut setup, &manager, LiveInput::Refresh).await?,
+        &update(db, &mut setup, &manager, LiveInput::Refresh).await?,
         "Differs from the certificate",
     );
     setting(
-        &db,
+        db,
         services,
         &manager,
         target,
@@ -306,6 +327,7 @@ pub async fn run() -> Outcome<()> {
     );
 
     let source = issue(
+        db,
         &einvoice,
         &manager,
         "NE6-SALE-A",
@@ -318,6 +340,7 @@ pub async fn run() -> Outcome<()> {
     )
     .await?;
     issue(
+        db,
         &einvoice,
         &manager,
         "NE6-INDIVIDUAL",
@@ -329,14 +352,15 @@ pub async fn run() -> Outcome<()> {
         true,
     )
     .await?;
-    let mut consolidation = mount(services, &manager, "consolidation", month).await?;
-    let loaded = update(&mut consolidation, &manager, LiveInput::Refresh).await?;
+    let mut consolidation = mount(db, services, &manager, "consolidation", month).await?;
+    let loaded = update(db, &mut consolidation, &manager, LiveInput::Refresh).await?;
     has(&loaded, "NE6-SALE-A");
     has(&loaded, "NE6-INDIVIDUAL");
     has(&loaded, "Documents that need an individual e-invoice");
     if window.until <= now && now < window.closes_at {
         has(&loaded, "einvoice-consolidation-issue");
         let invalid = event(
+            db,
             &mut consolidation,
             &manager,
             json!({"type":"issue", "issue[code_number]":"   "}),
@@ -348,6 +372,7 @@ pub async fn run() -> Outcome<()> {
         );
         // A later arrival must not enter the page's already displayed snapshot.
         let late = issue(
+            db,
             &einvoice,
             &manager,
             "NE6-SALE-LATER",
@@ -360,6 +385,7 @@ pub async fn run() -> Outcome<()> {
         )
         .await?;
         let issued = event(
+            db,
             &mut consolidation,
             &manager,
             json!({"type":"issue", "issue[code_number]":"NE6-CONS-A"}),
@@ -382,7 +408,7 @@ pub async fn run() -> Outcome<()> {
             .unwrap()
             .parse()?;
         let view = einvoice
-            .get_document(&manager, COMPANY, consolidated_id)
+            .get_document(db, &manager, COMPANY, consolidated_id)
             .await?;
         assert_eq!(
             view.sources
@@ -391,9 +417,10 @@ pub async fn run() -> Outcome<()> {
                 .collect::<Vec<_>>(),
             vec![source]
         );
-        let mut stale = mount(services, &manager, "consolidation", month).await?;
+        let mut stale = mount(db, services, &manager, "consolidation", month).await?;
         einvoice
             .issue_consolidated_document(
+                db,
                 &manager,
                 COMPANY,
                 &ConsolidationRequest {
@@ -405,6 +432,7 @@ pub async fn run() -> Outcome<()> {
             )
             .await?;
         let refused = event(
+            db,
             &mut stale,
             &manager,
             json!({"type":"issue", "issue[code_number]":"NE6-STALE"}),
@@ -420,6 +448,7 @@ pub async fn run() -> Outcome<()> {
         println!("NE6 consolidation: closed window withheld; run at 2026-10-03 for issuance proof");
     }
     issue(
+        db,
         &einvoice,
         &manager,
         "NE6-DRAFT-SALE",
@@ -431,14 +460,16 @@ pub async fn run() -> Outcome<()> {
         false,
     )
     .await?;
-    update(&mut consolidation, &manager, LiveInput::Refresh).await?;
+    update(db, &mut consolidation, &manager, LiveInput::Refresh).await?;
     event(
+        db,
         &mut consolidation,
         &manager,
         json!({"type":"issue_change", "issue[code_number]":"Retained <draft>"}),
     )
     .await?;
     let changed = event(
+        db,
         &mut consolidation,
         &manager,
         json!({"type":"month", "month":"2026-10"}),
@@ -446,6 +477,7 @@ pub async fn run() -> Outcome<()> {
     .await?;
     assert_eq!(changed.query.get("month").unwrap(), "2026-10");
     let back = update(
+        db,
         &mut consolidation,
         &manager,
         LiveInput::Params(&HashMap::from([(
@@ -462,10 +494,11 @@ pub async fn run() -> Outcome<()> {
         has(&back, "value=\"Retained &#60;draft&#62;\"");
         has(&back, "einvoice-consolidation-issue");
     }
-    let mut reconciliation = mount(services, &manager, "reconciliation", month).await?;
-    let id = issue(&einvoice, &manager, "NE6-RETRY-POST", None, false).await?;
-    clear(&einvoice, &manager, id).await?;
+    let mut reconciliation = mount(db, services, &manager, "reconciliation", month).await?;
+    let id = issue(db, &einvoice, &manager, "NE6-RETRY-POST", None, false).await?;
+    clear(db, &einvoice, &manager, id).await?;
     let failure = event(
+        db,
         &mut reconciliation,
         &manager,
         json!({"type":"retry_posting", "id":id.to_string()}),
@@ -478,7 +511,7 @@ pub async fn run() -> Outcome<()> {
         ("tax_account", "2100"),
     ] {
         setting(
-            &db,
+            db,
             services,
             &manager,
             target,
@@ -490,6 +523,7 @@ pub async fn run() -> Outcome<()> {
     for capability in [SUBMIT, POST_ENTRIES] {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 capability,
@@ -497,6 +531,7 @@ pub async fn run() -> Outcome<()> {
             )
             .await?;
         let refused = event(
+            db,
             &mut reconciliation,
             &manager,
             json!({"type":"retry_posting", "id":id.to_string()}),
@@ -507,14 +542,15 @@ pub async fn run() -> Outcome<()> {
             "You do not have permission to post to the ledger.",
         );
         assert!(einvoice
-            .get_document(&manager, COMPANY, id)
+            .get_document(db, &manager, COMPANY, id)
             .await?
             .ledger_entry_id
             .is_none());
-        grants.set_direct(&admin, 1, capability, None).await?;
+        grants.set_direct(db, &admin, 1, capability, None).await?;
     }
     has(
         &event(
+            db,
             &mut reconciliation,
             &manager,
             json!({"type":"retry_posting", "id":id.to_string()}),
@@ -523,7 +559,10 @@ pub async fn run() -> Outcome<()> {
         "The entry was posted.",
     );
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-    let year = ledger.list_fiscal_years(&manager, COMPANY).await?.remove(0);
+    let year = ledger
+        .list_fiscal_years(db, &manager, COMPANY)
+        .await?
+        .remove(0);
     let current = now.to_zoned(jiff::tz::TimeZone::UTC).date();
     let mut closed = None;
     for period in year
@@ -533,6 +572,7 @@ pub async fn run() -> Outcome<()> {
     {
         ledger
             .close_period(
+                db,
                 &manager,
                 COMPANY,
                 period.id,
@@ -542,11 +582,12 @@ pub async fn run() -> Outcome<()> {
         closed = Some(period.id);
     }
     let cancelled = einvoice
-        .cancel_document(&manager, COMPANY, id, "NE6 reversal proof")
+        .cancel_document(db, &manager, COMPANY, id, "NE6 reversal proof")
         .await?;
     assert!(cancelled.reversal_entry_id.is_none());
     has(
         &event(
+            db,
             &mut reconciliation,
             &manager,
             json!({"type":"retry_reversal", "id":id.to_string()}),
@@ -556,6 +597,7 @@ pub async fn run() -> Outcome<()> {
     );
     ledger
         .reopen_period(
+            db,
             &manager,
             COMPANY,
             closed.unwrap(),
@@ -564,6 +606,7 @@ pub async fn run() -> Outcome<()> {
         .await?;
     has(
         &event(
+            db,
             &mut reconciliation,
             &manager,
             json!({"type":"retry_reversal", "id":id.to_string()}),
@@ -576,7 +619,7 @@ pub async fn run() -> Outcome<()> {
     );
     // Leave one actual failed posting and candidates for browser review.
     setting(
-        &db,
+        db,
         services,
         &manager,
         target,
@@ -584,9 +627,10 @@ pub async fn run() -> Outcome<()> {
         Value::Null,
     )
     .await?;
-    let browser_retry = issue(&einvoice, &manager, "NE6-BROWSER-RETRY", None, false).await?;
-    clear(&einvoice, &manager, browser_retry).await?;
+    let browser_retry = issue(db, &einvoice, &manager, "NE6-BROWSER-RETRY", None, false).await?;
+    clear(db, &einvoice, &manager, browser_retry).await?;
     issue(
+        db,
         &einvoice,
         &manager,
         "NE6-BROWSER-SALE",
@@ -600,33 +644,34 @@ pub async fn run() -> Outcome<()> {
     .await?;
     // The viewer joins the company in disposable fixture data, never product seeds.
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Lee Viewer','human','lee@example.test') ON CONFLICT DO NOTHING; INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title,work_email) VALUES(3,1,4,1,'Reviewer','viewer@example.test') ON CONFLICT DO NOTHING; UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=2 AND person_id IS NULL; INSERT INTO user_desks(tenant_id,person_id,company_id) SELECT tenant_id,person_id,1 FROM users WHERE tenant_id=1 AND id=2 AND person_id IS NOT NULL ON CONFLICT DO NOTHING").await?;
-    let viewer = sign_in(&db, services, 1, 2).await?;
-    let mut read_only = mount(services, &viewer, "reconciliation", month).await?;
-    let body = update(&mut read_only, &viewer, LiveInput::Refresh).await?;
+    let viewer = sign_in(db, services, 1, 2).await?;
+    let mut read_only = mount(db, services, &viewer, "reconciliation", month).await?;
+    let body = update(db, &mut read_only, &viewer, LiveInput::Refresh).await?;
     assert!(!body.html.contains("data-event=\"retry_posting\""));
-    let mut no_setup = mount(services, &viewer, "setup", month).await?;
+    let mut no_setup = mount(db, services, &viewer, "setup", month).await?;
     has(
-        &update(&mut no_setup, &viewer, LiveInput::Refresh).await?,
+        &update(db, &mut no_setup, &viewer, LiveInput::Refresh).await?,
         "Setup unavailable",
     );
     // A posting account is chosen in place from the chart; a code that names
     // no account taking postings is refused beside its field and nothing is
     // kept; someone whose grant was withdrawn changes nothing.
     let choose = |value: &str| json!({"type":"save_posting_account","field":"settlement_account","id":"","value":value});
-    let chosen = event(&mut setup, &manager, choose("1100")).await?;
+    let chosen = event(db, &mut setup, &manager, choose("1100")).await?;
     has(&chosen, "einvoice-posting-settlement-account");
     let settlement =
         |setup: bilibi_finance_einvoice::Setup| setup.posting_accounts.settlement_account;
     assert_eq!(
-        settlement(einvoice.setup(&manager, COMPANY).await?).as_deref(),
+        settlement(einvoice.setup(db, &manager, COMPANY).await?).as_deref(),
         Some("1100")
     );
     has(
-        &event(&mut setup, &manager, choose("NO-SUCH")).await?,
+        &event(db, &mut setup, &manager, choose("NO-SUCH")).await?,
         "was not saved: Settlement account must be an active account of the chart that takes postings.",
     );
     grants
         .set_direct(
+            db,
             &admin,
             1,
             SETTINGS,
@@ -634,16 +679,16 @@ pub async fn run() -> Outcome<()> {
         )
         .await?;
     has(
-        &event(&mut setup, &manager, choose("4000")).await?,
+        &event(db, &mut setup, &manager, choose("4000")).await?,
         "Nothing was changed: you do not have permission to manage e-invoice settings.",
     );
     has(
-        &event(&mut setup, &manager, json!({"type":"test_connection"})).await?,
+        &event(db, &mut setup, &manager, json!({"type":"test_connection"})).await?,
         "you do not have permission to manage e-invoice settings.",
     );
-    grants.set_direct(&admin, 1, SETTINGS, None).await?;
+    grants.set_direct(db, &admin, 1, SETTINGS, None).await?;
     assert_eq!(
-        settlement(einvoice.setup(&manager, COMPANY).await?).as_deref(),
+        settlement(einvoice.setup(db, &manager, COMPANY).await?).as_deref(),
         Some("1100")
     );
     println!("NE6: a posting account is chosen in place; an unknown code and a withdrawn grant change nothing");

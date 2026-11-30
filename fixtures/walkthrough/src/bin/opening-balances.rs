@@ -2,7 +2,6 @@
 //! Run on a fresh database: cargo run -p bilibi-finance-walkthrough-fixture
 //! --bin opening-balances. UI proof: ledger-ui opening. MCP proof: the
 //! agent-operations credential fixture and opening-balances-operations.py.
-use bilibi_database::pool;
 use bilibi_finance_ledger::{Ledger, LedgerError, Money, OpeningBalances, Reversal};
 use bilibi_finance_walkthrough_fixture::{install, services, sign_in, COMPANY};
 use jiff::civil::date;
@@ -17,14 +16,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    let services = services(&db, &modules)?;
-    install(&db, &services).await?;
-    let manager = sign_in(&db, &services, 1, 1).await?;
-    let reviewer = sign_in(&db, &services, 1, 4).await?;
-    let viewer = sign_in(&db, &services, 1, 2).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    let services = services(&pool, &modules)?;
+    install(db, &services).await?;
+    let manager = sign_in(db, &services, 1, 1).await?;
+    let reviewer = sign_in(db, &services, 1, 4).await?;
+    let viewer = sign_in(db, &services, 1, 2).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let mut source = OpeningBalances {
         conversion_date: date(2026, 7, 1), currency_code: "MYR".into(),
@@ -47,7 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         source.csv = csv;
         assert!(matches!(
             ledger
-                .submit_opening_balances(&manager, COMPANY, &source)
+                .submit_opening_balances(db, &manager, COMPANY, &source)
                 .await,
             Err(LedgerError::Invalid(_))
         ));
@@ -57,20 +58,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     source.currency_code = "USD".into();
     assert!(matches!(
         ledger
-            .submit_opening_balances(&manager, COMPANY, &source)
+            .submit_opening_balances(db, &manager, COMPANY, &source)
             .await,
         Err(LedgerError::Invalid(_))
     ));
     source.currency_code = "MYR".into();
     assert!(matches!(
         ledger
-            .submit_opening_balances(&viewer, COMPANY, &source)
+            .submit_opening_balances(db, &viewer, COMPANY, &source)
             .await,
         Err(LedgerError::Unauthorized)
     ));
     assert_eq!(
         ledger
-            .trial_balance(&manager, COMPANY, source.conversion_date, None)
+            .trial_balance(db, &manager, COMPANY, source.conversion_date, None)
             .await?
             .through_entry_number,
         0
@@ -84,31 +85,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ledger = ledger.clone();
         let manager = manager.clone();
         let source = source.clone();
+        let mut work = pool.open();
         tokio::spawn(async move {
             ledger
-                .submit_opening_balances(&manager, COMPANY, &source)
+                .submit_opening_balances(&mut work, &manager, COMPANY, &source)
                 .await
         })
     };
     let a = ledger
-        .submit_opening_balances(&manager, COMPANY, &source)
+        .submit_opening_balances(db, &manager, COMPANY, &source)
         .await;
     let b = competing.await?;
     let journal = a?;
     assert_eq!(journal.id, b?.id);
     assert_eq!(
         ledger
-            .trial_balance(&manager, COMPANY, source.conversion_date, None)
+            .trial_balance(db, &manager, COMPANY, source.conversion_date, None)
             .await?
             .through_entry_number,
         0
     );
     assert!(matches!(
-        ledger.approve_journal(&manager, COMPANY, journal.id).await,
+        ledger.approve_journal(db, &manager, COMPANY, journal.id).await,
         Err(LedgerError::ApprovalRefused(message)) if message.contains("cannot decide this journal")
     ));
     let rejected = ledger
         .reject_journal(
+            db,
             &reviewer,
             COMPANY,
             journal.id,
@@ -118,17 +121,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
         rejected.id,
         ledger
-            .submit_opening_balances(&manager, COMPANY, &source)
+            .submit_opening_balances(db, &manager, COMPANY, &source)
             .await?
             .id
     );
     // A withdrawn opening with no replacement no longer blocks a new submission.
     source.source_reference.push_str("-REVISED");
     let withdrawn = ledger
-        .submit_opening_balances(&manager, COMPANY, &source)
+        .submit_opening_balances(db, &manager, COMPANY, &source)
         .await?;
     ledger
         .withdraw_journal(
+            db,
             &manager,
             COMPANY,
             withdrawn.id,
@@ -138,13 +142,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
         withdrawn.id,
         ledger
-            .submit_opening_balances(&manager, COMPANY, &source)
+            .submit_opening_balances(db, &manager, COMPANY, &source)
             .await?
             .id
     );
     assert!(matches!(
         ledger
-            .approve_journal(&reviewer, COMPANY, withdrawn.id)
+            .approve_journal(db, &reviewer, COMPANY, withdrawn.id)
             .await,
         Err(LedgerError::JournalDecided)
     ));
@@ -154,7 +158,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     source.csv = wrong;
     source.source_reference.push_str("-RESUBMITTED");
     let first = ledger
-        .submit_opening_balances(&manager, COMPANY, &source)
+        .submit_opening_balances(db, &manager, COMPANY, &source)
         .await?;
 
     // Only the end of a replacement chain decides whether an opening is live:
@@ -163,11 +167,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     source.source_reference = format!("{base_reference}-CHAIN-1");
     source.replaces_journal_id = Some(first.id);
     let successor = ledger
-        .submit_opening_balances(&manager, COMPANY, &source)
+        .submit_opening_balances(db, &manager, COMPANY, &source)
         .await?;
     assert_eq!(successor.replaces_journal_id, Some(first.id));
     ledger
         .reject_journal(
+            db,
             &reviewer,
             COMPANY,
             successor.id,
@@ -177,24 +182,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     source.replaces_journal_id = None;
     source.source_reference = format!("{base_reference}-CHAIN-2");
     let second = ledger
-        .submit_opening_balances(&manager, COMPANY, &source)
+        .submit_opening_balances(db, &manager, COMPANY, &source)
         .await?;
     source.source_reference = format!("{base_reference}-CHAIN-3");
     source.replaces_journal_id = Some(second.id);
     let successor = ledger
-        .submit_opening_balances(&manager, COMPANY, &source)
+        .submit_opening_balances(db, &manager, COMPANY, &source)
         .await?;
     ledger
-        .withdraw_journal(&manager, COMPANY, successor.id, Some("Withdrawn again"))
+        .withdraw_journal(db, &manager, COMPANY, successor.id, Some("Withdrawn again"))
         .await?;
     source.replaces_journal_id = None;
     source.source_reference = format!("{base_reference}-CHAIN-4");
     let resubmitted = ledger
-        .submit_opening_balances(&manager, COMPANY, &source)
+        .submit_opening_balances(db, &manager, COMPANY, &source)
         .await?;
     for decided in [first.id, second.id, successor.id] {
         assert!(matches!(
-            ledger.approve_journal(&reviewer, COMPANY, decided).await,
+            ledger
+                .approve_journal(db, &reviewer, COMPANY, decided)
+                .await,
             Err(LedgerError::JournalDecided)
         ));
     }
@@ -210,12 +217,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     assert!(matches!(
         ledger
-            .submit_opening_balances(&manager, COMPANY, &other)
+            .submit_opening_balances(db, &manager, COMPANY, &other)
             .await,
         Err(LedgerError::Invalid(_))
     ));
-    let units = ledger.get_book(&manager, COMPANY).await?.minor_units;
-    let chart = ledger.list_accounts(&manager, COMPANY).await?;
+    let units = ledger.get_book(db, &manager, COMPANY).await?.minor_units;
+    let chart = ledger.list_accounts(db, &manager, COMPANY).await?;
     let account = |code: &str| chart.iter().find(|a| a.code == code).map(|a| a.id);
     let manual = bilibi_finance_ledger::NewEntry {
         entry_date: source.conversion_date,
@@ -238,11 +245,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     assert!(matches!(
         ledger
-            .replace_journal(&manager, COMPANY, resubmitted.id, &manual, None)
+            .replace_journal(db, &manager, COMPANY, resubmitted.id, &manual, None)
             .await,
         Err(LedgerError::Invalid(_))
     ));
-    let unrelated = ledger.submit_journal(&manager, COMPANY, &manual).await?;
+    let unrelated = ledger
+        .submit_journal(db, &manager, COMPANY, &manual)
+        .await?;
     let mut misdirected = OpeningBalances {
         source_reference: "SOURCE-MISDIRECTED".into(),
         replaces_journal_id: Some(unrelated.id),
@@ -250,17 +259,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     assert!(matches!(
         ledger
-            .submit_opening_balances(&manager, COMPANY, &misdirected)
+            .submit_opening_balances(db, &manager, COMPANY, &misdirected)
             .await,
         Err(LedgerError::Invalid(_))
     ));
     ledger
-        .withdraw_journal(&manager, COMPANY, unrelated.id, None)
+        .withdraw_journal(db, &manager, COMPANY, unrelated.id, None)
         .await?;
     misdirected.replaces_journal_id = Some(withdrawn.id);
     assert!(matches!(
         ledger
-            .submit_opening_balances(&manager, COMPANY, &misdirected)
+            .submit_opening_balances(db, &manager, COMPANY, &misdirected)
             .await,
         Err(LedgerError::JournalDecided)
     ));
@@ -271,12 +280,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     source.source_reference = "SOURCE-CLOSE-2026-06-30-CORRECTED".into();
     source.replaces_journal_id = Some(resubmitted.id);
     let journal = ledger
-        .submit_opening_balances(&manager, COMPANY, &source)
+        .submit_opening_balances(db, &manager, COMPANY, &source)
         .await?;
     assert_eq!(journal.replaces_journal_id, Some(resubmitted.id));
     assert_eq!(
         ledger
-            .get_journal(&manager, COMPANY, resubmitted.id)
+            .get_journal(db, &manager, COMPANY, resubmitted.id)
             .await?
             .replaced_by_journal_id,
         Some(journal.id)
@@ -284,42 +293,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
         journal.id,
         ledger
-            .submit_opening_balances(&manager, COMPANY, &source)
+            .submit_opening_balances(db, &manager, COMPANY, &source)
             .await?
             .id
     );
     assert!(matches!(
         ledger
-            .approve_journal(&reviewer, COMPANY, resubmitted.id)
+            .approve_journal(db, &reviewer, COMPANY, resubmitted.id)
             .await,
         Err(LedgerError::JournalDecided)
     ));
     assert!(matches!(
         ledger
-            .submit_opening_balances(&manager, COMPANY, &other)
+            .submit_opening_balances(db, &manager, COMPANY, &other)
             .await,
         Err(LedgerError::Invalid(_))
     ));
     source.replaces_journal_id = None;
     assert!(matches!(
         ledger
-            .submit_opening_balances(&manager, COMPANY, &source)
+            .submit_opening_balances(db, &manager, COMPANY, &source)
             .await,
         Err(LedgerError::Invalid(_))
     ));
     source.replaces_journal_id = Some(resubmitted.id);
     let posted = ledger
-        .approve_journal(&reviewer, COMPANY, journal.id)
+        .approve_journal(db, &reviewer, COMPANY, journal.id)
         .await?;
     let entry_id = posted
         .decision
         .as_ref()
         .and_then(|d| d.entry_id)
         .ok_or("approved entry")?;
-    let entry = ledger.get_entry(&manager, COMPANY, entry_id).await?;
+    let entry = ledger.get_entry(db, &manager, COMPANY, entry_id).await?;
     assert_eq!(entry.lines.len(), 6);
     let trial = ledger
-        .trial_balance(&manager, COMPANY, source.conversion_date, None)
+        .trial_balance(db, &manager, COMPANY, source.conversion_date, None)
         .await?;
     assert_eq!(trial.total_debit.shown(trial.minor_units), "15000.00");
     assert_eq!(trial.total_credit, trial.total_debit);
@@ -341,7 +350,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     assert_eq!(
         ledger
-            .submit_opening_balances(&manager, COMPANY, &source)
+            .submit_opening_balances(db, &manager, COMPANY, &source)
             .await?
             .id,
         journal.id
@@ -349,7 +358,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     source.csv = source.csv.replace("10000", "10001");
     assert!(matches!(
         ledger
-            .submit_opening_balances(&manager, COMPANY, &source)
+            .submit_opening_balances(db, &manager, COMPANY, &source)
             .await,
         Err(LedgerError::Invalid(_))
     ));
@@ -358,7 +367,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     source.source_reference.push_str("-DUPLICATE");
     assert!(matches!(
         ledger
-            .submit_opening_balances(&manager, COMPANY, &source)
+            .submit_opening_balances(db, &manager, COMPANY, &source)
             .await,
         Err(LedgerError::Invalid(_))
     ));
@@ -368,6 +377,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     ledger
         .reverse_entry(
+            db,
             &manager,
             COMPANY,
             entry_id,
@@ -381,7 +391,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     assert_eq!(
         ledger
-            .trial_balance(&manager, COMPANY, source.conversion_date, None)
+            .trial_balance(db, &manager, COMPANY, source.conversion_date, None)
             .await?
             .total_debit
             .shown(trial.minor_units),
@@ -421,6 +431,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let corrected = ledger
         .submit_journal(
+            db,
             &manager,
             COMPANY,
             &bilibi_finance_ledger::NewEntry {
@@ -432,10 +443,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     ledger
-        .approve_journal(&reviewer, COMPANY, corrected.id)
+        .approve_journal(db, &reviewer, COMPANY, corrected.id)
         .await?;
     let revised = ledger
-        .trial_balance(&manager, COMPANY, source.conversion_date, None)
+        .trial_balance(db, &manager, COMPANY, source.conversion_date, None)
         .await?;
     assert_eq!(revised.total_debit.shown(trial.minor_units), "15100.00");
     assert_eq!(
@@ -461,6 +472,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
         ledger
             .trial_balance(
+                db,
                 &manager,
                 COMPANY,
                 source.conversion_date,
@@ -470,7 +482,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         trial
     );
     let evidence = ledger
-        .evidence_page(&manager, COMPANY, "opening_balances", Some(500), None)
+        .evidence_page(db, &manager, COMPANY, "opening_balances", Some(500), None)
         .await?;
     assert_eq!(evidence.rows.len(), 8);
     assert_eq!(

@@ -105,7 +105,6 @@ inventory::submit! {
             ("finance-reconciliation-003-mapping-on-first-import", include_str!("../migrations/003-mapping-on-first-import.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let reconciliation = Arc::new(Reconciliation {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,
                 attachments: services.get(bilibi_finance_attachments::SERVICE)?,
 
@@ -113,7 +112,6 @@ inventory::submit! {
             opening_operations::bind(reconciliation.clone())?;
             Ok(reconciliation)
         } }, Service { id: web::PAGES, factory: |services| Ok(Arc::new(PageService::<Scope, Error>(Arc::new(web::Pages {
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             reconciliation: services.get(SERVICE)?,
             ledger: services.get(bilibi_finance_ledger::SERVICE)?,
             attachments: services.get(bilibi_finance_attachments::SERVICE)?,
@@ -817,7 +815,6 @@ pub struct MappingChoices {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Reconciliation {
-    db: Db,
     ledger: Arc<Ledger>,
     attachments: Arc<Attachments>,
 }
@@ -844,8 +841,13 @@ impl Reconciliation {
 
     /// Ledger account identifiers used by bank reconciliation, for cash reports.
     /// Only ledger view is required; no bank names, mappings or statements escape.
-    pub async fn cash_account_ids(&self, scope: &Scope, company_id: i64) -> Result<Vec<i64>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn cash_account_ids(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<i64>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.cash_account_ids_on(&**client, scope, company_id).await
     }
 
@@ -868,10 +870,11 @@ impl Reconciliation {
     /// (`finance.reconciliation.view`).
     pub async fn list_bank_accounts(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<BankAccount>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.list_bank_accounts_on(&**client, scope, company_id)
             .await
     }
@@ -892,10 +895,11 @@ impl Reconciliation {
     /// ledger entries or every line into the caller.
     pub async fn unmatched_statement_counts(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<UnmatchedStatementCount>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.unmatched_statement_counts_on(&**client, scope, company_id)
             .await
     }
@@ -922,11 +926,12 @@ impl Reconciliation {
     /// One bank account (`finance.reconciliation.view`).
     pub async fn get_bank_account(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
     ) -> Result<BankAccount> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
             .await?
@@ -938,14 +943,15 @@ impl Reconciliation {
     /// `finance.ledger.view`. Every field set is logged with no old value.
     pub async fn create_bank_account(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewBankAccount,
     ) -> Result<BankAccount> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_BANK_ACCOUNTS],
@@ -984,15 +990,16 @@ impl Reconciliation {
     /// nothing records nothing.
     pub async fn update_bank_account(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
         change: &BankAccountEdit,
     ) -> Result<BankAccount> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_BANK_ACCOUNTS],
@@ -1042,12 +1049,13 @@ impl Reconciliation {
     /// (`finance.reconciliation.view`).
     pub async fn list_bank_account_changes(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
         page: &PageOptions,
     ) -> Result<Vec<BankAccountChange>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
             .await?
@@ -1091,12 +1099,13 @@ impl Reconciliation {
     /// zero is skipped and counted in `skipped_count`.
     pub async fn import_statement(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
         file: &NewFile,
     ) -> Result<ImportedStatement> {
-        self.import(scope, company_id, bank_account_id, file, None)
+        self.import(db, scope, company_id, bank_account_id, file, None)
             .await
     }
 
@@ -1112,6 +1121,7 @@ impl Reconciliation {
     /// import keeps the account's mapping as it was.
     pub async fn import_statement_mapped(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
@@ -1121,7 +1131,7 @@ impl Reconciliation {
         let mapping = ImportMapping::parse(mapping).map_err(|message| {
             ReconciliationError::Invalid(vec![FieldError::new("import_mapping", message)])
         })?;
-        self.import(scope, company_id, bank_account_id, file, Some(mapping))
+        self.import(db, scope, company_id, bank_account_id, file, Some(mapping))
             .await
     }
 
@@ -1136,6 +1146,7 @@ impl Reconciliation {
     /// a file already imported is refused only by the import itself.
     pub async fn preview_statement(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
@@ -1143,14 +1154,14 @@ impl Reconciliation {
         mapping: Option<&Value>,
     ) -> Result<StatementPreview> {
         {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             authorize(&**client, scope, company_id, IMPORT_STATEMENTS).await?;
             authorize(&**client, scope, company_id, VIEW).await?;
         }
         let account = self
-            .active_bank_account(scope, company_id, bank_account_id)
+            .active_bank_account(db, scope, company_id, bank_account_id)
             .await?;
-        let book = self.ledger.get_book(scope, company_id).await?;
+        let book = self.ledger.get_book(db, scope, company_id).await?;
         let (mapping, guessed) = match (mapping, &account.import_mapping) {
             (Some(mapping), _) => (mapping.clone(), false),
             (None, Some(mapping)) => (mapping.to_json(), false),
@@ -1163,6 +1174,7 @@ impl Reconciliation {
     /// (kept with the account) or the account's own.
     async fn import(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
@@ -1171,12 +1183,12 @@ impl Reconciliation {
     ) -> Result<ImportedStatement> {
         let tenant = scope.tenant();
         {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             authorize(&**client, scope, company_id, IMPORT_STATEMENTS).await?;
             authorize(&**client, scope, company_id, VIEW).await?;
         }
         let account = self
-            .active_bank_account(scope, company_id, bank_account_id)
+            .active_bank_account(db, scope, company_id, bank_account_id)
             .await?;
         let replaces = |current: &Option<ImportMapping>, given: &ImportMapping| {
             current.as_ref().is_some_and(|current| current != given)
@@ -1189,12 +1201,12 @@ impl Reconciliation {
         let mut capabilities = vec![IMPORT_STATEMENTS];
         if keep && replaces(&account.import_mapping, &mapping) {
             capabilities.push(MANAGE_BANK_ACCOUNTS);
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             authorize(&**client, scope, company_id, MANAGE_BANK_ACCOUNTS).await?;
         }
-        let book = self.ledger.get_book(scope, company_id).await?;
+        let book = self.ledger.get_book(db, scope, company_id).await?;
         let prepared = {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             import::prepare(
                 &**client,
                 tenant,
@@ -1209,6 +1221,7 @@ impl Reconciliation {
         let capture = self
             .attachments
             .capture_file(
+                db,
                 scope,
                 company_id,
                 STATEMENT_SOURCE,
@@ -1216,10 +1229,10 @@ impl Reconciliation {
                 prepared.end_date,
             )
             .await?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &capabilities,
@@ -1296,12 +1309,13 @@ impl Reconciliation {
     /// (`finance.reconciliation.view`).
     pub async fn list_statements(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
         page: &PageOptions,
     ) -> Result<Vec<Statement>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
             .await?
@@ -1322,11 +1336,12 @@ impl Reconciliation {
     /// (`finance.reconciliation.view`).
     pub async fn get_statement(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         statement_id: i64,
     ) -> Result<Statement> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         statements::find(&**client, scope.tenant(), company_id, statement_id, true)
             .await?
@@ -1342,12 +1357,13 @@ impl Reconciliation {
     /// so it also needs `finance.ledger.view`.
     pub async fn unmatched_items(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
         to: Option<Date>,
     ) -> Result<Unmatched> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let account = bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
             .await?
@@ -1385,15 +1401,16 @@ impl Reconciliation {
     /// also needs `finance.ledger.view`.
     pub async fn record_match(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
         new: &NewMatch,
     ) -> Result<Match> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_MATCHES],
@@ -1441,15 +1458,16 @@ impl Reconciliation {
     /// counted is kept (`MatchFinalised`).
     pub async fn unmatch(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         match_id: i64,
         reason: Option<&str>,
     ) -> Result<Match> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_MATCHES],
@@ -1474,8 +1492,14 @@ impl Reconciliation {
 
     /// One match with its status, statement lines, entries and events
     /// (`finance.reconciliation.view`).
-    pub async fn get_match(&self, scope: &Scope, company_id: i64, match_id: i64) -> Result<Match> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_match(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        match_id: i64,
+    ) -> Result<Match> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         matching::find(&**client, scope.tenant(), company_id, match_id)
             .await?
@@ -1486,12 +1510,13 @@ impl Reconciliation {
     /// (`finance.reconciliation.view`).
     pub async fn list_matches(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
         page: &PageOptions,
     ) -> Result<Vec<Match>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
             .await?
@@ -1513,12 +1538,13 @@ impl Reconciliation {
     /// (`finance.reconciliation.view`).
     pub async fn list_statement_lines(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
         to: Option<Date>,
     ) -> Result<Vec<StatementLineItem>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
             .await?
@@ -1549,13 +1575,14 @@ impl Reconciliation {
     /// `finance.ledger.view`.
     pub async fn preview_reconciliation(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
         figures: &NewReconciliation,
         pins: &Pins,
     ) -> Result<ReconciliationPreview> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let account = bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
             .await?
@@ -1605,15 +1632,16 @@ impl Reconciliation {
     /// needs `finance.ledger.view`.
     pub async fn open_reconciliation(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
         new: &NewReconciliation,
     ) -> Result<BankReconciliation> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_RECONCILIATIONS],
@@ -1678,6 +1706,7 @@ impl Reconciliation {
     /// exceptions ([`Ledger::check_approval`], asked on this write).
     pub async fn finalise_reconciliation(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         reconciliation_id: i64,
@@ -1685,10 +1714,10 @@ impl Reconciliation {
     ) -> Result<BankReconciliation> {
         let reason = matching::optional_text("reason", reason)
             .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[FINALISE_RECONCILIATIONS],
@@ -1766,15 +1795,16 @@ impl Reconciliation {
     /// kept (`ReconciliationFinalised`).
     pub async fn abandon_reconciliation(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         reconciliation_id: i64,
         reason: Option<&str>,
     ) -> Result<BankReconciliation> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_RECONCILIATIONS],
@@ -1811,11 +1841,12 @@ impl Reconciliation {
     /// reproduces. Needs `finance.ledger.view`.
     pub async fn get_reconciliation(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         reconciliation_id: i64,
     ) -> Result<BankReconciliation> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.get_reconciliation_on(&**client, scope, company_id, reconciliation_id)
             .await
     }
@@ -1920,11 +1951,12 @@ impl Reconciliation {
     /// and events (`finance.reconciliation.view`).
     pub async fn list_reconciliations(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
     ) -> Result<Vec<BankReconciliation>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
             .await?
@@ -1949,15 +1981,16 @@ impl Reconciliation {
     /// match the line to it instead).
     pub async fn post_statement_line(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         statement_line_id: i64,
         post: &PostLine,
     ) -> Result<PostedStatementLine> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[POST_STATEMENT_LINES],
@@ -2006,15 +2039,16 @@ impl Reconciliation {
     /// `finance.ledger.view`.
     pub async fn reverse_statement_line(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         statement_line_id: i64,
         reverse: &ReverseLine,
     ) -> Result<ReversedStatementLine> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_STATEMENT_LINES],
@@ -2046,11 +2080,12 @@ impl Reconciliation {
     /// The bank account, which must be active.
     async fn active_bank_account(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         bank_account_id: i64,
     ) -> Result<BankAccount> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let account = bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
             .await?
             .ok_or(ReconciliationError::BankAccountNotFound)?;

@@ -26,7 +26,7 @@ macro_rules! walkthrough_payables_roles {
             domains:&[],verbs:&[],capabilities:&[],system_principals:&[],
             roles:&[
                 $crate::authz::RoleDefinition {code:"manager",name:"manager",description:"Walkthrough fixture role",grant_all:false,capabilities:&bilibi_finance_payables::CAPABILITIES},
-                $crate::authz::RoleDefinition {code:"staff",name:"staff",description:"Walkthrough fixture role",grant_all:false,capabilities:&["finance.payables.view"]},
+                $crate::authz::RoleDefinition {code:"clerk",name:"clerk",description:"Walkthrough fixture role",grant_all:false,capabilities:&["finance.payables.view"]},
             ],
         }) }
     };
@@ -82,40 +82,59 @@ fn draft(vendor: i64, number: &str, expense: i64, tax: i64, units: MinorUnits) -
 /// when the approver may post and nothing holds it; otherwise `poster` posts
 /// what approval left approved.
 pub async fn approve_then_post(
+    db: &mut bilibi_database::Db,
     p: &Payables,
     approver: &Scope,
     poster: &Scope,
     company: i64,
     id: i64,
 ) -> Result<bilibi_finance_payables::Document, PayablesError> {
-    let approved = p.approve_document(approver, company, id).await?;
+    let approved = p.approve_document(db, approver, company, id).await?;
     if approved.status == "posted" {
         return Ok(approved);
     }
-    p.post_document(poster, company, id).await
+    p.post_document(db, poster, company, id).await
 }
 /// Approves without posting, for the scenarios that post separately: the
 /// approver's permission to post is withheld for the call, so approval leaves
 /// the document approved, as it does for any approver who may not post.
-async fn approve(p: &Payables, grants: &Grants, admin: &Scope, s: &Scope, id: i64) -> Outcome<()> {
+async fn approve(
+    db: &mut bilibi_database::Db,
+    p: &Payables,
+    grants: &Grants,
+    admin: &Scope,
+    s: &Scope,
+    id: i64,
+) -> Outcome<()> {
     let user = s.user();
     grants
         .set_direct(
+            db,
             admin,
             user,
             bilibi_finance_payables::POST_DOCUMENTS,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let approved = p.approve_document(s, COMPANY, id).await;
+    let approved = p.approve_document(db, s, COMPANY, id).await;
     grants
-        .set_direct(admin, user, bilibi_finance_payables::POST_DOCUMENTS, None)
+        .set_direct(
+            db,
+            admin,
+            user,
+            bilibi_finance_payables::POST_DOCUMENTS,
+            None,
+        )
         .await?;
     assert_eq!(approved?.status, "approved");
     Ok(())
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<()> {
     println!("\n== Payables NP1: configuration, documents and owned postings");
     let p = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
@@ -134,10 +153,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let admin = sign_in(db, services, 1, 4).await?;
     let staff = sign_in(db, services, 1, 3).await?;
     let other = sign_in(db, services, 2, 5).await?;
-    let book = ledger.get_book(&manager, COMPANY).await?;
+    let book = ledger.get_book(db, &manager, COMPANY).await?;
     let units = book.minor_units;
     let money = |s| Money::parse(s, units).expect("fixture money");
-    let chart = ledger.list_accounts(&manager, COMPANY).await?;
+    let chart = ledger.list_accounts(db, &manager, COMPANY).await?;
     let find = |code: &str| {
         chart
             .iter()
@@ -150,6 +169,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let tax_account = find("2100")?;
     let second = ledger
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("2200", "Other payables", AccountType::Liability),
@@ -157,7 +177,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     refused(
         "unconfigured",
-        p.get_settings(&manager, COMPANY).await,
+        p.get_settings(db, &manager, COMPANY).await,
         |e| matches!(e, PayablesError::PayablesNotConfigured),
     )?;
     let config = SettingsInput {
@@ -173,20 +193,20 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     refused(
         "reader cannot configure",
-        p.put_settings(&staff, COMPANY, &config).await,
+        p.put_settings(db, &staff, COMPANY, &config).await,
         |e| matches!(e, PayablesError::Unauthorized),
     )?;
     let mut bad = config.clone();
     bad.settings.payable_account_id = expense;
     refused(
         "payable must be liability",
-        p.put_settings(&manager, COMPANY, &bad).await,
+        p.put_settings(db, &manager, COMPANY, &bad).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
-    p.put_settings(&manager, COMPANY, &config).await?;
-    p.put_settings(&manager, COMPANY, &config).await?;
+    p.put_settings(db, &manager, COMPANY, &config).await?;
+    p.put_settings(db, &manager, COMPANY, &config).await?;
     assert_eq!(
-        p.list_settings_changes(&manager, COMPANY, 0, 100)
+        p.list_settings_changes(db, &manager, COMPANY, 0, 100)
             .await?
             .rows
             .len(),
@@ -202,10 +222,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             reason: Some("Initial tax code".into()),
         },
     };
-    let code = p.create_tax_code(&manager, COMPANY, &tax).await?;
+    let code = p.create_tax_code(db, &manager, COMPANY, &tax).await?;
     refused(
         "duplicate tax code",
-        p.create_tax_code(&manager, COMPANY, &tax).await,
+        p.create_tax_code(db, &manager, COMPANY, &tax).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     let mut fine_tax = tax.clone();
@@ -213,36 +233,40 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     fine_tax.details.rate = "1.00001".into();
     refused(
         "too fine tax rate",
-        p.create_tax_code(&manager, COMPANY, &fine_tax).await,
+        p.create_tax_code(db, &manager, COMPANY, &fine_tax).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     let input = draft(vendor, "SUP-001", expense, code.id, units);
     refused(
         "reader cannot record",
-        p.create_bill(&staff, COMPANY, &input).await,
+        p.create_bill(db, &staff, COMPANY, &input).await,
         |e| matches!(e, PayablesError::Unauthorized),
     )?;
-    refused("cross tenant", p.get_settings(&other, COMPANY).await, |e| {
-        matches!(
-            e,
-            PayablesError::CompanyNotFound | PayablesError::Unauthorized
-        )
-    })?;
+    refused(
+        "cross tenant",
+        p.get_settings(db, &other, COMPANY).await,
+        |e| {
+            matches!(
+                e,
+                PayablesError::CompanyNotFound | PayablesError::Unauthorized
+            )
+        },
+    )?;
     refused(
         "company missing",
-        p.get_settings(&admin, 99999).await,
+        p.get_settings(db, &admin, 99999).await,
         |e| matches!(e, PayablesError::CompanyNotFound),
     )?;
     refused(
         "archived company",
-        p.create_bill(&admin, 3, &input).await,
+        p.create_bill(db, &admin, 3, &input).await,
         |e| matches!(e, PayablesError::CompanyArchived),
     )?;
     let mut bad = input.clone();
     bad.lines[0].amount = Money::parse("1.001", MinorUnits::new(4).ok_or(Error::Invalid)?)?;
     refused(
         "book scale",
-        p.create_bill(&manager, COMPANY, &bad).await,
+        p.create_bill(db, &manager, COMPANY, &bad).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     bad = input.clone();
@@ -250,7 +274,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     bad.lines[0].quantity = Some(Decimal::ONE);
     refused(
         "absent order projection",
-        p.create_bill(&manager, COMPANY, &bad).await,
+        p.create_bill(db, &manager, COMPANY, &bad).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     bad = input.clone();
@@ -260,10 +284,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     }]);
     refused(
         "unused explicit tax code",
-        p.create_bill(&manager, COMPANY, &bad).await,
+        p.create_bill(db, &manager, COMPANY, &bad).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
-    let bill = p.create_bill(&manager, COMPANY, &input).await?;
+    let bill = p.create_bill(db, &manager, COMPANY, &input).await?;
     assert_eq!(bill.total, money("106"));
     assert_eq!(bill.due_date, bill.document_date);
     assert!(bill.document_number.is_none());
@@ -277,31 +301,34 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     refused(
         "duplicate supplier number",
-        p.create_bill(&manager, COMPANY, &input).await,
+        p.create_bill(db, &manager, COMPANY, &input).await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     let mut details = tax.details.clone();
     details.rate = "8".into();
     details.reason = Some("New rate".into());
-    p.update_tax_code(&manager, COMPANY, code.id, &details)
+    p.update_tax_code(db, &manager, COMPANY, code.id, &details)
         .await?;
-    p.update_tax_code(&manager, COMPANY, code.id, &details)
+    p.update_tax_code(db, &manager, COMPANY, code.id, &details)
         .await?;
     assert_eq!(
-        p.list_tax_code_changes(&manager, COMPANY, 0, 100)
+        p.list_tax_code_changes(db, &manager, COMPANY, 0, 100)
             .await?
             .rows
             .len(),
         2
     );
     assert_eq!(
-        p.get_document(&manager, COMPANY, bill.id).await?.tax_lines[0].rate,
+        p.get_document(db, &manager, COMPANY, bill.id)
+            .await?
+            .tax_lines[0]
+            .rate,
         Decimal::from(6)
     );
     println!("tax snapshot kept at 6 after code changed to 8; no-op history unchanged");
     refused(
         "same-person approval",
-        p.approve_document(&manager, COMPANY, bill.id).await,
+        p.approve_document(db, &manager, COMPANY, bill.id).await,
         |e| matches!(e, PayablesError::Ledger(LedgerError::SamePerson)),
     )?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
@@ -310,7 +337,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     refused(
         "impersonation approval",
-        p.approve_document(&as_manager, COMPANY, bill.id).await,
+        p.approve_document(db, &as_manager, COMPANY, bill.id).await,
         |e| matches!(e, PayablesError::Ledger(LedgerError::SamePerson)),
     )?;
     let file = NewFile {
@@ -319,15 +346,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         content_type: Some("application/pdf".into()),
     };
     let attachment = attachments
-        .attach(&manager, COMPANY, DOCUMENT_SOURCE, bill.id, &file)
+        .attach(db, &manager, COMPANY, DOCUMENT_SOURCE, bill.id, &file)
         .await?;
     let attachment = attachments
-        .replace(&manager, COMPANY, attachment.id, &file)
+        .replace(db, &manager, COMPANY, attachment.id, &file)
         .await?;
-    approve(&p, &grants, &admin, &admin, bill.id).await?;
+    approve(db, &p, &grants, &admin, &admin, bill.id).await?;
     assert!(matches!(
         attachments
-            .remove(&manager, COMPANY, attachment.id, "Cannot remove approved")
+            .remove(
+                db,
+                &manager,
+                COMPANY,
+                attachment.id,
+                "Cannot remove approved"
+            )
             .await,
         Err(AttachmentError::DocumentFinal)
     ));
@@ -336,6 +369,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // and audit must roll back and no document number may be consumed.
     let entries_before = ledger
         .list_entries(
+            db,
             &manager,
             COMPANY,
             &EntryQuery {
@@ -352,7 +386,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?
         .get(0);
     db.get().await?.batch_execute(&format!("CREATE FUNCTION np1_refuse_post() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'NP1 injected document update failure' USING ERRCODE='check_violation'; END $$; CREATE TRIGGER np1_refuse_post BEFORE UPDATE ON finance_payables_documents FOR EACH ROW WHEN (NEW.id={} AND NEW.status='posted') EXECUTE FUNCTION np1_refuse_post()",bill.id)).await?;
-    let failed = p.post_document(&manager, COMPANY, bill.id).await;
+    let failed = p.post_document(db, &manager, COMPANY, bill.id).await;
     db.get().await?.batch_execute("DROP TRIGGER np1_refuse_post ON finance_payables_documents; DROP FUNCTION np1_refuse_post()").await?;
     refused("owner update failure", failed, |e| {
         matches!(e, PayablesError::Failed(_))
@@ -360,6 +394,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(
         ledger
             .list_entries(
+                db,
                 &manager,
                 COMPANY,
                 &EntryQuery {
@@ -380,13 +415,18 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         audits_before
     );
     assert_eq!(
-        p.get_document(&manager, COMPANY, bill.id).await?.status,
+        p.get_document(db, &manager, COMPANY, bill.id).await?.status,
         "approved"
     );
-    let posted = p.post_document(&manager, COMPANY, bill.id).await?;
+    let posted = p.post_document(db, &manager, COMPANY, bill.id).await?;
     assert_eq!(posted.document_number, Some(1));
     let entry = ledger
-        .get_entry(&manager, COMPANY, posted.entry_id.ok_or(Error::NotFound)?)
+        .get_entry(
+            db,
+            &manager,
+            COMPANY,
+            posted.entry_id.ok_or(Error::NotFound)?,
+        )
         .await?;
     assert_eq!(
         entry.owner.as_ref().map(|o| o.record.as_str()),
@@ -401,6 +441,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert!(matches!(
         ledger
             .reverse_entry(
+                db,
                 &manager,
                 COMPANY,
                 entry.id,
@@ -415,31 +456,32 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     ));
     refused(
         "repeat posting",
-        p.post_document(&manager, COMPANY, bill.id).await,
+        p.post_document(db, &manager, COMPANY, bill.id).await,
         |e| matches!(e, PayablesError::AlreadyPosted),
     )?;
     refused(
         "posted void",
-        p.void_document(&manager, COMPANY, bill.id, "Wrong").await,
+        p.void_document(db, &manager, COMPANY, bill.id, "Wrong")
+            .await,
         |e| matches!(e, PayablesError::NotVoidable),
     )?;
     let mut note = draft(vendor, "NOTE-001", expense, code.id, units);
     note.vendor_id = Some(i64::MAX); // A note always retains its original bill's vendor.
     note.lines[0].amount = money("10");
     let note = p
-        .create_debit_note(&manager, COMPANY, bill.id, &note)
+        .create_debit_note(db, &manager, COMPANY, bill.id, &note)
         .await?;
     assert_eq!(note.party.name, bill.party.name);
-    approve(&p, &grants, &admin, &admin, note.id).await?;
+    approve(db, &p, &grants, &admin, &admin, note.id).await?;
     let mut config2 = config.clone();
     config2.settings.payable_account_id = second.id;
     config2.reason = Some("Changed control account".into());
-    p.put_settings(&manager, COMPANY, &config2).await?;
-    let note = p.post_document(&manager, COMPANY, note.id).await?;
+    p.put_settings(db, &manager, COMPANY, &config2).await?;
+    let note = p.post_document(db, &manager, COMPANY, note.id).await?;
     assert_eq!(note.payable_account_id, Some(payable));
     assert_eq!(note.document_number, Some(1));
     assert_eq!(
-        p.get_document(&manager, COMPANY, bill.id)
+        p.get_document(db, &manager, COMPANY, bill.id)
             .await?
             .outstanding,
         Some(money("95.20"))
@@ -447,27 +489,28 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let mut excessive = draft(vendor, "EXCESS", expense, code.id, units);
     refused(
         "debit note too large",
-        p.create_debit_note(&manager, COMPANY, bill.id, &excessive)
+        p.create_debit_note(db, &manager, COMPANY, bill.id, &excessive)
             .await,
         |e| matches!(e, PayablesError::ExceedsOutstanding),
     )?;
     excessive.lines[0].amount = money("80");
     let n1 = p
-        .create_debit_note(&manager, COMPANY, bill.id, &excessive)
+        .create_debit_note(db, &manager, COMPANY, bill.id, &excessive)
         .await?;
     let n2 = p
-        .create_debit_note(&manager, COMPANY, bill.id, &excessive)
+        .create_debit_note(db, &manager, COMPANY, bill.id, &excessive)
         .await?;
-    approve(&p, &grants, &admin, &admin, n1.id).await?;
-    approve(&p, &grants, &admin, &admin, n2.id).await?;
-    p.post_document(&manager, COMPANY, n1.id).await?;
+    approve(db, &p, &grants, &admin, &admin, n1.id).await?;
+    approve(db, &p, &grants, &admin, &admin, n2.id).await?;
+    p.post_document(db, &manager, COMPANY, n1.id).await?;
     refused(
         "outstanding checked again at posting",
-        p.post_document(&manager, COMPANY, n2.id).await,
+        p.post_document(db, &manager, COMPANY, n2.id).await,
         |e| matches!(e, PayablesError::ExceedsOutstanding),
     )?;
     let voided = p
         .create_bill(
+            db,
             &manager,
             COMPANY,
             &draft(vendor, "VOID-001", expense, code.id, units),
@@ -475,13 +518,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     refused(
         "void needs reason",
-        p.void_document(&admin, COMPANY, voided.id, " ").await,
+        p.void_document(db, &admin, COMPANY, voided.id, " ").await,
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
-    p.void_document(&admin, COMPANY, voided.id, "Entered twice")
+    p.void_document(db, &admin, COMPANY, voided.id, "Entered twice")
         .await?;
     let replacement = p
         .create_bill(
+            db,
             &manager,
             COMPANY,
             &draft(vendor, "VOID-001", expense, code.id, units),
@@ -489,28 +533,30 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     assert_ne!(replacement.id, voided.id);
     ledger
-        .set_duty_separation(&manager, COMPANY, false, Some("Fixture small team"))
+        .set_duty_separation(db, &manager, COMPANY, false, Some("Fixture small team"))
         .await?;
-    approve(&p, &grants, &admin, &manager, replacement.id).await?;
+    approve(db, &p, &grants, &admin, &manager, replacement.id).await?;
     assert!(ledger
-        .list_approval_exceptions(&manager, COMPANY, &ApprovalExceptionQuery::default())
+        .list_approval_exceptions(db, &manager, COMPANY, &ApprovalExceptionQuery::default())
         .await?
         .iter()
         .any(|e| e.source == "finance/payables" && e.subject_id == replacement.id));
     ledger
-        .set_duty_separation(&manager, COMPANY, true, None)
+        .set_duty_separation(db, &manager, COMPANY, true, None)
         .await?;
     println!("same-person approval while duties disabled recorded an approval exception");
     let stale = p
         .create_bill(
+            db,
             &manager,
             COMPANY,
             &draft(vendor, "STALE-001", expense, code.id, units),
         )
         .await?;
-    approve(&p, &grants, &admin, &admin, stale.id).await?;
+    approve(db, &p, &grants, &admin, &admin, stale.id).await?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             bilibi_finance_payables::POST_DOCUMENTS,
@@ -519,19 +565,20 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     refused(
         "revoked capability on stale scope",
-        p.post_document(&manager, COMPANY, stale.id).await,
+        p.post_document(db, &manager, COMPANY, stale.id).await,
         |e| matches!(e, PayablesError::Unauthorized),
     )?;
     grants
-        .set_direct(&admin, 1, bilibi_finance_payables::POST_DOCUMENTS, None)
+        .set_direct(db, &admin, 1, bilibi_finance_payables::POST_DOCUMENTS, None)
         .await?;
     let competing = {
         let p = p.clone();
         let admin = admin.clone();
         let bill_id = stale.id;
-        tokio::spawn(async move { p.post_document(&admin, COMPANY, bill_id).await })
+        let mut work = pool.open();
+        tokio::spawn(async move { p.post_document(&mut work, &admin, COMPANY, bill_id).await })
     };
-    let a = p.post_document(&manager, COMPANY, stale.id).await;
+    let a = p.post_document(db, &manager, COMPANY, stale.id).await;
     let b = competing.await?;
     assert!(matches!(
         (&a, &b),
@@ -544,6 +591,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let retired = ledger
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("5800", "Inactive-after-draft expense", AccountType::Expense),
@@ -551,14 +599,16 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let inactive = p
         .create_bill(
+            db,
             &manager,
             COMPANY,
             &draft(vendor, "INACTIVE", retired.id, code.id, units),
         )
         .await?;
-    approve(&p, &grants, &admin, &admin, inactive.id).await?;
+    approve(db, &p, &grants, &admin, &admin, inactive.id).await?;
     ledger
         .update_account(
+            db,
             &manager,
             COMPANY,
             retired.id,
@@ -570,20 +620,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     refused(
         "account deactivated after recording",
-        p.post_document(&manager, COMPANY, inactive.id).await,
+        p.post_document(db, &manager, COMPANY, inactive.id).await,
         |e| matches!(e, PayablesError::Ledger(LedgerError::Invalid(_))),
     )?;
     let mut early = draft(vendor, "NO-PERIOD", expense, code.id, units);
     early.document_date = date(2027, 1, 1);
-    let early = p.create_bill(&manager, COMPANY, &early).await?;
-    approve(&p, &grants, &admin, &admin, early.id).await?;
+    let early = p.create_bill(db, &manager, COMPANY, &early).await?;
+    approve(db, &p, &grants, &admin, &admin, early.id).await?;
     refused(
         "actual document date outside fiscal periods",
-        p.post_document(&manager, COMPANY, early.id).await,
+        p.post_document(db, &manager, COMPANY, early.id).await,
         |e| matches!(e, PayablesError::Ledger(LedgerError::Invalid(_))),
     )?;
     let page = p
         .page_documents(
+            db,
             &manager,
             COMPANY,
             &DocumentPageQuery {
@@ -607,10 +658,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     let (late, early) = (date(2999, 1, 1), date(1900, 1, 1));
     let unpaid = p
-        .page_documents(&manager, COMPANY, &narrowed("unpaid", late))
+        .page_documents(db, &manager, COMPANY, &narrowed("unpaid", late))
         .await?;
     let overdue = p
-        .page_documents(&manager, COMPANY, &narrowed("overdue", late))
+        .page_documents(db, &manager, COMPANY, &narrowed("overdue", late))
         .await?;
     assert!(unpaid.total > 0);
     assert_eq!(overdue.total, unpaid.total);
@@ -621,13 +672,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             && d.days_overdue.is_some_and(|days| days > 0)
     }));
     assert_eq!(
-        p.page_documents(&manager, COMPANY, &narrowed("overdue", early))
+        p.page_documents(db, &manager, COMPANY, &narrowed("overdue", early))
             .await?
             .total,
         0
     );
     assert!(p
-        .page_documents(&manager, COMPANY, &narrowed("paid", late))
+        .page_documents(db, &manager, COMPANY, &narrowed("paid", late))
         .await?
         .documents
         .iter()
@@ -640,19 +691,22 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .iter()
         .filter(|d| d.status != "posted")
         .all(|d| d.payment_status.is_none() && d.outstanding.is_none()));
-    let summary = p.summarize_documents(&manager, COMPANY, Some(late)).await?;
+    let summary = p
+        .summarize_documents(db, &manager, COMPANY, Some(late))
+        .await?;
     assert_eq!(summary.awaiting_payment.count, unpaid.total);
     assert_eq!(summary.overdue.count, unpaid.total);
     assert_eq!(summary.overdue.amount, summary.awaiting_payment.amount);
     assert!(summary.oldest_days_overdue.is_some_and(|days| days > 0));
     let summary = p
-        .summarize_documents(&manager, COMPANY, Some(early))
+        .summarize_documents(db, &manager, COMPANY, Some(early))
         .await?;
     assert_eq!(summary.overdue.count, 0);
     assert_eq!(summary.oldest_days_overdue, None);
     refused(
         "an unknown bills status filter",
         p.page_documents(
+            db,
             &manager,
             COMPANY,
             &DocumentPageQuery {
@@ -665,6 +719,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
     let first = p
         .list_documents(
+            db,
             &manager,
             COMPANY,
             &DocumentQuery {
@@ -676,6 +731,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let last = first.last().ok_or(Error::NotFound)?;
     let following = p
         .list_documents(
+            db,
             &manager,
             COMPANY,
             &DocumentQuery {
@@ -692,7 +748,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let c = db.get().await?;
     db_refuses(
-        &c,
+        c,
         "UPDATE recorded line",
         &format!(
             "UPDATE finance_payables_document_lines SET description='Changed' WHERE document_id={}",
@@ -701,7 +757,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     db_refuses(
-        &c,
+        c,
         "DELETE document",
         &format!(
             "DELETE FROM finance_payables_documents WHERE id={}",
@@ -710,13 +766,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     db_refuses(
-        &c,
+        c,
         "TRUNCATE history",
         "TRUNCATE finance_payables_settings_changes",
     )
     .await?;
     db_refuses(
-        &c,
+        c,
         "edit immutable header",
         &format!(
             "UPDATE finance_payables_documents SET description='Changed' WHERE id={}",
@@ -724,9 +780,9 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         ),
     )
     .await?;
-    db_refuses(&c,"append line in later transaction",&format!("INSERT INTO finance_payables_document_lines(tenant_id,company_id,document_id,line_number,description,account_id,amount) VALUES(1,1,{},2,'Late',{},1)",inactive.id,expense)).await?;
+    db_refuses(c,"append line in later transaction",&format!("INSERT INTO finance_payables_document_lines(tenant_id,company_id,document_id,line_number,description,account_id,amount) VALUES(1,1,{},2,'Late',{},1)",inactive.id,expense)).await?;
     db_refuses(
-        &c,
+        c,
         "tax code identity",
         &format!(
             "UPDATE finance_payables_tax_codes SET code='Changed' WHERE id={}",
@@ -734,10 +790,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         ),
     )
     .await?;
-    drop(c);
     let mut rounded = draft(vendor, "ROUND-HALF", expense, code.id, units);
     let rounding_code = p
         .create_tax_code(
+            db,
             &manager,
             COMPANY,
             &NewTaxCode {
@@ -754,26 +810,30 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     rounded.lines[0].tax_code_id = Some(rounding_code.id);
     rounded.lines[0].amount = money("0.05");
-    let rounded = p.create_bill(&manager, COMPANY, &rounded).await?;
+    let rounded = p.create_bill(db, &manager, COMPANY, &rounded).await?;
     assert_eq!(rounded.total_tax, money("0.01"));
     let mut stated = draft(vendor, "STATED-TAX", expense, code.id, units);
     stated.tax_lines = Some(vec![TaxAmountInput {
         tax_code_id: code.id,
         tax_amount: money("7.99"),
     }]);
-    let stated = p.create_bill(&manager, COMPANY, &stated).await?;
+    let stated = p.create_bill(db, &manager, COMPANY, &stated).await?;
     assert_eq!(stated.total_tax, money("7.99"));
     grants
         .set_direct(
+            db,
             &admin,
             3,
             bilibi_finance_ledger::VIEW,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    assert_eq!(p.get_document(&staff, COMPANY, bill.id).await?.id, bill.id);
+    assert_eq!(
+        p.get_document(db, &staff, COMPANY, bill.id).await?.id,
+        bill.id
+    );
     grants
-        .set_direct(&admin, 3, bilibi_finance_ledger::VIEW, None)
+        .set_direct(db, &admin, 3, bilibi_finance_ledger::VIEW, None)
         .await?;
     println!(
         "tax half rounds up, party tax overrides computed tax, payables-only reader needs no ledger grant"
@@ -781,6 +841,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // Approving posts in the same write when the approver may post.
     let one = p
         .create_bill(
+            db,
             &manager,
             COMPANY,
             &draft(vendor, "ONE-PRESS", expense, code.id, units),
@@ -788,22 +849,22 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     // A failure after the entry is inserted takes the approval back with it.
     db.get().await?.batch_execute(&format!("CREATE FUNCTION np1_refuse_post() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'NP1 injected document update failure' USING ERRCODE='check_violation'; END $$; CREATE TRIGGER np1_refuse_post BEFORE UPDATE ON finance_payables_documents FOR EACH ROW WHEN (NEW.id={} AND NEW.status='posted') EXECUTE FUNCTION np1_refuse_post()",one.id)).await?;
-    let failed = p.approve_document(&admin, COMPANY, one.id).await;
+    let failed = p.approve_document(db, &admin, COMPANY, one.id).await;
     db.get().await?.batch_execute("DROP TRIGGER np1_refuse_post ON finance_payables_documents; DROP FUNCTION np1_refuse_post()").await?;
     refused("approve and post is one transaction", failed, |e| {
         matches!(e, PayablesError::Failed(_))
     })?;
     assert_eq!(
-        p.get_document(&manager, COMPANY, one.id).await?.status,
+        p.get_document(db, &manager, COMPANY, one.id).await?.status,
         "draft"
     );
-    let done = p.approve_document(&admin, COMPANY, one.id).await?;
+    let done = p.approve_document(db, &admin, COMPANY, one.id).await?;
     assert_eq!(done.status, "posted");
     assert!(done.document_number.is_some());
     assert_eq!(done.approved_by_user_id, Some(admin.user()));
     assert_eq!(done.posted_by_user_id, Some(admin.user()));
     let entry = ledger
-        .get_entry(&manager, COMPANY, done.entry_id.ok_or(Error::NotFound)?)
+        .get_entry(db, &manager, COMPANY, done.entry_id.ok_or(Error::NotFound)?)
         .await?;
     assert_eq!(
         entry.owner.as_ref().map(|o| o.record.as_str()),
@@ -811,7 +872,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     refused(
         "nothing left to post after approval",
-        p.post_document(&manager, COMPANY, one.id).await,
+        p.post_document(db, &manager, COMPANY, one.id).await,
         |e| matches!(e, PayablesError::AlreadyPosted),
     )?;
     println!(
@@ -822,49 +883,46 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // Posting refused (no fiscal period): the approval stands, nothing posts.
     let mut outside = draft(vendor, "NO-PERIOD-2", expense, code.id, units);
     outside.document_date = date(2027, 1, 2);
-    let outside = p.create_bill(&manager, COMPANY, &outside).await?;
-    let kept = p.approve_document(&admin, COMPANY, outside.id).await?;
+    let outside = p.create_bill(db, &manager, COMPANY, &outside).await?;
+    let kept = p.approve_document(db, &admin, COMPANY, outside.id).await?;
     assert_eq!(kept.status, "approved");
     assert_eq!(kept.entry_id, None);
     assert_eq!(kept.document_number, None);
     println!("approval kept when posting is refused: the bill stays approved and unposted");
-    refused(
-        "same-person approval still refused before any posting",
-        p.approve_document(
+    let own_work = p
+        .create_bill(
+            db,
             &manager,
             COMPANY,
-            p.create_bill(
-                &manager,
-                COMPANY,
-                &draft(vendor, "OWN-WORK", expense, code.id, units),
-            )
-            .await?
-            .id,
+            &draft(vendor, "OWN-WORK", expense, code.id, units),
         )
-        .await,
+        .await?;
+    refused(
+        "same-person approval still refused before any posting",
+        p.approve_document(db, &manager, COMPANY, own_work.id).await,
         |e| matches!(e, PayablesError::Ledger(LedgerError::SamePerson)),
     )?;
     let c = db.get().await?;
-    db_refuses(&c,"append to recorded draft",&format!("INSERT INTO finance_payables_document_lines(tenant_id,company_id,document_id,line_number,description,account_id,amount) VALUES(1,1,{},2,'Late draft line',{},1)",stated.id,expense)).await?;
+    db_refuses(c,"append to recorded draft",&format!("INSERT INTO finance_payables_document_lines(tenant_id,company_id,document_id,line_number,description,account_id,amount) VALUES(1,1,{},2,'Late draft line',{},1)",stated.id,expense)).await?;
     let header = |company: i64, number: &str| {
         format!(
             "INSERT INTO finance_payables_documents(tenant_id,company_id,document_type,status,party_key,party_name,party_document_number,document_date,due_date,currency_code,total_net,total_tax,total,created_by_user_id) VALUES(1,{company},'bill','draft','raw-party','Raw party','{number}','2026-12-15','2026-12-15','MYR',1,0,1,1)"
         )
     };
     db_refuses(
-        &c,
+        c,
         "deferred document without lines",
         &format!("BEGIN; {}; COMMIT", header(1, "RAW-NO-LINES")),
     )
     .await?;
-    db_refuses(&c,"deferred totals mismatch",&format!("BEGIN; WITH d AS ({} RETURNING id) INSERT INTO finance_payables_document_lines(tenant_id,company_id,document_id,line_number,description,account_id,amount) SELECT 1,1,id,1,'Wrong total',{},0.5 FROM d; COMMIT",header(1,"RAW-TOTALS"),expense)).await?;
-    db_refuses(&c,"cross-company tax code",&format!("BEGIN; WITH d AS ({} RETURNING id) INSERT INTO finance_payables_document_lines(tenant_id,company_id,document_id,line_number,description,account_id,amount,tax_code_id) SELECT 1,2,id,1,'Foreign tax',{},1,{} FROM d; COMMIT",header(2,"RAW-FOREIGN-TAX"),expense,code.id)).await?;
-    drop(c);
-    let history = p.list_settings_changes(&manager, COMPANY, 0, 1).await?;
+    db_refuses(c,"deferred totals mismatch",&format!("BEGIN; WITH d AS ({} RETURNING id) INSERT INTO finance_payables_document_lines(tenant_id,company_id,document_id,line_number,description,account_id,amount) SELECT 1,1,id,1,'Wrong total',{},0.5 FROM d; COMMIT",header(1,"RAW-TOTALS"),expense)).await?;
+    db_refuses(c,"cross-company tax code",&format!("BEGIN; WITH d AS ({} RETURNING id) INSERT INTO finance_payables_document_lines(tenant_id,company_id,document_id,line_number,description,account_id,amount,tax_code_id) SELECT 1,2,id,1,'Foreign tax',{},1,{} FROM d; COMMIT",header(2,"RAW-FOREIGN-TAX"),expense,code.id)).await?;
+    let history = p.list_settings_changes(db, &manager, COMPANY, 0, 1).await?;
     assert_eq!(history.rows.len(), 1);
     assert!(history.next_after.is_some());
     assert_eq!(
         p.list_settings_changes(
+            db,
             &manager,
             COMPANY,
             history.next_after.ok_or(Error::NotFound)?,

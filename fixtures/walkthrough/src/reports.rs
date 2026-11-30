@@ -138,17 +138,17 @@ fn overview(step: &str, report: &Overview) {
 
 /// Saves the company's sections as the Settings screen would.
 async fn save_sections(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     value: Value,
 ) -> Outcome<String> {
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
     let settings = services.get::<Settings>("base/settings.store")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            client,
             scope.mutation_context("finance.reports.walkthrough.sections.save"),
         )
         .await?;
@@ -165,19 +165,19 @@ async fn save_sections(
     }
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
     let reports = services.get::<Reports>(SERVICE)?;
     let ledger = services.get::<Ledger>(LEDGER)?;
     let manager = sign_in(db, services, 1, 1).await?;
     let viewer = sign_in(db, services, 1, 2).await?;
     let other = sign_in(db, services, 2, 5).await?;
     let contractor = sign_in(db, services, 1, 7).await?;
-    let book = ledger.get_book(&manager, COMPANY).await?;
+    let book = ledger.get_book(db, &manager, COMPANY).await?;
     let money = |text: &str| Money::parse(text, book.minor_units).expect("fixture amount");
 
     println!("\n== Report sections (company 1)");
     // A group over the bank and cash accounts, so a listed group brings both.
-    let mut accounts = ledger.list_accounts(&manager, COMPANY).await?;
+    let mut accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
     let id = |accounts: &[bilibi_finance_ledger::Account], code: &str| {
         accounts
             .iter()
@@ -188,6 +188,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     if id(&accounts, "1800").is_err() {
         ledger
             .create_account_group(
+                db,
                 &manager,
                 COMPANY,
                 &bilibi_finance_ledger::NewAccountGroup::new(
@@ -197,10 +198,11 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
                 ),
             )
             .await?;
-        accounts = ledger.list_accounts(&manager, COMPANY).await?;
+        accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
         let group = id(&accounts, "1800")?;
         ledger
             .update_account(
+                db,
                 &manager,
                 COMPANY,
                 id(&accounts, "1000")?,
@@ -216,8 +218,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             bilibi_finance_ledger::AccountType::Asset,
         );
         on_hand.parent_id = Some(group);
-        ledger.create_account(&manager, COMPANY, &on_hand).await?;
-        accounts = ledger.list_accounts(&manager, COMPANY).await?;
+        ledger
+            .create_account(db, &manager, COMPANY, &on_hand)
+            .await?;
+        accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
     }
     let (cash, on_hand, sales, costs) = (
         id(&accounts, "1000")?,
@@ -271,7 +275,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
 
     // Postings in the first open period, so the figures move this year.
     let year = ledger
-        .list_fiscal_years(&manager, COMPANY)
+        .list_fiscal_years(db, &manager, COMPANY)
         .await?
         .into_iter()
         .find(|year| year.start_date == date(2026, 1, 1))
@@ -300,6 +304,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     ] {
         let entry = ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &NewEntry {
@@ -327,7 +332,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         to: date(2026, 6, 30),
     };
     let pl = reports
-        .profit_and_loss(&manager, COMPANY, &[year_2026, first_half], None)
+        .profit_and_loss(db, &manager, COMPANY, &[year_2026, first_half], None)
         .await?;
     profit_and_loss(
         "manager reads profit and loss for 2026 and its first half",
@@ -338,6 +343,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reads the balance sheet as of 2026-12-31 and 2025-12-31",
         &reports
             .balance_sheet(
+                db,
                 &manager,
                 COMPANY,
                 &[date(2026, 12, 31), date(2025, 12, 31)],
@@ -349,6 +355,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reads the cash position as of 2026-12-31 and the day before the first open period",
         &reports
             .cash_position(
+                db,
                 &manager,
                 COMPANY,
                 &[date(2026, 12, 31), open.yesterday()?],
@@ -362,7 +369,9 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     overview(
         "manager reads the overview of 2026-04-01 to 2026-06-30",
-        &reports.overview(&manager, COMPANY, quarter, None).await?,
+        &reports
+            .overview(db, &manager, COMPANY, quarter, None)
+            .await?,
     );
     for period in [
         quarter,
@@ -389,6 +398,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Behind a figure (company 1)");
     let activity = reports
         .account_activity(
+            db,
             &manager,
             COMPANY,
             costs,
@@ -415,6 +425,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     loop {
         let page = reports
             .account_activity(
+                db,
                 &manager,
                 COMPANY,
                 costs,
@@ -462,9 +473,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
 
     println!("\n== Pinned figures and posting notices (company 1)");
-    let mut subscription = reports.subscribe(&manager, COMPANY).await?;
+    let mut subscription = reports.subscribe(db, &manager, COMPANY).await?;
     let later = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &NewEntry {
@@ -495,10 +507,16 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         other => println!("the report's subscription hears: {other:?}"),
     }
     let live = reports
-        .profit_and_loss(&manager, COMPANY, &[year_2026, first_half], None)
+        .profit_and_loss(db, &manager, COMPANY, &[year_2026, first_half], None)
         .await?;
     let again = reports
-        .profit_and_loss(&manager, COMPANY, &[year_2026, first_half], Some(pinned))
+        .profit_and_loss(
+            db,
+            &manager,
+            COMPANY,
+            &[year_2026, first_half],
+            Some(pinned),
+        )
         .await?;
     println!(
         "manager reads it again live: through entry {}, net income {}",
@@ -512,7 +530,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reads the overview through entry -1",
         reports
-            .overview(&manager, COMPANY, quarter, Some(-1))
+            .overview(db, &manager, COMPANY, quarter, Some(-1))
             .await
             .map(|o| o.header.through_entry_number),
     );
@@ -520,6 +538,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Issued reports (company 1)");
     let issued = reports
         .issue_report(
+            db,
             &manager,
             COMPANY,
             &Issue::ProfitAndLoss(vec![year_2026, first_half]),
@@ -556,7 +575,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             &format!("manager issues {}", issue.kind()),
             reports
-                .issue_report(&manager, COMPANY, &issue, None)
+                .issue_report(db, &manager, COMPANY, &issue, None)
                 .await
                 .map(|r| {
                     (
@@ -574,7 +593,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         save_sections(db, services, &manager, json!([])).await?
     );
     let stored = reports
-        .get_issued_report(&viewer, COMPANY, issued.id)
+        .get_issued_report(db, &viewer, COMPANY, issued.id)
         .await?;
     println!(
         "viewer reads report {} back: unchanged {}, still {} configured sections",
@@ -587,13 +606,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     cash_position(
         "while the live cash position now lists",
         &reports
-            .cash_position(&manager, COMPANY, &[date(2026, 12, 31)], Some(pinned))
+            .cash_position(db, &manager, COMPANY, &[date(2026, 12, 31)], Some(pinned))
             .await?,
     );
     show(
         "viewer (no issue capability) issues a trial balance",
         reports
             .issue_report(
+                db,
                 &viewer,
                 COMPANY,
                 &Issue::TrialBalance(date(2026, 12, 31)),
@@ -606,6 +626,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager issues a balance sheet of five dates",
         reports
             .issue_report(
+                db,
                 &manager,
                 COMPANY,
                 &Issue::BalanceSheet(vec![date(2026, 12, 31); 5]),
@@ -617,14 +638,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "tenant 2's manager reads company 1's issued report",
         reports
-            .get_issued_report(&other, COMPANY, issued.id)
+            .get_issued_report(db, &other, COMPANY, issued.id)
             .await
             .map(|r| r.id),
     );
     show(
         "manager reads issued report 999999",
         reports
-            .get_issued_report(&manager, COMPANY, 999_999)
+            .get_issued_report(db, &manager, COMPANY, 999_999)
             .await
             .map(|r| r.id),
     );
@@ -639,6 +660,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager issues a trial balance while company 1 is archived",
         reports
             .issue_report(
+                db,
                 &manager,
                 COMPANY,
                 &Issue::TrialBalance(date(2026, 12, 31)),
@@ -650,14 +672,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager still reads the archived company's profit and loss",
         reports
-            .profit_and_loss(&manager, COMPANY, &[year_2026], Some(pinned))
+            .profit_and_loss(db, &manager, COMPANY, &[year_2026], Some(pinned))
             .await
             .map(|r| r.net_income),
     );
     show(
         "manager reads its pinned balance sheet",
         reports
-            .balance_sheet(&manager, COMPANY, &[date(2026, 12, 31)], Some(pinned))
+            .balance_sheet(db, &manager, COMPANY, &[date(2026, 12, 31)], Some(pinned))
             .await
             .map(|r| {
                 (
@@ -681,7 +703,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
 
     println!("datasets: {:?}", Reports::evidence_datasets());
     let page = reports
-        .evidence_page(&manager, COMPANY, "issued", Some(2), None)
+        .evidence_page(db, &manager, COMPANY, "issued", Some(2), None)
         .await?;
     println!(
         "manager reads 2 issued rows: fields {:?}, ids {:?}, next {:?}",
@@ -695,7 +717,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reads a limit of 501",
         reports
-            .evidence_page(&manager, COMPANY, "issued", Some(501), None)
+            .evidence_page(db, &manager, COMPANY, "issued", Some(501), None)
             .await
             .map(|p| p.rows.len()),
     );
@@ -704,35 +726,35 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "viewer (view only) reads the balance sheet",
         reports
-            .balance_sheet(&viewer, COMPANY, &[date(2026, 12, 31)], Some(pinned))
+            .balance_sheet(db, &viewer, COMPANY, &[date(2026, 12, 31)], Some(pinned))
             .await
             .map(|r| r.total_assets),
     );
     show(
         "contractor (affiliated with company 2) reads company 1's profit and loss",
         reports
-            .profit_and_loss(&contractor, COMPANY, &[year_2026], None)
+            .profit_and_loss(db, &contractor, COMPANY, &[year_2026], None)
             .await
             .map(|r| r.net_income),
     );
     show(
         "tenant 2's manager reads company 1's cash position",
         reports
-            .cash_position(&other, COMPANY, &[date(2026, 12, 31)], None)
+            .cash_position(db, &other, COMPANY, &[date(2026, 12, 31)], None)
             .await
             .map(|r| r.totals),
     );
     show(
         "tenant 2's manager reads tenant 2's company 100 (no book)",
         reports
-            .overview(&other, 100, quarter, None)
+            .overview(db, &other, 100, quarter, None)
             .await
             .map(|r| r.net_income),
     );
     show(
         "contractor subscribes to company 1's postings",
         reports
-            .subscribe(&contractor, COMPANY)
+            .subscribe(db, &contractor, COMPANY)
             .await
             .map(|_| "subscribed"),
     );
@@ -740,14 +762,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reads profit and loss for five periods",
         reports
-            .profit_and_loss(&manager, COMPANY, &five, None)
+            .profit_and_loss(db, &manager, COMPANY, &five, None)
             .await
             .map(|r| r.net_income),
     );
     show(
         "manager reads profit and loss for no period",
         reports
-            .profit_and_loss(&manager, COMPANY, &[], None)
+            .profit_and_loss(db, &manager, COMPANY, &[], None)
             .await
             .map(|r| r.net_income),
     );
@@ -755,6 +777,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager reads profit and loss from 2026-07-01 to 2026-06-30",
         reports
             .profit_and_loss(
+                db,
                 &manager,
                 COMPANY,
                 &[Period {
@@ -769,14 +792,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reads the balance sheet as of no date",
         reports
-            .balance_sheet(&manager, COMPANY, &[], None)
+            .balance_sheet(db, &manager, COMPANY, &[], None)
             .await
             .map(|r| r.total_assets),
     );
     show(
         "manager reads the cash position through entry -3",
         reports
-            .cash_position(&manager, COMPANY, &[date(2026, 12, 31)], Some(-3))
+            .cash_position(db, &manager, COMPANY, &[date(2026, 12, 31)], Some(-3))
             .await
             .map(|r| r.totals),
     );
@@ -788,7 +811,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         }),
     );
     let foreign = ledger
-        .list_accounts(&sign_in(db, services, 1, 4).await?, 2)
+        .list_accounts(db, &sign_in(db, services, 1, 4).await?, 2)
         .await?
         .first()
         .map(|account| account.id)
@@ -796,7 +819,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager opens a company 2 account's activity in company 1",
         reports
-            .account_activity(&manager, COMPANY, foreign, &ActivityQuery::default())
+            .account_activity(db, &manager, COMPANY, foreign, &ActivityQuery::default())
             .await
             .map(|a| a.debits),
     );
@@ -804,6 +827,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager opens 1000's activity 0 entries at a time",
         reports
             .account_activity(
+                db,
                 &manager,
                 COMPANY,
                 cash,
@@ -849,7 +873,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
 
 /// A separate company's two unclosed years prove that the earnings labels do
 /// not silently attribute an earlier year's result to the current year.
-pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn earnings_split(db: &mut Db, services: &Services) -> Outcome<()> {
     use bilibi_company::{CompanyService, CreateOutcome, NewCompany};
     use bilibi_finance_ledger::{AccountType, NewBook, NewFiscalYear};
     assert_eq!(
@@ -876,6 +900,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
     let companies = services.get::<CompanyService>(bilibi_company::SERVICE)?;
     let company = match companies
         .create_company(
+            db,
             &admin,
             &NewCompany {
                 name: "Report earnings proof".into(),
@@ -895,6 +920,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
     };
     ledger
         .open_book(
+            db,
             &admin,
             company,
             &NewBook {
@@ -905,6 +931,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let cash = ledger
         .create_account(
+            db,
             &admin,
             company,
             &NewAccount::new("1000", "Cash", AccountType::Asset),
@@ -913,6 +940,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
         .id;
     let sales = ledger
         .create_account(
+            db,
             &admin,
             company,
             &NewAccount::new("4000", "Sales", AccountType::Income),
@@ -921,10 +949,14 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
         .id;
     let mut retained = NewAccount::new("3100", "Retained earnings", AccountType::Equity);
     retained.retained_earnings = true;
-    let retained = ledger.create_account(&admin, company, &retained).await?.id;
+    let retained = ledger
+        .create_account(db, &admin, company, &retained)
+        .await?
+        .id;
     for year in [2025, 2026] {
         ledger
             .open_fiscal_year(
+                db,
                 &admin,
                 company,
                 &NewFiscalYear {
@@ -941,6 +973,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
     ] {
         ledger
             .post_entry(
+                db,
                 &admin,
                 company,
                 &NewEntry {
@@ -957,7 +990,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
             .await?;
     }
     let sheet = reports
-        .balance_sheet(&admin, company, &[date(2026, 12, 31)], None)
+        .balance_sheet(db, &admin, company, &[date(2026, 12, 31)], None)
         .await?;
     assert_eq!(sheet.current_year_earnings[0], Some(money("50.00")));
     assert_eq!(sheet.earlier_years_earnings[0], Some(money("100.00")));
@@ -974,6 +1007,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(sheet.total_assets[0], sheet.total_liabilities_and_equity[0]);
     let mixed = reports
         .balance_sheet(
+            db,
             &admin,
             company,
             &[date(2026, 12, 31), date(2024, 12, 31)],
@@ -992,19 +1026,19 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
     println!("PASS report earnings: 50 current + 100 earlier + 30 retained = 180 equity");
 
     // Close 2025 on the same company and verify ChangesInEquity ties to the closing entry.
-    let years = ledger.list_fiscal_years(&admin, company).await?;
+    let years = ledger.list_fiscal_years(db, &admin, company).await?;
     let y2025 = years
         .iter()
         .find(|y| y.start_date == date(2025, 1, 1))
         .ok_or("2025 fiscal year")?;
     for p in &y2025.periods[..11] {
-        ledger.close_period(&admin, company, p.id, None).await?;
+        ledger.close_period(db, &admin, company, p.id, None).await?;
     }
     let closed_2025 = ledger
-        .close_fiscal_year(&admin, company, y2025.id, &YearClose::default())
+        .close_fiscal_year(db, &admin, company, y2025.id, &YearClose::default())
         .await?;
     let closing_eid = closed_2025.closing_entry_id.ok_or("2025 closing entry")?;
-    let closing_entry = ledger.get_entry(&admin, company, closing_eid).await?;
+    let closing_entry = ledger.get_entry(db, &admin, company, closing_eid).await?;
     let p2025 = Period {
         from: date(2025, 1, 1),
         to: date(2025, 12, 31),
@@ -1014,7 +1048,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
         to: date(2026, 12, 31),
     };
     let cie = reports
-        .changes_in_equity(&admin, company, &[p2026, p2025], None)
+        .changes_in_equity(db, &admin, company, &[p2026, p2025], None)
         .await?;
     assert_eq!(
         cie.opening_unclosed_earnings,
@@ -1046,6 +1080,7 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(cie.closing_entries[1][0].amount, money("100.00"));
     let bs_both = reports
         .balance_sheet(
+            db,
             &admin,
             company,
             &[date(2026, 12, 31), date(2025, 12, 31)],
@@ -1064,24 +1099,30 @@ pub async fn earnings_split(db: &Db, services: &Services) -> Outcome<()> {
 }
 
 async fn ensure_account(
+    db: &mut Db,
     ledger: &Ledger,
     scope: &Scope,
     code: &str,
     name: &str,
     account_type: AccountType,
 ) -> Outcome<i64> {
-    let existing = ledger.list_accounts(scope, COMPANY).await?;
+    let existing = ledger.list_accounts(db, scope, COMPANY).await?;
     if let Some(a) = existing.iter().find(|a| a.code == code) {
         return Ok(a.id);
     }
     Ok(ledger
-        .create_account(scope, COMPANY, &NewAccount::new(code, name, account_type))
+        .create_account(
+            db,
+            scope,
+            COMPANY,
+            &NewAccount::new(code, name, account_type),
+        )
         .await?
         .id)
 }
 
 async fn call_safe_write(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     key: &str,
@@ -1099,10 +1140,10 @@ async fn call_safe_write(
             bilibi_database::Error::Internal,
         ));
     };
-    let mut client = db.get().await.map_err(bilibi_database::Error::from)?;
+    let client = db.get_mut().await.map_err(bilibi_database::Error::from)?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             scope.mutation_context("walkthrough.reports.contract"),
         )
         .await?;
@@ -1116,7 +1157,7 @@ async fn call_safe_write(
 /// loan, and a dividend, plus matching report sections. Used by both the
 /// executable reports walkthrough and the browser fixture.
 pub async fn seed_statutory_scenario(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     with_comparative: bool,
 ) -> Outcome<(Date, Date)> {
@@ -1126,21 +1167,22 @@ pub async fn seed_statutory_scenario(
 }
 
 async fn seed_statutory_with_asset(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     with_comparative: bool,
 ) -> Outcome<(Date, Date, i64)> {
     let ledger = services.get::<Ledger>(LEDGER)?;
     let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
     let manager = sign_in(db, services, 1, 1).await?;
-    let book = ledger.get_book(&manager, COMPANY).await?;
+    let book = ledger.get_book(db, &manager, COMPANY).await?;
     let money = |text: &str| Money::parse(text, book.minor_units).expect("fixture amount");
 
-    let accounts = ledger.list_accounts(&manager, COMPANY).await?;
+    let accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
     if let Some(re) = accounts.iter().find(|a| a.code == "3100") {
         if !re.retained_earnings {
             ledger
                 .update_account(
+                    db,
                     &manager,
                     COMPANY,
                     re.id,
@@ -1166,6 +1208,7 @@ async fn seed_statutory_with_asset(
     let sales = id("4000")?;
     let costs = id("5000")?;
     let equip = ensure_account(
+        db,
         ledger.as_ref(),
         &manager,
         "1500",
@@ -1174,6 +1217,7 @@ async fn seed_statutory_with_asset(
     )
     .await?;
     let accum_dep = ensure_account(
+        db,
         ledger.as_ref(),
         &manager,
         "1510",
@@ -1182,6 +1226,7 @@ async fn seed_statutory_with_asset(
     )
     .await?;
     let loan = ensure_account(
+        db,
         ledger.as_ref(),
         &manager,
         "2300",
@@ -1190,6 +1235,7 @@ async fn seed_statutory_with_asset(
     )
     .await?;
     let dividends = ensure_account(
+        db,
         ledger.as_ref(),
         &manager,
         "3200",
@@ -1198,6 +1244,7 @@ async fn seed_statutory_with_asset(
     )
     .await?;
     let dep_exp = ensure_account(
+        db,
         ledger.as_ref(),
         &manager,
         "6100",
@@ -1206,6 +1253,7 @@ async fn seed_statutory_with_asset(
     )
     .await?;
     let gain_acc = ensure_account(
+        db,
         ledger.as_ref(),
         &manager,
         "4200",
@@ -1214,6 +1262,7 @@ async fn seed_statutory_with_asset(
     )
     .await?;
     let loss_acc = ensure_account(
+        db,
         ledger.as_ref(),
         &manager,
         "6200",
@@ -1222,7 +1271,7 @@ async fn seed_statutory_with_asset(
     )
     .await?;
 
-    let accounts = ledger.list_accounts(&manager, COMPANY).await?;
+    let accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
     let cash_code = if accounts.iter().any(|a| a.code == "1800") {
         "1800"
     } else {
@@ -1244,7 +1293,7 @@ async fn seed_statutory_with_asset(
     );
 
     let year = ledger
-        .list_fiscal_years(&manager, COMPANY)
+        .list_fiscal_years(db, &manager, COMPANY)
         .await?
         .into_iter()
         .find(|y| y.start_date == date(2026, 1, 1))
@@ -1300,6 +1349,7 @@ async fn seed_statutory_with_asset(
         ] {
             ledger
                 .post_entry(
+                    db,
                     &manager,
                     COMPANY,
                     &NewEntry {
@@ -1382,6 +1432,7 @@ async fn seed_statutory_with_asset(
     ] {
         let entry = ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &NewEntry {
@@ -1399,6 +1450,7 @@ async fn seed_statutory_with_asset(
     }
     let revision = assets
         .create_category(
+            db,
             &manager,
             COMPANY,
             "Statutory office equipment",
@@ -1419,6 +1471,7 @@ async fn seed_statutory_with_asset(
         .await?;
     let workstation = assets
         .acquire_from_entry(
+            db,
             &manager,
             COMPANY,
             equip_entry_id.ok_or("equipment entry")?,
@@ -1434,7 +1487,7 @@ async fn seed_statutory_with_asset(
             },
         )
         .await?;
-    let dep_run = assets.depreciate(&manager, COMPANY, dep_month).await?;
+    let dep_run = assets.depreciate(db, &manager, COMPANY, dep_month).await?;
     println!(
         "fixed assets depreciation run {} posted entry {:?}",
         dep_run.id, dep_run.entry_id
@@ -1442,7 +1495,7 @@ async fn seed_statutory_with_asset(
     Ok((prior_date, current_date, workstation.id))
 }
 
-async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()> {
+async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome<()> {
     println!("\n== Statutory statements: Cash Flow & Changes in Equity (company 1)");
     let (_, post_date, workstation_id) = seed_statutory_with_asset(db, services, false).await?;
     let reports = services.get::<Reports>(SERVICE)?;
@@ -1450,7 +1503,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     let manager = sign_in(db, services, 1, 1).await?;
     let viewer = sign_in(db, services, 1, 2).await?;
     let contractor = sign_in(db, services, 1, 7).await?;
-    let book = ledger.get_book(&manager, COMPANY).await?;
+    let book = ledger.get_book(db, &manager, COMPANY).await?;
     let money = |text: &str| Money::parse(text, book.minor_units).expect("fixture amount");
 
     let year_2026 = Period {
@@ -1462,14 +1515,15 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
         to: date(2026, 6, 30),
     };
     let cf = reports
-        .cash_flow(&manager, COMPANY, &[year_2026, first_half], None)
+        .cash_flow(db, &manager, COMPANY, &[year_2026, first_half], None)
         .await?;
     let pin = cf.header.through_entry_number;
     let pl = reports
-        .profit_and_loss(&manager, COMPANY, &[year_2026, first_half], Some(pin))
+        .profit_and_loss(db, &manager, COMPANY, &[year_2026, first_half], Some(pin))
         .await?;
     let cp_open = reports
         .cash_position(
+            db,
             &manager,
             COMPANY,
             &[date(2025, 12, 31), date(2025, 12, 31)],
@@ -1478,6 +1532,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
         .await?;
     let cp_close = reports
         .cash_position(
+            db,
             &manager,
             COMPANY,
             &[date(2026, 12, 31), date(2026, 6, 30)],
@@ -1539,7 +1594,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     )
     .await?;
     let broken = reports
-        .cash_flow(&manager, COMPANY, &[year_2026], Some(pin))
+        .cash_flow(db, &manager, COMPANY, &[year_2026], Some(pin))
         .await?;
     assert_eq!(broken.unexplained_difference[0], money("4500.00"));
     assert!(broken
@@ -1559,16 +1614,17 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     )
     .await?;
     let fixed = reports
-        .cash_flow(&manager, COMPANY, &[year_2026], Some(pin))
+        .cash_flow(db, &manager, COMPANY, &[year_2026], Some(pin))
         .await?;
     assert_eq!(fixed.unexplained_difference[0], Money::ZERO);
 
     // Statement of changes in equity ties to Balance Sheet.
     let cie = reports
-        .changes_in_equity(&manager, COMPANY, &[year_2026, first_half], Some(pin))
+        .changes_in_equity(db, &manager, COMPANY, &[year_2026, first_half], Some(pin))
         .await?;
     let bs_open = reports
         .balance_sheet(
+            db,
             &manager,
             COMPANY,
             &[date(2025, 12, 31), date(2025, 12, 31)],
@@ -1577,6 +1633,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
         .await?;
     let bs_close = reports
         .balance_sheet(
+            db,
             &manager,
             COMPANY,
             &[date(2026, 12, 31), date(2026, 6, 30)],
@@ -1612,6 +1669,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     // Issue immutable snapshots, then change classification and verify snapshot stays frozen.
     let issued_cf = reports
         .issue_report(
+            db,
             &manager,
             COMPANY,
             &Issue::CashFlow(vec![year_2026, first_half]),
@@ -1620,6 +1678,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
         .await?;
     let issued_cie = reports
         .issue_report(
+            db,
             &manager,
             COMPANY,
             &Issue::ChangesInEquity(vec![year_2026, first_half]),
@@ -1636,13 +1695,13 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     .await?;
     assert_eq!(
         reports
-            .get_issued_report(&viewer, COMPANY, issued_cf.id)
+            .get_issued_report(db, &viewer, COMPANY, issued_cf.id)
             .await?,
         issued_cf
     );
     assert_eq!(
         reports
-            .get_issued_report(&viewer, COMPANY, issued_cie.id)
+            .get_issued_report(db, &viewer, COMPANY, issued_cie.id)
             .await?,
         issued_cie
     );
@@ -1656,11 +1715,12 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     .await?;
 
     // Pinned reproduction across a later posting.
-    let accounts = ledger.list_accounts(&manager, COMPANY).await?;
+    let accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
     let cash = accounts.iter().find(|a| a.code == "1000").unwrap().id;
     let sales = accounts.iter().find(|a| a.code == "4000").unwrap().id;
     ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &NewEntry {
@@ -1677,75 +1737,76 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
         .await?;
     assert_eq!(
         reports
-            .cash_flow(&manager, COMPANY, &[year_2026, first_half], Some(pin))
+            .cash_flow(db, &manager, COMPANY, &[year_2026, first_half], Some(pin))
             .await?,
         cf
     );
     assert_eq!(
         reports
-            .changes_in_equity(&manager, COMPANY, &[year_2026, first_half], Some(pin))
+            .changes_in_equity(db, &manager, COMPANY, &[year_2026, first_half], Some(pin))
             .await?,
         cie
     );
 
     // Exercise all new agent read/write contracts + refusals.
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
-    let mut c = db.get().await?;
-    let cf_api = registry
-        .call(
-            &mut **c,
-            &manager,
-            "finance.reports.cash_flow.get",
-            &json!({"company_id": COMPANY, "periods": [{"from": "2026-01-01", "to": "2026-12-31"}], "through_entry_number": pin}),
-        )
-        .await?;
-    assert_eq!(
-        Money::parse(
-            cf_api["result"]["unexplained_difference"][0]
-                .as_str()
-                .unwrap(),
-            book.minor_units
-        )?,
-        Money::ZERO
-    );
-    let cie_api = registry
-        .call(
-            &mut **c,
-            &manager,
-            "finance.reports.changes_in_equity.get",
-            &json!({"company_id": COMPANY, "periods": [{"from": "2026-01-01", "to": "2026-12-31"}], "through_entry_number": pin}),
-        )
-        .await?;
-    assert_eq!(
-        Money::parse(
-            cie_api["result"]["closing_total_equity"][0]
-                .as_str()
-                .unwrap(),
-            book.minor_units
-        )?,
-        cie.closing_total_equity[0]
-    );
-    let cls_api = registry
-        .call(
-            &mut **c,
-            &manager,
-            "finance.reports.cash_flow_classifications.get",
-            &json!({"company_id": COMPANY}),
-        )
-        .await?;
-    assert!(cls_api["result"]["accounts"]
-        .as_array()
-        .is_some_and(|a| !a.is_empty()));
-    assert!(registry
-        .call(
-            &mut **c,
-            &contractor,
-            "finance.reports.cash_flow.get",
-            &json!({"company_id": COMPANY, "periods": [{"from": "2026-01-01", "to": "2026-12-31"}]}),
-        )
-        .await
-        .is_err());
-    drop(c);
+    {
+        let client = db.get().await?;
+        let cf_api = registry
+            .call_on(
+                &**client,
+                &manager,
+                "finance.reports.cash_flow.get",
+                &json!({"company_id": COMPANY, "periods": [{"from": "2026-01-01", "to": "2026-12-31"}], "through_entry_number": pin}),
+            )
+            .await?;
+        assert_eq!(
+            Money::parse(
+                cf_api["result"]["unexplained_difference"][0]
+                    .as_str()
+                    .unwrap(),
+                book.minor_units
+            )?,
+            Money::ZERO
+        );
+        let cie_api = registry
+            .call_on(
+                &**client,
+                &manager,
+                "finance.reports.changes_in_equity.get",
+                &json!({"company_id": COMPANY, "periods": [{"from": "2026-01-01", "to": "2026-12-31"}], "through_entry_number": pin}),
+            )
+            .await?;
+        assert_eq!(
+            Money::parse(
+                cie_api["result"]["closing_total_equity"][0]
+                    .as_str()
+                    .unwrap(),
+                book.minor_units
+            )?,
+            cie.closing_total_equity[0]
+        );
+        let cls_api = registry
+            .call_on(
+                &**client,
+                &manager,
+                "finance.reports.cash_flow_classifications.get",
+                &json!({"company_id": COMPANY}),
+            )
+            .await?;
+        assert!(cls_api["result"]["accounts"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()));
+        assert!(registry
+            .call_on(
+                &**client,
+                &contractor,
+                "finance.reports.cash_flow.get",
+                &json!({"company_id": COMPANY, "periods": [{"from": "2026-01-01", "to": "2026-12-31"}]}),
+            )
+            .await
+            .is_err());
+    }
 
     let issued_via_api = call_safe_write(
         db,
@@ -1756,30 +1817,31 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     )
     .await?;
     let issued_id = issued_via_api["id"].as_i64().unwrap();
-    let mut c = db.get().await?;
-    let list_api = registry
-        .call(
-            &mut **c,
-            &viewer,
-            "finance.reports.issued.list",
-            &json!({"company_id": COMPANY, "kind": "cash_flow"}),
-        )
-        .await?;
-    assert!(list_api["result"]["records"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|r| r["id"] == issued_id));
-    let get_api = registry
-        .call(
-            &mut **c,
-            &viewer,
-            "finance.reports.issued.get",
-            &json!({"company_id": COMPANY, "report_id": issued_id}),
-        )
-        .await?;
-    assert_eq!(get_api["result"]["kind"], "cash_flow");
-    drop(c);
+    {
+        let client = db.get().await?;
+        let list_api = registry
+            .call_on(
+                &**client,
+                &viewer,
+                "finance.reports.issued.list",
+                &json!({"company_id": COMPANY, "kind": "cash_flow"}),
+            )
+            .await?;
+        assert!(list_api["result"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == issued_id));
+        let get_api = registry
+            .call_on(
+                &**client,
+                &viewer,
+                "finance.reports.issued.get",
+                &json!({"company_id": COMPANY, "report_id": issued_id}),
+            )
+            .await?;
+        assert_eq!(get_api["result"]["kind"], "cash_flow");
+    }
 
     // Omar review reproductions (Findings 1, 2, 4, 5, 6, 7) on isolated empty open months.
     let assets = services.get::<FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
@@ -1789,7 +1851,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     let loan = accounts.iter().find(|a| a.code == "2300").unwrap().id;
     let charges = accounts.iter().find(|a| a.code == "6000").unwrap().id;
     let year_periods = ledger
-        .list_fiscal_years(&manager, COMPANY)
+        .list_fiscal_years(db, &manager, COMPANY)
         .await?
         .into_iter()
         .find(|y| y.start_date == date(2026, 1, 1))
@@ -1801,6 +1863,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
             && p.start_date > post_date
             && ledger
                 .list_entries(
+                    db,
                     &manager,
                     COMPANY,
                     &EntryQuery {
@@ -1827,6 +1890,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     // Finding 1a: unpaid equipment (Dr Equipment 100 / Cr AP 100) has zero cash impact.
     ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &NewEntry {
@@ -1841,7 +1905,9 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
             &PostOptions::default(),
         )
         .await?;
-    let cf_unpaid = reports.cash_flow(&manager, COMPANY, &[m1], None).await?;
+    let cf_unpaid = reports
+        .cash_flow(db, &manager, COMPANY, &[m1], None)
+        .await?;
     assert_eq!(cf_unpaid.operating_totals[0], Money::ZERO);
     assert_eq!(cf_unpaid.investing_totals[0], Money::ZERO);
     assert_eq!(cf_unpaid.financing_totals[0], Money::ZERO);
@@ -1858,6 +1924,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
             .any(|p| p.status == PeriodStatus::Open && p.start_date <= probe && probe <= p.end_date)
             && ledger
                 .list_entries(
+                    db,
                     &manager,
                     COMPANY,
                     &EntryQuery {
@@ -1881,6 +1948,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     };
     assets
         .dispose(
+            db,
             &manager,
             COMPANY,
             workstation_id,
@@ -1895,7 +1963,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
         )
         .await?;
     let cf_disposal = reports
-        .cash_flow(&manager, COMPANY, &[disposal_period], None)
+        .cash_flow(db, &manager, COMPANY, &[disposal_period], None)
         .await?;
     assert_eq!(cf_disposal.profit_or_loss[0], money("50.00"));
     assert_eq!(cf_disposal.operating_totals[0], Money::ZERO);
@@ -1910,25 +1978,26 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     }));
     assert_eq!(cf_disposal.investing_totals[0], money("1150.00"));
     assert_eq!(cf_disposal.unexplained_difference[0], Money::ZERO);
-    let mut c = db.get().await?;
-    let cls_after_disposal = registry
-        .call(
-            &mut **c,
-            &manager,
-            "finance.reports.cash_flow_classifications.get",
-            &json!({"company_id": COMPANY}),
-        )
-        .await?;
-    assert_eq!(
-        cls_after_disposal["result"]["accounts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|a| a["code"] == "1500")
-            .unwrap()["classification"],
-        "investing"
-    );
-    drop(c);
+    {
+        let client = db.get().await?;
+        let cls_after_disposal = registry
+            .call_on(
+                &**client,
+                &manager,
+                "finance.reports.cash_flow_classifications.get",
+                &json!({"company_id": COMPANY}),
+            )
+            .await?;
+        assert_eq!(
+            cls_after_disposal["result"]["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["code"] == "1500")
+                .unwrap()["classification"],
+            "investing"
+        );
+    }
 
     // Finding 1c & 2: P&L override to Financing + gross loan draw & repayment in m3.
     for (desc, lines) in [
@@ -1956,6 +2025,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
     ] {
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &NewEntry {
@@ -1976,7 +2046,9 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
         &json!({"company_id": COMPANY, "account": "6000", "classification": "financing"}),
     )
     .await?;
-    let cf_gross = reports.cash_flow(&manager, COMPANY, &[m3], None).await?;
+    let cf_gross = reports
+        .cash_flow(db, &manager, COMPANY, &[m3], None)
+        .await?;
     assert_eq!(cf_gross.operating_totals[0], Money::ZERO);
     assert!(cf_gross.financing_activities.iter().any(|r| {
         r.code == "6000"
@@ -2042,25 +2114,26 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
         &json!({"company_id": COMPANY, "account": "5000", "classification": "financing"}),
     )
     .await?;
-    let mut c = db.get().await?;
-    let both = registry
-        .call(
-            &mut **c,
-            &manager,
-            "finance.reports.cash_flow_classifications.get",
-            &json!({"company_id": COMPANY}),
-        )
-        .await?;
-    let rows_both = both["result"]["accounts"].as_array().unwrap();
-    assert_eq!(
-        rows_both.iter().find(|a| a["code"] == "4000").unwrap()["classification"],
-        "investing"
-    );
-    assert_eq!(
-        rows_both.iter().find(|a| a["code"] == "5000").unwrap()["classification"],
-        "financing"
-    );
-    drop(c);
+    {
+        let client = db.get().await?;
+        let both = registry
+            .call_on(
+                &**client,
+                &manager,
+                "finance.reports.cash_flow_classifications.get",
+                &json!({"company_id": COMPANY}),
+            )
+            .await?;
+        let rows_both = both["result"]["accounts"].as_array().unwrap();
+        assert_eq!(
+            rows_both.iter().find(|a| a["code"] == "4000").unwrap()["classification"],
+            "investing"
+        );
+        assert_eq!(
+            rows_both.iter().find(|a| a["code"] == "5000").unwrap()["classification"],
+            "financing"
+        );
+    }
     for code in ["4000", "5000"] {
         call_safe_write(
             db,
@@ -2078,6 +2151,7 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
         let companies = services.get::<CompanyService>(bilibi_company::SERVICE)?;
         let arch = match companies
             .create_company(
+                db,
                 &admin,
                 &NewCompany {
                     name: "Unopened and archived CF check".into(),
@@ -2090,19 +2164,20 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
             other => return Err(format!("company create refused: {other:?}").into()),
         };
         crate::give_desk(db, 1, 4, arch).await?;
-        let mut c = db.get().await?;
-        let unopened = registry
-            .call(
-                &mut **c,
-                &admin,
-                "finance.reports.cash_flow_classifications.get",
-                &json!({"company_id": arch}),
-            )
-            .await?;
-        assert_eq!(unopened["result"]["accounts"], json!([]));
-        drop(c);
+        {
+            let client = db.get().await?;
+            let unopened = registry
+                .call_on(
+                    &**client,
+                    &admin,
+                    "finance.reports.cash_flow_classifications.get",
+                    &json!({"company_id": arch}),
+                )
+                .await?;
+            assert_eq!(unopened["result"]["accounts"], json!([]));
+        }
         companies
-            .archive_company(&admin, arch, Some("Finding 7 archived proof"))
+            .archive_company(db, &admin, arch, Some("Finding 7 archived proof"))
             .await?;
         let archived_write = call_safe_write(
             db,
@@ -2121,15 +2196,16 @@ async fn statutory_statements_proof(db: &Db, services: &Services) -> Outcome<()>
 
 /// Called at the very end of the full finance walkthrough to close Company 001's
 /// 2026 fiscal year and verify ChangesInEquity ties 3100 Retained earnings to the closing entry.
-pub async fn prove_closed_year_equity(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn prove_closed_year_equity(db: &mut Db, services: &Services) -> Outcome<()> {
     let ledger = services.get::<Ledger>(LEDGER)?;
     let reports = services.get::<Reports>(SERVICE)?;
     let manager = sign_in(db, services, 1, 1).await?;
-    let accounts = ledger.list_accounts(&manager, COMPANY).await?;
+    let accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
     if let Some(re) = accounts.iter().find(|a| a.code == "3100") {
         if !re.retained_earnings {
             ledger
                 .update_account(
+                    db,
                     &manager,
                     COMPANY,
                     re.id,
@@ -2142,30 +2218,32 @@ pub async fn prove_closed_year_equity(db: &Db, services: &Services) -> Outcome<(
         }
     }
     let year_2026 = ledger
-        .list_fiscal_years(&manager, COMPANY)
+        .list_fiscal_years(db, &manager, COMPANY)
         .await?
         .into_iter()
         .find(|y| y.start_date == date(2026, 1, 1))
         .ok_or("company 1 2026 fiscal year")?;
     for p in &year_2026.periods[..11] {
         if p.status == PeriodStatus::Open {
-            ledger.close_period(&manager, COMPANY, p.id, None).await?;
+            ledger
+                .close_period(db, &manager, COMPANY, p.id, None)
+                .await?;
         }
     }
     let closed = ledger
-        .close_fiscal_year(&manager, COMPANY, year_2026.id, &YearClose::default())
+        .close_fiscal_year(db, &manager, COMPANY, year_2026.id, &YearClose::default())
         .await?;
     let eid = closed.closing_entry_id.ok_or("company 1 closing entry")?;
-    let entry = ledger.get_entry(&manager, COMPANY, eid).await?;
+    let entry = ledger.get_entry(db, &manager, COMPANY, eid).await?;
     let full = Period {
         from: date(2026, 1, 1),
         to: date(2026, 12, 31),
     };
     let cie = reports
-        .changes_in_equity(&manager, COMPANY, &[full], None)
+        .changes_in_equity(db, &manager, COMPANY, &[full], None)
         .await?;
     let bs = reports
-        .balance_sheet(&manager, COMPANY, &[date(2026, 12, 31)], None)
+        .balance_sheet(db, &manager, COMPANY, &[date(2026, 12, 31)], None)
         .await?;
     let eq = &bs
         .groups
@@ -2182,6 +2260,7 @@ pub async fn prove_closed_year_equity(db: &Db, services: &Services) -> Outcome<(
     // Finding 3: reopening the fiscal year preserves the closing-entry tie when pinned at/before close.
     ledger
         .reopen_fiscal_year(
+            db,
             &manager,
             COMPANY,
             year_2026.id,
@@ -2189,7 +2268,7 @@ pub async fn prove_closed_year_equity(db: &Db, services: &Services) -> Outcome<(
         )
         .await?;
     let pinned_after_reopen = reports
-        .changes_in_equity(&manager, COMPANY, &[full], Some(entry.entry_number))
+        .changes_in_equity(db, &manager, COMPANY, &[full], Some(entry.entry_number))
         .await?;
     assert_eq!(
         pinned_after_reopen.closing_entry_transfers[0],
@@ -2199,7 +2278,7 @@ pub async fn prove_closed_year_equity(db: &Db, services: &Services) -> Outcome<(
         .iter()
         .any(|t| t.closing_entry_id == eid && t.closing_entry_number == entry.entry_number));
     let unpinned_after_reopen = reports
-        .changes_in_equity(&manager, COMPANY, &[full], None)
+        .changes_in_equity(db, &manager, COMPANY, &[full], None)
         .await?;
     assert_eq!(
         unpinned_after_reopen.closing_entry_transfers[0],

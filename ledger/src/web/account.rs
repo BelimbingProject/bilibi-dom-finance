@@ -58,12 +58,12 @@ impl Account {
         field
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
         if self.company.is_none() {
             return self.page("Account", no_company("ledger-account-no-company")?);
         }
         let company = self.company.ok_or(Error::Invalid)?;
-        let chart = match self.pages.chart_in(scope, company).await? {
+        let chart = match self.pages.chart_in(db, scope, company).await? {
             Ok(chart) => chart,
             Err(refused) => {
                 return self.page(
@@ -102,11 +102,11 @@ impl Account {
                 )?,
             );
         };
-        let company_name = self.pages.company_name_in(scope, company).await?;
-        let can_manage = self.pages.allowed(scope, MANAGE_ACCOUNTS).await?;
+        let company_name = self.pages.company_name_in(db, scope, company).await?;
+        let can_manage = self.pages.allowed(db, scope, MANAGE_ACCOUNTS).await?;
         let units = self
             .pages
-            .book_in(scope, company)
+            .book_in(db, scope, company)
             .await?
             .ok()
             .and_then(|b| b.book)
@@ -115,10 +115,11 @@ impl Account {
         // The balance today, from the trial balance contract.
         let balance = match units {
             Some(units) => {
-                let today = self.pages.today(scope).await?;
+                let today = self.pages.today(db, scope).await?;
                 match self
                     .pages
                     .read_in(
+                        db,
                         scope,
                         company,
                         "finance.ledger.trial_balance.get",
@@ -388,7 +389,7 @@ impl Account {
         })
     }
 
-    async fn save_field(&mut self, r: &LiveRequest<'_, Scope>, value: &Value) -> Result<()> {
+    async fn save_field(&mut self, r: &mut LiveRequest<'_, Scope>, value: &Value) -> Result<()> {
         let field = value["field"].as_str().ok_or(Error::Invalid)?;
         let submitted = value["value"].as_str().ok_or(Error::Invalid)?;
         if !["name", "parent"].contains(&field)
@@ -408,6 +409,7 @@ impl Account {
         let status = match self
             .pages
             .submit_in(
+                r.db,
                 r.scope,
                 self.company.ok_or(Error::Invalid)?,
                 r.credential,
@@ -435,7 +437,7 @@ impl Account {
         Ok(())
     }
 
-    async fn ask(&mut self, r: &LiveRequest<'_, Scope>, ask: Ask) -> Result<()> {
+    async fn ask(&mut self, r: &mut LiveRequest<'_, Scope>, ask: Ask) -> Result<()> {
         let input = match ask {
             Ask::Deactivate => json!({"account_id": self.id, "active": false}),
             Ask::Designate => json!({"account_id": self.id, "retained_earnings": true}),
@@ -447,6 +449,7 @@ impl Account {
         match self
             .pages
             .review_in(
+                r.db,
                 r.scope,
                 self.company.ok_or(Error::Invalid)?,
                 r.credential,
@@ -462,7 +465,12 @@ impl Account {
         Ok(())
     }
 
-    async fn confirm(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn confirm(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some((ask, review)) = self.asking.take() else {
             return Ok(());
         };
@@ -473,8 +481,9 @@ impl Account {
         match self
             .pages
             .commit(
-                r.scope,
-                r.credential,
+                db,
+                scope,
+                credential,
                 event,
                 "finance.ledger.account.update",
                 review,
@@ -490,10 +499,11 @@ impl Account {
         Ok(())
     }
 
-    async fn activate(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn activate(&mut self, r: &mut LiveRequest<'_, Scope>) -> Result<()> {
         match self
             .pages
             .submit_in(
+                r.db,
                 r.scope,
                 self.company.ok_or(Error::Invalid)?,
                 r.credential,
@@ -521,7 +531,7 @@ fn designate_detail(changes: &Value) -> String {
 }
 
 impl LiveState<Scope, Error> for Account {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Params(query) = r.input {
                 let company = super::target_company(query, Some(r.scope))?;
@@ -533,17 +543,17 @@ impl LiveState<Scope, Error> for Account {
             }
             if let LiveInput::Event(value) = r.input {
                 match event_type(value)? {
-                    "save_field" => self.save_field(&r, value).await?,
-                    "ask_deactivate" => self.ask(&r, Ask::Deactivate).await?,
-                    "ask_designate" => self.ask(&r, Ask::Designate).await?,
-                    "deactivate" | "designate" => self.confirm(&r).await?,
+                    "save_field" => self.save_field(&mut r, value).await?,
+                    "ask_deactivate" => self.ask(&mut r, Ask::Deactivate).await?,
+                    "ask_designate" => self.ask(&mut r, Ask::Designate).await?,
+                    "deactivate" | "designate" => self.confirm(r.db, r.scope, r.credential).await?,
                     "cancel_ask" => self.asking = None,
-                    "activate" => self.activate(&r).await?,
+                    "activate" => self.activate(&mut r).await?,
                     "clear-flash" => self.flash.dismiss(value),
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }

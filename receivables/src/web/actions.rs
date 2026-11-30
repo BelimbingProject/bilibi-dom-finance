@@ -19,10 +19,14 @@ const KINDS: [&str; 2] = ["company", "person"];
 pub(super) struct Actions(BTreeMap<&'static str, Vec<AddTo>>);
 
 impl Actions {
-    pub(super) async fn read(records: &Records, scope: &Scope) -> Result<Self> {
+    pub(super) async fn read(
+        db: &bilibi_database::Db,
+        records: &Records,
+        scope: &Scope,
+    ) -> Result<Self> {
         let mut by_kind = BTreeMap::new();
         for kind in KINDS {
-            let mut offered = records.add_to(scope, kind).await?;
+            let mut offered = records.add_to(db, scope, kind).await?;
             offered.retain(|target| target.id != super::CUSTOMER_TARGET);
             by_kind.insert(kind, offered);
         }

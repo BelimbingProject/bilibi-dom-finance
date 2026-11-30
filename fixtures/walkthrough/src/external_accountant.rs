@@ -17,7 +17,7 @@ use std::{
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
-pub async fn run(db: &Db, services: &Services, root: &str, full_pack: &str) -> Outcome<()> {
+pub async fn run(db: &mut Db, services: &Services, root: &str, full_pack: &str) -> Outcome<()> {
     // Identity-only fixture rows, as in ledger-ui; no Finance business tables.
     db.get().await?.batch_execute(
         "INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Lee Accountant','human','viewer@example.test'),(5,1,'person_5','Sam Accountant','human','staff@example.test') ON CONFLICT DO NOTHING;
@@ -57,12 +57,11 @@ pub async fn run(db: &Db, services: &Services, root: &str, full_pack: &str) -> O
         .iter()
         .map(|r| (r.get(0), r.get(1)))
         .collect();
-    drop(c);
     for (user, role) in old_roles {
-        grants.assign_role(&admin, user, role, false).await?;
+        grants.assign_role(db, &admin, user, role, false).await?;
     }
     for user in [2, 3] {
-        grants.assign_role(&admin, user, external, true).await?;
+        grants.assign_role(db, &admin, user, external, true).await?;
     }
     let first = sign_in(db, services, 1, 2).await?;
     let second = sign_in(db, services, 1, 3).await?;
@@ -72,9 +71,12 @@ pub async fn run(db: &Db, services: &Services, root: &str, full_pack: &str) -> O
         services.get::<bilibi_finance_payroll::Payroll>(bilibi_finance_payroll::SERVICE)?;
     let attachments = services
         .get::<bilibi_finance_attachments::Attachments>(bilibi_finance_attachments::SERVICE)?;
-    let chart = ledger.list_accounts(&first, COMPANY).await?;
+    let chart = ledger.list_accounts(db, &first, COMPANY).await?;
     let account = |code: &str| chart.iter().find(|a| a.code == code).unwrap().id;
-    let amount = Money::parse("7.25", ledger.get_book(&first, COMPANY).await?.minor_units)?;
+    let amount = Money::parse(
+        "7.25",
+        ledger.get_book(db, &first, COMPANY).await?.minor_units,
+    )?;
     let entry = NewEntry {
         entry_date: date(2026, 3, 15),
         description: "Historical payroll and sales allocation".into(),
@@ -89,6 +91,7 @@ pub async fn run(db: &Db, services: &Services, root: &str, full_pack: &str) -> O
     // Explicit historical fixture entry, not a synthetic People source record.
     let mixed = ledger
         .post_entry(
+            db,
             &supervisor,
             COMPANY,
             &entry,
@@ -104,35 +107,39 @@ pub async fn run(db: &Db, services: &Services, root: &str, full_pack: &str) -> O
     for scope in [&first, &second] {
         assert_eq!(
             ledger
-                .get_entry(scope, COMPANY, mixed.id)
+                .get_entry(db, scope, COMPANY, mixed.id)
                 .await?
                 .lines
                 .len(),
             4
         );
         assert!(matches!(
-            ledger.get_book(scope, 2).await,
+            ledger.get_book(db, scope, 2).await,
             Err(LedgerError::Unauthorized)
         ));
-        assert!(ledger.get_book(scope, 100).await.is_err());
-        assert!(payroll.list_posting_events(scope, COMPANY).await.is_err());
+        assert!(ledger.get_book(db, scope, 100).await.is_err());
         assert!(payroll
-            .evidence_page(scope, COMPANY, "posting_event", None, None)
+            .list_posting_events(db, scope, COMPANY)
+            .await
+            .is_err());
+        assert!(payroll
+            .evidence_page(db, scope, COMPANY, "posting_event", None, None)
             .await
             .is_err());
         assert!(attachments
-            .evidence_page(scope, COMPANY, "attachment", None, None)
+            .evidence_page(db, scope, COMPANY, "attachment", None, None)
             .await
             .is_err());
         assert!(matches!(
             ledger
-                .post_entry(scope, COMPANY, &entry, &PostOptions::default())
+                .post_entry(db, scope, COMPANY, &entry, &PostOptions::default())
                 .await,
             Err(LedgerError::Unauthorized)
         ));
         assert!(matches!(
             ledger
                 .create_account(
+                    db,
                     scope,
                     COMPANY,
                     &bilibi_finance_ledger::NewAccount::new(
@@ -144,28 +151,29 @@ pub async fn run(db: &Db, services: &Services, root: &str, full_pack: &str) -> O
                 .await,
             Err(LedgerError::Unauthorized)
         ));
-        let journal = ledger.submit_journal(scope, COMPANY, &entry).await?;
+        let journal = ledger.submit_journal(db, scope, COMPANY, &entry).await?;
         assert!(matches!(
-            ledger.approve_journal(scope, COMPANY, journal.id).await,
+            ledger.approve_journal(db, scope, COMPANY, journal.id).await,
             Err(LedgerError::Unauthorized)
         ));
         ledger
-            .approve_journal(&supervisor, COMPANY, journal.id)
+            .approve_journal(db, &supervisor, COMPANY, journal.id)
             .await?;
         assert_eq!(
             ledger
-                .trial_balance(scope, COMPANY, date(2026, 3, 31), None)
+                .trial_balance(db, scope, COMPANY, date(2026, 3, 31), None)
                 .await?
                 .rows
                 .len(),
             ledger
-                .trial_balance(&supervisor, COMPANY, date(2026, 3, 31), None)
+                .trial_balance(db, &supervisor, COMPANY, date(2026, 3, 31), None)
                 .await?
                 .rows
                 .len()
         );
         reports
             .profit_and_loss(
+                db,
                 scope,
                 COMPANY,
                 &[Period {
@@ -177,6 +185,7 @@ pub async fn run(db: &Db, services: &Services, root: &str, full_pack: &str) -> O
             .await?;
         assert!(reports
             .profit_and_loss(
+                db,
                 scope,
                 2,
                 &[Period {
@@ -188,16 +197,18 @@ pub async fn run(db: &Db, services: &Services, root: &str, full_pack: &str) -> O
             .await
             .is_err());
         assert!(matches!(
-            reports.read_auditor_pack(scope, COMPANY, full_pack).await,
+            reports
+                .read_auditor_pack(db, scope, COMPANY, full_pack)
+                .await,
             Err(ReportsError::Unauthorized)
         ));
     }
     let metadata = reports
-        .export_auditor_pack(&first, COMPANY, date(2026, 3, 31))
+        .export_auditor_pack(db, &first, COMPANY, date(2026, 3, 31))
         .await?;
     assert_eq!(metadata.reference.kind, "ledger-pack");
     let pack = reports
-        .read_auditor_pack(&first, COMPANY, &metadata.id)
+        .read_auditor_pack(db, &first, COMPANY, &metadata.id)
         .await?;
     let mut zip = zip::ZipArchive::new(Cursor::new(&pack.bytes))?;
     let mut files = HashMap::new();
@@ -236,29 +247,29 @@ pub async fn run(db: &Db, services: &Services, root: &str, full_pack: &str) -> O
     // accountant's independent role assignment is unaffected.
     for key in [bilibi_finance_ledger::VIEW, bilibi_finance_reports::EXPORT] {
         grants
-            .set_direct(&admin, 2, key, Some(bilibi_authz::grants::Direct::Deny))
+            .set_direct(db, &admin, 2, key, Some(bilibi_authz::grants::Direct::Deny))
             .await?;
         assert!(reports
-            .read_auditor_pack(&first, COMPANY, &metadata.id)
+            .read_auditor_pack(db, &first, COMPANY, &metadata.id)
             .await
             .is_err());
         assert!(reports
-            .export_auditor_pack(&first, COMPANY, date(2026, 3, 31))
+            .export_auditor_pack(db, &first, COMPANY, date(2026, 3, 31))
             .await
             .is_err());
         reports
-            .read_auditor_pack(&second, COMPANY, &metadata.id)
+            .read_auditor_pack(db, &second, COMPANY, &metadata.id)
             .await?;
-        grants.set_direct(&admin, 2, key, None).await?;
+        grants.set_direct(db, &admin, 2, key, None).await?;
     }
-    grants.assign_role(&admin, 2, external, false).await?;
-    assert!(ledger.get_book(&first, COMPANY).await.is_err());
+    grants.assign_role(db, &admin, 2, external, false).await?;
+    assert!(ledger.get_book(db, &first, COMPANY).await.is_err());
     assert!(reports
-        .read_auditor_pack(&first, COMPANY, &metadata.id)
+        .read_auditor_pack(db, &first, COMPANY, &metadata.id)
         .await
         .is_err());
-    ledger.get_book(&second, COMPANY).await?;
-    grants.assign_role(&admin, 2, external, true).await?;
+    ledger.get_book(db, &second, COMPANY).await?;
+    grants.assign_role(db, &admin, 2, external, true).await?;
     // Seed authority state for a real MCP wire proof and browser login. OAuth
     // secrets stay only in the task's private proof directory, never stdout.
     credentials(db, services, root).await?;
@@ -268,14 +279,14 @@ pub async fn run(db: &Db, services: &Services, root: &str, full_pack: &str) -> O
     Ok(())
 }
 
-async fn credentials(db: &Db, services: &Services, root: &str) -> Outcome<()> {
+async fn credentials(db: &mut Db, services: &Services, root: &str) -> Outcome<()> {
     use bilibi_core::agent::{
         code_challenge, AgentAccess, AuthorizeParams, ClientRegistration, CodeExchange,
     };
     use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
     let access = services.get::<AgentAccess>("core/agent.grants")?;
     let callback = "https://example.test/accountant/callback";
-    let registration=access.register_client(&serde_json::from_value::<ClientRegistration>(json!({"client_name":"External accountant proof","redirect_uris":[callback],"token_endpoint_auth_method":"none"}))?).await?;
+    let registration=access.register_client(db, &serde_json::from_value::<ClientRegistration>(json!({"client_name":"External accountant proof","redirect_uris":[callback],"token_endpoint_auth_method":"none"}))?).await?;
     let client_id = registration["client_id"].as_str().ok_or(Error::Invalid)?;
     let resource = format!(
         "{}/mcp",
@@ -297,9 +308,10 @@ async fn credentials(db: &Db, services: &Services, root: &str) -> Outcome<()> {
             code_challenge_method: "S256".into(),
             state: None,
         };
-        let code = access.authorize(&scope, &params, &resource).await?;
+        let code = access.authorize(db, &scope, &params, &resource).await?;
         let token = access
             .exchange_code(
+                db,
                 &CodeExchange {
                     code,
                     client_id: params.client_id,

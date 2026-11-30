@@ -102,13 +102,17 @@ impl BillForm {
         })
     }
 
-    pub(super) async fn reload(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn reload(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         self.unavailable = None;
         let Some(company) = company(scope) else {
             self.unavailable = Some("Choose a company to record documents for.");
             return Ok(());
         };
-        let book = match self.pages.ledger.get_book(scope, company).await {
+        let book = match self.pages.ledger.get_book(db, scope, company).await {
             Ok(book) => book,
             Err(_) => {
                 self.unavailable =
@@ -121,7 +125,7 @@ impl BillForm {
         self.accounts = self
             .pages
             .ledger
-            .list_accounts(scope, company)
+            .list_accounts(db, scope, company)
             .await
             .unwrap_or_default()
             .into_iter()
@@ -132,7 +136,7 @@ impl BillForm {
         self.taxes = self
             .pages
             .payables
-            .list_tax_codes(scope, company)
+            .list_tax_codes(db, scope, company)
             .await
             .unwrap_or_default()
             .into_iter()
@@ -150,7 +154,7 @@ impl BillForm {
             self.source = self
                 .pages
                 .payables
-                .get_document(scope, company, id)
+                .get_document(db, scope, company, id)
                 .await
                 .ok();
             let usable = self.source.as_ref().is_some_and(|d| {
@@ -171,20 +175,25 @@ impl BillForm {
             }
         }
         if !self.note {
-            self.suppliers = self.vendors(scope, company).await?;
+            self.suppliers = self.vendors(db, scope, company).await?;
         }
-        self.start(scope).await?;
+        self.start(db, scope).await?;
         Ok(())
     }
 
-    async fn vendors(&self, scope: &Scope, company: i64) -> Result<Vec<Vendor>> {
+    async fn vendors(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<Vendor>> {
         let mut input = json!({"company_id":company,"page_size":100});
         let mut vendors = Vec::new();
         loop {
             let answer = self
                 .pages
                 .contracts
-                .read(scope, "finance.payables.vendor.list", &input)
+                .read(db, scope, "finance.payables.vendor.list", &input)
                 .await
                 .map_err(|_| Error::Forbidden)?;
             for v in answer["result"]["records"].as_array().into_iter().flatten() {
@@ -202,7 +211,7 @@ impl BillForm {
     }
 
     /// The first values of the form: today, or the draft being corrected.
-    async fn start(&mut self, scope: &Scope) -> Result<()> {
+    async fn start(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let units = self.units.ok_or(Error::Internal)?;
         let mut draft = Draft::default();
         match (&self.source, self.note) {
@@ -222,7 +231,7 @@ impl BillForm {
                 }
             }
             _ => {
-                draft.date = self.pages.today(scope).await?.to_string();
+                draft.date = self.pages.today(db, scope).await?.to_string();
                 draft.add_line();
             }
         }
@@ -446,7 +455,12 @@ impl BillForm {
             .collect()
     }
 
-    async fn save(&mut self, scope: &Scope, credential: &str) -> Result<Option<String>> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<Option<String>> {
         self.submitted = true;
         self.errors.clear();
         self.notice = None;
@@ -467,7 +481,7 @@ impl BillForm {
         };
         let written = self
             .pages
-            .write(scope, credential, "save", contract, input)
+            .write(db, scope, credential, "save", contract, input)
             .await?;
         match written {
             Written::Done(result) => {
@@ -811,6 +825,7 @@ impl BillForm {
     /// opened (its own page).
     pub(super) async fn act(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         v: &Value,
@@ -845,13 +860,13 @@ impl BillForm {
                 self.read(v);
                 let mut allowed = true;
                 for capability in needed {
-                    allowed &= self.pages.allowed(scope, capability).await?;
+                    allowed &= self.pages.allowed(db, scope, capability).await?;
                 }
                 if !allowed {
                     self.notice =
                         Some("You do not have permission to record this document.".into());
                 } else {
-                    return self.save(scope, credential).await;
+                    return self.save(db, scope, credential).await;
                 }
             }
             _ => return Err(Error::Invalid),

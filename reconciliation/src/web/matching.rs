@@ -245,14 +245,16 @@ impl Matching {
 
     /// Bilimbi `load`: the account and what stands unmatched on it, or a
     /// redirect to the bank accounts with the refusal.
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let company = company(scope)?;
         let r = &self.pages.reconciliation;
-        let read = match told(r.get_bank_account(scope, company, self.id).await)? {
-            Ok(account) => match told(r.unmatched_items(scope, company, self.id, None).await)? {
-                Ok(unmatched) => Ok((account, unmatched)),
-                Err(e) => Err(e),
-            },
+        let read = match told(r.get_bank_account(db, scope, company, self.id).await)? {
+            Ok(account) => {
+                match told(r.unmatched_items(db, scope, company, self.id, None).await)? {
+                    Ok(unmatched) => Ok((account, unmatched)),
+                    Err(e) => Err(e),
+                }
+            }
             Err(e) => Err(e),
         };
         let (account, unmatched) = match read {
@@ -268,6 +270,7 @@ impl Matching {
             let after = matches.last().map(|m: &Match| m.id);
             let page = r
                 .list_matches(
+                    db,
                     scope,
                     company,
                     self.id,
@@ -293,7 +296,7 @@ impl Matching {
         }
         matches.retain(|m| m.status == MatchStatus::Matched);
         matches.reverse();
-        let units = match self.pages.ledger.get_book(scope, company).await {
+        let units = match self.pages.ledger.get_book(db, scope, company).await {
             Ok(book) => book.minor_units.get(),
             Err(LedgerError::Failed(e)) => return Err(e),
             Err(_) => 2,
@@ -301,6 +304,7 @@ impl Matching {
         let has_statements = !unmatched.lines.is_empty()
             || match told(
                 r.list_statements(
+                    db,
                     scope,
                     company,
                     self.id,
@@ -327,19 +331,24 @@ impl Matching {
             suggestions: unmatched.suggestions,
             matches,
             units,
-            can_match: self.pages.allowed(scope, MANAGE_MATCHES).await?,
+            can_match: self.pages.allowed(db, scope, MANAGE_MATCHES).await?,
             has_statements,
-            can_import: self.pages.allowed(scope, IMPORT_STATEMENTS).await?,
+            can_import: self.pages.allowed(db, scope, IMPORT_STATEMENTS).await?,
         });
         Ok(())
     }
 
     /// Bilimbi `match`: the facade, a flash either way, then a fresh read.
-    async fn record(&mut self, scope: &Scope, new: NewMatch) -> Result<()> {
+    async fn record(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        new: NewMatch,
+    ) -> Result<()> {
         let result = self
             .pages
             .reconciliation
-            .record_match(scope, company(scope)?, self.id, &new)
+            .record_match(db, scope, company(scope)?, self.id, &new)
             .await;
         match told(result)? {
             Ok(m) => {
@@ -360,13 +369,13 @@ impl Matching {
             }
             Err(e) => self.flash = Some((StatusKind::Error, e)),
         }
-        self.load(scope).await
+        self.load(db, scope).await
     }
 
     /// Bilimbi `authorize_event` for the match capability: refused, the page
     /// says so and nothing else happens.
-    async fn may_match(&mut self, scope: &Scope) -> Result<bool> {
-        let allowed = self.pages.allowed(scope, MANAGE_MATCHES).await?;
+    async fn may_match(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<bool> {
+        let allowed = self.pages.allowed(db, scope, MANAGE_MATCHES).await?;
         if !allowed {
             self.flash = Some((StatusKind::Error, DENIED.into()));
         }
@@ -375,6 +384,7 @@ impl Matching {
 
     async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         v: &serde_json::Value,
@@ -391,14 +401,22 @@ impl Matching {
                 let lines = loaded.lines.clone();
                 if self
                     .opening_match
-                    .event(&self.pages, scope, credential, event, v, (&items, &lines))
+                    .event(
+                        db,
+                        &self.pages,
+                        scope,
+                        credential,
+                        event,
+                        v,
+                        (&items, &lines),
+                    )
                     .await?
                 {
                     self.flash = Some((
                         StatusKind::Success,
                         "Opening item matched without another ledger entry.".into(),
                     ));
-                    self.load(scope).await?;
+                    self.load(db, scope).await?;
                 }
             }
             "clear-flash" => clear_flash(&mut self.flash, v),
@@ -419,17 +437,17 @@ impl Matching {
                 self.note = text(v, "note");
             }
             "match" => {
-                if self.may_match(scope).await? {
+                if self.may_match(db, scope).await? {
                     let new = NewMatch {
                         statement_line_ids: ids(v, "lines[]").into_iter().collect(),
                         entry_ids: ids(v, "entries[]").into_iter().collect(),
                         note: Some(text(v, "note")),
                     };
-                    self.record(scope, new).await?;
+                    self.record(db, scope, new).await?;
                 }
             }
             "accept" => {
-                if self.may_match(scope).await? {
+                if self.may_match(db, scope).await? {
                     let line = params::positive_id(v["line"].as_str()).unwrap_or(0);
                     let entry = self
                         .loaded
@@ -449,7 +467,7 @@ impl Matching {
                                 entry_ids: vec![entry],
                                 note: Some("Suggested match".into()),
                             };
-                            self.record(scope, new).await?;
+                            self.record(db, scope, new).await?;
                         }
                     }
                 }
@@ -471,7 +489,7 @@ impl Matching {
                 let Some((match_id, _)) = self.unmatching else {
                     return Ok(());
                 };
-                if !self.may_match(scope).await? {
+                if !self.may_match(db, scope).await? {
                     return Ok(());
                 }
                 let is_opening = self
@@ -487,13 +505,13 @@ impl Matching {
                         event: "unmatch",
                         contract: "finance.reconciliation.opening.unmatch",
                     };
-                    let result=self.pages.contracts.submit(&call,serde_json::json!({"company_id":company(scope)?,"match_id":match_id,"reason":self.reason})).await;
+                    let result=self.pages.contracts.submit(db, &call, serde_json::json!({"company_id":company(scope)?,"match_id":match_id,"reason":self.reason})).await;
                     match result {
                         Ok(_) => {
                             self.flash =
                                 Some((StatusKind::Success, "Opening item unmatched.".into()));
                             self.unmatching = None;
-                            self.load(scope).await?;
+                            self.load(db, scope).await?;
                         }
                         Err(e) => {
                             self.flash = Some((
@@ -515,7 +533,7 @@ impl Matching {
                 let result = self
                     .pages
                     .reconciliation
-                    .unmatch(scope, company(scope)?, match_id, Some(&self.reason))
+                    .unmatch(db, scope, company(scope)?, match_id, Some(&self.reason))
                     .await;
                 match told(result)? {
                     Ok(m) => {
@@ -527,7 +545,7 @@ impl Matching {
                             ),
                         ));
                         self.unmatching = None;
-                        self.load(scope).await?;
+                        self.load(db, scope).await?;
                     }
                     Err(e) => self.flash = Some((StatusKind::Error, e)),
                 }
@@ -555,7 +573,7 @@ impl Matching {
         render(table)
     }
 
-    async fn body(&self, scope: &Scope) -> Result<String> {
+    async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
         let Some(l) = &self.loaded else {
             // Out of reach: the live page redirects with the refusal.
             return render(EmptyState::missing(
@@ -565,7 +583,7 @@ impl Matching {
             .map(|html| html.as_str().to_owned());
         };
         let units = l.units;
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
 
         let mode = self.lines_columns.mode();
         let mut rows = vec![];
@@ -823,7 +841,7 @@ impl Matching {
                 let mut html =
                     self.opening_match
                         .body(&l.opening_items, &l.lines, l.units, l.can_match)?;
-                html.push(&self.opening_match.modal(&self.pages).await?);
+                html.push(&self.opening_match.modal(db, &self.pages).await?);
                 html
             },
             matches,
@@ -873,9 +891,12 @@ impl LiveState<Scope, Error> for Matching {
                 // changes the ledger side.
                 LiveInput::Refresh | LiveInput::Params(_) => {
                     self.follow.posted();
-                    self.load(request.scope).await?
+                    self.load(request.db, request.scope).await?
                 }
-                LiveInput::Event(v) => self.event(request.scope, request.credential, v).await?,
+                LiveInput::Event(v) => {
+                    self.event(request.db, request.scope, request.credential, v)
+                        .await?
+                }
             }
             if let Some(redirect) = self.redirect.take() {
                 return Ok(LiveBody {
@@ -885,7 +906,7 @@ impl LiveState<Scope, Error> for Matching {
                 });
             }
             Ok(LiveBody {
-                html: self.body(request.scope).await?,
+                html: self.body(request.db, request.scope).await?,
                 ..Default::default()
             })
         })

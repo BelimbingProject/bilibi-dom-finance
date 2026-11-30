@@ -3,6 +3,7 @@
 use crate::*;
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Change;
+use bilibi_database::Db;
 use bilibi_finance_ledger::{
     Approval, EntryOwner, Money, NewEntry, NewLine, PostOptions, Preparer, Reversal,
 };
@@ -114,31 +115,45 @@ pub(crate) async fn report_pins(
 }
 
 impl Payables {
-    pub async fn apply_credit(&self, s: &Scope, company: i64, input: &Value) -> Result<Value> {
-        self.settle_credit(s, company, "apply", input).await
-    }
-    pub async fn refund_credit(&self, s: &Scope, company: i64, input: &Value) -> Result<Value> {
-        self.settle_credit(s, company, "refund", input).await
-    }
-    pub async fn reverse_settlement(
+    pub async fn apply_credit(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         input: &Value,
     ) -> Result<Value> {
-        self.settle_credit(s, company, "reverse", input).await
+        self.settle_credit(db, s, company, "apply", input).await
+    }
+    pub async fn refund_credit(
+        &self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        company: i64,
+        input: &Value,
+    ) -> Result<Value> {
+        self.settle_credit(db, s, company, "refund", input).await
+    }
+    pub async fn reverse_settlement(
+        &self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        company: i64,
+        input: &Value,
+    ) -> Result<Value> {
+        self.settle_credit(db, s, company, "reverse", input).await
     }
     async fn settle_credit(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         action: &str,
         input: &Value,
     ) -> Result<Value> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 POST_PAYMENTS,
@@ -524,28 +539,6 @@ impl Payables {
 impl Payables {
     // A record drill-down replays the report tuple; its current remaining
     // amount must never replace the historical figure a person followed.
-    pub(super) async fn document_at(
-        &self,
-        s: &Scope,
-        company: i64,
-        document: i64,
-        input: &Value,
-    ) -> Result<(Document, Value)> {
-        let mut connection = self.db.get().await.map_err(Error::from)?;
-        let client: &mut tokio_postgres::Client = &mut connection;
-        let tx = client
-            .build_transaction()
-            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-            .start()
-            .await
-            .map_err(Error::from)?;
-        let result = self
-            .document_at_on(&tx, s, company, document, input)
-            .await?;
-        tx.commit().await.map_err(Error::from)?;
-        Ok(result)
-    }
-
     pub(super) async fn document_at_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),

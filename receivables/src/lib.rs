@@ -50,7 +50,7 @@ pub use reports::{
 };
 pub use write_offs::{WriteOff, WriteOffEvent};
 
-use bilibi_database::{Db, Error, MutationTransaction};
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_finance_attachments::Attachments;
 use bilibi_finance_ledger::{Ledger, LedgerError};
 use bilibi_module_registry::{Layer, Module, Service};
@@ -76,7 +76,6 @@ inventory::submit! {
             ("finance-receivables-014-print-facts", include_str!("../migrations/014-print-facts.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,
                 currencies: services.get(bilibi_currency::SERVICE)?,
                 attachments: services.get(bilibi_finance_attachments::SERVICE)?,
@@ -96,7 +95,6 @@ inventory::submit! {
         }}, Service { id: mail::ENDING_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::EndingService(Arc::new(mail::MailEnded { receivables: services.get(SERVICE)? })))) }, Service { id: mail::SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(mail::SendInvoice { receivables: services.get(SERVICE)?, mailer: services.get(bilibi_mail::SERVICE)? })))) }, Service { id: orders::SWEEP_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(orders::InvoiceOrders {
             receivables: services.get(SERVICE)?, schedule: services.get("base/schedule.store")?, queue: services.get(bilibi_queue::SERVICE)?,
         })))) }, Service { id: orders::JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(orders::InvoiceOrder { receivables: services.get(SERVICE)? })))) }, Service { id: pdf::FILES, factory: |services| Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(pdf::Downloads { receivables: services.get(SERVICE)? })))) }, Service { id: web::PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             plans: services.get("base/agent_api.plans")?,
             display: services.get("base/datetime.display")?,
@@ -190,7 +188,6 @@ pub(crate) async fn authorize(
 /// Attributes are JSON objects with Bilimbi's field names; immutable and
 /// unknown fields are ignored, and omitted fields preserve existing values.
 pub struct Receivables {
-    db: Db,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
     branding: Arc<bilibi_branding::Branding>,
     media: Arc<bilibi_media::Media>,
@@ -249,10 +246,12 @@ impl Receivables {
     ) -> Result<()> {
         self.authorize_on(client, scope, company, capability)
             .await?;
+        // Match Ledger::write's company lock. Account and desk proofs may
+        // hold KEY SHARE while their mutations wait for the company.
         let sql = if nowait {
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT"
+            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE NOWAIT"
         } else {
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE"
+            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE"
         };
         let row = client
             .query_opt(sql, &[&scope.tenant(), &company])

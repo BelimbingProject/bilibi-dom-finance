@@ -117,7 +117,6 @@ inventory::submit! {
         services: &[
             Service { id: SERVICE, factory: |services| {
                 let owner = Arc::new(Einvoice {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 mutations: services.get("base/database.mutations")?,
                 settings: services.get("base/settings.store")?,
                 integration: services.get("base/integration.exchanges")?,
@@ -394,7 +393,6 @@ pub struct CertificateFacts {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Einvoice {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     integration: Arc<Integration>,
@@ -421,8 +419,14 @@ impl Einvoice {
     /// description (`finance.einvoice.view`): the shipped list with the
     /// company's overrides applied. `UnknownList` for a list the authority
     /// does not publish.
-    pub async fn list_codes(&self, scope: &Scope, company_id: i64, list: &str) -> Result<Codes> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_codes(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        list: &str,
+    ) -> Result<Codes> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let authority = Self::authority().id();
         if !code_lists::lists(authority).contains(&list) {
@@ -438,6 +442,7 @@ impl Einvoice {
     /// action is `finance.einvoice.code.overridden`.
     pub async fn override_code(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         list: &str,
@@ -445,10 +450,10 @@ impl Einvoice {
         change: &CodeOverrideChange,
     ) -> Result<CodeOverride> {
         let authority = Self::authority().id();
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 SETTINGS,
@@ -488,8 +493,8 @@ impl Einvoice {
     /// (`finance.einvoice.settings.manage`): the environment, which
     /// credentials are present, the client secret's expiry, the supplier
     /// profile and what it still lacks.
-    pub async fn setup(&self, scope: &Scope, company_id: i64) -> Result<Setup> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn setup(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Setup> {
+        let client = db.get().await.map_err(Error::from)?;
         self.setup_on(&**client, scope, company_id).await
     }
 

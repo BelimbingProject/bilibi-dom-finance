@@ -340,9 +340,17 @@ impl ReadHandler for ControlTieOut {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn requires_transaction(&self) -> bool {
+        true
+    }
+
+    fn isolation(&self) -> tokio_postgres::IsolationLevel {
+        tokio_postgres::IsolationLevel::RepeatableRead
+    }
+
     fn call<'a>(
         &'a self,
-        _c: &'a dyn OperationClient,
+        c: &'a dyn OperationClient,
         s: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
@@ -358,7 +366,13 @@ impl ReadHandler for ControlTieOut {
             };
             let report = owner()
                 .map_err(failure)?
-                .tie_out_control_accounts(s, company(input).map_err(failure)?, date, &pins)
+                .tie_out_control_accounts_on(
+                    c.transaction().ok_or(bilibi_database::Error::Internal)?,
+                    s,
+                    company(input).map_err(failure)?,
+                    date,
+                    &pins,
+                )
                 .await
                 .map_err(failure)?;
             Ok(serde_json::to_value(report)

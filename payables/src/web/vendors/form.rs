@@ -13,8 +13,12 @@ use std::collections::HashMap;
 
 impl Vendors {
     /// Opens the Add vendor dialog, as "Add vendor" does.
-    pub(super) async fn open_create(&mut self, s: &Scope) -> Result<()> {
-        self.reload(s).await?;
+    pub(super) async fn open_create(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+    ) -> Result<()> {
+        self.reload(db, s).await?;
         let existing = self
             .all
             .iter()
@@ -44,9 +48,13 @@ impl Vendors {
     }
 
     /// The records an "Add to…" link carried, opened once.
-    pub(in crate::web) async fn open_dropped(&mut self, s: &Scope) -> Result<()> {
+    pub(in crate::web) async fn open_dropped(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+    ) -> Result<()> {
         match self.dropped.take() {
-            Some(text) => self.receive_drop(s, &text).await,
+            Some(text) => self.receive_drop(db, s, &text).await,
             None => Ok(()),
         }
     }
@@ -56,8 +64,13 @@ impl Vendors {
     /// in the chooser. The package is a request only: `Records::receive`
     /// re-reads every record under this person's scope, the chooser reads it
     /// again, and `vendor.create` decides when the dialog is confirmed.
-    pub(super) async fn receive_drop(&mut self, s: &Scope, text: &str) -> Result<()> {
-        if !self.pages.allowed(s, MANAGE_SETTINGS).await? {
+    pub(super) async fn receive_drop(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        text: &str,
+    ) -> Result<()> {
+        if !self.pages.allowed(db, s, MANAGE_SETTINGS).await? {
             self.notice = Some((
                 StatusKind::Error,
                 "You do not have permission to manage suppliers.".into(),
@@ -67,7 +80,7 @@ impl Vendors {
         let dropped = match self
             .pages
             .records
-            .receive(s, crate::web::VENDOR_TARGET, text)
+            .receive(db, s, crate::web::VENDOR_TARGET, text)
             .await?
         {
             Ok(dropped) => dropped,
@@ -77,7 +90,7 @@ impl Vendors {
             }
         };
         if self.create.is_none() {
-            self.open_create(s).await?;
+            self.open_create(db, s).await?;
         }
         let context = self.context();
         let mut refused = 0;
@@ -85,7 +98,7 @@ impl Vendors {
             for record in &dropped {
                 match create
                     .chooser
-                    .add(&context, s, &record.reference.kind, &record.id)
+                    .add(db, &context, s, &record.reference.kind, &record.id)
                     .await
                 {
                     Ok(()) => {}

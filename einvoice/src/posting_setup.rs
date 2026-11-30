@@ -6,6 +6,7 @@ use crate::{
     clearance::company_target, fiscal::ledger_error, Einvoice, EinvoiceError, FieldError,
     PostingAccount, Result, SETTINGS,
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_finance_ledger::Account;
 use bilibi_tenancy::Scope;
@@ -38,8 +39,13 @@ impl Einvoice {
     /// choices (`finance.einvoice.settings.manage`). The chart is read under
     /// that capability, so someone who manages the setup without
     /// `finance.ledger.view` is still offered them.
-    pub async fn posting_choices(&self, scope: &Scope, company_id: i64) -> Result<Vec<Account>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn posting_choices(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Account>> {
+        let client = db.get().await.map_err(Error::from)?;
         let chart = self
             .ledger
             .list_accounts_for_on(&**client, scope, company_id, SETTINGS)
@@ -55,15 +61,16 @@ impl Einvoice {
     /// the changed value.
     pub async fn choose_posting_account(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         account: PostingAccount,
         code: &str,
     ) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 SETTINGS,

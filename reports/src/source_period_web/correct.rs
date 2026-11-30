@@ -92,7 +92,7 @@ impl State {
     /// replacement of the schedule being corrected.
     pub(super) async fn preview(
         &mut self,
-        r: &LiveRequest<'_, Scope>,
+        r: &mut LiveRequest<'_, Scope>,
         contract: &'static str,
         event: &'static str,
         confirm: &'static str,
@@ -102,7 +102,7 @@ impl State {
         self.message = None;
         self.dialog_message = None;
         let company = Self::company(r.scope)?;
-        let (mut input, numbers) = match self.schedule(r.scope, company).await? {
+        let (mut input, numbers) = match self.schedule(r.db, r.scope, company).await? {
             Ok(schedule) => schedule,
             Err(why) => {
                 self.dialog_message = Some(why);
@@ -123,14 +123,14 @@ impl State {
             event,
             contract,
         };
-        self.reviewed(&call, input, &numbers, confirm).await;
+        self.reviewed(r.db, &call, input, &numbers, confirm).await;
         Ok(())
     }
 
     /// Reviews a withdrawal of the shown schedule.
     pub(super) async fn preview_withdraw(
         &mut self,
-        r: &LiveRequest<'_, Scope>,
+        r: &mut LiveRequest<'_, Scope>,
         value: &Value,
     ) -> Result<()> {
         self.review = None;
@@ -148,7 +148,7 @@ impl State {
             event: "preview_withdraw",
             contract: WITHDRAW,
         };
-        self.reviewed(&call, input, &[], "do_withdraw").await;
+        self.reviewed(r.db, &call, input, &[], "do_withdraw").await;
         Ok(())
     }
 
@@ -157,12 +157,13 @@ impl State {
     /// dialog's alert.
     async fn reviewed(
         &mut self,
+        db: &mut bilibi_database::Db,
         call: &Call<'_>,
         input: Value,
         numbers: &[usize],
         confirm: &'static str,
     ) {
-        match self.pages.contracts.preview(call, input.clone()).await {
+        match self.pages.contracts.preview(db, call, input.clone()).await {
             Ok(answer) => {
                 let result = &answer["results"][0];
                 if result["valid"] == true {
@@ -206,7 +207,11 @@ impl State {
     }
 
     /// Confirms the review through the contract it was reviewed with.
-    pub(super) async fn commit(&mut self, r: &LiveRequest<'_, Scope>, event: &str) -> Result<()> {
+    pub(super) async fn commit(
+        &mut self,
+        r: &mut LiveRequest<'_, Scope>,
+        event: &str,
+    ) -> Result<()> {
         let Some(review) = self.review.take() else {
             return Ok(());
         };
@@ -220,7 +225,7 @@ impl State {
             event: review.confirm,
             contract: review.contract,
         };
-        match self.pages.contracts.commit(&call, review.input).await {
+        match self.pages.contracts.commit(r.db, &call, review.input).await {
             Ok(_) => {
                 self.message = Some(match review.contract {
                     REPLACE => format!(

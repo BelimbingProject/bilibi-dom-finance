@@ -161,6 +161,7 @@ impl State {
     /// The book's decimal places and currency, and the chart, read once per dialog.
     pub(super) async fn chart(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
     ) -> Result<(MinorUnits, String, Vec<Account>)> {
@@ -169,6 +170,7 @@ impl State {
         }
         let book = self
             .read(
+                db,
                 scope,
                 "finance.ledger.book.get",
                 json!({"company_id":company}),
@@ -187,7 +189,7 @@ impl State {
             let mut input = json!({"company_id":company,"page_size":100});
             loop {
                 let page = self
-                    .read(scope, "finance.ledger.account.list", input.clone())
+                    .read(db, scope, "finance.ledger.account.list", input.clone())
                     .await?;
                 for account in page["records"].as_array().into_iter().flatten() {
                     accounts.push(Account {
@@ -244,10 +246,11 @@ impl State {
     /// so a refusal of `rows.3` reads as the pasted row it came from.
     pub(super) async fn schedule(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
     ) -> Result<std::result::Result<(Value, Vec<usize>), String>> {
-        let (units, currency, accounts) = self.chart(scope, company).await?;
+        let (units, currency, accounts) = self.chart(db, scope, company).await?;
         let Some(paste) = &self.paste else {
             return Ok(Err(
                 "Paste the schedule's rows from the source report first.".into(),
@@ -301,8 +304,13 @@ impl State {
         )))
     }
 
-    pub(super) async fn form(&mut self, scope: &Scope, company: i64) -> Result<Html> {
-        let (units, currency, accounts) = self.chart(scope, company).await?;
+    pub(super) async fn form(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Html> {
+        let (units, currency, accounts) = self.chart(db, scope, company).await?;
         let mut fields = Html::EMPTY;
         for (key, label, kind, hint) in [
             (

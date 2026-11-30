@@ -4,7 +4,7 @@
 //! Receivables, Payables, SST), never seed SQL; the database's own refusals
 //! run last, each in a transaction that is rolled back.
 use bilibi_authz::{grants::Grants, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{pool, Db, Error};
+use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::{
     AccountType, Ledger, Money, NewAccount, NewEntry, NewLine, PostOptions,
 };
@@ -171,24 +171,27 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    bilibi_database::migrate(&db, &modules).await?;
-    let services = bilibi_finance_walkthrough_fixture::services(&db, &modules)?;
-    install(&db, &services).await?;
-    run(&db, &services).await?;
+    bilibi_web::verify_composition(db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    let services = bilibi_finance_walkthrough_fixture::services(&pool, &modules)?;
+    install(db, &services).await?;
+    run(&pool, db, &services).await?;
     println!("NS1 and NS2: every SST setup, figures and returns proof passed");
     Ok(())
 }
 
 async fn issue(
+    db: &mut bilibi_database::Db,
     ar: &Receivables,
     admin: &Scope,
     attributes: serde_json::Value,
 ) -> Result<bilibi_finance_receivables::Document, bilibi_finance_receivables::ReceivableError> {
-    let draft = ar.create_draft(admin, COMPANY, &attributes).await?;
-    ar.issue_document(admin, COMPANY, draft.id).await
+    let draft = ar.create_draft(db, admin, COMPANY, &attributes).await?;
+    ar.issue_document(db, admin, COMPANY, draft.id).await
 }
 
 struct Chart {
@@ -199,8 +202,8 @@ struct Chart {
     other_tax: i64,
 }
 
-async fn chart(ledger: &Ledger, admin: &Scope) -> Outcome<Chart> {
-    let accounts = ledger.list_accounts(admin, COMPANY).await?;
+async fn chart(db: &mut bilibi_database::Db, ledger: &Ledger, admin: &Scope) -> Outcome<Chart> {
+    let accounts = ledger.list_accounts(db, admin, COMPANY).await?;
     let find = |code: &str| {
         accounts
             .iter()
@@ -218,6 +221,7 @@ async fn chart(ledger: &Ledger, admin: &Scope) -> Outcome<Chart> {
         add.push(
             ledger
                 .create_account(
+                    db,
                     admin,
                     COMPANY,
                     &NewAccount::new(code, name, AccountType::Liability),
@@ -235,7 +239,7 @@ async fn chart(ledger: &Ledger, admin: &Scope) -> Outcome<Chart> {
     })
 }
 
-async fn run(db: &Db, services: &Services) -> Outcome<()> {
+async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services) -> Outcome<()> {
     println!("\n== SST NS1: registration, tax-code mappings, taxable periods and figures");
     let sst = services.get::<Sst>(bilibi_finance_sst::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
@@ -246,19 +250,20 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     let admin = sign_in(db, services, 1, 4).await?;
     let other = sign_in(db, services, 2, 5).await?;
-    let units = ledger.get_book(&admin, COMPANY).await?.minor_units;
+    let units = ledger.get_book(db, &admin, COMPANY).await?.minor_units;
     let money = |s: &str| Money::parse(s, units).expect("fixture money");
-    let accounts = chart(&ledger, &admin).await?;
+    let accounts = chart(db, &ledger, &admin).await?;
 
     // Registration.
-    assert_eq!(sst.get_registration(&manager, COMPANY).await?, None);
+    assert_eq!(sst.get_registration(db, &manager, COMPANY).await?, None);
     assert!(sst
-        .taxable_periods(&manager, COMPANY, None, None)
+        .taxable_periods(db, &manager, COMPANY, None, None)
         .await?
         .is_empty());
     refused(
         "preview before any registration",
         sst.preview_return(
+            db,
             &manager,
             COMPANY,
             TaxType::SalesTax,
@@ -270,12 +275,12 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
     refused(
         "an account not affiliated with the company",
-        sst.get_registration(&staff, COMPANY).await,
+        sst.get_registration(db, &staff, COMPANY).await,
         |e| matches!(e, E::Unauthorized),
     )?;
     refused(
         "another tenant reads no registration",
-        sst.get_registration(&other, COMPANY).await,
+        sst.get_registration(db, &other, COMPANY).await,
         |e| matches!(e, E::Unauthorized | E::CompanyNotFound),
     )?;
     let first = RegistrationInput {
@@ -286,15 +291,17 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             bilibi_finance_sst::MANAGE_SETTINGS,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let denied = sst.register(&manager, COMPANY, &first).await;
+    let denied = sst.register(db, &manager, COMPANY, &first).await;
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             bilibi_finance_sst::MANAGE_SETTINGS,
@@ -307,6 +314,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     field(
         "no registration number",
         sst.register(
+            db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -321,6 +329,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     field(
         "a number of another shape",
         sst.register(
+            db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -335,6 +344,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     field(
         "a thirteen-month cycle",
         sst.register(
+            db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -349,6 +359,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     field(
         "an unknown service tax basis",
         sst.register(
+            db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -363,6 +374,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     field(
         "no first period",
         sst.register(
+            db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -374,7 +386,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "period_start",
         "can't be blank",
     )?;
-    let v1 = sst.register(&manager, COMPANY, &first).await?;
+    let v1 = sst.register(db, &manager, COMPANY, &first).await?;
     assert_eq!(
         (v1.version, v1.sales_tax_number.as_deref()),
         (1, Some("X01-2601-00000001"))
@@ -395,6 +407,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     refused(
         "service tax before a service tax number",
         sst.preview_return(
+            db,
             &manager,
             COMPANY,
             TaxType::ServiceTax,
@@ -406,6 +419,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
     let v2 = sst
         .register(
+            db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -421,6 +435,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let same = sst
         .register(
+            db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -433,7 +448,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(same, v2);
     println!("version 2 carries the cycle over and adds {:?}; a call that changes nothing records nothing", v2.service_tax_number);
     let periods = sst
-        .taxable_periods(&manager, COMPANY, Some(date(2026, 5, 15)), Some(6))
+        .taxable_periods(db, &manager, COMPANY, Some(date(2026, 5, 15)), Some(6))
         .await?;
     let shown: Vec<_> = periods
         .iter()
@@ -449,7 +464,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     println!("two-month periods to 15 May 2026, newest first, due the month after: {shown:?}");
     let before = sst
-        .taxable_periods(&manager, COMPANY, Some(date(2025, 11, 30)), Some(2))
+        .taxable_periods(db, &manager, COMPANY, Some(date(2025, 11, 30)), Some(2))
         .await?;
     assert_eq!(
         (before.len(), before[0].period_start),
@@ -457,20 +472,29 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     refused(
         "25 periods",
-        sst.taxable_periods(&manager, COMPANY, None, Some(25)).await,
+        sst.taxable_periods(db, &manager, COMPANY, None, Some(25))
+            .await,
         |e| matches!(e, E::InvalidOption),
     )?;
     for start in [date(2026, 1, 15), date(2026, 2, 1)] {
         refused(
             &format!("a period starting {start}"),
-            sst.preview_return(&manager, COMPANY, TaxType::SalesTax, start, Pins::default())
-                .await,
+            sst.preview_return(
+                db,
+                &manager,
+                COMPANY,
+                TaxType::SalesTax,
+                start,
+                Pins::default(),
+            )
+            .await,
             |e| matches!(e, E::NotATaxablePeriod),
         )?;
     }
     refused(
         "a period before the registration",
         sst.preview_return(
+            db,
             &manager,
             COMPANY,
             TaxType::SalesTax,
@@ -482,7 +506,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
 
     // Receivables and payables tax codes and documents through their facades.
-    ar.configure(&admin, COMPANY, &json!({"receivable_account_id":ledger.list_accounts(&admin, COMPANY).await?.iter().find(|a| a.code == "1100").map(|a| a.id),"income_account_id":ledger.list_accounts(&admin, COMPANY).await?.iter().find(|a| a.code == "4000").map(|a| a.id),"invoice_layout":{"address":"12 Market Way, Kuala Lumpur"}}))
+    ar.configure(db, &admin, COMPANY, &json!({"receivable_account_id":ledger.list_accounts(db, &admin, COMPANY).await?.iter().find(|a| a.code == "1100").map(|a| a.id),"income_account_id":ledger.list_accounts(db, &admin, COMPANY).await?.iter().find(|a| a.code == "4000").map(|a| a.id),"invoice_layout":{"address":"12 Market Way, Kuala Lumpur"}}))
         .await?;
     let mut series = Vec::new();
     for (code, kind) in [
@@ -490,10 +514,11 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         ("SCN", "credit_note"),
         ("SPAY", "payment"),
     ] {
-        series.push(ar.create_series(&admin, COMPANY, &json!({"code":code,"name":code,"kind":kind,"prefix":format!("{code}-"),"number_width":3})).await?.id);
+        series.push(ar.create_series(db, &admin, COMPANY, &json!({"code":code,"name":code,"kind":kind,"prefix":format!("{code}-"),"number_width":3})).await?.id);
     }
     let customer = ar
         .create_customer(
+            db,
             &admin,
             COMPANY,
             &json!({"record_kind":"company","record_id":22,"payment_terms_days":30}),
@@ -512,6 +537,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         codes.insert(
             code,
             ar.create_tax_code(
+                db,
                 &admin,
                 COMPANY,
                 &json!({"code":code,"name":format!("{code} tax"),"rate":rate,"account_id":account}),
@@ -524,38 +550,43 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         json!({"kind":"invoice","series_id":series[0],"customer_id":customer,"issue_date":day,
             "lines":lines.iter().map(|(code, price)| json!({"description":format!("{code} line"),"quantity":"1","unit_price":price,"tax_code_id":codes[code]})).collect::<Vec<_>>()})
     };
-    let issue = |attributes: serde_json::Value| issue(&ar, &admin, attributes);
-    let i1 = issue(invoice(
-        "2026-01-10",
-        &[
-            ("ST10", "1000"),
-            ("ST5", "200"),
-            ("SV8", "500"),
-            ("EX", "300"),
-        ],
-    ))
+    let issue =
+        async |db: &mut Db, attributes: serde_json::Value| issue(db, &ar, &admin, attributes).await;
+    let i1 = issue(
+        db,
+        invoice(
+            "2026-01-10",
+            &[
+                ("ST10", "1000"),
+                ("ST5", "200"),
+                ("SV8", "500"),
+                ("EX", "300"),
+            ],
+        ),
+    )
     .await?;
     assert_eq!(i1.total, money("2150"));
-    issue(invoice("2026-02-05", &[("SV6", "100"), ("OT3", "100")])).await?;
+    issue(db, invoice("2026-02-05", &[("SV6", "100"), ("OT3", "100")])).await?;
     let credit = |day: &str, price: &str| json!({"kind":"credit_note","series_id":series[1],"customer_id":customer,"credited_document_id":i1.id,"issue_date":day,"description":"Taxable sale adjustment","lines":[{"description":"Returned goods","quantity":"1","unit_price":price,"tax_code_id":codes["ST10"]}]});
-    issue(credit("2026-02-20", "100")).await?;
-    ar.record_payment(&admin, COMPANY, &json!({"series_id":series[2],"customer_id":customer,"payment_date":"2026-02-15","amount":"1075","deposit_account_id":accounts.bank,"allocations":[{"document_id":i1.id,"amount":"1075"}]}))
+    issue(db, credit("2026-02-20", "100")).await?;
+    ar.record_payment(db, &admin, COMPANY, &json!({"series_id":series[2],"customer_id":customer,"payment_date":"2026-02-15","amount":"1075","deposit_account_id":accounts.bank,"allocations":[{"document_id":i1.id,"amount":"1075"}]}))
         .await?;
     let payables = ledger
-        .list_accounts(&admin, COMPANY)
+        .list_accounts(db, &admin, COMPANY)
         .await?
         .iter()
         .find(|a| a.code == "2000")
         .map(|a| a.id)
         .ok_or(Error::NotFound)?;
     let expense = ledger
-        .list_accounts(&admin, COMPANY)
+        .list_accounts(db, &admin, COMPANY)
         .await?
         .iter()
         .find(|a| a.code == "5000")
         .map(|a| a.id)
         .ok_or(Error::NotFound)?;
     ap.put_settings(
+        db,
         &manager,
         COMPANY,
         &SettingsInput {
@@ -572,6 +603,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     for (code, rate) in [("IS8", "8"), ("PX", "0")] {
         let created = ap
             .create_tax_code(
+                db,
                 &manager,
                 COMPANY,
                 &NewTaxCode {
@@ -619,17 +651,19 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     let bill = ap
         .create_bill(
+            db,
             &manager,
             COMPANY,
             &document(date(2026, 1, 20), &[("IS8", "250"), ("PX", "400")]),
         )
         .await?;
     bilibi_finance_walkthrough_fixture::payables::approve_then_post(
-        &ap, &admin, &manager, COMPANY, bill.id,
+        db, &ap, &admin, &manager, COMPANY, bill.id,
     )
     .await?;
     let note = ap
         .create_debit_note(
+            db,
             &manager,
             COMPANY,
             bill.id,
@@ -637,11 +671,12 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     bilibi_finance_walkthrough_fixture::payables::approve_then_post(
-        &ap, &admin, &manager, COMPANY, note.id,
+        db, &ap, &admin, &manager, COMPANY, note.id,
     )
     .await?;
     ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &NewEntry {
@@ -659,7 +694,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("issued 2 invoices, 1 same-period credit note and a payment; posted a bill, a debit note and a manual sales tax entry");
 
     // Mappings.
-    let listed = sst.list_tax_codes(&manager, COMPANY).await?;
+    let listed = sst.list_tax_codes(db, &manager, COMPANY).await?;
     assert_eq!(listed.len(), 8);
     assert!(listed.iter().all(|c| c.mapping.is_none()));
     assert_eq!(
@@ -672,15 +707,17 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             "finance.receivables.view",
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let codes_denied = sst.list_tax_codes(&manager, COMPANY).await;
+    let codes_denied = sst.list_tax_codes(db, &manager, COMPANY).await;
     let figures_denied = sst
         .preview_return(
+            db,
             &manager,
             COMPANY,
             TaxType::SalesTax,
@@ -688,9 +725,9 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
             Pins::default(),
         )
         .await;
-    let registration_read = sst.get_registration(&manager, COMPANY).await;
+    let registration_read = sst.get_registration(db, &manager, COMPANY).await;
     grants
-        .set_direct(&admin, manager.user(), "finance.receivables.view", None)
+        .set_direct(db, &admin, manager.user(), "finance.receivables.view", None)
         .await?;
     refused(
         "without the receivables view, no tax codes",
@@ -713,6 +750,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     refused(
         "staff cannot map",
         sst.map_tax_code(
+            db,
             &staff,
             COMPANY,
             &map("receivables", codes["ST10"], Some("11b")),
@@ -723,6 +761,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     refused(
         "a ledger tax code",
         sst.map_tax_code(
+            db,
             &manager,
             COMPANY,
             &map("ledger", codes["ST10"], Some("11b")),
@@ -732,13 +771,14 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )?;
     refused(
         "an unknown tax code",
-        sst.map_tax_code(&manager, COMPANY, &map("payables", 999_999, Some("19")))
+        sst.map_tax_code(db, &manager, COMPANY, &map("payables", 999_999, Some("19")))
             .await,
         |e| matches!(e, E::TaxCodeNotFound),
     )?;
     field(
         "a payables code to a sales box",
         sst.map_tax_code(
+            db,
             &manager,
             COMPANY,
             &map("payables", bill_codes["IS8"], Some("11a")),
@@ -750,6 +790,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     field(
         "a code to a total",
         sst.map_tax_code(
+            db,
             &manager,
             COMPANY,
             &map("receivables", codes["ST10"], Some("12")),
@@ -769,7 +810,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         ("payables", bill_codes["PX"], Some("19")),
     ] {
         mapped.push(
-            sst.map_tax_code(&manager, COMPANY, &map(source, code, key))
+            sst.map_tax_code(db, &manager, COMPANY, &map(source, code, key))
                 .await?,
         );
     }
@@ -779,6 +820,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let again = sst
         .map_tax_code(
+            db,
             &manager,
             COMPANY,
             &map("receivables", codes["ST10"], Some(" 11b ")),
@@ -786,7 +828,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     assert_eq!(again, mapped[0]);
     let page = sst
-        .list_mappings(&manager, COMPANY, Some(3), Some(mapped[1].id))
+        .list_mappings(db, &manager, COMPANY, Some(3), Some(mapped[1].id))
         .await?;
     assert_eq!(
         page.iter().map(|m| m.mapping_number).collect::<Vec<_>>(),
@@ -794,7 +836,8 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     refused(
         "a page of 501",
-        sst.list_mappings(&manager, COMPANY, Some(501), None).await,
+        sst.list_mappings(db, &manager, COMPANY, Some(501), None)
+            .await,
         |e| matches!(e, E::InvalidOption),
     )?;
     println!("seven mappings numbered 1-7 (OT3 deliberately not reported); mapping ST10 to 11(b) again records nothing");
@@ -802,7 +845,14 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // Figures for January and February.
     let jan = date(2026, 1, 1);
     let sales = sst
-        .preview_return(&manager, COMPANY, TaxType::SalesTax, jan, Pins::default())
+        .preview_return(
+            db,
+            &manager,
+            COMPANY,
+            TaxType::SalesTax,
+            jan,
+            Pins::default(),
+        )
         .await?;
     show("sales tax, SV6 unmapped", &sales);
     assert_eq!(amounts(&sales, "11a"), (Some(d("200")), Some(d("10"))));
@@ -849,7 +899,14 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         (2, "MYR")
     );
     let service = sst
-        .preview_return(&manager, COMPANY, TaxType::ServiceTax, jan, Pins::default())
+        .preview_return(
+            db,
+            &manager,
+            COMPANY,
+            TaxType::ServiceTax,
+            jan,
+            Pins::default(),
+        )
         .await?;
     show("service tax on the payment basis", &service);
     assert_eq!(service.service_tax_basis.as_deref(), Some("payment"));
@@ -861,13 +918,14 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(service.tax_payable, d("36"));
     refused(
         "another tenant reads no figures",
-        sst.preview_return(&other, COMPANY, TaxType::SalesTax, jan, Pins::default())
+        sst.preview_return(db, &other, COMPANY, TaxType::SalesTax, jan, Pins::default())
             .await,
         |e| matches!(e, E::Unauthorized | E::CompanyNotFound),
     )?;
     refused(
         "a negative pin",
         sst.preview_return(
+            db,
             &manager,
             COMPANY,
             TaxType::SalesTax,
@@ -884,13 +942,21 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // A code mapped to a box of another rate, then remapped.
     let wrong = sst
         .map_tax_code(
+            db,
             &manager,
             COMPANY,
             &map("receivables", codes["SV6"], Some("11b")),
         )
         .await?;
     let mismatched = sst
-        .preview_return(&manager, COMPANY, TaxType::SalesTax, jan, Pins::default())
+        .preview_return(
+            db,
+            &manager,
+            COMPANY,
+            TaxType::SalesTax,
+            jan,
+            Pins::default(),
+        )
         .await?;
     assert_eq!(
         mismatched
@@ -913,13 +979,21 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .collect::<Vec<_>>()
     );
     sst.map_tax_code(
+        db,
         &manager,
         COMPANY,
         &map("receivables", codes["SV6"], Some("11c")),
     )
     .await?;
     let sales = sst
-        .preview_return(&manager, COMPANY, TaxType::SalesTax, jan, Pins::default())
+        .preview_return(
+            db,
+            &manager,
+            COMPANY,
+            TaxType::SalesTax,
+            jan,
+            Pins::default(),
+        )
         .await?;
     assert!(sales.unmapped.is_empty() && sales.rate_mismatches.is_empty());
     assert_eq!(amounts(&sales, "11b"), (Some(d("900")), Some(d("90"))));
@@ -928,7 +1002,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         through_mapping_number: Some(wrong.mapping_number),
     };
     assert_eq!(
-        sst.preview_return(&manager, COMPANY, TaxType::SalesTax, jan, pinned)
+        sst.preview_return(db, &manager, COMPANY, TaxType::SalesTax, jan, pinned)
             .await?,
         mismatched
     );
@@ -945,7 +1019,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     };
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     companies
-        .suspend_company(&admin, 22, Some("Walkthrough: customer suspended"))
+        .suspend_company(db, &admin, 22, Some("Walkthrough: customer suspended"))
         .await?;
     db.get()
         .await?
@@ -955,21 +1029,28 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     assert_eq!(
-        sst.preview_return(&manager, COMPANY, TaxType::SalesTax, jan, pin)
+        sst.preview_return(db, &manager, COMPANY, TaxType::SalesTax, jan, pin)
             .await?,
         sales
     );
     companies
-        .reactivate_company(&admin, 22, Some("Walkthrough: customer reactivated"))
+        .reactivate_company(db, &admin, 22, Some("Walkthrough: customer reactivated"))
         .await?;
-    issue(invoice("2026-02-25", &[("ST10", "10")])).await?;
+    issue(db, invoice("2026-02-25", &[("ST10", "10")])).await?;
     let live = sst
-        .preview_return(&manager, COMPANY, TaxType::SalesTax, jan, Pins::default())
+        .preview_return(
+            db,
+            &manager,
+            COMPANY,
+            TaxType::SalesTax,
+            jan,
+            Pins::default(),
+        )
         .await?;
     assert_eq!(amounts(&live, "11b"), (Some(d("910")), Some(d("91"))));
     assert!(live.through_entry_number > sales.through_entry_number);
     assert_eq!(
-        sst.preview_return(&manager, COMPANY, TaxType::SalesTax, jan, pin)
+        sst.preview_return(db, &manager, COMPANY, TaxType::SalesTax, jan, pin)
             .await?,
         sales
     );
@@ -978,6 +1059,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // A later cycle and basis: March and April under the invoice basis.
     let v3 = sst
         .register(
+            db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -989,11 +1071,18 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     assert_eq!((v3.version, v3.service_tax_basis.as_str()), (3, "invoice"));
-    issue(credit("2026-03-10", "50")).await?;
-    issue(invoice("2026-03-15", &[("SV8", "1000")])).await?;
+    issue(db, credit("2026-03-10", "50")).await?;
+    issue(db, invoice("2026-03-15", &[("SV8", "1000")])).await?;
     let march = date(2026, 3, 1);
     let sales_march = sst
-        .preview_return(&manager, COMPANY, TaxType::SalesTax, march, Pins::default())
+        .preview_return(
+            db,
+            &manager,
+            COMPANY,
+            TaxType::SalesTax,
+            march,
+            Pins::default(),
+        )
         .await?;
     show("sales tax, March and April", &sales_march);
     assert_eq!(amounts(&sales_march, "13a").1, Some(d("5")));
@@ -1001,6 +1090,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     assert_eq!(sales_march.tax_payable, d("-5"));
     let service_march = sst
         .preview_return(
+            db,
             &manager,
             COMPANY,
             TaxType::ServiceTax,
@@ -1018,15 +1108,23 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         (Some(d("1000")), Some(d("80")))
     );
     assert_eq!(
-        sst.preview_return(&manager, COMPANY, TaxType::ServiceTax, jan, Pins::default())
-            .await?
-            .service_tax_basis
-            .as_deref(),
+        sst.preview_return(
+            db,
+            &manager,
+            COMPANY,
+            TaxType::ServiceTax,
+            jan,
+            Pins::default()
+        )
+        .await?
+        .service_tax_basis
+        .as_deref(),
         Some("payment")
     );
     println!("January's period stays under version 2 (payment basis); March's reads version 3 (invoice basis)");
     let v4 = sst
         .register(
+            db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -1039,7 +1137,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     assert_eq!(v4.version, 4);
     let monthly = sst
-        .taxable_periods(&manager, COMPANY, Some(date(2026, 8, 10)), None)
+        .taxable_periods(db, &manager, COMPANY, Some(date(2026, 8, 10)), None)
         .await?;
     let shown: Vec<_> = monthly
         .iter()
@@ -1053,7 +1151,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         ]
     );
     println!("a varied monthly cycle is due 30 days after each period: {shown:?}");
-    let history = sst.list_registrations(&manager, COMPANY).await?;
+    let history = sst.list_registrations(db, &manager, COMPANY).await?;
     println!(
         "registration history: versions {:?}",
         history.iter().map(|r| r.version).collect::<Vec<_>>()
@@ -1070,6 +1168,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let archived = sst
         .register(
+            db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -1079,7 +1178,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
             },
         )
         .await;
-    let readable = sst.get_registration(&manager, COMPANY).await;
+    let readable = sst.get_registration(db, &manager, COMPANY).await;
     let raw = db.get().await?;
     raw.batch_execute("UPDATE companies SET status='active' WHERE tenant_id=1 AND id=1")
         .await?;
@@ -1113,29 +1212,29 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let finalise = format!("INSERT INTO finance_sst_return_events (tenant_id,company_id,event_number,return_id,action,version,through_entry_number,through_mapping_number,through_adjustment_number,currency_code,minor_units,tax_payable,recorded_by_user_id,recorded_at) VALUES (1,1,0,{ret},'finalised',0,1,1,0,'MYR',2,0,1,now())");
     let boxed = format!("INSERT INTO finance_sst_return_boxes (tenant_id,company_id,return_id,line_number,box,taxable_amount,tax_amount) VALUES (1,1,{ret},1,'14',NULL,0)");
     db_refuses(
-        &raw,
+        raw,
         "update a registration",
         "UPDATE finance_sst_registrations SET reason='edited'",
         "UPDATE is refused",
     )
     .await?;
     db_refuses(
-        &raw,
+        raw,
         "delete a mapping",
         "DELETE FROM finance_sst_mappings",
         "DELETE is refused",
     )
     .await?;
     db_refuses(
-        &raw,
+        raw,
         "truncate the mappings",
         "TRUNCATE finance_sst_mappings",
         "TRUNCATE is refused",
     )
     .await?;
-    db_refuses(&raw, "a return without its opened event", &format!("INSERT INTO finance_sst_returns (tenant_id,company_id,return_number,tax_type,registration_id,period_start,period_end,due_date,opened_by_user_id,opened_at) VALUES (1,1,0,'sales_tax',{reg},'2026-01-01','2026-02-28','2026-03-31',1,now()); COMMIT"), "has no opened event").await?;
+    db_refuses(raw, "a return without its opened event", &format!("INSERT INTO finance_sst_returns (tenant_id,company_id,return_number,tax_type,registration_id,period_start,period_end,due_date,opened_by_user_id,opened_at) VALUES (1,1,0,'sales_tax',{reg},'2026-01-01','2026-02-28','2026-03-31',1,now()); COMMIT"), "has no opened event").await?;
     db_refuses(
-        &raw,
+        raw,
         "a second open return of the period",
         &format!(
             "{}; {}",
@@ -1146,7 +1245,7 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     db_refuses(
-        &raw,
+        raw,
         "an overlapping period",
         &format!(
             "{}; {}",
@@ -1157,22 +1256,22 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     )
     .await?;
     db_refuses(
-        &raw,
+        raw,
         "a box outside finalising",
         &format!("{}; {boxed}", open("2026-01-01", "2026-02-28")),
         "is not being finalised",
     )
     .await?;
     db_refuses(
-        &raw,
+        raw,
         "a finalised event without its boxes",
         &format!("{}; {finalise}; COMMIT", open("2026-01-01", "2026-02-28")),
         "finalised without its box figures",
     )
     .await?;
-    db_refuses(&raw, "an adjustment on a finalised return", &format!("{}; {finalise}; {boxed}; INSERT INTO finance_sst_return_adjustments (tenant_id,company_id,adjustment_number,return_id,action,box,taxable_amount,tax_amount,description,recorded_by_user_id,recorded_at) VALUES (1,1,0,{ret},'added','13d',0,1,'Bad debt relief',1,now())", open("2026-01-01", "2026-02-28")), "its adjustments are kept as they are").await?;
-    db_refuses(&raw, "a new return of a finalised period that amends nothing", &format!("{}; {finalise}; {boxed}; INSERT INTO finance_sst_returns (tenant_id,company_id,return_number,tax_type,registration_id,period_start,period_end,due_date,opened_by_user_id,opened_at) VALUES (1,1,0,'sales_tax',{reg},'2026-01-01','2026-02-28','2026-03-31',1,now())", open("2026-01-01", "2026-02-28")), "a new return amends return").await?;
-    db_refuses(&raw, "a cycle change into a finalised period", &format!("{}; {finalise}; {boxed}; INSERT INTO finance_sst_registrations (tenant_id,company_id,version,sales_tax_number,period_months,period_start,service_tax_basis,recorded_by_user_id,recorded_at) VALUES (1,1,0,'X01-2601-00000001',2,'2026-01-01','payment',1,now())", open("2026-01-01", "2026-02-28")), "taxable periods are reported through 2026-02-28").await?;
+    db_refuses(raw, "an adjustment on a finalised return", &format!("{}; {finalise}; {boxed}; INSERT INTO finance_sst_return_adjustments (tenant_id,company_id,adjustment_number,return_id,action,box,taxable_amount,tax_amount,description,recorded_by_user_id,recorded_at) VALUES (1,1,0,{ret},'added','13d',0,1,'Bad debt relief',1,now())", open("2026-01-01", "2026-02-28")), "its adjustments are kept as they are").await?;
+    db_refuses(raw, "a new return of a finalised period that amends nothing", &format!("{}; {finalise}; {boxed}; INSERT INTO finance_sst_returns (tenant_id,company_id,return_number,tax_type,registration_id,period_start,period_end,due_date,opened_by_user_id,opened_at) VALUES (1,1,0,'sales_tax',{reg},'2026-01-01','2026-02-28','2026-03-31',1,now())", open("2026-01-01", "2026-02-28")), "a new return amends return").await?;
+    db_refuses(raw, "a cycle change into a finalised period", &format!("{}; {finalise}; {boxed}; INSERT INTO finance_sst_registrations (tenant_id,company_id,version,sales_tax_number,period_months,period_start,service_tax_basis,recorded_by_user_id,recorded_at) VALUES (1,1,0,'X01-2601-00000001',2,'2026-01-01','payment',1,now())", open("2026-01-01", "2026-02-28")), "taxable periods are reported through 2026-02-28").await?;
     raw.batch_execute("BEGIN").await?;
     let numbered: i64 = raw
         .query_one(&format!("INSERT INTO finance_sst_returns (tenant_id,company_id,return_number,tax_type,registration_id,period_start,period_end,due_date,opened_by_user_id,opened_at) VALUES (1,1,0,'sales_tax',{reg},'2026-09-01','2026-09-30','2026-10-30',1,now()) RETURNING return_number"), &[])
@@ -1185,14 +1284,16 @@ async fn run(db: &Db, services: &Services) -> Outcome<()> {
     raw.batch_execute("ROLLBACK").await?;
     assert_eq!((numbered, version), (1, 5));
     println!("the database numbers what the writer sent: return number 0 stored as {numbered}, registration version 99 as {version}");
-    drop(raw);
-    returns::run(returns::Fixture {
+    returns::run(
+        pool,
         db,
-        services,
-        invoice_series: series[0],
-        customer,
-        codes: &codes,
-        sales_tax_account: accounts.sales_tax,
-    })
+        returns::Fixture {
+            services,
+            invoice_series: series[0],
+            customer,
+            codes: &codes,
+            sales_tax_account: accounts.sales_tax,
+        },
+    )
     .await
 }

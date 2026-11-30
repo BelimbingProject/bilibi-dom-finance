@@ -12,17 +12,22 @@ impl Payments {
     /// Open Record receipt for money another page saw: its date, amount,
     /// account and reference, and the customer it most likely came from with
     /// the amount applied to what they owe.
-    pub(super) async fn start_seen(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn start_seen(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         let Some(seen) = self.seen.clone() else {
             return Ok(());
         };
-        self.start_receipt(scope, None).await?;
+        self.start_receipt(db, scope, None).await?;
         if self.draft.is_none() {
             return Ok(());
         }
         let (unpaid, _) = self
             .pages
             .read_all::<Document>(
+                db,
                 scope,
                 "finance.receivables.document.list",
                 json!({"kind": "invoice", "status": "issued"}),
@@ -51,7 +56,7 @@ impl Payments {
             )
             .map(|index| owed[index].0.to_string());
         let open = match &likely {
-            Some(customer) => self.open_invoices(scope, customer).await?,
+            Some(customer) => self.open_invoices(db, scope, customer).await?,
             None => vec![],
         };
         let deposit = seen.account_id.filter(|id| {

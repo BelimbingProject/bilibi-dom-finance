@@ -2,6 +2,7 @@
 //! tables for the auditor pack. Never a credential: the company's client
 //! secret, certificate and key live in Base Settings, not here.
 use crate::{authorize, Einvoice, EinvoiceError, Result, VIEW};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 use serde::Serialize;
@@ -243,13 +244,14 @@ impl Einvoice {
     /// its own is a live read.
     pub async fn evidence_page(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         dataset: &str,
         limit: Option<i64>,
         after: Option<i64>,
     ) -> Result<EvidencePage> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.evidence_page_on(&**client, scope, company_id, dataset, limit, after)
             .await
     }

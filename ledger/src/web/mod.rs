@@ -52,7 +52,6 @@ const ICON_MONEY: &str = "gmdi-money-r";
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
@@ -64,10 +63,11 @@ impl Pages {
     /// The names of the people a page mentions (`crate::People`).
     pub(crate) async fn people(
         &self,
+        db: &Db,
         scope: &Scope,
         ids: impl IntoIterator<Item = Option<i64>>,
     ) -> Result<crate::People> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Ok(crate::People::read(&self.directory, &**client, scope, ids).await)
     }
 }
@@ -275,15 +275,15 @@ impl Pages {
         scope.current_company().map(|id| id.get())
     }
 
-    pub(crate) async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.db.get().await?;
+    pub(crate) async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         Ok(bilibi_authz::effective_capabilities(&**client, scope)
             .await?
             .contains(capability))
     }
 
-    pub(crate) async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.db.get().await?;
+    pub(crate) async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         match self
             .display
@@ -297,8 +297,8 @@ impl Pages {
         }
     }
 
-    pub(crate) async fn today(&self, scope: &Scope) -> Result<Date> {
-        let display = self.display(scope).await?;
+    pub(crate) async fn today(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Date> {
+        let display = self.display(db, scope).await?;
         Ok(Clock::resolve(&display, None, Timestamp::now()).today)
     }
 
@@ -319,11 +319,17 @@ impl Pages {
     }
 
     /// A read contract about the current company, answered as a page reads it.
-    pub(crate) async fn read(&self, scope: &Scope, key: &str, input: Value) -> Result<Read> {
+    pub(crate) async fn read(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        key: &str,
+        input: Value,
+    ) -> Result<Read> {
         let Some(company) = Self::company(scope) else {
             return Ok(Read::NoCompany);
         };
-        self.read_in(scope, company, key, input).await
+        self.read_in(db, scope, company, key, input).await
     }
 
     /// A read contract about a named company. The contract proves the reach
@@ -331,13 +337,14 @@ impl Pages {
     /// `Read::Denied`, never data.
     pub(crate) async fn read_in(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         key: &str,
         mut input: Value,
     ) -> Result<Read> {
         input["company_id"] = json!(company);
-        match self.contracts.read(scope, key, &input).await {
+        match self.contracts.read(db, scope, key, &input).await {
             Ok(value) => Ok(Read::Found(value["result"].clone())),
             Err(error) => Ok(match failure(error)? {
                 Failure::Denied => Read::Denied,
@@ -350,6 +357,7 @@ impl Pages {
     /// A reviewed form: the contract's preview and commit in one transaction.
     pub(crate) async fn submit(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -359,12 +367,13 @@ impl Pages {
         let Some(company) = Self::company(scope) else {
             return Ok(Err(Failure::Denied));
         };
-        self.submit_in(scope, company, credential, event, contract, input)
+        self.submit_in(db, scope, company, credential, event, contract, input)
             .await
     }
 
     pub(crate) async fn submit_in(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         credential: &str,
@@ -374,7 +383,7 @@ impl Pages {
     ) -> Result<std::result::Result<Value, Failure>> {
         input["company_id"] = json!(company);
         let call = self.call(scope, credential, event, contract);
-        match self.contracts.submit(&call, input).await {
+        match self.contracts.submit(db, &call, input).await {
             Ok(value) => Ok(Ok(value)),
             Err(error) => Ok(Err(failure(error)?)),
         }
@@ -384,6 +393,7 @@ impl Pages {
     /// will change.
     pub(crate) async fn review(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -393,12 +403,13 @@ impl Pages {
         let Some(company) = Self::company(scope) else {
             return Ok(Err(Failure::Denied));
         };
-        self.review_in(scope, company, credential, event, contract, input)
+        self.review_in(db, scope, company, credential, event, contract, input)
             .await
     }
 
     pub(crate) async fn review_in(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         credential: &str,
@@ -408,7 +419,7 @@ impl Pages {
     ) -> Result<std::result::Result<Review, Failure>> {
         input["company_id"] = json!(company);
         let call = self.call(scope, credential, event, contract);
-        match self.contracts.preview(&call, input.clone()).await {
+        match self.contracts.preview(db, &call, input.clone()).await {
             Ok(value) => {
                 let result = &value["results"][0];
                 if result["valid"].as_bool() == Some(true) {
@@ -426,12 +437,12 @@ impl Pages {
     /// The current company's name, so a page can say whose book it shows.
     /// Display only: a company the directory cannot name is "Company
     /// unavailable", never a refusal.
-    pub(crate) async fn company_name(&self, scope: &Scope) -> Result<String> {
+    pub(crate) async fn company_name(&self, db: &Db, scope: &Scope) -> Result<String> {
         let Some(company) = Self::company(scope) else {
             return Ok(String::new());
         };
         let id = bilibi_party_ids::OrganisationId::new(company).map_err(|_| Error::NotFound)?;
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Ok(self
             .parties
             .organisation_name(&**client, scope, id)
@@ -443,12 +454,17 @@ impl Pages {
     /// Name an explicit chart target only from the shared reachable list.
     /// Core's organisation-name read also names directory-only companies;
     /// that is broader than the companies an accountant can work in.
-    pub(crate) async fn company_name_in(&self, scope: &Scope, company: i64) -> Result<String> {
+    pub(crate) async fn company_name_in(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<String> {
         if Some(company) == Self::company(scope) {
-            return self.company_name(scope).await;
+            return self.company_name(db, scope).await;
         }
         Ok(self
-            .companies(scope)
+            .companies(db, scope)
             .await?
             .into_iter()
             .find(|c| c.id == company)
@@ -460,8 +476,8 @@ impl Pages {
     /// switcher offers. Listing a company grants nothing; every read and
     /// write below still proves its own target. Archived companies are left
     /// out, as everywhere else.
-    pub(crate) async fn companies(&self, scope: &Scope) -> Result<Vec<Company>> {
-        let client = self.db.get().await?;
+    pub(crate) async fn companies(&self, db: &Db, scope: &Scope) -> Result<Vec<Company>> {
+        let client = db.get().await?;
         let mut list: Vec<Company> = self
             .parties
             .reachable_organisations(&**client, scope)
@@ -479,6 +495,7 @@ impl Pages {
 
     pub(crate) async fn commit(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -486,7 +503,7 @@ impl Pages {
         review: Review,
     ) -> Result<std::result::Result<Value, Failure>> {
         let call = self.call(scope, credential, event, contract);
-        match self.contracts.commit(&call, review.input).await {
+        match self.contracts.commit(db, &call, review.input).await {
             Ok(value) => Ok(Ok(value)),
             Err(error) => Ok(Err(failure(error)?)),
         }
@@ -498,16 +515,18 @@ impl Pages {
     /// and the pages follow its cursor (up to 5,000 accounts).
     pub(crate) async fn chart(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
     ) -> Result<std::result::Result<Vec<view::Account>, Read>> {
         let Some(company) = Self::company(scope) else {
             return Ok(Err(Read::NoCompany));
         };
-        self.chart_in(scope, company).await
+        self.chart_in(db, scope, company).await
     }
 
     pub(crate) async fn chart_in(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
     ) -> Result<std::result::Result<Vec<view::Account>, Read>> {
@@ -519,7 +538,7 @@ impl Pages {
                 input["after_code"] = json!(code);
             }
             match self
-                .read_in(scope, company, "finance.ledger.account.list", input)
+                .read_in(db, scope, company, "finance.ledger.account.list", input)
                 .await?
             {
                 Read::Found(value) => {
@@ -542,13 +561,15 @@ impl Pages {
     /// when its book or figures cannot be read through the contract.
     pub(crate) async fn chart_figures_in(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
     ) -> Result<Option<view::ChartBalances>> {
-        let today = self.today(scope).await?;
+        let today = self.today(db, scope).await?;
         Ok(
             match self
                 .read_in(
+                    db,
                     scope,
                     company,
                     "finance.ledger.chart_balance.get",
@@ -565,18 +586,20 @@ impl Pages {
     /// The company's book, its controls, and what refused when it cannot be read.
     pub(crate) async fn book(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
     ) -> Result<std::result::Result<view::BookState, Read>> {
         let Some(company) = Self::company(scope) else {
             return Ok(Err(Read::NoCompany));
         };
-        self.book_in(scope, company).await
+        self.book_in(db, scope, company).await
     }
 
     /// Every fiscal year of a named company, oldest first: the contract pages
     /// 100 at a time and the pages follow its cursor.
     pub(crate) async fn years_in(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
     ) -> Result<std::result::Result<Vec<view::Year>, Read>> {
@@ -588,7 +611,7 @@ impl Pages {
                 input["after_start_date"] = json!(date);
             }
             match self
-                .read_in(scope, company, "finance.ledger.fiscal_year.list", input)
+                .read_in(db, scope, company, "finance.ledger.fiscal_year.list", input)
                 .await?
             {
                 Read::Found(value) => {
@@ -610,12 +633,13 @@ impl Pages {
     /// The book of a named company; see [`Pages::read_in`].
     pub(crate) async fn book_in(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
     ) -> Result<std::result::Result<view::BookState, Read>> {
         Ok(
             match self
-                .read_in(scope, company, "finance.ledger.book.get", json!({}))
+                .read_in(db, scope, company, "finance.ledger.book.get", json!({}))
                 .await?
             {
                 Read::Found(value) => match view::parse(value) {
@@ -1150,6 +1174,7 @@ impl Page<Scope, Error> for Pages {
             let mut state = self.state(&r)?;
             let body = state
                 .update(bilibi_ui::page::LiveRequest {
+                    db: r.db,
                     scope,
                     credential: "",
                     input: bilibi_ui::page::LiveInput::Refresh,

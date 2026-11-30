@@ -20,14 +20,18 @@ macro_rules! walkthrough_payroll_roles {
             domains: &[], verbs: &[], capabilities: &[], system_principals: &[],
             roles: &[
                 $crate::authz::RoleDefinition { code: "manager", name: "manager", description: "Walkthrough fixture role", grant_all: false, capabilities: &["finance.payroll.view", "finance.payroll.settings.manage", "finance.payroll.postings.post"] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &["finance.payroll.view"] },
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &["finance.payroll.view"] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &["finance.payroll.view"] },
             ],
         }) }
     };
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<()> {
     println!("\n== Payroll facade contracts (historical correction fixture)");
     let payroll = services.get::<Payroll>(bilibi_finance_payroll::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
@@ -37,7 +41,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let foreign = sign_in(db, services, 2, 5).await?;
     let contractor = sign_in(db, services, 1, 7).await?;
     let staff = sign_in(db, services, 1, 3).await?;
-    let accounts = ledger.list_accounts(&manager, 1).await?;
+    let accounts = ledger.list_accounts(db, &manager, 1).await?;
     let account = |code: &str| accounts.iter().find(|a| a.code == code).unwrap().id;
     let (net, claims, expense, asset) = (
         account("2000"),
@@ -51,24 +55,25 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         reason: Some("Fixture configuration".into()),
     };
     assert!(matches!(
-        payroll.put_settings(&viewer, 1, &settings).await,
+        payroll.put_settings(db, &viewer, 1, &settings).await,
         Err(PayrollError::Unauthorized)
     ));
     assert!(matches!(
-        payroll.get_settings(&foreign, 1).await,
+        payroll.get_settings(db, &foreign, 1).await,
         Err(PayrollError::CompanyNotFound)
     ));
-    assert!(payroll.get_settings(&contractor, 1).await.is_err());
+    assert!(payroll.get_settings(db, &contractor, 1).await.is_err());
     assert!(matches!(
-        payroll.put_settings(&admin, 3, &settings).await,
+        payroll.put_settings(db, &admin, 3, &settings).await,
         Err(PayrollError::CompanyArchived)
     ));
     assert!(matches!(
-        payroll.put_settings(&staff, 1, &settings).await,
+        payroll.put_settings(db, &staff, 1, &settings).await,
         Err(PayrollError::Unauthorized)
     ));
     assert!(payroll
         .put_settings(
+            db,
             &manager,
             1,
             &SettingsChange {
@@ -78,27 +83,30 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await
         .is_err());
-    let saved = payroll.put_settings(&manager, 1, &settings).await?;
-    assert_eq!(payroll.get_settings(&staff, 1).await?, saved);
+    let saved = payroll.put_settings(db, &manager, 1, &settings).await?;
+    assert_eq!(payroll.get_settings(db, &staff, 1).await?, saved);
     assert_eq!(
         (saved.net_pay_account_id, saved.claims_payable_account_id),
         (net, claims)
     );
-    let n = payroll.list_settings_changes(&manager, 1).await?.len();
+    let n = payroll.list_settings_changes(db, &manager, 1).await?.len();
     payroll
-        .put_settings(&manager, 1, &SettingsChange::default())
+        .put_settings(db, &manager, 1, &SettingsChange::default())
         .await?;
-    assert_eq!(payroll.list_settings_changes(&manager, 1).await?.len(), n);
+    assert_eq!(
+        payroll.list_settings_changes(db, &manager, 1).await?.len(),
+        n
+    );
     // Leave exactly one slot: validation must use its write connection, not
     // wait forever for a second one while holding the company lock.
-    let max_size = db.status().max_size;
-    db.resize(1);
+    let max_size = pool.status().max_size;
+    pool.resize(1);
     let configured = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        payroll.put_settings(&manager, 1, &SettingsChange::default()),
+        payroll.put_settings(db, &manager, 1, &SettingsChange::default()),
     )
     .await;
-    db.resize(max_size);
+    pool.resize(max_size);
     configured??;
     println!("configuration completes with all but one pool slot occupied");
     for (direction, exp, liab) in [
@@ -120,17 +128,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             liability_account_id: liab,
             reason: None,
         };
-        assert!(payroll.put_mapping(&viewer, 1, &change).await.is_err());
-        let saved = payroll.put_mapping(&manager, 1, &change).await?;
+        assert!(payroll.put_mapping(db, &viewer, 1, &change).await.is_err());
+        let saved = payroll.put_mapping(db, &manager, 1, &change).await?;
         assert_eq!(
             (saved.expense_account_id, saved.liability_account_id),
             (exp, liab)
         );
-        let n = payroll.list_mapping_changes(&manager, 1).await?.len();
-        payroll.put_mapping(&manager, 1, &change).await?;
-        assert_eq!(payroll.list_mapping_changes(&manager, 1).await?.len(), n);
+        let n = payroll.list_mapping_changes(db, &manager, 1).await?.len();
+        payroll.put_mapping(db, &manager, 1, &change).await?;
+        assert_eq!(
+            payroll.list_mapping_changes(db, &manager, 1).await?.len(),
+            n
+        );
         assert!(payroll
             .put_mapping(
+                db,
                 &manager,
                 1,
                 &MappingChange {
@@ -141,43 +153,43 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .await
             .is_err());
     }
-    assert_eq!(payroll.list_mappings(&viewer, 1).await?.len(), 4);
+    assert_eq!(payroll.list_mappings(db, &viewer, 1).await?.len(), 4);
     if !payroll.people_available() {
-        let before = payroll.list_posting_events(&manager, 1).await?.len();
+        let before = payroll.list_posting_events(db, &manager, 1).await?.len();
         let entries_before = ledger
-            .list_entries(&manager, 1, &Default::default())
+            .list_entries(db, &manager, 1, &Default::default())
             .await?;
         assert!(matches!(
-            payroll.list_payroll_runs(&manager, 1).await,
+            payroll.list_payroll_runs(db, &manager, 1).await,
             Err(PayrollError::PeopleUnavailable)
         ));
         assert!(matches!(
-            payroll.list_claims(&manager, 1).await,
+            payroll.list_claims(db, &manager, 1).await,
             Err(PayrollError::PeopleUnavailable)
         ));
         assert!(matches!(
-            payroll.post_payroll_run(&manager, 1, 101).await,
+            payroll.post_payroll_run(db, &manager, 1, 101).await,
             Err(PayrollError::PeopleUnavailable)
         ));
         assert!(matches!(
-            payroll.post_claim(&manager, 1, 102).await,
+            payroll.post_claim(db, &manager, 1, 102).await,
             Err(PayrollError::PeopleUnavailable)
         ));
         assert!(matches!(
-            payroll.post_claims(&manager, 1, &[102, 103]).await,
+            payroll.post_claims(db, &manager, 1, &[102, 103]).await,
             Err(PayrollError::PeopleUnavailable)
         ));
         assert!(matches!(
-            payroll.post_claim(&viewer, 1, 102).await,
+            payroll.post_claim(db, &viewer, 1, 102).await,
             Err(PayrollError::Unauthorized)
         ));
         assert_eq!(
-            payroll.list_posting_events(&manager, 1).await?.len(),
+            payroll.list_posting_events(db, &manager, 1).await?.len(),
             before
         );
         assert_eq!(
             ledger
-                .list_entries(&manager, 1, &Default::default())
+                .list_entries(db, &manager, 1, &Default::default())
                 .await?,
             entries_before
         );
@@ -185,10 +197,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             "People source: unavailable; run, claim and batch refused without entries or attempts"
         );
     } else {
-        assert!(payroll.list_payroll_runs(&manager, 1).await?.is_empty());
-        assert!(payroll.list_claims(&manager, 1).await?.is_empty());
+        assert!(payroll.list_payroll_runs(db, &manager, 1).await?.is_empty());
+        assert!(payroll.list_claims(db, &manager, 1).await?.is_empty());
         assert!(matches!(
-            payroll.post_payroll_run(&manager, 1, 101).await,
+            payroll.post_payroll_run(db, &manager, 1, 101).await,
             Err(PayrollError::SourceNotFound)
         ));
         println!("People source: available; no approval events have arrived in this fresh fixture");
@@ -197,6 +209,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // Use a fresh year, independent of periods closed by preceding scenarios.
     ledger
         .open_fiscal_year(
+            db,
             &manager,
             1,
             &NewFiscalYear {
@@ -205,7 +218,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             },
         )
         .await?;
-    let units = ledger.get_book(&manager, 1).await?.minor_units;
+    let units = ledger.get_book(db, &manager, 1).await?.minor_units;
     let new = NewEntry {
         entry_date: date(2027, 2, 2),
         description: "Historical payroll fixture".into(),
@@ -215,10 +228,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             NewLine::credit(net, Money::parse("137.29", units)?),
         ],
     };
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = ledger
         .write(
-            &mut client,
+            client,
             &manager,
             1,
             &[bilibi_finance_payroll::POST_POSTINGS],
@@ -236,7 +249,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     // Owning a view-authorized boundary does not grant ledger posting.
     let mut tx = ledger
         .write(
-            &mut client,
+            client,
             &viewer,
             1,
             &[bilibi_finance_payroll::VIEW],
@@ -256,7 +269,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     for source in [9001_i64, 9002, 9003, 9004] {
         let mut tx = ledger
             .write(
-                &mut client,
+                client,
                 &manager,
                 1,
                 &[bilibi_finance_payroll::POST_POSTINGS],
@@ -288,25 +301,25 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         tx.commit().await?;
         ids.push(id);
     }
-    drop(client);
-    let original = payroll.get_posting(&manager, 1, ids[0]).await?;
+    let original = payroll.get_posting(db, &manager, 1, ids[0]).await?;
     assert!(matches!(
-        payroll.get_posting(&foreign, 1, ids[0]).await,
+        payroll.get_posting(db, &foreign, 1, ids[0]).await,
         Err(PayrollError::CompanyNotFound)
     ));
-    assert!(payroll.get_posting(&manager, 2, ids[0]).await.is_err());
+    assert!(payroll.get_posting(db, &manager, 2, ids[0]).await.is_err());
     assert!(matches!(
         payroll
-            .reverse_posting(&viewer, 1, ids[0], &Reversal::default())
+            .reverse_posting(db, &viewer, 1, ids[0], &Reversal::default())
             .await,
         Err(PayrollError::Unauthorized)
     ));
     assert!(payroll
-        .reverse_posting(&manager, 1, ids[0], &Reversal::default())
+        .reverse_posting(db, &manager, 1, ids[0], &Reversal::default())
         .await
         .is_err());
     assert!(payroll
         .reverse_posting(
+            db,
             &manager,
             1,
             ids[0],
@@ -318,7 +331,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await
         .is_err());
     assert!(payroll
-        .get_posting(&manager, 1, ids[0])
+        .get_posting(db, &manager, 1, ids[0])
         .await?
         .last_failure
         .is_some());
@@ -329,6 +342,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             bilibi_finance_ledger::VIEW,
@@ -336,21 +350,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         )
         .await?;
     assert!(matches!(
-        ledger.get_book(&manager, 1).await,
+        ledger.get_book(db, &manager, 1).await,
         Err(LedgerError::Unauthorized)
     ));
     let corrected = payroll
-        .reverse_posting(&manager, 1, ids[0], &reversal)
+        .reverse_posting(db, &manager, 1, ids[0], &reversal)
         .await?;
     grants
-        .set_direct(&admin, 1, bilibi_finance_ledger::VIEW, None)
+        .set_direct(db, &admin, 1, bilibi_finance_ledger::VIEW, None)
         .await?;
     println!("historical reversal succeeds with ledger posting but explicitly denied ledger view");
     assert!(corrected.last_failure.is_none());
     let mirror = ledger
-        .get_entry(&manager, 1, corrected.reversal.unwrap().entry_id)
+        .get_entry(db, &manager, 1, corrected.reversal.unwrap().entry_id)
         .await?;
-    let original_entry = ledger.get_entry(&manager, 1, original.entry_id).await?;
+    let original_entry = ledger.get_entry(db, &manager, 1, original.entry_id).await?;
     assert_eq!(mirror.entry_date, date(2027, 2, 3));
     for (a, b) in original_entry.lines.iter().zip(&mirror.lines) {
         assert_eq!(
@@ -360,7 +374,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     }
     assert!(matches!(
         payroll
-            .reverse_posting(&manager, 1, ids[0], &reversal)
+            .reverse_posting(db, &manager, 1, ids[0], &reversal)
             .await,
         Err(PayrollError::AlreadyReversed)
     ));
@@ -369,14 +383,15 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         let manager = manager.clone();
         let reversal = reversal.clone();
         let posting_id = ids[1];
+        let mut work = pool.open();
         tokio::spawn(async move {
             payroll
-                .reverse_posting(&manager, 1, posting_id, &reversal)
+                .reverse_posting(&mut work, &manager, 1, posting_id, &reversal)
                 .await
         })
     };
     let a = payroll
-        .reverse_posting(&manager, 1, ids[1], &reversal)
+        .reverse_posting(db, &manager, 1, ids[1], &reversal)
         .await;
     let b = competing.await?;
     assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
@@ -385,27 +400,27 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             || matches!(b, Err(PayrollError::AlreadyReversed))
     );
     assert!(payroll
-        .list_posting_events(&manager, 1)
+        .list_posting_events(db, &manager, 1)
         .await?
         .iter()
         .any(|r| r["event"] == "reversal_failed"));
-    assert_eq!(payroll.list_postings(&viewer, 1).await?.len(), 4);
+    assert_eq!(payroll.list_postings(db, &viewer, 1).await?.len(), 4);
     for dataset in Payroll::evidence_datasets() {
         for (limit, after) in [(-1, 0), (0, 0), (501, 0), (1, -1)] {
             assert!(matches!(
                 payroll
-                    .evidence_page(&manager, 1, dataset, Some(limit), Some(after))
+                    .evidence_page(db, &manager, 1, dataset, Some(limit), Some(after))
                     .await,
                 Err(PayrollError::InvalidOption)
             ));
         }
         let all = payroll
-            .evidence_page(&viewer, 1, dataset, Some(500), None)
+            .evidence_page(db, &viewer, 1, dataset, Some(500), None)
             .await?;
         assert_eq!(
             all.rows,
             payroll
-                .evidence_page(&viewer, 1, dataset, None, None)
+                .evidence_page(db, &viewer, 1, dataset, None, None)
                 .await?
                 .rows
         );
@@ -413,7 +428,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         let mut rows = Vec::new();
         loop {
             let page = payroll
-                .evidence_page(&viewer, 1, dataset, Some(1), after)
+                .evidence_page(db, &viewer, 1, dataset, Some(1), after)
                 .await?;
             rows.extend(page.rows);
             match page.next {
@@ -426,13 +441,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         }
         assert_eq!(rows, all.rows);
         assert!(payroll
-            .evidence_page(&foreign, 1, dataset, None, None)
+            .evidence_page(db, &foreign, 1, dataset, None, None)
             .await
             .is_err());
     }
     assert!(matches!(
         payroll
-            .evidence_page(&manager, 1, "not-a-dataset", None, None)
+            .evidence_page(db, &manager, 1, "not-a-dataset", None, None)
             .await,
         Err(PayrollError::InvalidOption)
     ));
@@ -477,7 +492,6 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!(
         "Payroll contracts passed: configuration/no-op, isolation, unavailable/no events, owner rollback, independent capability, historical reversal/race/mirror, five evidence datasets, audit and retention guards"
     );
-    drop(client);
     crate::payroll_ui::run(db, services, ids[2]).await?;
     Ok(())
 }

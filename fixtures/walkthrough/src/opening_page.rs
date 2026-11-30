@@ -31,6 +31,7 @@ Total\t\t20,501.00\t20,505.00
 ";
 
 pub async fn proof(
+    db: &mut bilibi_database::Db,
     services: &Services,
     manager: &Scope,
     reviewer: &Scope,
@@ -40,19 +41,19 @@ pub async fn proof(
     let ledger = services.get::<bilibi_finance_ledger::Ledger>(bilibi_finance_ledger::SERVICE)?;
     let login = services
         .get::<bilibi_core::user::UserService>("core/user.accounts")?
-        .login("manager@other.example.test", crate::PASSWORD)
+        .login(db, "manager@other.example.test", crate::PASSWORD)
         .await?;
     assert!(!login.pending);
     let token = login.token.as_str();
     let ids: HashMap<String, i64> = ledger
-        .list_accounts(manager, company)
+        .list_accounts(db, manager, company)
         .await?
         .into_iter()
         .map(|a| (a.code, a.id))
         .collect();
 
-    let mut page = mount(services, manager, &HashMap::new()).await?;
-    let first = event(&mut page, manager, token, LiveInput::Refresh).await?;
+    let mut page = mount(db, services, manager, &HashMap::new()).await?;
+    let first = event(db, &mut page, manager, token, LiveInput::Refresh).await?;
     for expected in [
         "opening-steps",
         "Not started",
@@ -67,6 +68,7 @@ pub async fn proof(
 
     // The paste: columns guessed from the header, rows it cannot place named.
     let pasted = act(
+        db,
         &mut page,
         manager,
         token,
@@ -84,7 +86,7 @@ pub async fn proof(
         has(&pasted, expected);
     }
     // Filling the grid sums each account and leaves the rest as typed.
-    let filled = act(&mut page, manager, token, json!({"type":"fill_grid"})).await?;
+    let filled = act(db, &mut page, manager, token, json!({"type":"fill_grid"})).await?;
     has(&filled, "Filled 4 accounts from the paste");
     has(
         &filled,
@@ -97,21 +99,35 @@ pub async fn proof(
     let cell = |code: &str, side: &str| format!("opening[{side}_{}]", ids[code]);
     let mut typed = json!({"type":"opening_change","opening[conversion_date]":conversion.to_string(),"opening[source_reference]":"Old system closing TB"});
     typed[cell("3000", "credit")] = json!("17,000.01");
-    let over = act(&mut page, manager, token, typed.clone()).await?;
+    let over = act(db, &mut page, manager, token, typed.clone()).await?;
     has(&over, "The difference is 0.01 more in credits");
     has(&over, r#"id="opening-preview""#);
     typed[cell("3000", "credit")] = json!("1.234");
-    let fine = act(&mut page, manager, token, typed.clone()).await?;
+    let fine = act(db, &mut page, manager, token, typed.clone()).await?;
     has(&fine, "has more than 2 decimal places");
     typed[cell("3000", "credit")] = json!("17000");
-    let even = act(&mut page, manager, token, typed).await?;
+    let even = act(db, &mut page, manager, token, typed).await?;
     has(&even, "They match.");
 
     // Review, then submit through the contract.
-    let review = act(&mut page, manager, token, json!({"type":"preview_opening"})).await?;
+    let review = act(
+        db,
+        &mut page,
+        manager,
+        token,
+        json!({"type":"preview_opening"}),
+    )
+    .await?;
     has(&review, "opening-review-modal");
     has(&review, "Share capital");
-    let submitted = act(&mut page, manager, token, json!({"type":"submit_opening"})).await?;
+    let submitted = act(
+        db,
+        &mut page,
+        manager,
+        token,
+        json!({"type":"submit_opening"}),
+    )
+    .await?;
     has(
         &submitted,
         "is submitted. It waits for another person to approve it.",
@@ -120,18 +136,19 @@ pub async fn proof(
     lacks(&submitted, "opening-debit-");
     has(&submitted, "opening-correct");
     let waiting = ledger
-        .opening_progress(manager, company)
+        .opening_progress(db, manager, company)
         .await?
         .expect("an opening journal");
 
     // The submitter reopens the grid, filled from the waiting journal.
     let mut correcting = mount(
+        db,
         services,
         manager,
         &HashMap::from([("correct".to_owned(), waiting.journal_id.to_string())]),
     )
     .await?;
-    let reopened = event(&mut correcting, manager, token, LiveInput::Refresh).await?;
+    let reopened = event(db, &mut correcting, manager, token, LiveInput::Refresh).await?;
     has(&reopened, "Correct the account balances");
     has(&reopened, "Submit correction");
     has(&reopened, r#"value="12500.00""#);
@@ -142,9 +159,9 @@ pub async fn proof(
 
     // Another person approves; the later steps open with their links.
     ledger
-        .approve_journal(reviewer, company, waiting.journal_id)
+        .approve_journal(db, reviewer, company, waiting.journal_id)
         .await?;
-    let posted = event(&mut page, manager, token, LiveInput::Refresh).await?;
+    let posted = event(db, &mut page, manager, token, LiveInput::Refresh).await?;
     for expected in [
         "Posted",
         "Ready",
@@ -156,7 +173,7 @@ pub async fn proof(
         has(&posted, expected);
     }
     let progress = ledger
-        .opening_progress(manager, company)
+        .opening_progress(db, manager, company)
         .await?
         .expect("posted");
     assert!(progress.entry_id.is_some() && progress.imported.is_empty());
@@ -168,6 +185,7 @@ pub async fn proof(
 }
 
 async fn mount(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &Scope,
     query: &HashMap<String, String>,
@@ -176,6 +194,7 @@ async fn mount(
     Ok(pages
         .0
         .mount(PageRequest {
+            db,
             operation: "opening",
             scope: Some(scope),
             path: &HashMap::new(),
@@ -188,6 +207,7 @@ async fn mount(
 }
 
 async fn event(
+    db: &mut bilibi_database::Db,
     state: &mut State,
     scope: &Scope,
     credential: &str,
@@ -195,6 +215,7 @@ async fn event(
 ) -> Outcome<LiveBody> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential,
             input,
@@ -203,12 +224,13 @@ async fn event(
 }
 
 async fn act(
+    db: &mut bilibi_database::Db,
     state: &mut State,
     scope: &Scope,
     credential: &str,
     value: Value,
 ) -> Outcome<LiveBody> {
-    event(state, scope, credential, LiveInput::Event(&value)).await
+    event(db, state, scope, credential, LiveInput::Event(&value)).await
 }
 
 fn has(body: &LiveBody, expected: &str) {

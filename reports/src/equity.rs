@@ -6,7 +6,7 @@ use crate::{
     as_text, authorize, balance, flow, periods_checked, Column, Header, Period, Read, Reports,
     ReportsError, Result, VIEW,
 };
-use bilibi_database::Error;
+use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::{Account, AccountType, ClosingAction, ClosingEvent, Money};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -86,12 +86,13 @@ impl Reports {
     /// earnings to year-end closing entries and total equity to the Balance Sheet.
     pub async fn changes_in_equity(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         periods: &[Period],
         through_entry_number: Option<i64>,
     ) -> Result<ChangesInEquity> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         Ok(self
             .changes_in_equity_read(&**client, scope, company_id, periods, through_entry_number)

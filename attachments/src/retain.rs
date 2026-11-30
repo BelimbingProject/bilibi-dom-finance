@@ -14,7 +14,7 @@ use crate::{
     Attachment, AttachmentError, Attachments, Result, MANAGE_RETENTION, VIEW,
 };
 use bilibi_artifacts::RetentionEvent;
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_party_ids::OrganisationId;
 use bilibi_queue::Execution;
 use bilibi_tenancy::Scope;
@@ -113,6 +113,7 @@ impl Attachments {
     /// attachment, standing or not.
     pub async fn extend_retention(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         attachment_id: i64,
@@ -120,6 +121,7 @@ impl Attachments {
         reason: &str,
     ) -> Result<Attachment> {
         self.manage(
+            db,
             scope,
             company_id,
             attachment_id,
@@ -135,25 +137,35 @@ impl Attachments {
     /// [`Attachments::extend_retention`] is.
     pub async fn place_hold(
         &self,
-        scope: &Scope,
-        company_id: i64,
-        attachment_id: i64,
-        reason: &str,
-    ) -> Result<Attachment> {
-        self.manage(scope, company_id, attachment_id, reason, Change::PlaceHold)
-            .await
-    }
-
-    /// Releases an attachment's legal hold with a `reason` (`NotOnHold` without
-    /// one).
-    pub async fn release_hold(
-        &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         attachment_id: i64,
         reason: &str,
     ) -> Result<Attachment> {
         self.manage(
+            db,
+            scope,
+            company_id,
+            attachment_id,
+            reason,
+            Change::PlaceHold,
+        )
+        .await
+    }
+
+    /// Releases an attachment's legal hold with a `reason` (`NotOnHold` without
+    /// one).
+    pub async fn release_hold(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company_id: i64,
+        attachment_id: i64,
+        reason: &str,
+    ) -> Result<Attachment> {
+        self.manage(
+            db,
             scope,
             company_id,
             attachment_id,
@@ -165,6 +177,7 @@ impl Attachments {
 
     async fn manage(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         attachment_id: i64,
@@ -172,23 +185,25 @@ impl Attachments {
         change: Change,
     ) -> Result<Attachment> {
         let attachment = {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             authorize(&**client, scope, company_id, MANAGE_RETENTION).await?;
             authorize(&**client, scope, company_id, VIEW).await?;
-            self.readable_attachment(&client, scope, company_id, attachment_id)
+            self.readable_attachment(client, scope, company_id, attachment_id)
                 .await?
                 .0
         };
         let reason = event_reason(reason)?;
         let who = Who::Scope(scope);
-        let attachment = self.catch_up(&who, scope, company_id, attachment).await?;
+        let attachment = self
+            .catch_up(db, &who, scope, company_id, attachment)
+            .await?;
         // A short transaction under the company lock: an archived company is
         // refused before Base is touched.
         {
-            let mut client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get_mut().await.map_err(Error::from)?;
             let tx = self
                 .write(
-                    &mut client,
+                    client,
                     scope,
                     company_id,
                     MANAGE_RETENTION,
@@ -203,6 +218,7 @@ impl Attachments {
             outcome?;
         }
         self.apply(
+            db,
             scope,
             company_id,
             &ArtifactOwner::user(),
@@ -211,13 +227,14 @@ impl Attachments {
             &reason,
         )
         .await?;
-        self.record(&who, company_id, attachment.id, change, &reason)
+        self.record(db, &who, company_id, attachment.id, change, &reason)
             .await
     }
 
     /// The change in Base Artifacts, which re-authorizes it.
     pub(crate) async fn apply(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         owner: &ArtifactOwner,
@@ -225,7 +242,7 @@ impl Attachments {
         change: Change,
         reason: &str,
     ) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let company =
             OrganisationId::new(company_id).map_err(|_| AttachmentError::CompanyNotFound)?;
         let documents = self.artifacts.for_owner(scope, company, owner);
@@ -233,15 +250,11 @@ impl Attachments {
         match change {
             Change::Extend(until) => {
                 documents
-                    .retain(&mut client, id, SystemTime::from(until), Some(reason))
+                    .retain(client, id, SystemTime::from(until), Some(reason))
                     .await?
             }
-            Change::PlaceHold => documents.place_hold(&mut client, id, Some(reason)).await?,
-            Change::ReleaseHold => {
-                documents
-                    .release_hold(&mut client, id, Some(reason))
-                    .await?
-            }
+            Change::PlaceHold => documents.place_hold(client, id, Some(reason)).await?,
+            Change::ReleaseHold => documents.release_hold(client, id, Some(reason)).await?,
         };
         Ok(())
     }
@@ -251,6 +264,7 @@ impl Attachments {
     /// once).
     pub(crate) async fn record(
         &self,
+        db: &mut bilibi_database::Db,
         who: &Who<'_>,
         company_id: i64,
         attachment_id: i64,
@@ -259,6 +273,7 @@ impl Attachments {
     ) -> Result<Attachment> {
         let (user, impersonator, principal) = who.actor();
         self.record_as(
+            db,
             who,
             company_id,
             attachment_id,
@@ -277,6 +292,7 @@ impl Attachments {
 
     async fn record_as(
         &self,
+        db: &mut Db,
         who: &Who<'_>,
         company_id: i64,
         attachment_id: i64,
@@ -288,11 +304,11 @@ impl Attachments {
             Who::Scope(scope) => scope.tenant(),
             Who::Job(execution, _) => execution.tenant(),
         };
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = who
             .begin(
                 self,
-                &mut client,
+                client,
                 &format!("finance.attachments.{}", change.event()),
             )
             .await?;
@@ -343,26 +359,28 @@ impl Attachments {
     /// failed read of Base changes nothing.
     pub(crate) async fn catch_up(
         &self,
+        db: &mut bilibi_database::Db,
         who: &Who<'_>,
         scope: &Scope,
         company_id: i64,
         attachment: Attachment,
     ) -> Result<Attachment> {
-        let Ok(history) = self.history(who, scope, company_id, &attachment).await else {
+        let Ok(history) = self.history(db, who, scope, company_id, &attachment).await else {
             return Ok(attachment);
         };
-        self.append_missing(who, company_id, attachment, history)
+        self.append_missing(db, who, company_id, attachment, history)
             .await
     }
 
     pub(crate) async fn history(
         &self,
+        db: &Db,
         who: &Who<'_>,
         scope: &Scope,
         company_id: i64,
         attachment: &Attachment,
     ) -> std::result::Result<Vec<RetentionEvent>, AttachmentError> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let company =
             OrganisationId::new(company_id).map_err(|_| AttachmentError::CompanyNotFound)?;
         let owner = match who {
@@ -372,12 +390,13 @@ impl Attachments {
         Ok(self
             .artifacts
             .for_owner(scope, company, &owner)
-            .retention_history(&client, &attachment.artifact_id)
+            .retention_history(client, &attachment.artifact_id)
             .await?)
     }
 
     pub(crate) async fn append_missing(
         &self,
+        db: &mut Db,
         who: &Who<'_>,
         company_id: i64,
         attachment: Attachment,
@@ -391,10 +410,10 @@ impl Attachments {
             let actor = (actor.0, actor.1, actor.2.as_deref());
             // A gap that cannot be recorded now closes on a later read.
             let _ = self
-                .record_as(who, company_id, attachment.id, change, &reason, actor)
+                .record_as(db, who, company_id, attachment.id, change, &reason, actor)
                 .await;
         }
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let tenant = match who {
             Who::Scope(scope) => scope.tenant(),
             Who::Job(execution, _) => execution.tenant(),

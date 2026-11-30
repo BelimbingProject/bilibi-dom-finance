@@ -132,14 +132,14 @@ impl OpeningMatch {
             ..Card::default()
         })
     }
-    pub(super) async fn modal(&self, pages: &Pages) -> Result<Html> {
+    pub(super) async fn modal(&self, db: &bilibi_database::Db, pages: &Pages) -> Result<Html> {
         let Some(review) = &self.review else {
             return Ok(Html::EMPTY);
         };
         let f = &review.facts;
         let mut body = pages
             .plans
-            .instance()
+            .instance(db)
             .await?
             .banner("opening-match-instance", "")
             .map_err(|_| Error::Internal)?;
@@ -183,6 +183,7 @@ impl OpeningMatch {
     }
     pub(super) async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
         credential: &str,
@@ -225,7 +226,7 @@ impl OpeningMatch {
                     event: "preview_opening_match",
                     contract: CONTRACT,
                 };
-                match pages.contracts.preview(&call, input.clone()).await {
+                match pages.contracts.preview(db, &call, input.clone()).await {
                     Ok(answer) => {
                         let result = &answer["results"][0];
                         if result["valid"] == true {
@@ -250,7 +251,7 @@ impl OpeningMatch {
                         event: "commit_opening_match",
                         contract: CONTRACT,
                     };
-                    match pages.contracts.commit(&call, review.input).await {
+                    match pages.contracts.commit(db, &call, review.input).await {
                         Ok(_) => {
                             self.item = None;
                             self.line = None;

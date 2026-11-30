@@ -86,8 +86,8 @@ impl Payments {
         })
     }
 
-    pub(super) async fn reload(&mut self, scope: &Scope) -> Result<()> {
-        self.can_submit = self.pages.allowed(scope, SUBMIT_PAYMENTS).await?;
+    pub(super) async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.can_submit = self.pages.allowed(db, scope, SUBMIT_PAYMENTS).await?;
         self.requests.clear();
         self.payments.clear();
         self.total = 0;
@@ -101,6 +101,7 @@ impl Payments {
             .pages
             .payables
             .page_payment_requests(
+                db,
                 scope,
                 company,
                 &PaymentRequestPageQuery {
@@ -121,14 +122,14 @@ impl Payments {
         self.units = self
             .pages
             .ledger
-            .get_book(scope, company)
+            .get_book(db, scope, company)
             .await
             .ok()
             .map(|b| b.minor_units);
         self.accounts = self
             .pages
             .ledger
-            .list_accounts(scope, company)
+            .list_accounts(db, scope, company)
             .await
             .unwrap_or_default();
         let paid: Vec<i64> = self
@@ -137,7 +138,12 @@ impl Payments {
             .filter_map(|r| r.decision.as_ref()?.payment_id)
             .collect();
         for id in paid {
-            if let Ok(payment) = self.pages.payables.get_payment(scope, company, id).await {
+            if let Ok(payment) = self
+                .pages
+                .payables
+                .get_payment(db, scope, company, id)
+                .await
+            {
                 self.payments.insert(payment.id, payment);
             }
         }
@@ -352,7 +358,7 @@ impl LiveState<Scope, Error> for Payments {
                 },
             };
             if reload {
-                self.reload(r.scope).await?;
+                self.reload(r.db, r.scope).await?;
             }
             Ok(LiveBody {
                 html: self.body()?,

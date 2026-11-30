@@ -206,42 +206,43 @@ impl Index {
     /// A dialog the address asks for: `?new=1` opens the page's "+ X",
     /// `?reverse=<run>` the reversal of that run, and `?opening=1` the opening
     /// register (the opening balances page's step).
-    async fn open_from_query(&mut self, s: &Scope) -> Result<()> {
+    async fn open_from_query(&mut self, db: &mut bilibi_database::Db, s: &Scope) -> Result<()> {
         if self.query.remove("opening").as_deref() == Some("1")
             && self.kind == Kind::Register
-            && self.pages.allowed(s, VIEW).await?
+            && self.pages.allowed(db, s, VIEW).await?
         {
             self.opening = Some(super::opening::Opening::new(self.pages.clone())?);
         }
         if self.query.get("new").map(String::as_str) == Some("1") {
             self.query.remove("new");
-            self.open_new(s).await?;
+            self.open_new(db, s).await?;
         }
         if let Some(id) = self.query.remove("reverse").and_then(|v| v.parse().ok()) {
-            if self.kind == Kind::Runs && self.pages.allowed(s, REVERSE).await? {
+            if self.kind == Kind::Runs && self.pages.allowed(db, s, REVERSE).await? {
                 self.runs.reverse = Some((id, Draft::default()));
             }
         }
         Ok(())
     }
-    async fn open_new(&mut self, s: &Scope) -> Result<()> {
-        if !self.pages.allowed(s, self.kind.cap()).await? {
+    async fn open_new(&mut self, db: &mut bilibi_database::Db, s: &Scope) -> Result<()> {
+        if !self.pages.allowed(db, s, self.kind.cap()).await? {
             self.flash = Some((StatusKind::Error, DENIED.into()));
             return Ok(());
         }
         match self.kind {
-            Kind::Register => match Acquire::open(&self.pages, s).await {
+            Kind::Register => match Acquire::open(db, &self.pages, s).await {
                 Ok(a) => self.acquire = Some(a),
                 Err(e) => self.flash = Some((StatusKind::Error, refusal(e))),
             },
             Kind::Categories => self.categories.new = Some(Draft::default()),
             Kind::Runs => {
-                let today = self.clock(s).await?.today;
+                let today = self.clock(db, s).await?.today;
                 let mut period = None;
                 if let Some(c) = company(s) {
                     if let Ok(runs) = self
                         .pages
                         .read::<Vec<Run>>(
+                            db,
                             s,
                             "finance.fixed_assets.run.list",
                             serde_json::json!({"company_id": c}),
@@ -256,6 +257,7 @@ impl Index {
                         None => self
                             .pages
                             .read::<RegisterReport>(
+                                db,
                                 s,
                                 "finance.fixed_assets.register.get",
                                 serde_json::json!({"company_id": c, "as_of": today.to_string()}),
@@ -300,15 +302,15 @@ impl Index {
             through_category_revision_id: pin(PINS[3]),
         }
     }
-    async fn clock(&self, s: &Scope) -> Result<Clock> {
+    async fn clock(&self, db: &bilibi_database::Db, s: &Scope) -> Result<Clock> {
         Ok(Clock::resolve(
-            &self.pages.display(s).await?,
+            &self.pages.display(db, s).await?,
             self.browser_zone.as_deref(),
             jiff::Timestamp::now(),
         ))
     }
-    async fn period(&mut self, s: &Scope) -> Result<()> {
-        let clock = self.clock(s).await?;
+    async fn period(&mut self, db: &bilibi_database::Db, s: &Scope) -> Result<()> {
+        let clock = self.clock(db, s).await?;
         let parsed = Period::parse(|k| self.query.get(k).cloned(), clock.today);
         if let Some(filter) = &mut self.period {
             filter.set(parsed, &clock);
@@ -346,6 +348,7 @@ impl Index {
     }
     async fn rows(
         &mut self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         units: Option<bilibi_finance_ledger::MinorUnits>,
         accounts: &categories::Accounts,
@@ -353,18 +356,19 @@ impl Index {
         let c = company(s).ok_or(FixedAssetsError::CompanyNotFound)?;
         let mut rows = Vec::new();
         let report = match self.kind {
-            Kind::Register => Some(self.register_rows(s, c, units, &mut rows).await?),
+            Kind::Register => Some(self.register_rows(db, s, c, units, &mut rows).await?),
             Kind::Categories => {
                 self.category_list = self
                     .pages
                     .read::<Vec<Category>>(
+                        db,
                         s,
                         "finance.fixed_assets.category.list",
                         serde_json::json!({"company_id":c}),
                         "records",
                     )
                     .await?;
-                let can = self.pages.allowed(s, CONFIGURE).await?;
+                let can = self.pages.allowed(db, s, CONFIGURE).await?;
                 for c in &self.category_list {
                     rows.push((c.name.clone(), self.categories.row(c, accounts, can)?));
                 }
@@ -374,13 +378,14 @@ impl Index {
                 self.run_list = self
                     .pages
                     .read::<Vec<Run>>(
+                        db,
                         s,
                         "finance.fixed_assets.run.list",
                         serde_json::json!({"company_id":c}),
                         "records",
                     )
                     .await?;
-                let reversible = if self.pages.allowed(s, REVERSE).await? {
+                let reversible = if self.pages.allowed(db, s, REVERSE).await? {
                     runs::reversible(&self.run_list)
                 } else {
                     None
@@ -400,8 +405,13 @@ impl Index {
         Ok((rows, report))
     }
     /// The page's one create action, for someone who may take it.
-    async fn create_button(&self, s: &Scope, id: &'static str) -> Result<Html> {
-        if !self.pages.allowed(s, self.kind.cap()).await? {
+    async fn create_button(
+        &self,
+        db: &bilibi_database::Db,
+        s: &Scope,
+        id: &'static str,
+    ) -> Result<Html> {
+        if !self.pages.allowed(db, s, self.kind.cap()).await? {
             return Ok(Html::EMPTY);
         }
         match self.kind {
@@ -422,8 +432,13 @@ impl Index {
             Kind::Runs => header_button(id, "new", "Run depreciation", true),
         }
     }
-    async fn read_purchases(&self, s: &Scope, accounts: &categories::Accounts) -> Result<Html> {
-        if self.kind != Kind::Register || !self.pages.allowed(s, ACQUIRE).await? {
+    async fn read_purchases(
+        &self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        accounts: &categories::Accounts,
+    ) -> Result<Html> {
+        if self.kind != Kind::Register || !self.pages.allowed(db, s, ACQUIRE).await? {
             return Ok(Html::EMPTY);
         }
         let Some(c) = company(s) else {
@@ -432,6 +447,7 @@ impl Index {
         let Ok(categories): std::result::Result<Vec<Category>, _> = self
             .pages
             .read(
+                db,
                 s,
                 "finance.fixed_assets.category.list",
                 serde_json::json!({"company_id":c}),
@@ -451,6 +467,7 @@ impl Index {
             let Ok(sources): std::result::Result<Vec<crate::AcquisitionSource>, _> = self
                 .pages
                 .read(
+                    db,
                     s,
                     "finance.fixed_assets.acquisition.sources",
                     serde_json::json!({"company_id":c,"category_revision_id":category.revision.id}),
@@ -501,9 +518,9 @@ impl Index {
         }
         Ok(result)
     }
-    async fn body(&mut self, s: &Scope) -> Result<String> {
-        let (units, accounts) = self.pages.account_context(s).await?;
-        let (mut rows, report, unavailable) = match self.rows(s, units, &accounts).await {
+    async fn body(&mut self, db: &mut bilibi_database::Db, s: &Scope) -> Result<String> {
+        let (units, accounts) = self.pages.account_context(db, s).await?;
+        let (mut rows, report, unavailable) = match self.rows(db, s, units, &accounts).await {
             Ok((rows, r)) => (rows, r, Html::EMPTY),
             Err(e) => (
                 vec![],
@@ -538,7 +555,7 @@ impl Index {
                 },
             )
             .id("assets-empty");
-            empty = empty.action(self.create_button(s, "assets-empty-create").await?);
+            empty = empty.action(self.create_button(db, s, "assets-empty-create").await?);
             render(empty)?
         } else {
             table(
@@ -605,6 +622,7 @@ impl Index {
                 let people = self
                     .pages
                     .people(
+                        db,
                         s,
                         self.category_list
                             .iter()
@@ -615,13 +633,13 @@ impl Index {
                             }),
                     )
                     .await?;
-                let display = self.pages.display(s).await?;
+                let display = self.pages.display(db, s).await?;
                 categories::history(&self.category_list, &people, &display, &self.history)?
             }
             _ => Html::EMPTY,
         };
         let mut actions = Html::EMPTY;
-        if self.kind == Kind::Register && self.pages.allowed(s, VIEW).await? {
+        if self.kind == Kind::Register && self.pages.allowed(db, s, VIEW).await? {
             actions.push(&header_button(
                 "assets-opening",
                 "open_opening",
@@ -629,7 +647,7 @@ impl Index {
                 false,
             )?);
         }
-        actions.push(&self.create_button(s, "assets-create").await?);
+        actions.push(&self.create_button(db, s, "assets-create").await?);
         let mut dialogs = Html::EMPTY;
         if let Some(a) = &self.acquire {
             dialogs.push(&a.render(units)?);
@@ -649,13 +667,13 @@ impl Index {
             title: self.kind.title(),
             actions,
             opening: if let Some(opening) = &mut self.opening {
-                opening.body(s).await?
+                opening.body(db, s).await?
             } else {
                 Html::EMPTY
             },
             purchases: {
                 if self.purchases.is_none() {
-                    self.purchases = Some(self.read_purchases(s, &accounts).await?);
+                    self.purchases = Some(self.read_purchases(db, s, &accounts).await?);
                 }
                 let mut purchases = Html::EMPTY;
                 purchases.push(self.purchases.as_ref().expect("purchases read"));
@@ -674,9 +692,15 @@ impl Index {
         };
         view.render().map_err(|_| Error::Internal)
     }
-    async fn event(&mut self, s: &Scope, credential: &str, v: &serde_json::Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        credential: &str,
+        v: &serde_json::Value,
+    ) -> Result<()> {
         let event = v["type"].as_str().unwrap_or("");
-        let clock = self.clock(s).await?;
+        let clock = self.clock(db, s).await?;
         let applied = match self.period.as_mut() {
             Some(p) => p
                 .event_checked(event, v, &clock)
@@ -730,17 +754,17 @@ impl Index {
             }
             "browser_timezone" => {
                 self.browser_zone = v["timezone"].as_str().map(str::to_owned);
-                self.period(s).await?;
+                self.period(db, s).await?;
             }
             "new" => {
-                self.open_new(s).await?;
+                self.open_new(db, s).await?;
                 if let (Some(a), Some(id)) = (
                     &mut self.acquire,
                     v["category_revision_id"]
                         .as_str()
                         .and_then(|v| v.parse().ok()),
                 ) {
-                    if let Err(e) = a.select_category(&self.pages, s, id).await {
+                    if let Err(e) = a.select_category(db, &self.pages, s, id).await {
                         a.refused(&e);
                     }
                 }
@@ -751,7 +775,7 @@ impl Index {
             "close_reverse" => self.runs.reverse = None,
             "asset_change" if self.kind == Kind::Register => {
                 if let Some(a) = &mut self.acquire {
-                    if let Err(e) = a.change(&self.pages, s, v).await {
+                    if let Err(e) = a.change(db, &self.pages, s, v).await {
                         a.refused(&e);
                     }
                 }
@@ -760,17 +784,17 @@ impl Index {
                 let Some(mut a) = self.acquire.take() else {
                     return Ok(());
                 };
-                if let Err(e) = a.change(&self.pages, s, v).await {
+                if let Err(e) = a.change(db, &self.pages, s, v).await {
                     a.refused(&e);
                     self.acquire = Some(a);
                     return Ok(());
                 }
-                if !self.pages.allowed(s, ACQUIRE).await? {
+                if !self.pages.allowed(db, s, ACQUIRE).await? {
                     a.refused(&FixedAssetsError::Unauthorized);
                     self.acquire = Some(a);
                     return Ok(());
                 }
-                match a.submit(&self.pages, s, credential).await {
+                match a.submit(db, &self.pages, s, credential).await {
                     Ok(description) => {
                         self.purchases = None;
                         self.flash =
@@ -785,11 +809,11 @@ impl Index {
             "category_change" if self.kind == Kind::Categories => self.categories.change(v),
             "create_category" if self.kind == Kind::Categories => {
                 self.categories.change(v);
-                if !self.pages.allowed(s, CONFIGURE).await? {
+                if !self.pages.allowed(db, s, CONFIGURE).await? {
                     self.flash = Some((StatusKind::Error, DENIED.into()));
                     return Ok(());
                 }
-                match self.categories.create(&self.pages, s, credential).await {
+                match self.categories.create(db, &self.pages, s, credential).await {
                     Ok(name) => {
                         self.categories.new = None;
                         self.flash = Some((StatusKind::Success, format!("Added {name}.")));
@@ -808,15 +832,15 @@ impl Index {
                 }
             }
             "save_category" if self.kind == Kind::Categories => {
-                if !self.pages.allowed(s, CONFIGURE).await? {
+                if !self.pages.allowed(db, s, CONFIGURE).await? {
                     self.flash = Some((StatusKind::Error, DENIED.into()));
                     return Ok(());
                 }
-                let (_, accounts) = self.pages.account_context(s).await?;
+                let (_, accounts) = self.pages.account_context(db, s).await?;
                 let list = std::mem::take(&mut self.category_list);
                 let saved = self
                     .categories
-                    .save(&self.pages, s, credential, &list, &accounts, v)
+                    .save(db, &self.pages, s, credential, &list, &accounts, v)
                     .await;
                 self.category_list = list;
                 saved?;
@@ -825,11 +849,11 @@ impl Index {
                 if let Some(d) = &mut self.runs.new {
                     *d = Draft::posted(v);
                 }
-                if !self.pages.allowed(s, DEPRECIATE).await? {
+                if !self.pages.allowed(db, s, DEPRECIATE).await? {
                     self.flash = Some((StatusKind::Error, DENIED.into()));
                     return Ok(());
                 }
-                match self.runs.run(&self.pages, s, credential).await {
+                match self.runs.run(db, &self.pages, s, credential).await {
                     Ok(run) => {
                         self.runs.new = None;
                         self.flash = Some(if run.exceptions.is_empty() {
@@ -868,11 +892,11 @@ impl Index {
                 if let Some((_, d)) = &mut self.runs.reverse {
                     *d = Draft::posted(v);
                 }
-                if !self.pages.allowed(s, REVERSE).await? {
+                if !self.pages.allowed(db, s, REVERSE).await? {
                     self.flash = Some((StatusKind::Error, DENIED.into()));
                     return Ok(());
                 }
-                match self.runs.reverse(&self.pages, s, credential).await {
+                match self.runs.reverse(db, &self.pages, s, credential).await {
                     Ok(()) => {
                         self.runs.reverse = None;
                         self.flash = Some((StatusKind::Success, "Depreciation reversed.".into()));
@@ -896,9 +920,9 @@ impl Index {
     }
 }
 impl LiveState<Scope, Error> for Index {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.period(r.scope).await?;
+            self.period(r.db, r.scope).await?;
             match r.input {
                 LiveInput::Refresh => self.purchases = None,
                 LiveInput::Params(query) => {
@@ -906,12 +930,12 @@ impl LiveState<Scope, Error> for Index {
                     self.query = query.clone();
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
-                    self.period(r.scope).await?;
+                    self.period(r.db, r.scope).await?;
                 }
                 LiveInput::Event(v) => match v["type"].as_str().unwrap_or("") {
                     "open_opening"
                         if self.kind == Kind::Register
-                            && self.pages.allowed(r.scope, VIEW).await? =>
+                            && self.pages.allowed(r.db, r.scope, VIEW).await? =>
                     {
                         self.opening = Some(super::opening::Opening::new(self.pages.clone())?)
                     }
@@ -922,7 +946,7 @@ impl LiveState<Scope, Error> for Index {
                         self.opening
                             .as_mut()
                             .expect("opening dialog")
-                            .update(&r)
+                            .update(&mut r)
                             .await?;
                     }
                     "preview_opening" | "import_opening" | "cancel_opening" | "stage_grid"
@@ -930,7 +954,7 @@ impl LiveState<Scope, Error> for Index {
                         if self.opening.is_some() =>
                     {
                         let opening = self.opening.as_mut().expect("opening dialog");
-                        opening.update(&r).await?;
+                        opening.update(&mut r).await?;
                         if opening.completed {
                             self.opening = None;
                             self.purchases = None;
@@ -942,14 +966,14 @@ impl LiveState<Scope, Error> for Index {
                             ]));
                             self.query.clear();
                             self.period = None;
-                            self.period(r.scope).await?;
+                            self.period(r.db, r.scope).await?;
                         }
                     }
-                    _ => self.event(r.scope, r.credential, v).await?,
+                    _ => self.event(r.db, r.scope, r.credential, v).await?,
                 },
             }
-            self.open_from_query(r.scope).await?;
-            let html = self.body(r.scope).await?;
+            self.open_from_query(r.db, r.scope).await?;
+            let html = self.body(r.db, r.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.canonical(),

@@ -117,12 +117,18 @@ struct Link<'a> {
 
 impl Detail {
     /// Whether the asset's purchase entry was reversed in the ledger.
-    pub(super) async fn source_reversed(&self, s: &Scope, d: &AssetDetail) -> Option<bool> {
+    pub(super) async fn source_reversed(
+        &self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        d: &AssetDetail,
+    ) -> Option<bool> {
         let c = company(s)?;
         let entry = self
             .pages
             .contracts
             .read(
+                db,
                 s,
                 "finance.ledger.entry.get",
                 &serde_json::json!({"company_id":c,"entry_id":d.asset.entry_id}),
@@ -214,13 +220,14 @@ impl Detail {
 
     pub(super) async fn facts(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         d: &AssetDetail,
         standing: &Standing,
         units: Option<bilibi_finance_ledger::MinorUnits>,
         people: &People,
     ) -> Result<Html> {
-        let display = self.pages.display(s).await?;
+        let display = self.pages.display(db, s).await?;
         let a = &d.asset;
         let bought = match (a.bill_id, a.entry_line_number) {
             (Some(bill), _) => {
@@ -230,6 +237,7 @@ impl Detail {
                         .pages
                         .contracts
                         .read(
+                            db,
                             s,
                             "finance.payables.document.get",
                             &serde_json::json!({"company_id":c,"document_id":bill}),
@@ -262,6 +270,7 @@ impl Detail {
                         .pages
                         .contracts
                         .read(
+                            db,
                             s,
                             "finance.ledger.entry.get",
                             &serde_json::json!({"company_id":c,"entry_id":a.entry_id}),

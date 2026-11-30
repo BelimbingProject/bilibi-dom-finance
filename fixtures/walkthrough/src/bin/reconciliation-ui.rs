@@ -1,7 +1,7 @@
 //! NC3's disposable UI proof. Run on an empty database with DATABASE_URL,
 //! APP_ORIGIN and BIND_ADDR set. The fixture owns its records and storage;
 //! no product seed or route is added. Its CSV may also be uploaded by hand.
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_attachments::{Attachments, NewFile};
 use bilibi_finance_ledger::{AccountType, Ledger, NewAccount};
 use bilibi_finance_reconciliation::{
@@ -24,14 +24,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN")?;
     let bind = std::env::var("BIND_ADDR")?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     let services = &app.services;
-    let installed = install(&db, services).await?;
+    let installed = install(db, services).await?;
     // Same disposable affiliation facts as the attachments walkthrough.
     db.get().await?.batch_execute("INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Lee Viewer','human','lee@example.test'),(5,1,'person_5','Sam Staff','human','sam@example.test') ON CONFLICT DO NOTHING;
         INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title,work_email) VALUES(3,1,4,1,'Reviewer','viewer@example.test'),(4,1,5,1,'Clerk','staff@example.test') ON CONFLICT DO NOTHING;
@@ -42,11 +44,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::var("NC3_STORAGE_ROOT")?;
     std::fs::create_dir_all(&root)?;
     std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    let admin = sign_in(&db, services, 1, 4).await?;
-    configure_storage(&db, services, &admin, &root).await?;
-    let manager = sign_in(&db, services, 1, 1).await?;
-    let viewer = sign_in(&db, services, 1, 2).await?;
-    let other = sign_in(&db, services, 2, 5).await?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    configure_storage(db, services, &admin, &root).await?;
+    let manager = sign_in(db, services, 1, 1).await?;
+    let viewer = sign_in(db, services, 1, 2).await?;
+    let other = sign_in(db, services, 2, 5).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let cash = installed
         .accounts
@@ -62,6 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .id;
     let reserve_ledger = ledger
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("1810", "Reserve bank", AccountType::Asset),
@@ -70,6 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .id;
     let interest = ledger
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("7000", "Interest income", AccountType::Income),
@@ -77,7 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .id;
     let facade = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;
-    let account=facade.create_bank_account(&manager,COMPANY,&NewBankAccount{name:"Operating account".into(),ledger_account_id:cash,charges_account_id:Some(charges),interest_account_id:Some(interest),match_window_days:None,active:None,reason:None,import_mapping:json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount","balance":"Balance"})}).await?;
+    let account=facade.create_bank_account(db, &manager,COMPANY,&NewBankAccount{name:"Operating account".into(),ledger_account_id:cash,charges_account_id:Some(charges),interest_account_id:Some(interest),match_window_days:None,active:None,reason:None,import_mapping:json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount","balance":"Balance"})}).await?;
     let csv=b"Date,Details,Ref,Amount,Balance\n2026-10-01,Deposit,DEP1,100.00,1100.00\n2026-10-02,Bank charge,FEE1,-5.00,1095.00\n2026-10-03,No movement,ZERO,0.00,1095.00\n";
     let file = NewFile {
         file_name: "opening-statement.csv".into(),
@@ -85,13 +89,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         content_type: Some("text/csv".into()),
     };
     let imported = facade
-        .import_statement(&manager, COMPANY, account.id, &file)
+        .import_statement(db, &manager, COMPANY, account.id, &file)
         .await?;
     assert_eq!(imported.statement.line_count, 2);
     assert_eq!(imported.skipped_count, 1);
     assert!(matches!(
         facade
-            .import_statement(&manager, COMPANY, account.id, &file)
+            .import_statement(db, &manager, COMPANY, account.id, &file)
             .await,
         Err(ReconciliationError::DuplicateFile { .. })
     ));
@@ -101,19 +105,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     assert!(matches!(
         facade
-            .open_reconciliation(&viewer, COMPANY, account.id, &open())
+            .open_reconciliation(db, &viewer, COMPANY, account.id, &open())
             .await,
         Err(ReconciliationError::Unauthorized)
     ));
     assert!(matches!(
         facade
-            .open_reconciliation(&other, COMPANY, account.id, &open())
+            .open_reconciliation(db, &other, COMPANY, account.id, &open())
             .await,
         Err(ReconciliationError::Unauthorized | ReconciliationError::CompanyNotFound)
     ));
     assert!(matches!(
         facade
             .open_reconciliation(
+                db,
                 &manager,
                 COMPANY,
                 account.id,
@@ -129,6 +134,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // account used for browser opening and latest-statement suggestions.
     let reserve = facade
         .create_bank_account(
+            db,
             &manager,
             COMPANY,
             &NewBankAccount {
@@ -149,14 +155,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let manager = manager.clone();
         let attributes = attributes.clone();
         let bank_id = reserve.id;
+        let mut work = pool.open();
         tokio::spawn(async move {
             facade
-                .open_reconciliation(&manager, COMPANY, bank_id, &attributes)
+                .open_reconciliation(&mut work, &manager, COMPANY, bank_id, &attributes)
                 .await
         })
     };
     let first = facade
-        .open_reconciliation(&manager, COMPANY, reserve.id, &attributes)
+        .open_reconciliation(db, &manager, COMPANY, reserve.id, &attributes)
         .await;
     let second = competing.await?;
     let opened = match (first, second) {
@@ -167,7 +174,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(opened.status.as_str(), "open");
     assert_eq!(
         facade
-            .list_reconciliations(&manager, COMPANY, reserve.id)
+            .list_reconciliations(db, &manager, COMPANY, reserve.id)
             .await?
             .len(),
         1
@@ -175,6 +182,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let attachments = services.get::<Attachments>(bilibi_finance_attachments::SERVICE)?;
     let source = attachments
         .list_company_attachments(
+            db,
             &manager,
             COMPANY,
             &bilibi_finance_attachments::AttachmentQuery {
@@ -185,7 +193,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let downloaded = attachments
-        .read_attachment(&manager, COMPANY, source[0].id)
+        .read_attachment(db, &manager, COMPANY, source[0].id)
         .await?;
     assert_eq!(downloaded.bytes, csv);
     // Exercise the real mounted page's upload rendering, including its
@@ -200,6 +208,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut mounted = pages
         .0
         .mount(bilibi_ui::page::PageRequest {
+            db,
             operation: "account",
             scope: Some(&manager),
             path: &path,
@@ -235,6 +244,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
         let body = mounted
             .update(bilibi_ui::page::LiveRequest {
+                db,
                 scope: &manager,
                 credential: "",
                 input: bilibi_ui::page::LiveInput::Refresh,

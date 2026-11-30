@@ -19,7 +19,6 @@ use std::collections::HashMap;
 
 /// What NS1 set up that the returns build on.
 pub(crate) struct Fixture<'a> {
-    pub db: &'a Db,
     pub services: &'a Services,
     pub invoice_series: i64,
     pub customer: i64,
@@ -37,9 +36,13 @@ fn adjust(box_key: &str, taxable: Option<&str>, tax: Option<&str>, text: &str) -
     }
 }
 
-pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
+pub(crate) async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
+    f: Fixture<'_>,
+) -> Outcome<()> {
     println!("\n== SST NS2: returns opened, adjusted, finalised, reproduced, amended, discarded, exported");
-    let (db, services) = (f.db, f.services);
+    let services = f.services;
     let sst = services.get::<Sst>(bilibi_finance_sst::SERVICE)?;
     let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
@@ -54,40 +57,49 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
             "lines":[{"description":format!("{code} line"),"quantity":"1","unit_price":price,"tax_code_id":f.codes[code]}]})
     };
     let user = manager.user();
-    let withhold = |cap: &'static str| {
-        grants.set_direct(&admin, user, cap, Some(bilibi_authz::grants::Direct::Deny))
+    let withhold = async |db: &mut Db, cap: &'static str| {
+        grants
+            .set_direct(
+                db,
+                &admin,
+                user,
+                cap,
+                Some(bilibi_authz::grants::Direct::Deny),
+            )
+            .await
     };
-    let restore = |cap: &'static str| grants.set_direct(&admin, user, cap, None);
+    let restore =
+        async |db: &mut Db, cap: &'static str| grants.set_direct(db, &admin, user, cap, None).await;
 
     // Opening.
-    withhold(bilibi_finance_sst::PREPARE_RETURNS).await?;
+    withhold(db, bilibi_finance_sst::PREPARE_RETURNS).await?;
     let denied = sst
-        .open_return(&manager, COMPANY, TaxType::SalesTax, jan)
+        .open_return(db, &manager, COMPANY, TaxType::SalesTax, jan)
         .await;
-    restore(bilibi_finance_sst::PREPARE_RETURNS).await?;
+    restore(db, bilibi_finance_sst::PREPARE_RETURNS).await?;
     refused("without the prepare grant, no return", denied, |e| {
         matches!(e, E::Unauthorized)
     })?;
     refused(
         "staff cannot open a return",
-        sst.open_return(&staff, COMPANY, TaxType::SalesTax, jan)
+        sst.open_return(db, &staff, COMPANY, TaxType::SalesTax, jan)
             .await,
         |e| matches!(e, E::Unauthorized),
     )?;
     refused(
         "a period before the registration",
-        sst.open_return(&manager, COMPANY, TaxType::SalesTax, date(2025, 11, 1))
+        sst.open_return(db, &manager, COMPANY, TaxType::SalesTax, date(2025, 11, 1))
             .await,
         |e| matches!(e, E::NotRegistered),
     )?;
     refused(
         "a date that starts no period",
-        sst.open_return(&manager, COMPANY, TaxType::SalesTax, date(2026, 1, 15))
+        sst.open_return(db, &manager, COMPANY, TaxType::SalesTax, date(2026, 1, 15))
             .await,
         |e| matches!(e, E::NotATaxablePeriod),
     )?;
     let sales = sst
-        .open_return(&manager, COMPANY, TaxType::SalesTax, jan)
+        .open_return(db, &manager, COMPANY, TaxType::SalesTax, jan)
         .await?;
     assert_eq!(
         (
@@ -117,7 +129,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     );
     refused(
         "a second return of the same period",
-        sst.open_return(&manager, COMPANY, TaxType::SalesTax, jan)
+        sst.open_return(db, &manager, COMPANY, TaxType::SalesTax, jan)
             .await,
         |e| matches!(e, E::ReturnOpen),
     )?;
@@ -182,7 +194,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     ] {
         field(
             label,
-            sst.add_adjustment(&manager, COMPANY, id, &input).await,
+            sst.add_adjustment(db, &manager, COMPANY, id, &input).await,
             name,
             message,
         )?;
@@ -190,6 +202,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     refused(
         "an adjustment to a missing return",
         sst.add_adjustment(
+            db,
             &manager,
             COMPANY,
             999_999,
@@ -200,6 +213,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     )?;
     let relief = sst
         .add_adjustment(
+            db,
             &manager,
             COMPANY,
             id,
@@ -211,6 +225,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         .await?;
     let own_use = sst
         .add_adjustment(
+            db,
             &manager,
             COMPANY,
             id,
@@ -219,6 +234,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         .await?;
     let deduction = sst
         .add_adjustment(
+            db,
             &manager,
             COMPANY,
             id,
@@ -239,13 +255,13 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     );
     field(
         "a withdrawal without a reason",
-        sst.withdraw_adjustment(&manager, COMPANY, deduction.id, Some(""))
+        sst.withdraw_adjustment(db, &manager, COMPANY, deduction.id, Some(""))
             .await,
         "description",
         "can't be blank",
     )?;
     let withdrawal = sst
-        .withdraw_adjustment(&manager, COMPANY, deduction.id, Some("Claimed twice"))
+        .withdraw_adjustment(db, &manager, COMPANY, deduction.id, Some("Claimed twice"))
         .await?;
     assert_eq!(
         (
@@ -256,17 +272,17 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     );
     refused(
         "withdrawing it again",
-        sst.withdraw_adjustment(&manager, COMPANY, deduction.id, Some("Again"))
+        sst.withdraw_adjustment(db, &manager, COMPANY, deduction.id, Some("Again"))
             .await,
         |e| matches!(e, E::AdjustmentWithdrawn),
     )?;
     refused(
         "withdrawing a withdrawal",
-        sst.withdraw_adjustment(&manager, COMPANY, withdrawal.id, Some("Again"))
+        sst.withdraw_adjustment(db, &manager, COMPANY, withdrawal.id, Some("Again"))
             .await,
         |e| matches!(e, E::AdjustmentNotFound),
     )?;
-    let report = sst.get_return(&manager, COMPANY, id).await?;
+    let report = sst.get_return(db, &manager, COMPANY, id).await?;
     let figures = report.figures.as_ref().expect("an open return's figures");
     show("open sales tax return with adjustments", figures);
     assert_eq!(amounts(figures, "11b"), (Some(d("960")), Some(d("96"))));
@@ -297,7 +313,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
 
     // What stops a return finalising.
     let new_code = ar
-        .create_tax_code(
+        .create_tax_code(db,
             &admin,
             COMPANY,
             &json!({"code":"NEW10","name":"New 10% goods","rate":"10","account_id":f.sales_tax_account}),
@@ -312,16 +328,16 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         v["lines"][0]["description"] = json!(format!("{code} line"));
         v
     };
-    super::issue(&ar, &admin, invoice("2026-02-27", "NEW10", "100")).await?;
-    withhold(bilibi_finance_sst::FINALISE_RETURNS).await?;
-    let denied = sst.finalise_return(&manager, COMPANY, id).await;
-    restore(bilibi_finance_sst::FINALISE_RETURNS).await?;
+    super::issue(db, &ar, &admin, invoice("2026-02-27", "NEW10", "100")).await?;
+    withhold(db, bilibi_finance_sst::FINALISE_RETURNS).await?;
+    let denied = sst.finalise_return(db, &manager, COMPANY, id).await;
+    restore(db, bilibi_finance_sst::FINALISE_RETURNS).await?;
     refused("without the finalise grant", denied, |e| {
         matches!(e, E::Unauthorized)
     })?;
     refused(
         "an unmapped tax code",
-        sst.finalise_return(&manager, COMPANY, id).await,
+        sst.finalise_return(db, &manager, COMPANY, id).await,
         |e| matches!(e, E::UnmappedTaxCodes(rows) if rows.iter().map(|r| r.tax_code.as_str()).eq(["NEW10"])),
     )?;
     let map = |code: i64, key: &str| MappingInput {
@@ -330,49 +346,62 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         box_key: Some(key.into()),
         reason: Some("New goods code".into()),
     };
-    sst.map_tax_code(&manager, COMPANY, &map(new_code, "11a"))
+    sst.map_tax_code(db, &manager, COMPANY, &map(new_code, "11a"))
         .await?;
     refused(
         "a 10% code in the 5% box",
-        sst.finalise_return(&manager, COMPANY, id).await,
+        sst.finalise_return(db, &manager, COMPANY, id).await,
         |e| matches!(e, E::RateMismatch(rows) if rows.iter().map(|r| r.tax_code.as_str()).eq(["NEW10"])),
     )?;
-    sst.map_tax_code(&manager, COMPANY, &map(new_code, "11b"))
+    sst.map_tax_code(db, &manager, COMPANY, &map(new_code, "11b"))
         .await?;
     let current = sst
-        .taxable_periods(&manager, COMPANY, None, Some(1))
+        .taxable_periods(db, &manager, COMPANY, None, Some(1))
         .await?[0];
     let running = sst
-        .open_return(&manager, COMPANY, TaxType::SalesTax, current.period_start)
+        .open_return(
+            db,
+            &manager,
+            COMPANY,
+            TaxType::SalesTax,
+            current.period_start,
+        )
         .await?;
     refused(
         &format!(
             "the running period {}..{}",
             current.period_start, current.period_end
         ),
-        sst.finalise_return(&manager, COMPANY, running.id).await,
+        sst.finalise_return(db, &manager, COMPANY, running.id).await,
         |e| matches!(e, E::PeriodNotEnded),
     )?;
     field(
         "a discard without a reason",
-        sst.discard_return(&manager, COMPANY, running.id, None)
+        sst.discard_return(db, &manager, COMPANY, running.id, None)
             .await,
         "reason",
         "is needed to discard a return",
     )?;
     let discarded = sst
-        .discard_return(&manager, COMPANY, running.id, Some("Prepared too early"))
+        .discard_return(
+            db,
+            &manager,
+            COMPANY,
+            running.id,
+            Some("Prepared too early"),
+        )
         .await?;
     assert_eq!(discarded.status, ReturnStatus::Discarded);
     refused(
         "discarding it again",
-        sst.discard_return(&manager, COMPANY, running.id, Some("Again"))
+        sst.discard_return(db, &manager, COMPANY, running.id, Some("Again"))
             .await,
         |e| matches!(e, E::ReturnDiscarded),
     )?;
     refused(
         "an adjustment to a discarded return",
         sst.add_adjustment(
+            db,
             &manager,
             COMPANY,
             running.id,
@@ -381,36 +410,42 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         .await,
         |e| matches!(e, E::ReturnDiscarded),
     )?;
-    let discarded_report = sst.get_return(&manager, COMPANY, running.id).await?;
+    let discarded_report = sst.get_return(db, &manager, COMPANY, running.id).await?;
     assert!(discarded_report.figures.is_none());
     refused(
         "exporting a discarded return",
-        sst.export_return(&manager, COMPANY, running.id, ExportFormat::Csv)
+        sst.export_return(db, &manager, COMPANY, running.id, ExportFormat::Csv)
             .await,
         |e| matches!(e, E::ReturnDiscarded),
     )?;
     let reopened = sst
-        .open_return(&manager, COMPANY, TaxType::SalesTax, current.period_start)
+        .open_return(
+            db,
+            &manager,
+            COMPANY,
+            TaxType::SalesTax,
+            current.period_start,
+        )
         .await?;
     assert_ne!(reopened.id, running.id);
-    sst.discard_return(&manager, COMPANY, reopened.id, Some("Not yet"))
+    sst.discard_return(db, &manager, COMPANY, reopened.id, Some("Not yet"))
         .await?;
     println!("the running period's return refused as not ended, discarded with a reason, kept on record and prepared again");
 
     // Finalising.
     let draft = sst
-        .export_return(&manager, COMPANY, id, ExportFormat::Csv)
+        .export_return(db, &manager, COMPANY, id, ExportFormat::Csv)
         .await?;
     assert!(draft
         .content
         .contains("A,,Status,\"Draft, not finalised\",\r\n"));
     let before = sst
-        .get_return(&manager, COMPANY, id)
+        .get_return(db, &manager, COMPANY, id)
         .await?
         .figures
         .expect("figures");
     assert_eq!(amounts(&before, "11b"), (Some(d("1060")), Some(d("106"))));
-    let finalised = sst.finalise_return(&manager, COMPANY, id).await?;
+    let finalised = sst.finalise_return(db, &manager, COMPANY, id).await?;
     let event = finalised
         .events
         .iter()
@@ -439,7 +474,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         event.through_mapping_number,
         event.through_adjustment_number
     );
-    let stored = sst.get_return(&manager, COMPANY, id).await?;
+    let stored = sst.get_return(db, &manager, COMPANY, id).await?;
     let snapshot = stored.figures.as_ref().expect("snapshot");
     assert_eq!(
         (&snapshot.boxes, &snapshot.sources, &snapshot.accounts),
@@ -453,6 +488,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     companies
         .suspend_company(
+            db,
             &admin,
             22,
             Some("Walkthrough: customer suspended after finalising"),
@@ -465,59 +501,68 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
             &[],
         )
         .await?;
-    let renamed = sst.get_return(&manager, COMPANY, id).await?;
+    let renamed = sst.get_return(db, &manager, COMPANY, id).await?;
     assert_eq!(renamed.figures.as_ref(), Some(snapshot));
     assert!(
-        sst.reproduce_return(&manager, COMPANY, id)
+        sst.reproduce_return(db, &manager, COMPANY, id)
             .await?
             .reproduced
     );
     companies
-        .reactivate_company(&admin, 22, Some("Walkthrough: customer reactivated"))
+        .reactivate_company(db, &admin, 22, Some("Walkthrough: customer reactivated"))
         .await?;
     println!("its stored snapshot equals the figures read just before: every box, source row and account");
     for (label, result) in [
         (
             "an adjustment to a finalised return",
-            sst.add_adjustment(&manager, COMPANY, id, &adjust("13d", None, Some("1"), "x"))
+            sst.add_adjustment(
+                db,
+                &manager,
+                COMPANY,
+                id,
+                &adjust("13d", None, Some("1"), "x"),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "finalising it again",
+            sst.finalise_return(db, &manager, COMPANY, id)
                 .await
                 .map(|_| ()),
         ),
         (
-            "finalising it again",
-            sst.finalise_return(&manager, COMPANY, id).await.map(|_| ()),
-        ),
-        (
             "discarding a finalised return",
-            sst.discard_return(&manager, COMPANY, id, Some("x"))
+            sst.discard_return(db, &manager, COMPANY, id, Some("x"))
                 .await
                 .map(|_| ()),
         ),
         (
             "withdrawing an adjustment of a finalised return",
-            sst.withdraw_adjustment(&manager, COMPANY, relief.id, Some("x"))
+            sst.withdraw_adjustment(db, &manager, COMPANY, relief.id, Some("x"))
                 .await
                 .map(|_| ()),
         ),
         (
             "a new return of a finalised period",
-            sst.open_return(&manager, COMPANY, TaxType::SalesTax, jan)
+            sst.open_return(db, &manager, COMPANY, TaxType::SalesTax, jan)
                 .await
                 .map(|_| ()),
         ),
     ] {
         refused(label, result, |e| matches!(e, E::ReturnFinalised))?;
     }
-    let reproduced = sst.reproduce_return(&manager, COMPANY, id).await?;
+    let reproduced = sst.reproduce_return(db, &manager, COMPANY, id).await?;
     assert!(reproduced.reproduced);
     refused(
         "reproducing a discarded return",
-        sst.reproduce_return(&manager, COMPANY, running.id).await,
+        sst.reproduce_return(db, &manager, COMPANY, running.id)
+            .await,
         |e| matches!(e, E::ReturnNotFinalised),
     )?;
     field(
         "a cycle change into the reported period",
-        sst.register(
+        sst.register(db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -532,8 +577,8 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     )?;
 
     // A document dated in the period and posted after it was finalised.
-    super::issue(&ar, &admin, invoice("2026-02-26", "ST10", "20")).await?;
-    let after = sst.get_return(&manager, COMPANY, id).await?;
+    super::issue(db, &ar, &admin, invoice("2026-02-26", "ST10", "20")).await?;
+    let after = sst.get_return(db, &manager, COMPANY, id).await?;
     let since = after.posted_since.as_ref().expect("posted since");
     assert_eq!(after.figures.as_ref(), Some(snapshot));
     assert_eq!(
@@ -549,7 +594,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         ]
     );
     assert!(
-        sst.reproduce_return(&manager, COMPANY, id)
+        sst.reproduce_return(db, &manager, COMPANY, id)
             .await?
             .reproduced
     );
@@ -557,9 +602,9 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         "a February invoice posted later: the snapshot stands, posted_since through entry {} shows 11(b), 12 and 14 up 2; reproduction still matches",
         since.through_entry_number
     );
-    withhold("finance.receivables.view").await?;
-    let snapshot_only = sst.get_return(&manager, COMPANY, id).await;
-    restore("finance.receivables.view").await?;
+    withhold(db, "finance.receivables.view").await?;
+    let snapshot_only = sst.get_return(db, &manager, COMPANY, id).await;
+    restore(db, "finance.receivables.view").await?;
     let snapshot_only = snapshot_only?;
     assert!(snapshot_only.posted_since.is_none() && snapshot_only.figures.is_some());
     println!("without the receivables view the snapshot still reads, without posted_since");
@@ -567,26 +612,28 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     // Amending.
     field(
         "an amendment without a reason",
-        sst.amend_return(&manager, COMPANY, id, Some("  ")).await,
+        sst.amend_return(db, &manager, COMPANY, id, Some("  "))
+            .await,
         "reason",
         "is needed to amend a finalised return",
     )?;
-    withhold(bilibi_finance_sst::AMEND_RETURNS).await?;
+    withhold(db, bilibi_finance_sst::AMEND_RETURNS).await?;
     let denied = sst
-        .amend_return(&manager, COMPANY, id, Some("Late invoice"))
+        .amend_return(db, &manager, COMPANY, id, Some("Late invoice"))
         .await;
-    restore(bilibi_finance_sst::AMEND_RETURNS).await?;
+    restore(db, bilibi_finance_sst::AMEND_RETURNS).await?;
     refused("without the amend grant", denied, |e| {
         matches!(e, E::Unauthorized)
     })?;
     refused(
         "amending a discarded return",
-        sst.amend_return(&manager, COMPANY, running.id, Some("x"))
+        sst.amend_return(db, &manager, COMPANY, running.id, Some("x"))
             .await,
         |e| matches!(e, E::ReturnNotFinalised),
     )?;
     let amendment = sst
         .amend_return(
+            db,
             &manager,
             COMPANY,
             id,
@@ -599,10 +646,11 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     );
     refused(
         "a second amendment while one is open",
-        sst.amend_return(&manager, COMPANY, id, Some("Again")).await,
+        sst.amend_return(db, &manager, COMPANY, id, Some("Again"))
+            .await,
         |e| matches!(e, E::ReturnOpen),
     )?;
-    let amended = sst.get_return(&manager, COMPANY, amendment.id).await?;
+    let amended = sst.get_return(db, &manager, COMPANY, amendment.id).await?;
     assert_eq!(
         amended
             .adjustments
@@ -613,13 +661,14 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     );
     let copy = &amended.adjustments[0];
     sst.withdraw_adjustment(
+        db,
         &manager,
         COMPANY,
         copy.id,
         Some("Relief reversed: debt recovered"),
     )
     .await?;
-    let amended = sst.get_return(&manager, COMPANY, amendment.id).await?;
+    let amended = sst.get_return(db, &manager, COMPANY, amendment.id).await?;
     let shown = amended.amends.as_ref().expect("amends");
     assert_eq!(
         (shown.return_id, shown.version, shown.tax_payable),
@@ -638,23 +687,26 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
             ("14", Some(d("6")))
         ]
     );
-    let amended_final = sst.finalise_return(&manager, COMPANY, amendment.id).await?;
+    let amended_final = sst
+        .finalise_return(db, &manager, COMPANY, amendment.id)
+        .await?;
     assert_eq!(
         (amended_final.version, amended_final.tax_payable),
         (Some(2), Some(d("118")))
     );
-    let original = sst.get_return(&manager, COMPANY, id).await?;
+    let original = sst.get_return(db, &manager, COMPANY, id).await?;
     assert_eq!(
         original.tax_return.superseded_by_return_id,
         Some(amendment.id)
     );
     refused(
         "amending a superseded version",
-        sst.amend_return(&manager, COMPANY, id, Some("Again")).await,
+        sst.amend_return(db, &manager, COMPANY, id, Some("Again"))
+            .await,
         |e| matches!(e, E::ReturnSuperseded),
     )?;
     assert!(
-        sst.reproduce_return(&manager, COMPANY, amendment.id)
+        sst.reproduce_return(db, &manager, COMPANY, amendment.id)
             .await?
             .reproduced
     );
@@ -665,15 +717,19 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
 
     // Two sessions finalise the same service tax return at once.
     let service = sst
-        .open_return(&manager, COMPANY, TaxType::ServiceTax, jan)
+        .open_return(db, &manager, COMPANY, TaxType::ServiceTax, jan)
         .await?;
     let competing = {
         let sst = sst.clone();
         let second = second.clone();
         let return_id = service.id;
-        tokio::spawn(async move { sst.finalise_return(&second, COMPANY, return_id).await })
+        let mut work = pool.open();
+        tokio::spawn(async move {
+            sst.finalise_return(&mut work, &second, COMPANY, return_id)
+                .await
+        })
     };
-    let one = sst.finalise_return(&manager, COMPANY, service.id).await;
+    let one = sst.finalise_return(db, &manager, COMPANY, service.id).await;
     let two = competing.await?;
     let outcomes = [one.is_ok(), two.is_ok()];
     assert_eq!(outcomes.iter().filter(|ok| **ok).count(), 1);
@@ -682,7 +738,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         if outcomes[0] { two } else { one },
         |e| matches!(e, E::ReturnFinalised),
     )?;
-    let service_report = sst.get_return(&manager, COMPANY, service.id).await?;
+    let service_report = sst.get_return(db, &manager, COMPANY, service.id).await?;
     show(
         "finalised service tax return (payment basis)",
         service_report.figures.as_ref().expect("snapshot"),
@@ -691,7 +747,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
 
     // Export.
     let csv = sst
-        .export_return(&manager, COMPANY, amendment.id, ExportFormat::Csv)
+        .export_return(db, &manager, COMPANY, amendment.id, ExportFormat::Csv)
         .await?;
     assert_eq!(
         (csv.filename.as_str(), csv.content_type),
@@ -725,9 +781,10 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         println!("  {line}");
     }
     let open_june = sst
-        .open_return(&manager, COMPANY, TaxType::SalesTax, date(2026, 5, 1))
+        .open_return(db, &manager, COMPANY, TaxType::SalesTax, date(2026, 5, 1))
         .await?;
     sst.add_adjustment(
+        db,
         &manager,
         COMPANY,
         open_june.id,
@@ -743,7 +800,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     )
     .await?;
     let html = sst
-        .export_return(&manager, COMPANY, open_june.id, ExportFormat::Html)
+        .export_return(db, &manager, COMPANY, open_june.id, ExportFormat::Html)
         .await?;
     assert_eq!(html.content_type, "text/html");
     assert!(html.content.contains(
@@ -761,6 +818,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     // An overlapping cycle, and a discarded return that no longer blocks it.
     let v5 = sst
         .register(
+            db,
             &manager,
             COMPANY,
             &RegistrationInput {
@@ -773,11 +831,12 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         .await?;
     refused(
         "June under the monthly cycle while May-June is prepared",
-        sst.open_return(&manager, COMPANY, TaxType::SalesTax, date(2026, 6, 1))
+        sst.open_return(db, &manager, COMPANY, TaxType::SalesTax, date(2026, 6, 1))
             .await,
         |e| matches!(e, E::PeriodOverlaps),
     )?;
     sst.discard_return(
+        db,
         &manager,
         COMPANY,
         open_june.id,
@@ -785,7 +844,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     )
     .await?;
     let june = sst
-        .open_return(&manager, COMPANY, TaxType::SalesTax, date(2026, 6, 1))
+        .open_return(db, &manager, COMPANY, TaxType::SalesTax, date(2026, 6, 1))
         .await?;
     assert_eq!(
         (june.registration_id, june.period_end),
@@ -795,7 +854,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
 
     // Listing.
     let all = sst
-        .list_returns(&manager, COMPANY, None, None, None)
+        .list_returns(db, &manager, COMPANY, None, None, None)
         .await?;
     println!("returns on record:");
     for r in &all {
@@ -813,14 +872,14 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     }
     assert!(all.windows(2).all(|w| w[0].id < w[1].id));
     let services_only = sst
-        .list_returns(&manager, COMPANY, Some(TaxType::ServiceTax), None, None)
+        .list_returns(db, &manager, COMPANY, Some(TaxType::ServiceTax), None, None)
         .await?;
     assert_eq!(
         services_only.iter().map(|r| r.id).collect::<Vec<_>>(),
         [service.id]
     );
     let page = sst
-        .list_returns(&manager, COMPANY, None, Some(2), Some(all[0].id))
+        .list_returns(db, &manager, COMPANY, None, Some(2), Some(all[0].id))
         .await?;
     assert_eq!(
         page.iter().map(|r| r.id).collect::<Vec<_>>(),
@@ -828,7 +887,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     );
     refused(
         "a page of 501 returns",
-        sst.list_returns(&manager, COMPANY, None, Some(501), None)
+        sst.list_returns(db, &manager, COMPANY, None, Some(501), None)
             .await,
         |e| matches!(e, E::InvalidOption),
     )?;
@@ -849,7 +908,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     );
     for dataset in Sst::evidence_datasets() {
         let page = sst
-            .evidence_page(&manager, COMPANY, dataset, None, None)
+            .evidence_page(db, &manager, COMPANY, dataset, None, None)
             .await?;
         println!(
             "evidence {dataset}: {} rows of {} fields",
@@ -858,7 +917,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         );
     }
     let first = sst
-        .evidence_page(&manager, COMPANY, "return", Some(2), None)
+        .evidence_page(db, &manager, COMPANY, "return", Some(2), None)
         .await?;
     assert_eq!(first.next, first.rows[1][0].as_i64());
     assert_eq!(
@@ -866,7 +925,7 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         (Some("2026-01-01"), "period_start")
     );
     let event_page = sst
-        .evidence_page(&manager, COMPANY, "return_event", None, None)
+        .evidence_page(db, &manager, COMPANY, "return_event", None, None)
         .await?;
     assert!(event_page
         .rows
@@ -874,13 +933,13 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         .any(|r| r[13].as_str() == Some("112.0000")));
     refused(
         "an unknown dataset",
-        sst.evidence_page(&manager, COMPANY, "secrets", None, None)
+        sst.evidence_page(db, &manager, COMPANY, "secrets", None, None)
             .await,
         |e| matches!(e, E::InvalidOption),
     )?;
     refused(
         "another tenant's evidence",
-        sst.evidence_page(&other, COMPANY, "return", None, None)
+        sst.evidence_page(db, &other, COMPANY, "return", None, None)
             .await,
         |e| matches!(e, E::Unauthorized | E::CompanyNotFound),
     )?;
@@ -888,12 +947,12 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     // Scope.
     refused(
         "another tenant reads no return",
-        sst.get_return(&other, COMPANY, id).await,
+        sst.get_return(db, &other, COMPANY, id).await,
         |e| matches!(e, E::Unauthorized | E::CompanyNotFound),
     )?;
     refused(
         "staff read no return",
-        sst.get_return(&staff, COMPANY, id).await,
+        sst.get_return(db, &staff, COMPANY, id).await,
         |e| matches!(e, E::Unauthorized),
     )?;
     db.get()
@@ -902,13 +961,14 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
         .await?;
     let archived = sst
         .add_adjustment(
+            db,
             &manager,
             COMPANY,
             june.id,
             &adjust("13d", None, Some("1"), "x"),
         )
         .await;
-    let readable = sst.get_return(&manager, COMPANY, id).await;
+    let readable = sst.get_return(db, &manager, COMPANY, id).await;
     let raw = db.get().await?;
     raw.batch_execute("UPDATE companies SET status='active' WHERE tenant_id=1 AND id=1")
         .await?;
@@ -942,35 +1002,35 @@ pub(crate) async fn run(f: Fixture<'_>) -> Outcome<()> {
     // The database's own rules, each rolled back.
     let june_id = june.id;
     db_refuses(
-        &raw,
+        raw,
         "update a return event",
         "UPDATE finance_sst_return_events SET reason='edited'",
         "UPDATE is refused",
     )
     .await?;
     db_refuses(
-        &raw,
+        raw,
         "delete an adjustment",
         "DELETE FROM finance_sst_return_adjustments",
         "DELETE is refused",
     )
     .await?;
-    db_refuses(&raw, "a box added to a finalised return later", &format!("INSERT INTO finance_sst_return_boxes (tenant_id,company_id,return_id,line_number,box,taxable_amount,tax_amount) VALUES (1,1,{id},99,'13b',NULL,1)"), "is not being finalised").await?;
-    db_refuses(&raw, "an adjustment to a finalised return", &format!("INSERT INTO finance_sst_return_adjustments (tenant_id,company_id,adjustment_number,return_id,action,box,taxable_amount,tax_amount,description,recorded_by_user_id,recorded_at) VALUES (1,1,0,{id},'added','13d',0,1,'Late relief',1,now())"), "its adjustments are kept as they are").await?;
-    db_refuses(&raw, "opening a recorded return again", &format!("INSERT INTO finance_sst_return_events (tenant_id,company_id,event_number,return_id,action,recorded_by_user_id,recorded_at) VALUES (1,1,0,{june_id},'opened',1,now())"), "it is not opened again").await?;
-    db_refuses(&raw, "discarding a finalised return", &format!("INSERT INTO finance_sst_return_events (tenant_id,company_id,event_number,return_id,action,reason,recorded_by_user_id,recorded_at) VALUES (1,1,0,{id},'discarded','x',1,now())"), "is already closed").await?;
+    db_refuses(raw, "a box added to a finalised return later", &format!("INSERT INTO finance_sst_return_boxes (tenant_id,company_id,return_id,line_number,box,taxable_amount,tax_amount) VALUES (1,1,{id},99,'13b',NULL,1)"), "is not being finalised").await?;
+    db_refuses(raw, "an adjustment to a finalised return", &format!("INSERT INTO finance_sst_return_adjustments (tenant_id,company_id,adjustment_number,return_id,action,box,taxable_amount,tax_amount,description,recorded_by_user_id,recorded_at) VALUES (1,1,0,{id},'added','13d',0,1,'Late relief',1,now())"), "its adjustments are kept as they are").await?;
+    db_refuses(raw, "opening a recorded return again", &format!("INSERT INTO finance_sst_return_events (tenant_id,company_id,event_number,return_id,action,recorded_by_user_id,recorded_at) VALUES (1,1,0,{june_id},'opened',1,now())"), "it is not opened again").await?;
+    db_refuses(raw, "discarding a finalised return", &format!("INSERT INTO finance_sst_return_events (tenant_id,company_id,event_number,return_id,action,reason,recorded_by_user_id,recorded_at) VALUES (1,1,0,{id},'discarded','x',1,now())"), "is already closed").await?;
     let foreign = deduction.id;
-    db_refuses(&raw, "withdrawing another return's adjustment", &format!("INSERT INTO finance_sst_return_adjustments (tenant_id,company_id,adjustment_number,return_id,action,withdraws_adjustment_id,description,recorded_by_user_id,recorded_at) VALUES (1,1,0,{june_id},'withdrawn',{foreign},'Again',1,now())"), "is not an adjustment added to return").await?;
-    drop(raw);
+    db_refuses(raw, "withdrawing another return's adjustment", &format!("INSERT INTO finance_sst_return_adjustments (tenant_id,company_id,adjustment_number,return_id,action,withdraws_adjustment_id,description,recorded_by_user_id,recorded_at) VALUES (1,1,0,{june_id},'withdrawn',{foreign},'Again',1,now())"), "is not an adjustment added to return").await?;
     let added = sst
         .add_adjustment(
+            db,
             &manager,
             COMPANY,
             june_id,
             &adjust("13d", None, Some("1"), "Relief"),
         )
         .await?;
-    sst.withdraw_adjustment(&manager, COMPANY, added.id, Some("Not approved"))
+    sst.withdraw_adjustment(db, &manager, COMPANY, added.id, Some("Not approved"))
         .await?;
     let twice = added.id;
     db_refuses(&**db.get().await?, "a second withdrawal of one adjustment", &format!("INSERT INTO finance_sst_return_adjustments (tenant_id,company_id,adjustment_number,return_id,action,withdraws_adjustment_id,description,recorded_by_user_id,recorded_at) VALUES (1,1,0,{june_id},'withdrawn',{twice},'Again',1,now())"), "finance_sst_return_adjustments_withdraws_unique").await?;

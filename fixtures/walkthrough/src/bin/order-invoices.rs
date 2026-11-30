@@ -2,7 +2,7 @@
 //! Mount Commerce for the full proof; `absent` proves Finance alone boots.
 use bilibi_agent_api::{Handler, Registry};
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Db, MutationBoundary};
+use bilibi_database::{Db, MutationBoundary};
 use bilibi_finance_receivables::{DocumentQuery, Page, Receivables};
 use bilibi_finance_walkthrough_fixture::{install, sign_in};
 use bilibi_module_registry::Services;
@@ -17,7 +17,7 @@ bilibi_finance_walkthrough_fixture::walkthrough_receivables_roles!();
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 async fn write(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     key: &str,
@@ -34,22 +34,25 @@ async fn write(
         return Err("expected write".into());
     };
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(
-            &mut client,
-            scope.mutation_context("walkthrough.order-invoices"),
-        )
+        .begin(client, scope.mutation_context("walkthrough.order-invoices"))
         .await?;
     handler.preview(tx.sql(), scope, &input).await?;
     let value = handler.commit(&mut tx, scope, &input).await?.envelope(key);
     tx.commit().await?;
     Ok(value["result"].clone())
 }
-async fn deliver(db: &Db, services: &Services, admin: &Scope) -> Result<()> {
+async fn deliver(
+    pool: &bilibi_database_pool::Pool,
+    db: &Db,
+    services: &Services,
+    admin: &Scope,
+) -> Result<()> {
     let events = services.get::<bilibi_base::events::Events>(bilibi_base::events::SERVICE)?;
     let executor = Executor::from_services(
         services,
+        pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),
@@ -69,7 +72,6 @@ async fn deliver(db: &Db, services: &Services, admin: &Scope) -> Result<()> {
             {
                 return Ok::<_, bilibi_database::Error>(());
             }
-            drop(c);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
@@ -85,17 +87,19 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    let services = bilibi_finance_walkthrough_fixture::services(&db, &modules)?;
-    let installed = install(&db, &services).await?;
-    let admin = sign_in(&db, &services, 1, 4).await?;
-    let manager = sign_in(&db, &services, 1, 1).await?;
-    let viewer = sign_in(&db, &services, 1, 2).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    let services = bilibi_finance_walkthrough_fixture::services(&pool, &modules)?;
+    let installed = install(db, &services).await?;
+    let admin = sign_in(db, &services, 1, 4).await?;
+    let manager = sign_in(db, &services, 1, 1).await?;
+    let viewer = sign_in(db, &services, 1, 2).await?;
     let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
     if std::env::args().any(|a| a == "absent") {
-        assert!(ar.sales_orders(&manager, 1, 0, 100).await?.is_empty());
+        assert!(ar.sales_orders(db, &manager, 1, 0, 100).await?.is_empty());
         println!("PASS Finance boots and reads its empty order copy without Commerce");
         return Ok(());
     }
@@ -108,13 +112,15 @@ async fn main() -> Result<()> {
             .id
     };
     ar.configure(
+        db,
         &manager,
         1,
         &json!({"receivable_account_id":account("1100"),"income_account_id":account("4000")}),
     )
     .await?;
-    ar.create_series(&manager,1,&json!({"code":"ORDER","name":"Sales invoices","kind":"invoice","prefix":"SI-","number_width":4})).await?;
+    ar.create_series(db, &manager,1,&json!({"code":"ORDER","name":"Sales invoices","kind":"invoice","prefix":"SI-","number_width":4})).await?;
     ar.create_tax_code(
+        db,
         &manager,
         1,
         &json!({"code":"ZERO","name":"Zero rate","rate":"0","account_id":account("2100")}),
@@ -128,6 +134,7 @@ async fn main() -> Result<()> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 manager.user(),
                 key,
@@ -139,6 +146,7 @@ async fn main() -> Result<()> {
     }
     grants
         .set_system(
+            db,
             &admin,
             "domain-events",
             "events.delivery.deliver",
@@ -148,7 +156,7 @@ async fn main() -> Result<()> {
     // A new customer, two parts and a tax snapshot, all from real Commerce.
     let input = |customer: &str, tax: &str| json!({"company_id":1,"customer_kind":"company","customer_code":customer,"currency_code":"MYR","lines":[{"description":"First service","unit":"hour","quantity":"2","unit_price":"10.25","tax_code":tax,"tax_rate":"0"},{"description":"Second service","unit":"hour","quantity":"1","unit_price":"4.50","tax_code":tax,"tax_rate":"0"}]});
     let first = write(
-        &db,
+        db,
         &services,
         &manager,
         "commerce.sales.order.create",
@@ -157,68 +165,83 @@ async fn main() -> Result<()> {
     .await?;
     let order = first["record"]["id"].as_i64().unwrap();
     write(
-        &db,
+        db,
         &services,
         &manager,
         "commerce.sales.order.transition",
         json!({"company_id":1,"id":order,"revision":1,"status":"confirmed"}),
     )
     .await?;
-    deliver(&db, &services, &admin).await?;
-    let copied = ar.sales_orders(&manager, 1, 0, 100).await?;
+    deliver(&pool, db, &services, &admin).await?;
+    let copied = ar.sales_orders(db, &manager, 1, 0, 100).await?;
     assert_eq!(copied.len(), 1);
     let source = copied[0].id;
     assert!(ar
-        .invoice_sales_order(&viewer, 1, source, None)
+        .invoice_sales_order(db, &viewer, 1, source, None)
         .await
         .is_err());
     assert!(ar
-        .invoice_sales_order(&manager, 2, source, None)
+        .invoice_sales_order(db, &manager, 2, source, None)
         .await
         .is_err());
-    let invoice = ar.invoice_sales_order(&manager, 1, source, None).await?;
+    let invoice = ar
+        .invoice_sales_order(db, &manager, 1, source, None)
+        .await?;
     assert_eq!(invoice.lines.len(), 2);
     assert_eq!(invoice.total.shown(installed.book.minor_units), "25.00");
     assert_eq!(invoice.status, "draft");
-    let customer = ar.get_customer(&manager, 1, invoice.customer_id).await?;
+    let customer = ar
+        .get_customer(db, &manager, 1, invoice.customer_id)
+        .await?;
     assert_eq!(customer.code, "company_010");
-    let read = ar.get_document(&manager, 1, invoice.id).await?;
+    let read = ar.get_document(db, &manager, 1, invoice.id).await?;
     assert_eq!(read.sales_order.as_ref().unwrap().order_id, order);
     assert_eq!(
-        ar.invoice_sales_order(&manager, 1, source, None).await?.id,
+        ar.invoice_sales_order(db, &manager, 1, source, None)
+            .await?
+            .id,
         invoice.id
     );
     let competing = {
         let ar = ar.clone();
         let manager = manager.clone();
-        tokio::spawn(async move { ar.invoice_sales_order(&manager, 1, source, None).await })
+        let mut work = pool.open();
+        tokio::spawn(async move {
+            ar.invoice_sales_order(&mut work, &manager, 1, source, None)
+                .await
+        })
     };
-    let a = ar.invoice_sales_order(&manager, 1, source, None).await;
+    let a = ar.invoice_sales_order(db, &manager, 1, source, None).await;
     let b = competing.await?;
     assert_eq!(a?.id, b?.id);
     let events = services.get::<bilibi_base::events::Events>(bilibi_base::events::SERVICE)?;
     events
         .replay(
+            db,
             &admin,
             "finance/receivables.sales_orders",
             bilibi_base::events::ReplayFrom::Event(1),
             1000,
         )
         .await?;
-    deliver(&db, &services, &admin).await?;
+    deliver(&pool, db, &services, &admin).await?;
     assert_eq!(
-        ar.invoice_sales_order(&manager, 1, source, None).await?.id,
+        ar.invoice_sales_order(db, &manager, 1, source, None)
+            .await?
+            .id,
         invoice.id
     );
-    ar.discard_draft(&manager, 1, invoice.id).await?;
+    ar.discard_draft(db, &manager, 1, invoice.id).await?;
     assert_eq!(
-        ar.invoice_sales_order(&manager, 1, source, None).await?.id,
+        ar.invoice_sales_order(db, &manager, 1, source, None)
+            .await?
+            .id,
         invoice.id
     );
     println!("PASS two event parts make one invoice, new customer, exact lines/tax/totals, reach, race, replay and discard idempotency");
     // A missing tax code refuses the whole write: no half-created customer.
     let waiting = write(
-        &db,
+        db,
         &services,
         &manager,
         "commerce.sales.order.create",
@@ -227,27 +250,31 @@ async fn main() -> Result<()> {
     .await?;
     let waiting_id = waiting["record"]["id"].as_i64().unwrap();
     write(
-        &db,
+        db,
         &services,
         &manager,
         "commerce.sales.order.transition",
         json!({"company_id":1,"id":waiting_id,"revision":1,"status":"confirmed"}),
     )
     .await?;
-    deliver(&db, &services, &admin).await?;
-    let waiting = ar.sales_orders(&manager, 1, source, 100).await?.remove(0);
+    deliver(&pool, db, &services, &admin).await?;
+    let waiting = ar
+        .sales_orders(db, &manager, 1, source, 100)
+        .await?
+        .remove(0);
     assert!(ar
-        .invoice_sales_order(&manager, 1, waiting.id, None)
+        .invoice_sales_order(db, &manager, 1, waiting.id, None)
         .await
         .is_err());
     assert!(!ar
-        .list_customers(&manager, 1)
+        .list_customers(db, &manager, 1)
         .await?
         .iter()
         .any(|c| c.code == "company_011"));
     // Customer creation permission is checked independently of drafting.
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             bilibi_finance_receivables::MANAGE_CUSTOMERS,
@@ -255,17 +282,19 @@ async fn main() -> Result<()> {
         )
         .await?;
     ar.create_tax_code(
+        db,
         &manager,
         1,
         &json!({"code":"MISSING","name":"Order zero rate","rate":"0","account_id":account("2100")}),
     )
     .await?;
     assert!(ar
-        .invoice_sales_order(&manager, 1, waiting.id, None)
+        .invoice_sales_order(db, &manager, 1, waiting.id, None)
         .await
         .is_err());
     grants
         .set_direct(
+            db,
             &admin,
             manager.user(),
             bilibi_finance_receivables::MANAGE_CUSTOMERS,
@@ -273,7 +302,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     let prepared = write(
-        &db,
+        db,
         &services,
         &manager,
         "finance.receivables.sales_order.invoice",
@@ -282,12 +311,16 @@ async fn main() -> Result<()> {
     .await?;
     let second = prepared["record"]["id"].as_i64().unwrap();
     // Cancellation is retained and blocks issuance without touching the draft.
-    write(&db,&services,&manager,"commerce.sales.order.transition",json!({"company_id":1,"id":waiting_id,"revision":2,"status":"cancelled","reason":"Customer cancelled"})).await?;
-    deliver(&db, &services, &admin).await?;
-    assert!(ar.issue_document(&manager, 1, second).await.is_err());
-    assert_eq!(ar.get_document(&manager, 1, second).await?.status, "draft");
+    write(db,&services,&manager,"commerce.sales.order.transition",json!({"company_id":1,"id":waiting_id,"revision":2,"status":"cancelled","reason":"Customer cancelled"})).await?;
+    deliver(&pool, db, &services, &admin).await?;
+    assert!(ar.issue_document(db, &manager, 1, second).await.is_err());
+    assert_eq!(
+        ar.get_document(db, &manager, 1, second).await?.status,
+        "draft"
+    );
     let docs = ar
         .list_documents(
+            db,
             &manager,
             1,
             &DocumentQuery {
@@ -302,7 +335,7 @@ async fn main() -> Result<()> {
     assert_eq!(docs.len(), 2);
     for dataset in ["sales_order", "sales_order_part"] {
         assert!(!ar
-            .evidence_page(&manager, 1, dataset, Some(100), None)
+            .evidence_page(db, &manager, 1, dataset, Some(100), None)
             .await?
             .rows
             .is_empty());
@@ -313,7 +346,7 @@ async fn main() -> Result<()> {
     too_large["lines"][0]["quantity"] = json!("999999999");
     too_large["lines"][0]["unit_price"] = json!("999999999");
     let large = write(
-        &db,
+        db,
         &services,
         &manager,
         "commerce.sales.order.create",
@@ -321,26 +354,26 @@ async fn main() -> Result<()> {
     )
     .await?;
     write(
-        &db,
+        db,
         &services,
         &manager,
         "commerce.sales.order.transition",
         json!({"company_id":1,"id":large["record"]["id"],"revision":1,"status":"confirmed"}),
     )
     .await?;
-    deliver(&db, &services, &admin).await?;
+    deliver(&pool, db, &services, &admin).await?;
     let large_source = ar
-        .sales_orders(&manager, 1, 0, 100)
+        .sales_orders(db, &manager, 1, 0, 100)
         .await?
         .into_iter()
         .find(|o| Some(o.order_id) == large["record"]["id"].as_i64())
         .unwrap();
     assert!(ar
-        .invoice_sales_order(&manager, 1, large_source.id, None)
+        .invoice_sales_order(db, &manager, 1, large_source.id, None)
         .await
         .is_err());
     assert!(!ar
-        .list_customers(&manager, 1)
+        .list_customers(db, &manager, 1)
         .await?
         .iter()
         .any(|c| c.code == "company_016"));
@@ -349,6 +382,7 @@ async fn main() -> Result<()> {
     );
     // The unattended path uses the Finance worker's own grants, not the seller.
     ar.create_tax_code(
+        db,
         &manager,
         1,
         &json!({"code":"STANDARD","name":"Six percent","rate":"6","account_id":account("2100")}),
@@ -359,7 +393,7 @@ async fn main() -> Result<()> {
         line["tax_rate"] = json!("6");
     }
     let automatic = write(
-        &db,
+        db,
         &services,
         &manager,
         "commerce.sales.order.create",
@@ -367,18 +401,18 @@ async fn main() -> Result<()> {
     )
     .await?;
     write(
-        &db,
+        db,
         &services,
         &manager,
         "commerce.sales.order.transition",
         json!({"company_id":1,"id":automatic["record"]["id"],"revision":1,"status":"confirmed"}),
     )
     .await?;
-    deliver(&db, &services, &admin).await?;
+    deliver(&pool, db, &services, &admin).await?;
     let automatic_id = automatic["record"]["id"].as_i64().unwrap();
     for key in ["admin.system.schedule.execute", "admin.tenancy.tenant.list"] {
         grants
-            .set_system(&admin, "scheduler", key, Some(true))
+            .set_system(db, &admin, "scheduler", key, Some(true))
             .await?;
     }
     for key in [
@@ -390,6 +424,7 @@ async fn main() -> Result<()> {
     ] {
         grants
             .set_system(
+                db,
                 &admin,
                 "finance-receivables-order-invoices",
                 key,
@@ -398,27 +433,22 @@ async fn main() -> Result<()> {
             .await?;
     }
     let schedule = services.get::<bilibi_base::schedule::Schedule>("base/schedule.store")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     schedule
-        .review(
-            &mut client,
-            &admin,
-            "finance/receivables-order-invoices",
-            true,
-        )
+        .review(client, &admin, "finance/receivables-order-invoices", true)
         .await?;
     schedule
         .run_now(
-            &mut client,
+            client,
             &admin,
             "finance/receivables-order-invoices",
             jiff::Timestamp::now(),
         )
         .await?
         .map_err(|e| format!("schedule refused: {e:?}"))?;
-    drop(client);
     let executor = Executor::from_services(
         &services,
+        &pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),
@@ -430,7 +460,7 @@ async fn main() -> Result<()> {
     let worker = tokio::spawn(executor.run(shutdown));
     let prepared = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            let rows = ar.sales_orders(&manager, 1, 0, 100).await?;
+            let rows = ar.sales_orders(db, &manager, 1, 0, 100).await?;
             if let Some(document) = rows
                 .iter()
                 .find(|o| o.order_id == automatic_id)
@@ -444,7 +474,7 @@ async fn main() -> Result<()> {
     .await;
     let _ = stop.send(true);
     worker.await??;
-    let automatic_invoice = ar.get_document(&manager, 1, prepared??).await?;
+    let automatic_invoice = ar.get_document(db, &manager, 1, prepared??).await?;
     assert_eq!(
         automatic_invoice.total.shown(installed.book.minor_units),
         "26.50"
@@ -458,7 +488,7 @@ async fn main() -> Result<()> {
     println!("PASS enabled each-tenant scheduled work creates a taxed draft under the Finance worker's own grants");
     // Leave another unready order for browser proof.
     let browser = write(
-        &db,
+        db,
         &services,
         &manager,
         "commerce.sales.order.create",
@@ -466,14 +496,14 @@ async fn main() -> Result<()> {
     )
     .await?;
     write(
-        &db,
+        db,
         &services,
         &manager,
         "commerce.sales.order.transition",
         json!({"company_id":1,"id":browser["record"]["id"],"revision":1,"status":"confirmed"}),
     )
     .await?;
-    deliver(&db, &services, &admin).await?;
+    deliver(&pool, db, &services, &admin).await?;
     println!(
         "Browser proof: an order remains waiting for tax code UNCONFIGURED on the Invoices page"
     );

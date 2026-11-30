@@ -143,19 +143,27 @@ impl Payments {
         })
     }
 
-    pub(super) async fn first(&mut self, scope: &Scope) -> Result<String> {
-        self.mounted(scope).await?;
+    pub(super) async fn first(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<String> {
+        self.mounted(db, scope).await?;
         self.body()
     }
 
     /// Load, then open Record receipt on the invoice the address named.
-    pub(super) async fn mounted(&mut self, scope: &Scope) -> Result<()> {
-        self.load(scope).await?;
+    pub(super) async fn mounted(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
+        self.load(db, scope).await?;
         if let Some(invoice) = self.receive.take() {
-            self.start_receipt(scope, Some(invoice)).await?;
+            self.start_receipt(db, scope, Some(invoice)).await?;
         } else if let Some(customer) = self.receive_from.take() {
-            self.start_receipt(scope, None).await?;
-            let open = self.open_invoices(scope, &customer.to_string()).await?;
+            self.start_receipt(db, scope, None).await?;
+            let open = self.open_invoices(db, scope, &customer.to_string()).await?;
             if let Some(draft) = &mut self.draft {
                 draft
                     .values
@@ -163,20 +171,25 @@ impl Payments {
                 draft.open = open;
             }
         } else if self.seen.is_some() && std::mem::take(&mut self.open_seen) {
-            self.start_seen(scope).await?;
+            self.start_seen(db, scope).await?;
         }
         Ok(())
     }
 
     /// Open the Record receipt dialog: today, the only open series, and for
     /// an invoice, its customer with what it still owes applied to it.
-    async fn start_receipt(&mut self, scope: &Scope, invoice: Option<i64>) -> Result<()> {
+    async fn start_receipt(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        invoice: Option<i64>,
+    ) -> Result<()> {
         if !self.can_record {
             self.flash.set(StatusKind::Error, DENIED);
             return Ok(());
         }
         let mut values =
-            HashMap::from([("payment_date".to_owned(), self.pages.today(scope).await)]);
+            HashMap::from([("payment_date".to_owned(), self.pages.today(db, scope).await)]);
         let mut open = self
             .series
             .iter()
@@ -189,6 +202,7 @@ impl Payments {
             let invoice: Option<Document> = self
                 .pages
                 .read(
+                    db,
                     scope,
                     "finance.receivables.document.get",
                     json!({"document_id": id}),
@@ -199,7 +213,7 @@ impl Payments {
             match invoice.filter(|d| d.outstanding.is_some_and(|m| m.is_positive())) {
                 Some(d) => {
                     let customer = d.customer_id.to_string();
-                    owed = self.open_invoices(scope, &customer).await?;
+                    owed = self.open_invoices(db, scope, &customer).await?;
                     let due = d
                         .outstanding
                         .map(|m| self.figures.shown(m))
@@ -247,10 +261,11 @@ impl Payments {
         accounts
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         (self.all, self.cut) = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.payment.list",
                 json!({}),
@@ -260,6 +275,7 @@ impl Payments {
         self.customers = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.customer.list",
                 json!({}),
@@ -270,6 +286,7 @@ impl Payments {
         self.series = self
             .pages
             .read_all(
+                db,
                 scope,
                 "finance.receivables.series.list",
                 json!({}),
@@ -277,15 +294,15 @@ impl Payments {
             )
             .await?
             .0;
-        self.accounts = self.pages.accounts(scope).await;
+        self.accounts = self.pages.accounts(db, scope).await;
         self.control = self
             .pages
-            .read(scope, "finance.receivables.setup.get", json!({}))
+            .read(db, scope, "finance.receivables.setup.get", json!({}))
             .await
             .ok()
             .and_then(|v| v["setup"]["receivable_account_id"].as_i64());
-        self.figures = self.pages.figures(scope).await;
-        self.can_record = self.pages.allowed(scope, POST_PAYMENTS).await?;
+        self.figures = self.pages.figures(db, scope).await;
+        self.can_record = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         Ok(())
     }
 
@@ -762,13 +779,19 @@ impl Payments {
     }
 
     /// The issued invoices of one customer that still owe something, oldest due first.
-    async fn open_invoices(&self, scope: &Scope, customer: &str) -> Result<Vec<Document>> {
+    async fn open_invoices(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        customer: &str,
+    ) -> Result<Vec<Document>> {
         let Ok(id) = customer.parse::<i64>() else {
             return Ok(vec![]);
         };
         let mut open: Vec<Document> = self
             .pages
             .read_all::<Document>(
+                db,
                 scope,
                 "finance.receivables.document.list",
                 json!({"customer_id": id, "kind": "invoice", "status": "issued"}),
@@ -785,6 +808,7 @@ impl Payments {
 
     async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         v: &serde_json::Value,
@@ -805,7 +829,7 @@ impl Payments {
                     self.list.next_sort(&column);
                 }
             }
-            "show_record" => self.start_receipt(scope, None).await?,
+            "show_record" => self.start_receipt(db, scope, None).await?,
             "cancel_record" => {
                 self.draft = None;
                 // Sent here by another page: Cancel goes back to it.
@@ -819,7 +843,7 @@ impl Payments {
                     d.values.get("customer_id").cloned().unwrap_or_default() != after
                 });
                 let open = if changed {
-                    Some(self.open_invoices(scope, &after).await?)
+                    Some(self.open_invoices(db, scope, &after).await?)
                 } else {
                     None
                 };
@@ -901,6 +925,7 @@ impl Payments {
                         match self
                             .pages
                             .write(
+                                db,
                                 scope,
                                 credential,
                                 "save_receipt",
@@ -925,7 +950,7 @@ impl Payments {
                                     .or_else(|| {
                                         record["id"].as_i64().map(|id| format!("{RECEIPTS}/{id}"))
                                     });
-                                self.load(scope).await?;
+                                self.load(db, scope).await?;
                             }
                             Written::Invalid(fields) => {
                                 draft.errors = Errors(fields);
@@ -959,12 +984,12 @@ impl LiveState<Scope, Error> for Payments {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match r.input {
-                LiveInput::Refresh => self.load(r.scope).await?,
+                LiveInput::Refresh => self.load(r.db, r.scope).await?,
                 LiveInput::Params(values) => {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
-                LiveInput::Event(v) => return self.event(r.scope, r.credential, v).await,
+                LiveInput::Event(v) => return self.event(r.db, r.scope, r.credential, v).await,
             }
             Ok(LiveBody {
                 html: self.body()?,

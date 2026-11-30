@@ -4,7 +4,7 @@
 //! then shows the ledger facade refusing and accepting what Bilimbi's does,
 //! with the database's own refusals last. Every line is the facade's actual
 //! answer; nothing here is a test double.
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_ledger::{
     AccountChange, AccountGroupChange, AccountType, Entry, EntryOwner, EntryQuery, Ledger,
     LedgerError, MinorUnits, Money, NewAccount, NewAccountGroup, NewBook, NewEntry, NewLine,
@@ -94,27 +94,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    let migrated = bilibi_database::migrate(&db, &modules).await?;
+    bilibi_web::verify_composition(db).await?;
+    let migrated = bilibi_database::migrate(db, &modules).await?;
     println!("mounted Domain modules: {:?}", bilibi_domains::MODULES);
     println!("migrations applied: {:?}", migrated.applied);
-    let services = bilibi_finance_walkthrough_fixture::services(&db, &modules)?;
+    let services = bilibi_finance_walkthrough_fixture::services(&pool, &modules)?;
 
-    bilibi_finance_walkthrough_fixture::adopter_setup::opening(&db, &services).await?;
-    let installed = install(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::receivables::run(&db, &services).await?;
+    bilibi_finance_walkthrough_fixture::adopter_setup::opening(&pool, db, &services).await?;
+    let installed = install(db, &services).await?;
+    bilibi_finance_walkthrough_fixture::receivables::run(&pool, db, &services).await?;
     println!("fixture book: {:?}", installed.book);
     for account in &installed.accounts {
         println!("fixture account: {account:?}");
     }
     let ledger = services.get::<Ledger>(SERVICE)?;
-    let manager = sign_in(&db, &services, 1, 1).await?;
-    let viewer = sign_in(&db, &services, 1, 2).await?;
-    let admin = sign_in(&db, &services, 1, 4).await?;
-    let other = sign_in(&db, &services, 2, 5).await?;
-    let contractor = sign_in(&db, &services, 1, 7).await?;
+    let manager = sign_in(db, &services, 1, 1).await?;
+    let viewer = sign_in(db, &services, 1, 2).await?;
+    let admin = sign_in(db, &services, 1, 4).await?;
+    let other = sign_in(db, &services, 2, 5).await?;
+    let contractor = sign_in(db, &services, 1, 7).await?;
     let find = |code: &str| {
         installed
             .accounts
@@ -132,12 +135,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\n== Books");
     show(
         "manager reads company 1's book",
-        ledger.get_book(&manager, COMPANY).await,
+        ledger.get_book(db, &manager, COMPANY).await,
     );
     show(
         "manager opens company 1's book again",
         ledger
             .open_book(
+                db,
                 &manager,
                 COMPANY,
                 &NewBook {
@@ -149,12 +153,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     show(
         "admin reads company 2's book",
-        ledger.get_book(&admin, 2).await,
+        ledger.get_book(db, &admin, 2).await,
     );
     show(
         "admin opens company 2's book with a bad currency and 5 minor units",
         ledger
             .open_book(
+                db,
                 &admin,
                 2,
                 &NewBook {
@@ -167,7 +172,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     show(
         "contractor (staff, affiliated with company 2) opens company 2's book as ' usd ' with 2 minor units",
         ledger
-            .open_book(
+            .open_book(db,
                 &contractor,
                 2,
                 &NewBook {
@@ -181,23 +186,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\n== Reach: grants, affiliation, tenancy, archival");
     show(
         "viewer (no affiliation, no tenant-wide reach) lists company 1's accounts",
-        ledger.list_accounts(&viewer, COMPANY).await,
+        ledger.list_accounts(db, &viewer, COMPANY).await,
     );
     show(
         "contractor (affiliated with company 2, no tenant-wide reach) reads company 1's book",
-        ledger.get_book(&contractor, COMPANY).await,
+        ledger.get_book(db, &contractor, COMPANY).await,
     );
     show(
         "manager (tenant-wide reach) reads company 2's book",
-        ledger.get_book(&manager, 2).await,
+        ledger.get_book(db, &manager, 2).await,
     );
     show(
         "tenant 2's manager reads company 1's book",
-        ledger.get_book(&other, COMPANY).await,
+        ledger.get_book(db, &other, COMPANY).await,
     );
     show(
         "tenant 2's manager reads tenant 2's company 100 book",
-        ledger.get_book(&other, 100).await,
+        ledger.get_book(db, &other, 100).await,
     );
     db.get()
         .await?
@@ -210,6 +215,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "admin opens archived company 3's book",
         ledger
             .open_book(
+                db,
                 &admin,
                 3,
                 &NewBook {
@@ -232,6 +238,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager adds 1000 again",
         ledger
             .create_account(
+                db,
                 &manager,
                 COMPANY,
                 &NewAccount::new("1000", "Petty cash", AccountType::Asset),
@@ -242,6 +249,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager adds a blank code and an over-long name",
         ledger
             .create_account(
+                db,
                 &manager,
                 COMPANY,
                 &NewAccount::new("  ", "n".repeat(201), AccountType::Asset),
@@ -251,7 +259,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     show(
         "manager designates an income account for retained earnings",
         ledger
-            .create_account(&manager, COMPANY, &{
+            .create_account(db, &manager, COMPANY, &{
                 let mut new = NewAccount::new("4100", "Other income", AccountType::Income);
                 new.retained_earnings = true;
                 new
@@ -261,7 +269,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     show(
         "manager groups an expense under the sales account (an account, not a group)",
         ledger
-            .create_account(&manager, COMPANY, &{
+            .create_account(db, &manager, COMPANY, &{
                 let mut new = NewAccount::new("5100", "Freight", AccountType::Expense);
                 new.parent_id = Some(sales);
                 new
@@ -271,7 +279,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     show(
         "manager groups an account under another company's account id",
         ledger
-            .create_account(&manager, COMPANY, &{
+            .create_account(db, &manager, COMPANY, &{
                 let mut new = NewAccount::new("1200", "Deposits", AccountType::Asset);
                 new.parent_id = Some(999_999);
                 new
@@ -282,6 +290,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager adds a group with a code an account already has",
         ledger
             .create_account_group(
+                db,
                 &manager,
                 COMPANY,
                 &NewAccountGroup::new("1000", "Current assets", AccountType::Asset),
@@ -290,6 +299,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let current = ledger
         .create_account_group(
+            db,
             &manager,
             COMPANY,
             &NewAccountGroup::new("1900", "Current assets", AccountType::Asset),
@@ -298,7 +308,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("manager adds group 1900 Current assets: {current:?}");
     let current = current.id;
     let nested = ledger
-        .create_account_group(&manager, COMPANY, &{
+        .create_account_group(db, &manager, COMPANY, &{
             let mut new = NewAccountGroup::new("1950", "Cash and bank", AccountType::Asset);
             new.parent_id = Some(current);
             new
@@ -309,7 +319,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     show(
         "manager adds an expense group inside the asset group 1900",
         ledger
-            .create_account_group(&manager, COMPANY, &{
+            .create_account_group(db, &manager, COMPANY, &{
                 let mut new = NewAccountGroup::new("5900", "Overheads", AccountType::Expense);
                 new.parent_id = Some(current);
                 new
@@ -320,6 +330,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager places group 1900 inside 1950, which sits inside 1900",
         ledger
             .update_account_group(
+                db,
                 &manager,
                 COMPANY,
                 current,
@@ -334,6 +345,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager changes group 1900 as an account",
         ledger
             .update_account(
+                db,
                 &manager,
                 COMPANY,
                 current,
@@ -348,6 +360,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager changes account 1000 as a group",
         ledger
             .update_account_group(
+                db,
                 &manager,
                 COMPANY,
                 cash,
@@ -359,7 +372,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await,
     );
     let petty = ledger
-        .create_account(&manager, COMPANY, &{
+        .create_account(db, &manager, COMPANY, &{
             let mut new = NewAccount::new("1010", "Petty cash", AccountType::Asset);
             new.parent_id = Some(nested);
             new
@@ -371,6 +384,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager renames 1010 and takes it out of its group",
         ledger
             .update_account(
+                db,
                 &manager,
                 COMPANY,
                 petty,
@@ -386,6 +400,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager puts account 1000 in group 1950 (a group of its type)",
         ledger
             .update_account(
+                db,
                 &manager,
                 COMPANY,
                 cash,
@@ -401,6 +416,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             ledger
                 .update_account(
+                    db,
                     &manager,
                     COMPANY,
                     receivables,
@@ -412,6 +428,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
             ledger
                 .update_account(
+                    db,
                     &manager,
                     COMPANY,
                     sales,
@@ -427,6 +444,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager renames group 1950 and moves it to the top",
         ledger
             .update_account_group(
+                db,
                 &manager,
                 COMPANY,
                 nested,
@@ -440,7 +458,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     show(
         "manager reads the chart's balances and group totals before any posting",
         ledger
-            .chart_balances(&manager, COMPANY, date(2026, 12, 31), None)
+            .chart_balances(db, &manager, COMPANY, date(2026, 12, 31), None)
             .await
             .map(|chart| {
                 chart
@@ -461,6 +479,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager deactivates 1010 (balance zero)",
         ledger
             .update_account(
+                db,
                 &manager,
                 COMPANY,
                 petty,
@@ -475,6 +494,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager moves the retained-earnings designation from 3100 to 3000",
         ledger
             .update_account(
+                db,
                 &manager,
                 COMPANY,
                 capital,
@@ -488,7 +508,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     show(
         "3100 after the move",
         ledger
-            .list_accounts(&manager, COMPANY)
+            .list_accounts(db, &manager, COMPANY)
             .await
             .map(|accounts| accounts.into_iter().find(|a| a.id == retained)),
     );
@@ -496,6 +516,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager designates the sales account",
         ledger
             .update_account(
+                db,
                 &manager,
                 COMPANY,
                 sales,
@@ -510,6 +531,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager updates an account id of another company",
         ledger
             .update_account(
+                db,
                 &manager,
                 COMPANY,
                 999_999,
@@ -523,7 +545,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     show(
         "admin (grant_all, tenant-wide) lists company 1's accounts",
         ledger
-            .list_accounts(&admin, COMPANY)
+            .list_accounts(db, &admin, COMPANY)
             .await
             .map(|accounts| accounts.len()),
     );
@@ -543,17 +565,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manual = PostOptions::default();
     ledger
         .create_account(
+            db,
             &contractor,
             2,
             &NewAccount::new("9000", "Company 2 cash", AccountType::Asset),
         )
         .await?;
-    let mut subscription = ledger.subscribe_postings(&manager, COMPANY).await?;
+    let mut subscription = ledger.subscribe_postings(db, &manager, COMPANY).await?;
     println!("manager subscribes to company 1's postings");
     show(
         "viewer (no affiliation) subscribes to company 1's postings",
         ledger
-            .subscribe_postings(&viewer, COMPANY)
+            .subscribe_postings(db, &viewer, COMPANY)
             .await
             .map(|_| ()),
     );
@@ -561,6 +584,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager posts to account group 1900: Dr 1900 / Cr 3000 5.00",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry(
@@ -579,6 +603,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager posts capital: Dr 1000 / Cr 3000 1,000.00",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &NewEntry {
@@ -610,6 +635,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let invoice_entry = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &entry(
@@ -634,7 +660,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     show(
         "manager reads group totals after the capital entry (1900 and 1950 hold accounts, never postings)",
         ledger
-            .chart_balances(&manager, COMPANY, date(2026, 12, 31), None)
+            .chart_balances(db, &manager, COMPANY, date(2026, 12, 31), None)
             .await
             .map(|chart| {
                 chart
@@ -655,6 +681,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager posts a second original entry for invoice:17",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry(
@@ -677,6 +704,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager posts one line, with a blank description",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry("   ", vec![NewLine::debit(cash, money("1.00"))]),
@@ -689,6 +717,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager posts debits 10.00 against credits 9.99",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry(
@@ -710,6 +739,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager posts a line with both sides and a line with neither",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry("Two sides", vec![both, none]),
@@ -723,6 +753,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager posts 1.005 into a two-place book, and a negative amount",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry(
@@ -742,6 +773,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager posts to the deactivated 1010, an unknown account and another company's account",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry(
@@ -760,6 +792,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager posts 1010 with it listed as a settlement account",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry(
@@ -781,6 +814,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager posts with a settlement account that is not the company's",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry(
@@ -820,6 +854,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &format!("manager posts with {step}"),
             ledger
                 .post_entry(
+                    db,
                     &manager,
                     COMPANY,
                     &entry(
@@ -853,35 +888,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     show(
         "viewer (no entries.post, no affiliation) posts",
         ledger
-            .post_entry(&viewer, COMPANY, &simple("Viewer"), &manual)
+            .post_entry(db, &viewer, COMPANY, &simple("Viewer"), &manual)
             .await
             .map(|e| brief(&e)),
     );
     show(
         "contractor (staff, affiliated with company 2) posts into company 2: no entries.post",
         ledger
-            .post_entry(&contractor, 2, &simple("Contractor"), &manual)
+            .post_entry(db, &contractor, 2, &simple("Contractor"), &manual)
             .await
             .map(|e| brief(&e)),
     );
     show(
         "admin posts into company 4, whose book is not open",
         ledger
-            .post_entry(&admin, 4, &simple("No book"), &manual)
+            .post_entry(db, &admin, 4, &simple("No book"), &manual)
             .await
             .map(|e| brief(&e)),
     );
     show(
         "admin posts into archived company 3",
         ledger
-            .post_entry(&admin, 3, &simple("Archived"), &manual)
+            .post_entry(db, &admin, 3, &simple("Archived"), &manual)
             .await
             .map(|e| brief(&e)),
     );
     show(
         "tenant 2's manager posts into company 1",
         ledger
-            .post_entry(&other, COMPANY, &simple("Other tenant"), &manual)
+            .post_entry(db, &other, COMPANY, &simple("Other tenant"), &manual)
             .await
             .map(|e| brief(&e)),
     );
@@ -889,6 +924,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager deactivates 1000, which holds a balance",
         ledger
             .update_account(
+                db,
                 &manager,
                 COMPANY,
                 cash,
@@ -908,9 +944,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             admin.clone(),
             simple(&format!("Concurrent {n}")),
         );
+        let mut work = pool.open();
         posts.push(tokio::spawn(async move {
             ledger
-                .post_entry(&admin, COMPANY, &simple, &PostOptions::default())
+                .post_entry(&mut work, &admin, COMPANY, &simple, &PostOptions::default())
                 .await
         }));
     }
@@ -921,7 +958,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     numbers.sort_unstable();
     println!("eight concurrent posts were numbered {numbers:?}");
     let latest = ledger
-        .list_entries(&manager, COMPANY, &EntryQuery::default())
+        .list_entries(db, &manager, COMPANY, &EntryQuery::default())
         .await?
         .iter()
         .map(|e| e.entry_number)
@@ -932,28 +969,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     show(
         "manager reads the invoice entry",
         ledger
-            .get_entry(&manager, COMPANY, invoice_entry.id)
+            .get_entry(db, &manager, COMPANY, invoice_entry.id)
             .await
             .map(|e| brief(&e)),
     );
     show(
         "manager reads an entry id that does not exist",
         ledger
-            .get_entry(&manager, COMPANY, 999_999)
+            .get_entry(db, &manager, COMPANY, 999_999)
             .await
             .map(|e| brief(&e)),
     );
     show(
         "viewer reads the invoice entry",
         ledger
-            .get_entry(&viewer, COMPANY, invoice_entry.id)
+            .get_entry(db, &viewer, COMPANY, invoice_entry.id)
             .await
             .map(|e| brief(&e)),
     );
     show(
         "contractor reads company 2 for company 1's entry id",
         ledger
-            .get_entry(&contractor, 2, invoice_entry.id)
+            .get_entry(db, &contractor, 2, invoice_entry.id)
             .await
             .map(|e| brief(&e)),
     );
@@ -963,7 +1000,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut pages = Vec::new();
     loop {
-        let entries = ledger.list_entries(&manager, COMPANY, &page).await?;
+        let entries = ledger.list_entries(db, &manager, COMPANY, &page).await?;
         pages.push(entries.iter().map(|e| e.entry_number).collect::<Vec<_>>());
         match entries.last() {
             Some(last) if entries.len() == 4 => page.after = Some((last.entry_date, last.id)),
@@ -975,6 +1012,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager lists entries on the sales account",
         ledger
             .list_entries(
+                db,
                 &manager,
                 COMPANY,
                 &EntryQuery {
@@ -989,6 +1027,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager lists entries through number 2",
         ledger
             .list_entries(
+                db,
                 &manager,
                 COMPANY,
                 &EntryQuery {
@@ -1003,6 +1042,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "manager lists entries dated after 1 October 2026",
         ledger
             .list_entries(
+                db,
                 &manager,
                 COMPANY,
                 &EntryQuery {
@@ -1018,6 +1058,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &format!("manager lists with limit {limit}"),
             ledger
                 .list_entries(
+                    db,
                     &manager,
                     COMPANY,
                     &EntryQuery {
@@ -1182,7 +1223,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    drop(client);
     println!("\n== Posting notices announce only committed entries");
     let raw_entry = |note: &str| {
         format!(
@@ -1194,8 +1234,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
              FROM (VALUES (1,'1000',3,0),(2,'4000',0,3)) v(n,code,debit,credit)"
         )
     };
-    let mut watcher = ledger.subscribe_postings(&manager, COMPANY).await?;
-    let mut neighbour = ledger.subscribe_postings(&contractor, 2).await?;
+    let mut watcher = ledger.subscribe_postings(db, &manager, COMPANY).await?;
+    let mut neighbour = ledger.subscribe_postings(db, &contractor, 2).await?;
     let client = db.get().await?;
     client.batch_execute("BEGIN").await?;
     client.batch_execute(&raw_entry("rolled back")).await?;
@@ -1215,13 +1255,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         heard(&mut watcher, Duration::from_millis(500)).await
     );
     client.batch_execute("COMMIT").await?;
-    drop(client);
     println!(
         "after COMMIT: {}",
         heard(&mut watcher, Duration::from_secs(5)).await
     );
     let refused = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &entry(
@@ -1247,7 +1287,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         heard(&mut watcher, Duration::from_millis(500)).await
     );
     let posted = ledger
-        .post_entry(&manager, COMPANY, &simple("Announced"), &manual)
+        .post_entry(db, &manager, COMPANY, &simple("Announced"), &manual)
         .await?;
     println!("manager posts entry {}", posted.entry_number);
     println!(
@@ -1277,19 +1317,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .get(0);
     println!("audit mutations recorded for finance.ledger.*: {audited}");
-    drop(client);
-    bilibi_finance_walkthrough_fixture::attachments::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::payables::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::payments::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::matching::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::periods::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::controls::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::totals::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::reports::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::reports::earnings_split(&db, &services).await?;
+    bilibi_finance_walkthrough_fixture::attachments::run(&pool, db, &services).await?;
+    bilibi_finance_walkthrough_fixture::payables::run(&pool, db, &services).await?;
+    bilibi_finance_walkthrough_fixture::payments::run(&pool, db, &services).await?;
+    bilibi_finance_walkthrough_fixture::matching::run(db, &services).await?;
+    bilibi_finance_walkthrough_fixture::periods::run(&pool, db, &services).await?;
+    bilibi_finance_walkthrough_fixture::controls::run(&pool, db, &services).await?;
+    bilibi_finance_walkthrough_fixture::totals::run(db, &services).await?;
+    bilibi_finance_walkthrough_fixture::reports::run(db, &services).await?;
+    bilibi_finance_walkthrough_fixture::reports::earnings_split(db, &services).await?;
 
     einvoice::prove(
-        &db,
+        db,
         &services,
         &einvoice::Actors {
             manager: &manager,
@@ -1299,18 +1338,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )
     .await?;
-    bilibi_finance_walkthrough_fixture::payroll::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::receivables_documents::run(&db, &services).await?;
+    bilibi_finance_walkthrough_fixture::payroll::run(&pool, db, &services).await?;
+    bilibi_finance_walkthrough_fixture::receivables_documents::run(&pool, db, &services).await?;
 
-    bilibi_finance_walkthrough_fixture::clearance::run(&db, &services, &manager, &viewer, &admin)
-        .await?;
-    bilibi_finance_walkthrough_fixture::reconciliation::run(&db, &services).await?;
+    bilibi_finance_walkthrough_fixture::clearance::run(
+        &pool, db, &services, &manager, &viewer, &admin,
+    )
+    .await?;
+    bilibi_finance_walkthrough_fixture::reconciliation::run(&pool, db, &services).await?;
 
     // NC2: reconciliation matching, reconciliations and statement-line posting.
-    bilibi_finance_walkthrough_fixture::reconciliation_matching::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::adopter_setup::reports(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::charts::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::chart_templates::run(&db, &services).await?;
-    bilibi_finance_walkthrough_fixture::reports::prove_closed_year_equity(&db, &services).await?;
+    bilibi_finance_walkthrough_fixture::reconciliation_matching::run(&pool, db, &services).await?;
+    bilibi_finance_walkthrough_fixture::adopter_setup::reports(db, &services).await?;
+    bilibi_finance_walkthrough_fixture::charts::run(db, &services).await?;
+    bilibi_finance_walkthrough_fixture::chart_templates::run(&pool, db, &services).await?;
+    bilibi_finance_walkthrough_fixture::reports::prove_closed_year_equity(db, &services).await?;
     Ok(())
 }

@@ -282,24 +282,24 @@ impl Years {
         })
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let companies = self.pages.companies(scope).await?;
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
+        let companies = self.pages.companies(db, scope).await?;
         let listed = self.listed(scope, &companies);
         let allowed = Allowed {
-            open: self.pages.allowed(scope, MANAGE_PERIODS).await?,
+            open: self.pages.allowed(db, scope, MANAGE_PERIODS).await?,
             close: self
                 .pages
-                .allowed(scope, capability_for("close_period"))
+                .allowed(db, scope, capability_for("close_period"))
                 .await?,
             reopen: self
                 .pages
-                .allowed(scope, capability_for("reopen_period"))
+                .allowed(db, scope, capability_for("reopen_period"))
                 .await?,
             lock: self
                 .pages
-                .allowed(scope, capability_for("lock_period"))
+                .allowed(db, scope, capability_for("lock_period"))
                 .await?,
-            post: self.pages.allowed(scope, crate::POST_ENTRIES).await?,
+            post: self.pages.allowed(db, scope, crate::POST_ENTRIES).await?,
         };
         let mut body = Html::EMPTY;
         let mut actions = Html::EMPTY;
@@ -335,8 +335,9 @@ impl Years {
             let many = listed.len() > 1;
             let mut unopened = 0;
             for company in &listed {
-                let (html, rows, open) =
-                    self.company_section(scope, company, allowed, many).await?;
+                let (html, rows, open) = self
+                    .company_section(db, scope, company, allowed, many)
+                    .await?;
                 if open {
                     body.push(&html);
                     shown += rows;
@@ -407,6 +408,7 @@ impl Years {
     /// is said as such, never shown as "no fiscal year".
     async fn company_section(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: &Company,
         allowed: Allowed,
@@ -422,7 +424,7 @@ impl Years {
             })?);
         }
         let id = |what: &str| format!("ledger-years-{what}-{}", company.id);
-        match self.pages.book_in(scope, company.id).await? {
+        match self.pages.book_in(db, scope, company.id).await? {
             Err(refused) => {
                 out.push(&unavailable(&id("refused"), "fiscal years", &refused)?);
                 return Ok((out, 0, true));
@@ -444,6 +446,7 @@ impl Years {
         let value = match self
             .pages
             .read_in(
+                db,
                 scope,
                 company.id,
                 "finance.ledger.fiscal_year.list",
@@ -919,16 +922,27 @@ impl Years {
 
     /// The company a period or year button names, still among those the
     /// person may work in. The contract proves the reach again when it reads.
-    async fn named(&self, scope: &Scope, company: i64) -> Result<Option<Company>> {
+    async fn named(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Option<Company>> {
         Ok(self
             .pages
-            .companies(scope)
+            .companies(db, scope)
             .await?
             .into_iter()
             .find(|c| c.id == company))
     }
 
-    async fn choose(&mut self, r: &LiveRequest<'_, Scope>, action: &str) -> Result<()> {
+    async fn choose(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        action: &str,
+    ) -> Result<()> {
         let mut parts = action.splitn(3, ':');
         let kind = parts.next().and_then(Kind::parse).ok_or(Error::Invalid)?;
         let company_id: i64 = parts
@@ -941,20 +955,20 @@ impl Years {
             .ok_or(Error::Invalid)?;
         if !self
             .pages
-            .allowed(r.scope, capability_for(kind.event()))
+            .allowed(db, scope, capability_for(kind.event()))
             .await?
         {
             self.flash.error(super::DENIED);
             return Ok(());
         }
-        let companies = self.pages.companies(r.scope).await?;
+        let companies = self.pages.companies(db, scope).await?;
         let Some(company) = companies.iter().find(|c| c.id == company_id).cloned() else {
             self.flash
                 .error("That company is not available to you. Reload the page.");
             return Ok(());
         };
         // The name comes from the ledger's own dates, never from the button.
-        let years = self.pages.years_in(r.scope, company.id).await?;
+        let years = self.pages.years_in(db, scope, company.id).await?;
         let named = years.ok().and_then(|years| {
             if kind.key() == "period_id" {
                 let period = years.iter().flat_map(|y| &y.periods).find(|p| p.id == id)?;
@@ -992,9 +1006,10 @@ impl Years {
             match self
                 .pages
                 .review_in(
-                    r.scope,
+                    db,
+                    scope,
                     company.id,
-                    r.credential,
+                    credential,
                     "choose",
                     kind.contract(),
                     json!({ kind.key(): id }),
@@ -1012,7 +1027,12 @@ impl Years {
         Ok(())
     }
 
-    async fn confirm(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn confirm(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some(mut choice) = self.choice.take() else {
             return Ok(());
         };
@@ -1024,8 +1044,9 @@ impl Years {
         match self
             .pages
             .commit(
-                r.scope,
-                r.credential,
+                db,
+                scope,
+                credential,
                 "do_confirm",
                 choice.kind.contract(),
                 review,
@@ -1046,7 +1067,12 @@ impl Years {
         Ok(())
     }
 
-    async fn reopen(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn reopen(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some(choice) = &mut self.choice else {
             return Ok(());
         };
@@ -1054,9 +1080,10 @@ impl Years {
         match self
             .pages
             .submit_in(
-                r.scope,
+                db,
+                scope,
                 choice.company,
-                r.credential,
+                credential,
                 "do_reopen",
                 choice.kind.contract(),
                 input,
@@ -1085,8 +1112,13 @@ impl Years {
     /// The day after `company`'s latest fiscal year ends, with that year's
     /// last day; `None` when the company has no year yet or its years cannot
     /// be read (the person then types the dates).
-    async fn follow_on(&self, scope: &Scope, company: i64) -> Result<Option<(Date, Date)>> {
-        let Ok(years) = self.pages.years_in(scope, company).await? else {
+    async fn follow_on(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Option<(Date, Date)>> {
+        let Ok(years) = self.pages.years_in(db, scope, company).await? else {
             return Ok(None);
         };
         Ok(years
@@ -1098,11 +1130,17 @@ impl Years {
     /// Point the dialog at `company`, proposing the dates that follow its
     /// previous year. A first day or last day the person already chose for
     /// the old proposal is kept as typed.
-    async fn aim(&self, scope: &Scope, opening: &mut Opening, company: i64) -> Result<()> {
+    async fn aim(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        opening: &mut Opening,
+        company: i64,
+    ) -> Result<()> {
         let start_was_proposed = opening.start == opening.follows;
         let end_was_calculated = opening.end == opening.calculated_end;
         opening.company = company;
-        let follow = self.follow_on(scope, company).await?;
+        let follow = self.follow_on(db, scope, company).await?;
         opening.follows = follow
             .map(|(start, _)| start.to_string())
             .unwrap_or_default();
@@ -1120,7 +1158,12 @@ impl Years {
         Ok(())
     }
 
-    async fn open_year(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn open_year(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some(mut opening) = self.opening.take() else {
             return Ok(());
         };
@@ -1134,9 +1177,10 @@ impl Years {
         match self
             .pages
             .review_in(
-                r.scope,
+                db,
+                scope,
                 opening.company,
-                r.credential,
+                credential,
                 "open_year",
                 "finance.ledger.fiscal_year.open",
                 input,
@@ -1154,7 +1198,12 @@ impl Years {
         Ok(())
     }
 
-    async fn confirm_open_year(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn confirm_open_year(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some(opening) = &mut self.opening else {
             return Ok(());
         };
@@ -1166,8 +1215,9 @@ impl Years {
         match self
             .pages
             .commit(
-                r.scope,
-                r.credential,
+                db,
+                scope,
+                credential,
                 "confirm_open_year",
                 "finance.ledger.fiscal_year.open",
                 review,
@@ -1176,7 +1226,7 @@ impl Years {
         {
             Ok(_) => {
                 self.opening = None;
-                let name = self.named(r.scope, company).await?.map(|c| c.name);
+                let name = self.named(db, scope, company).await?.map(|c| c.name);
                 self.flash.success(match name {
                     Some(name) => format!("The fiscal year of {name} is open."),
                     None => "The fiscal year is open.".to_owned(),
@@ -1193,8 +1243,8 @@ impl Years {
 
     /// Start the dialog on the company the page lists, else the session's
     /// current company, else the first the person may work in.
-    async fn open_dialog(&mut self, scope: &Scope) -> Result<()> {
-        let companies = self.pages.companies(scope).await?;
+    async fn open_dialog(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        let companies = self.pages.companies(db, scope).await?;
         let company = match self.pick {
             Pick::One(id) if companies.iter().any(|c| c.id == id) => Some(id),
             _ => Pages::company(scope)
@@ -1205,13 +1255,18 @@ impl Years {
             return Ok(());
         };
         let mut opening = Opening::default();
-        self.aim(scope, &mut opening, company).await?;
+        self.aim(db, scope, &mut opening, company).await?;
         self.opening = Some(opening);
         Ok(())
     }
 
     /// The form changed: a company, a first day or a last day.
-    async fn validate(&mut self, scope: &Scope, value: &serde_json::Value) -> Result<()> {
+    async fn validate(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        value: &serde_json::Value,
+    ) -> Result<()> {
         if let Some(mut opening) = self.opening.take() {
             let fields = params::form_values_checked(value, "year", params::FIELD_LIMIT)
                 .map_err(bilibi_database::Error::refused)?;
@@ -1228,8 +1283,8 @@ impl Years {
                 // A new company has its own previous year: `aim` proposes its
                 // dates for whatever was still the old proposal and keeps
                 // what the person typed.
-                Some(company) if self.named(scope, company).await?.is_some() => {
-                    self.aim(scope, &mut opening, company).await?;
+                Some(company) if self.named(db, scope, company).await?.is_some() => {
+                    self.aim(db, scope, &mut opening, company).await?;
                 }
                 _ => {
                     opening.calculated_end = default_end(&opening.start);
@@ -1403,8 +1458,8 @@ impl LiveState<Scope, Error> for Years {
             if let LiveInput::Event(value) = r.input {
                 match event_type(value)? {
                     "open_dialog" => {
-                        if self.pages.allowed(r.scope, MANAGE_PERIODS).await? {
-                            self.open_dialog(r.scope).await?;
+                        if self.pages.allowed(r.db, r.scope, MANAGE_PERIODS).await? {
+                            self.open_dialog(r.db, r.scope).await?;
                         }
                     }
                     "close_dialog" => self.opening = None,
@@ -1419,7 +1474,7 @@ impl LiveState<Scope, Error> for Years {
                             Err(_) => Pick::All,
                         };
                     }
-                    "validate" => self.validate(r.scope, value).await?,
+                    "validate" => self.validate(r.db, r.scope, value).await?,
                     "use_calculated_end" => {
                         if let Some(opening) = &mut self.opening {
                             opening.end = opening.calculated_end.clone();
@@ -1427,8 +1482,10 @@ impl LiveState<Scope, Error> for Years {
                             opening.refusal = Refusal::default();
                         }
                     }
-                    "open_year" => self.open_year(&r).await?,
-                    "confirm_open_year" => self.confirm_open_year(&r).await?,
+                    "open_year" => self.open_year(r.db, r.scope, r.credential).await?,
+                    "confirm_open_year" => {
+                        self.confirm_open_year(r.db, r.scope, r.credential).await?
+                    }
                     "cancel_open_review" => {
                         if let Some(opening) = &mut self.opening {
                             opening.review = None;
@@ -1436,11 +1493,11 @@ impl LiveState<Scope, Error> for Years {
                     }
                     "choose" => {
                         let action = value["action"].as_str().ok_or(Error::Invalid)?.to_owned();
-                        self.choose(&r, &action).await?
+                        self.choose(r.db, r.scope, r.credential, &action).await?
                     }
                     "cancel_choice" => self.choice = None,
-                    "do_confirm" => self.confirm(&r).await?,
-                    "do_reopen" => self.reopen(&r).await?,
+                    "do_confirm" => self.confirm(r.db, r.scope, r.credential).await?,
+                    "do_reopen" => self.reopen(r.db, r.scope, r.credential).await?,
                     "grid" => {
                         if let Some(columns) = &mut self.columns {
                             columns.handle(
@@ -1453,7 +1510,7 @@ impl LiveState<Scope, Error> for Years {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }

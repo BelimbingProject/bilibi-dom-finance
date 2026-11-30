@@ -5,7 +5,10 @@ use bilibi_module_registry::Services;
 use bilibi_settings::{Settings, Target};
 use serde_json::json;
 use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
-pub async fn credentials(db: &Db, services: &Services) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn credentials(
+    db: &mut Db,
+    services: &Services,
+) -> Result<(), Box<dyn std::error::Error>> {
     use bilibi_core::agent::{
         code_challenge, AgentAccess, AuthorizeParams, ClientRegistration, CodeExchange,
     };
@@ -15,12 +18,9 @@ pub async fn credentials(db: &Db, services: &Services) -> Result<(), Box<dyn std
     let admin = sign_in(db, services, 1, 4).await?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let settings = services.get::<Settings>("base/settings.store")?;
-    let mut c = db.get().await?;
+    let c = db.get_mut().await?;
     let mut tx = boundary
-        .begin(
-            &mut c,
-            admin.mutation_context("walkthrough.assets.credentials"),
-        )
+        .begin(c, admin.mutation_context("walkthrough.assets.credentials"))
         .await?;
     for key in [
         "agent_api.mcp_requests_per_minute",
@@ -40,10 +40,9 @@ pub async fn credentials(db: &Db, services: &Services) -> Result<(), Box<dyn std
         )
         .await?;
     tx.commit().await?;
-    drop(c);
     let access = services.get::<AgentAccess>("core/agent.grants")?;
     let callback = "https://example.test/asset-proof/callback";
-    let registration=access.register_client(&serde_json::from_value::<ClientRegistration>(json!({"client_name":"Fixed Assets lifecycle proof","redirect_uris":[callback],"token_endpoint_auth_method":"none"}))?).await?;
+    let registration=access.register_client(db, &serde_json::from_value::<ClientRegistration>(json!({"client_name":"Fixed Assets lifecycle proof","redirect_uris":[callback],"token_endpoint_auth_method":"none"}))?).await?;
     let client_id = registration["client_id"].as_str().ok_or(Error::Invalid)?;
     let resource = format!("{}/mcp", std::env::var("APP_ORIGIN")?.trim_end_matches('/'));
     let mut saved = serde_json::Map::new();
@@ -65,9 +64,10 @@ pub async fn credentials(db: &Db, services: &Services) -> Result<(), Box<dyn std
             code_challenge_method: "S256".into(),
             state: None,
         };
-        let code = access.authorize(&scope, &params, &resource).await?;
+        let code = access.authorize(db, &scope, &params, &resource).await?;
         let token = access
             .exchange_code(
+                db,
                 &CodeExchange {
                     code,
                     client_id: params.client_id,

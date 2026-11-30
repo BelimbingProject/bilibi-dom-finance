@@ -6,11 +6,12 @@ use crate::{
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_artifacts::{Operation, Owner, PdfOptions, Reference};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
 use bilibi_templates::Origin;
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofFuture, Scope};
 use qrcode::render::svg;
 use qrcode::QrCode;
 use rsa::sha2::{Digest, Sha256};
@@ -81,7 +82,7 @@ impl Owner for ArtifactOwner {
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -228,11 +229,12 @@ impl Einvoice {
     /// `finance.einvoice.pdf.generated`.
     pub async fn generate_pdf(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         document_id: i64,
     ) -> Result<PdfArtifact> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         // Recording the PDF on the document is a write, refused for an
         // archived company before an artifact is stored.
@@ -256,22 +258,19 @@ impl Einvoice {
             .template_version(identity.template_version.clone())
             .data_version(identity.data_version.clone());
         let owned = self.artifacts.for_owner(scope, company, &ArtifactOwner);
-        let stored = Box::pin(owned.render_inline_document(
-            &mut client,
-            reference(document_id),
-            inline,
-            &options,
-        ))
-        .await
-        .map_err(artifacts)?;
+        let stored =
+            Box::pin(owned.render_inline_document(db, reference(document_id), inline, &options))
+                .await
+                .map_err(artifacts)?;
         let artifact = PdfArtifact {
             artifact_id: stored.document.id,
             byte_size: stored.document.byte_size,
             sha256: stored.document.sha256,
         };
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 Writer::Session(VIEW),
@@ -416,11 +415,12 @@ impl Einvoice {
     /// The PDF download (`finance.einvoice.view`) for the current document state.
     pub async fn read_pdf(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         artifact_id: &str,
     ) -> Result<PdfFile> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let company =
             OrganisationId::new(company_id).map_err(|_| EinvoiceError::CompanyNotFound)?;
@@ -428,7 +428,7 @@ impl Einvoice {
         let document = self
             .artifacts
             .for_owner(scope, company, &owner)
-            .read(&mut client, artifact_id)
+            .read(client, artifact_id)
             .await
             .map_err(artifacts)?;
         let document_id = document
@@ -475,7 +475,7 @@ impl Einvoice {
             Some(pdf) => match self
                 .artifacts
                 .for_owner(scope, company, &owner)
-                .read(&mut client, &pdf.artifact_id)
+                .read(client, &pdf.artifact_id)
                 .await
             {
                 Ok(copy) => Some(copy.bytes),
@@ -488,10 +488,11 @@ impl Einvoice {
             Some(bytes) => bytes,
             None => self
                 .artifacts
-                .print_document(&client, current.inline)
+                .print_document(db, current.inline)
                 .await
                 .map_err(artifacts)?,
         };
+        let client = db.get().await.map_err(Error::from)?;
         let latest = documents::events(&**client, scope.tenant(), company_id, document_id).await?;
         if source_sequence(&latest) != source_sequence(&view.events) {
             return Err(EinvoiceError::Artifacts("print_inputs_changed"));

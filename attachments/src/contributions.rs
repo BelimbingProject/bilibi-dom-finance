@@ -48,7 +48,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/attachments", proven
     domains: &[],
     verbs: &[],
     capabilities: &[C::company(VIEW), C::tenant(CREATE), C::tenant(DELETE), C::tenant(MANAGE_RETENTION)],
-    roles: &[RoleDefinition {
+    roles: &[RoleDefinition::staff(&CAPABILITIES), RoleDefinition {
         code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly",
         grant_all: false, capabilities: &CAPABILITIES,
     }, RoleDefinition {

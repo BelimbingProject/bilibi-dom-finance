@@ -229,23 +229,25 @@ impl Publication {
 impl Accounts {
     pub(super) async fn publication_event(
         &mut self,
-        r: &LiveRequest<'_, Scope>,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
         value: &Value,
         event: &str,
     ) -> Result<()> {
-        if !self.pages.allowed(r.scope, MANAGE_TEMPLATES).await? {
+        if !self.pages.allowed(db, scope, MANAGE_TEMPLATES).await? {
             self.flash
                 .error("You do not have permission to manage chart templates.");
             return Ok(());
         }
         if matches!(event, "publish_chart" | "propose_chart") {
-            let Some(company) = Pages::company(r.scope) else {
+            let Some(company) = Pages::company(scope) else {
                 return Ok(());
             };
-            let chart = self.pages.chart(r.scope).await?.unwrap_or_default();
+            let chart = self.pages.chart(db, scope).await?.unwrap_or_default();
             let listed = match self
                 .pages
-                .read(r.scope, "finance.ledger.chart_template.list", json!({}))
+                .read(db, scope, "finance.ledger.chart_template.list", json!({}))
                 .await?
             {
                 Read::Found(v) => v,
@@ -279,7 +281,7 @@ impl Accounts {
             .collect();
             self.publication = Some(Publication {
                 company,
-                company_name: self.pages.company_name(r.scope).await?,
+                company_name: self.pages.company_name(db, scope).await?,
                 proposal: event == "propose_chart",
                 key: if event == "propose_chart" {
                     listed["proposal"]["configured"]
@@ -309,7 +311,7 @@ impl Accounts {
         let Some(draft) = &mut self.publication else {
             return Ok(());
         };
-        if Pages::company(r.scope) != Some(draft.company) {
+        if Pages::company(scope) != Some(draft.company) {
             self.publication = None;
             self.flash
                 .error("The current company changed. Review the template again.");
@@ -335,8 +337,9 @@ impl Accounts {
                 match self
                     .pages
                     .review(
-                        r.scope,
-                        r.credential,
+                        db,
+                        scope,
+                        credential,
                         event,
                         draft.contract(),
                         draft.input(),
@@ -357,7 +360,7 @@ impl Accounts {
                 if let Some(review) = draft.review.take() {
                     match self
                         .pages
-                        .commit(r.scope, r.credential, event, draft.contract(), review)
+                        .commit(db, scope, credential, event, draft.contract(), review)
                         .await?
                     {
                         Ok(_) => {

@@ -17,6 +17,7 @@
 //! path (`buyer.address.state_code`, `lines[2].tax_rate`).
 use crate::authority::{Authority, ValidationContext};
 use crate::FieldError;
+use bilibi_database::Db;
 use jiff::civil::Date;
 use jiff::Timestamp;
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -90,11 +91,12 @@ impl crate::Einvoice {
     /// The caller must supply authority-specific fields and validate the draft.
     pub async fn prefill_party(
         &self,
+        db: &Db,
         scope: &bilibi_tenancy::Scope,
         company_id: i64,
         counterparty_id: i64,
     ) -> crate::Result<DraftParty> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.prefill_party_on(&**client, scope, company_id, counterparty_id)
             .await
     }

@@ -85,6 +85,7 @@ impl ItemChoice<'_> {
 /// One tax code's item saved from its place on a page (`id` is `source-id`).
 /// The outcome goes to `statuses` under that key; `true` when it was saved.
 pub(super) async fn save(
+    db: &mut bilibi_database::Db,
     pages: &Pages,
     scope: &Scope,
     v: &serde_json::Value,
@@ -107,7 +108,7 @@ pub(super) async fn save(
         );
         return Ok(false);
     }
-    if !pages.allowed(scope, MANAGE_SETTINGS).await? {
+    if !pages.allowed(db, scope, MANAGE_SETTINGS).await? {
         statuses.put(key, CommitStatus::Error(DENIED.into()));
         return Ok(false);
     }
@@ -118,7 +119,7 @@ pub(super) async fn save(
         reason: None,
     };
     let result = match super::company(scope) {
-        Some(c) => pages.sst.map_tax_code(scope, c, &input).await,
+        Some(c) => pages.sst.map_tax_code(db, scope, c, &input).await,
         None => Err(SstError::Unauthorized),
     };
     match result {

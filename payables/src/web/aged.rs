@@ -122,7 +122,11 @@ impl Aged {
         })
     }
 
-    pub(super) async fn reload(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn reload(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         self.aged = None;
         self.unavailable = false;
         let Some(company) = company(scope) else {
@@ -131,13 +135,14 @@ impl Aged {
         };
         let as_of = match self.as_of {
             Some(date) => date,
-            None => self.pages.today(scope).await?,
+            None => self.pages.today(db, scope).await?,
         };
-        self.units = self.pages.units(scope).await;
+        self.units = self.pages.units(db, scope).await;
         let answer = self
             .pages
             .contracts
             .read(
+                db,
                 scope,
                 "finance.payables.aging.get",
                 &serde_json::json!({"company_id":company,"as_of":as_of.to_string()}),
@@ -241,10 +246,10 @@ impl Aged {
         render(table)
     }
 
-    pub(super) async fn body(&self, scope: &Scope) -> Result<String> {
+    pub(super) async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
         let as_of = match self.as_of {
             Some(date) => date,
-            None => self.pages.today(scope).await?,
+            None => self.pages.today(db, scope).await?,
         };
         let toolbar = FilterToolbar {
             event: "filters",
@@ -512,7 +517,7 @@ impl LiveState<Scope, Error> for Aged {
                 },
             };
             if reload {
-                self.reload(r.scope).await?;
+                self.reload(r.db, r.scope).await?;
             }
             let mut query = HashMap::new();
             if let Some(date) = self.as_of {
@@ -523,7 +528,7 @@ impl LiveState<Scope, Error> for Aged {
                 query.insert("bucket".to_owned(), bucket.to_string());
             }
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 query,
                 ..LiveBody::default()
             })

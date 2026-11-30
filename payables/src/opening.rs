@@ -2,6 +2,7 @@
 //! recording purchases, tax or a second control-account posting.
 use crate::*;
 use bilibi_database::Change;
+use bilibi_database::Db;
 use bilibi_finance_ledger::{AccountType, EntryOwner, OpeningContext, PartyLinks};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -588,14 +589,15 @@ impl Payables {
     }
     pub async fn import_opening_bills(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         input: &Value,
     ) -> Result<Value> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 POST_DOCUMENTS,

@@ -81,7 +81,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
         C::tenant(MANAGE_CONTROLLED_BOOKKEEPING), C::tenant(REVIEW_LATE_RECORDINGS), C::tenant(SUBMIT_JOURNALS),
         C::tenant(APPROVE_JOURNALS), C::tenant(REVIEW_EXCEPTIONS),
     ],
-    roles: &[RoleDefinition {
+    roles: &[RoleDefinition::staff(&CAPABILITIES), RoleDefinition {
         code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly",
         grant_all: false, capabilities: &CAPABILITIES,
     }, RoleDefinition {

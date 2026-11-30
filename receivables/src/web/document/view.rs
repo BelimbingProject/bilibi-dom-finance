@@ -23,7 +23,7 @@ use bilibi_ui::{
 use serde_json::Value;
 
 impl Document {
-    pub(super) async fn body(&mut self, scope: &Scope) -> Result<String> {
+    pub(super) async fn body(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
         let back = render(BackLink {
             href: INVOICES,
             id: "receivables-invoice-back",
@@ -45,7 +45,7 @@ impl Document {
                 None,
             );
         };
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let mut mentioned = vec![
             d.issued_by_user_id,
             d.issued_by_impersonator_id,
@@ -59,7 +59,7 @@ impl Document {
                 mentioned.push(e.actor_impersonator_id);
             }
         }
-        let people = self.pages.people(scope, mentioned).await?;
+        let people = self.pages.people(db, scope, mentioned).await?;
         let kind = f::kind_label(&d.kind);
         let customer_name = d
             .party_name
@@ -73,7 +73,12 @@ impl Document {
             .opening
             .as_ref()
             .is_some_and(|o| !o["replaced_by_batch_id"].is_null());
-        let owed = match self.pages.today(scope).await.parse::<jiff::civil::Date>() {
+        let owed = match self
+            .pages
+            .today(db, scope)
+            .await
+            .parse::<jiff::civil::Date>()
+        {
             Ok(today) if !self.balance_pins.is_object() => crate::records::owed(
                 &d.kind,
                 &d.status,

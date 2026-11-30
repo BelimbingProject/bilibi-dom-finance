@@ -36,14 +36,14 @@ impl Trial {
         }
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
         let mut body = Html::EMPTY;
         let mut shown = 0;
         let mut query = HashMap::new();
         if Pages::company(scope).is_none() {
             body.push(&no_company("ledger-trial-no-company")?);
         } else {
-            match self.pages.book(scope).await? {
+            match self.pages.book(db, scope).await? {
                 Err(refused) => body.push(&unavailable("ledger-trial-refused", "the trial balance", &refused)?),
                 Ok(state) if state.book.is_none() => body.push(&render(
                     EmptyState::missing(
@@ -55,7 +55,7 @@ impl Trial {
                 Ok(_) => {
                     let as_of = match &self.as_of {
                         Some(date) => date.clone(),
-                        None => self.pages.today(scope).await?.to_string(),
+                        None => self.pages.today(db, scope).await?.to_string(),
                     };
                     let mut input = json!({"as_of": as_of});
                     if let Some(pin) = self.pin {
@@ -63,7 +63,7 @@ impl Trial {
                     }
                     match self
                         .pages
-                        .read(scope, "finance.ledger.trial_balance.get", input)
+                        .read(db, scope, "finance.ledger.trial_balance.get", input)
                         .await?
                     {
                         Read::Found(value) => match view::parse::<view::TrialBalance>(value) {
@@ -314,7 +314,7 @@ impl LiveState<Scope, Error> for Trial {
                     _ => return Err(Error::Invalid),
                 },
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }

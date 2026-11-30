@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 impl Vendors {
     pub(super) async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         credential: &str,
         v: &Value,
@@ -27,15 +28,15 @@ impl Vendors {
                 | "save_vendor"
                 | "record_vendor_relationship"
                 | bilibi_records::DROP_EVENT
-        ) && !self.pages.allowed(s, MANAGE_SETTINGS).await?
+        ) && !self.pages.allowed(db, s, MANAGE_SETTINGS).await?
         {
             self.notice = Some((
                 StatusKind::Error,
                 "You do not have permission to manage suppliers.".into(),
             ));
-            self.reload(s).await?;
+            self.reload(db, s).await?;
             return Ok(LiveBody {
-                html: self.body(s).await?,
+                html: self.body(db, s).await?,
                 ..LiveBody::default()
             });
         }
@@ -52,13 +53,13 @@ impl Vendors {
                 );
             }
             "show_vendor" => {
-                if self.pages.allowed(s, MANAGE_SETTINGS).await? {
-                    self.open_create(s).await?;
+                if self.pages.allowed(db, s, MANAGE_SETTINGS).await? {
+                    self.open_create(db, s).await?;
                 }
             }
             bilibi_records::DROP_EVENT => {
                 let text = v["records"].as_str().ok_or(Error::Invalid)?;
-                self.receive_drop(s, text).await?;
+                self.receive_drop(db, s, text).await?;
             }
             "cancel_vendor" => {
                 self.create = None;
@@ -67,14 +68,14 @@ impl Vendors {
             "search_companies" => {
                 if let Some(c) = &mut self.create {
                     c.chooser
-                        .search(&context, s, v["query"].as_str().unwrap_or(""))
+                        .search(db, &context, s, v["query"].as_str().unwrap_or(""))
                         .await?;
                 }
             }
             "pick_companies" => {
                 if let Some(c) = &mut self.create {
                     c.chooser
-                        .pick(&context, s, v["value"].as_str().ok_or(Error::Invalid)?)
+                        .pick(db, &context, s, v["value"].as_str().ok_or(Error::Invalid)?)
                         .await?;
                     c.errors = PartyErrors::default();
                 }
@@ -97,7 +98,12 @@ impl Vendors {
             "use_candidate" => {
                 if let Some(c) = &mut self.create {
                     c.chooser
-                        .use_candidate(&context, s, v["company"].as_str().ok_or(Error::Invalid)?)
+                        .use_candidate(
+                            db,
+                            &context,
+                            s,
+                            v["company"].as_str().ok_or(Error::Invalid)?,
+                        )
                         .await?;
                     c.errors = PartyErrors::default();
                 }
@@ -122,7 +128,7 @@ impl Vendors {
                             vec!["must be between 0 and 3650".into()],
                         )]));
                         return Ok(LiveBody {
-                            html: self.body(s).await?,
+                            html: self.body(db, s).await?,
                             ..LiveBody::default()
                         });
                     };
@@ -139,6 +145,7 @@ impl Vendors {
                                 .chooser
                                 .chooser()
                                 .submit_composed(
+                                    db,
                                     &context,
                                     s,
                                     credential,
@@ -173,6 +180,7 @@ impl Vendors {
                                 .chooser
                                 .chooser()
                                 .submit_composed(
+                                    db,
                                     &context,
                                     s,
                                     credential,
@@ -248,6 +256,7 @@ impl Vendors {
                 let status = match self
                     .pages
                     .write(
+                        db,
                         s,
                         credential,
                         event,
@@ -273,6 +282,7 @@ impl Vendors {
                     .ok_or(Error::Invalid)?;
                 let target = self.all.iter().find(|v| v.id == id).ok_or(Error::Invalid)?;
                 let recorded = record_party_relationship(
+                    db,
                     &context,
                     s,
                     credential,
@@ -291,9 +301,9 @@ impl Vendors {
             }
             _ => return Err(Error::Invalid),
         }
-        self.reload(s).await?;
+        self.reload(db, s).await?;
         Ok(LiveBody {
-            html: self.body(s).await?,
+            html: self.body(db, s).await?,
             query: self.list.to_params(),
             ..LiveBody::default()
         })

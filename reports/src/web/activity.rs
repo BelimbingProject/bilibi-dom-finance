@@ -3,7 +3,7 @@ use super::figures::{amount, render as fig_render, row, table, text, EntryLink};
 use super::{Pages, PATH};
 use crate::AccountActivity;
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{Clock, DisplayContext, FinancialYears, Format, Period, Precision};
 use bilibi_finance_ledger::People;
 use bilibi_tenancy::Scope;
@@ -179,6 +179,7 @@ pub(super) fn activity(
 
 pub(super) async fn financial_years(
     pages: &Pages,
+    db: &mut Db,
     scope: &Scope,
     today: jiff::civil::Date,
 ) -> Result<Option<FinancialYears>> {
@@ -191,7 +192,7 @@ pub(super) async fn financial_years(
         }
         let page = match pages
             .contracts
-            .read(scope, "finance.ledger.fiscal_year.list", &input)
+            .read(db, scope, "finance.ledger.fiscal_year.list", &input)
             .await
         {
             Ok(page) => page,
@@ -234,8 +235,8 @@ pub(super) async fn financial_years(
     }
 }
 
-pub(super) async fn display(pages: &Pages, scope: &Scope) -> Result<DisplayContext> {
-    let client = pages.reports.db.get().await?;
+pub(super) async fn display(pages: &Pages, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+    let client = db.get().await?;
     let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
     pages
         .display
@@ -245,6 +246,7 @@ pub(super) async fn display(pages: &Pages, scope: &Scope) -> Result<DisplayConte
 
 pub(super) async fn default_custom_period(
     pages: &Pages,
+    db: &mut Db,
     scope: &Scope,
     query: &mut HashMap<String, String>,
 ) -> Result<()> {
@@ -257,6 +259,7 @@ pub(super) async fn default_custom_period(
     let book = pages
         .contracts
         .read(
+            db,
             scope,
             "finance.ledger.book.get",
             &serde_json::json!({"company_id": company(scope)?}),

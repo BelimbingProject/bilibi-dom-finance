@@ -48,11 +48,17 @@ impl View {
         })
     }
 
-    pub(super) async fn load(&mut self, pages: &super::Pages, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        pages: &super::Pages,
+        scope: &Scope,
+    ) -> Result<()> {
         let cid = company(scope)?;
         let res = pages
             .contracts
             .read(
+                db,
                 scope,
                 "finance.reports.cash_flow_classifications.get",
                 &json!({"company_id": cid}),
@@ -68,7 +74,7 @@ impl View {
             .flatten()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect();
-        let client = pages.reports.db.get().await?;
+        let client = db.get().await?;
         self.can_manage = bilibi_company::authorize_work_target(
             &**client,
             scope,
@@ -82,6 +88,7 @@ impl View {
 
     pub(super) async fn save(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &super::Pages,
         scope: &Scope,
         credential: &str,
@@ -101,13 +108,14 @@ impl View {
         match pages
             .contracts
             .submit(
+                db,
                 &call,
                 json!({"company_id": cid, "account": code, "classification": chosen}),
             )
             .await
         {
             Ok(_) => {
-                self.load(pages, scope).await?;
+                self.load(db, pages, scope).await?;
                 self.statuses.put(key, CommitStatus::Saved);
                 Ok(None)
             }

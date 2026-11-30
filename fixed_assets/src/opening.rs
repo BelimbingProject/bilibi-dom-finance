@@ -2,6 +2,7 @@
 //! dates and accumulation remain evidence; future runs start at conversion.
 use crate::*;
 use bilibi_agent_api::OperationClient;
+use bilibi_database::Db;
 use bilibi_finance_ledger::{EntryOwner, OpeningContext};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -336,14 +337,15 @@ impl FixedAssets {
     }
     pub async fn import_opening_register(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         input: &Value,
     ) -> Result<Value> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 ACQUIRE,

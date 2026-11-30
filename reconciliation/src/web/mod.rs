@@ -34,7 +34,6 @@ const DENIED: &str = "You do not have permission to do that.";
 
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub reconciliation: Arc<Reconciliation>,
     pub ledger: Arc<Ledger>,
     pub attachments: Arc<Attachments>,
@@ -108,8 +107,8 @@ fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
 impl Pages {
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         match bilibi_company::authorize_work_target(&**client, scope, company(scope)?, capability)
             .await
         {
@@ -119,8 +118,8 @@ impl Pages {
         }
     }
     /// The current company's name, as a page names what it changes.
-    async fn company_name(&self, scope: &Scope) -> Result<String> {
-        let client = self.db.get().await?;
+    async fn company_name(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let client = db.get().await?;
         Ok(self
             .parties
             .organisation_name(
@@ -136,14 +135,15 @@ impl Pages {
     /// The names of the people a page mentions ("Ana Lim", never "user 5").
     async fn people(
         &self,
+        db: &Db,
         scope: &Scope,
         ids: impl IntoIterator<Item = Option<i64>>,
     ) -> Result<bilibi_finance_ledger::People> {
-        let client = self.db.get().await?;
+        let client = db.get().await?;
         Ok(bilibi_finance_ledger::People::read(&self.directory, &**client, scope, ids).await)
     }
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self.locales.resolve(&**client, scope, None).await?.locale;
         self.display.display(&**client, scope, None, locale).await
     }
@@ -172,12 +172,13 @@ impl Pages {
     /// `page_title`, or `None` when the record is out of reach.
     async fn record_title(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         operation: &str,
         id: i64,
     ) -> Result<Option<String>> {
         let company = company(scope)?;
-        let account = |id| self.reconciliation.get_bank_account(scope, company, id);
+        let account = |id| self.reconciliation.get_bank_account(db, scope, company, id);
         Ok(match operation {
             "account" => format::told(account(id).await)?.ok().map(|a| a.name),
             "matching" => format::told(account(id).await)?
@@ -186,7 +187,7 @@ impl Pages {
             "reconciliation" => {
                 match format::told(
                     self.reconciliation
-                        .get_reconciliation(scope, company, id)
+                        .get_reconciliation(db, scope, company, id)
                         .await,
                 )? {
                     Ok(r) => format::told(account(r.bank_account_id).await)?
@@ -249,6 +250,7 @@ impl Page<Scope, Error> for Pages {
             let mut state = self.state(&request)?;
             let body = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -257,7 +259,7 @@ impl Page<Scope, Error> for Pages {
             let title = if request.operation == "index" {
                 None
             } else {
-                self.record_title(scope, request.operation, path_id(&request)?)
+                self.record_title(request.db, scope, request.operation, path_id(&request)?)
                     .await?
             };
             Ok(PageBody {
@@ -275,12 +277,12 @@ impl Page<Scope, Error> for Pages {
                 // connects, so these two follow the books.
                 "matching" => Box::new(
                     matching::Matching::new(self, path_id(&request)?)?
-                        .follow(Follow::subscribe(self, scope).await),
+                        .follow(Follow::subscribe(request.db, self, scope).await),
                 ),
                 "reconciliation" => Box::new(
                     reconciliation::Detail::new(self, path_id(&request)?)?
                         .returned(request.query)
-                        .follow(Follow::subscribe(self, scope).await),
+                        .follow(Follow::subscribe(request.db, self, scope).await),
                 ),
                 _ => self.state(&request)?,
             };
@@ -302,9 +304,13 @@ pub(super) struct Follow {
     tenant: i64,
 }
 impl Follow {
-    async fn subscribe(pages: &Pages, scope: &Scope) -> Self {
+    async fn subscribe(db: &mut bilibi_database::Db, pages: &Pages, scope: &Scope) -> Self {
         let posting = match company(scope) {
-            Ok(company) => pages.ledger.subscribe_postings(scope, company).await.ok(),
+            Ok(company) => pages
+                .ledger
+                .subscribe_postings(db, scope, company)
+                .await
+                .ok(),
             Err(_) => None,
         };
         Self {

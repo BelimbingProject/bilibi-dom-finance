@@ -67,7 +67,12 @@ impl State {
         Ok(actions)
     }
 
-    pub(super) async fn detail(&self, scope: &Scope, company: i64) -> Result<Html> {
+    pub(super) async fn detail(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Html> {
         let record = self.records.first().ok_or(Error::NotFound)?;
         let label = record["source_reference"].as_str().unwrap_or("");
         let mut body = match &self.message {
@@ -163,6 +168,7 @@ impl State {
         })?);
         let book = self
             .read(
+                db,
                 scope,
                 "finance.ledger.book.get",
                 json!({"company_id":company}),

@@ -1,5 +1,6 @@
 //! Bilimbi.Finance.FixedAssets category defaults: revisions replace, never edit.
 use crate::*;
+use bilibi_database::Db;
 use bilibi_finance_ledger::AccountType;
 use serde_json::{json, Value};
 use store::Table;
@@ -7,41 +8,38 @@ use store::Table;
 impl FixedAssets {
     pub async fn create_category(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         name: &str,
         input: &RevisionInput,
     ) -> Result<CategoryRevision> {
-        self.save_category(s, company, None, Some(name), input)
+        self.save_category(db, s, company, None, Some(name), input)
             .await
     }
     pub async fn revise_category(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         category_id: i64,
         input: &RevisionInput,
     ) -> Result<CategoryRevision> {
-        self.save_category(s, company, Some(category_id), None, input)
+        self.save_category(db, s, company, Some(category_id), None, input)
             .await
     }
     async fn save_category(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         category_id: Option<i64>,
         name: Option<&str>,
         input: &RevisionInput,
     ) -> Result<CategoryRevision> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                CONFIGURE,
-                "finance.fixed-assets.category",
-            )
+            .write(c, s, company, CONFIGURE, "finance.fixed-assets.category")
             .await?;
         let revision = self
             .save_category_on(&mut tx, s, company, category_id, name, input)
@@ -158,8 +156,8 @@ impl FixedAssets {
         let revision = store::revision(tx.sql(), s.tenant(), company, result).await?;
         Ok(revision)
     }
-    pub async fn list_categories(&self, s: &Scope, company: i64) -> Result<Vec<Category>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_categories(&self, db: &Db, s: &Scope, company: i64) -> Result<Vec<Category>> {
+        let c = db.get().await.map_err(Error::from)?;
         self.list_categories_on(&**c, s, company).await
     }
     /// Authorized category history on the caller's connection.

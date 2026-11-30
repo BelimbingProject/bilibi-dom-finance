@@ -22,6 +22,7 @@ pub(super) struct State {
 }
 impl State {
     pub(super) async fn new(
+        db: &mut Db,
         pages: Pages,
         scope: &Scope,
         query: &HashMap<String, String>,
@@ -29,7 +30,7 @@ impl State {
         let input = json!({"company_id":company(scope)?});
         let value = pages
             .contracts
-            .read(scope, "finance.reports.sections.get", &input)
+            .read(db, scope, "finance.reports.sections.get", &input)
             .await
             .map_err(|_| Error::Internal)?;
         let sections = value["result"]["sections"]
@@ -41,7 +42,7 @@ impl State {
         loop {
             let page = pages
                 .contracts
-                .read(scope, "finance.ledger.account.list", &input)
+                .read(db, scope, "finance.ledger.account.list", &input)
                 .await
                 .map_err(|_| Error::Internal)?;
             for account in page["result"]["records"].as_array().into_iter().flatten() {
@@ -67,7 +68,7 @@ impl State {
         let tab = classifications::tab_from_query(query);
         let mut cf = classifications::View::empty()?;
         if tab == "cash-flow" {
-            cf.load(&pages, scope).await?;
+            cf.load(db, &pages, scope).await?;
         }
         Ok(Self {
             pages,
@@ -294,7 +295,7 @@ impl LiveState<Scope, Error> for State {
                     self.tab = classifications::tab_from_query(query);
                     if self.tab == "cash-flow" {
                         self.classifications
-                            .load(&self.pages, request.scope)
+                            .load(request.db, &self.pages, request.scope)
                             .await?;
                     }
                 }
@@ -347,8 +348,8 @@ impl LiveState<Scope, Error> for State {
                                 event: "save_sections",
                                 contract: "finance.reports.sections.set",
                             };
-                            self.flash =
-                                Some(match self.pages.contracts.submit(&call, input).await {
+                            self.flash = Some(
+                                match self.pages.contracts.submit(request.db, &call, input).await {
                                     Ok(_) => {
                                         self.sections = sections;
                                         (StatusKind::Success, "Report sections saved.".into())
@@ -371,12 +372,19 @@ impl LiveState<Scope, Error> for State {
                                         StatusKind::Error,
                                         "Sections were not saved. Reload and try again.".into(),
                                     ),
-                                });
+                                },
+                            );
                         }
                         "save_classification" => {
                             if let Some(flash) = self
                                 .classifications
-                                .save(&self.pages, request.scope, request.credential, value)
+                                .save(
+                                    request.db,
+                                    &self.pages,
+                                    request.scope,
+                                    request.credential,
+                                    value,
+                                )
                                 .await?
                             {
                                 self.flash = Some(flash);

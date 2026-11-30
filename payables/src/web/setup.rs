@@ -142,9 +142,9 @@ impl Setup {
         })
     }
 
-    pub(super) async fn reload(&mut self, scope: &Scope) -> Result<()> {
-        self.can_manage = self.pages.allowed(scope, MANAGE_SETTINGS).await?;
-        self.company = self.pages.company_name(scope).await;
+    pub(super) async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.can_manage = self.pages.allowed(db, scope, MANAGE_SETTINGS).await?;
+        self.company = self.pages.company_name(db, scope).await;
         self.settings = None;
         self.taxes.clear();
         self.accounts.clear();
@@ -152,17 +152,22 @@ impl Setup {
         let Some(company) = company(scope) else {
             return Ok(());
         };
-        self.settings = self.pages.payables.get_settings(scope, company).await.ok();
+        self.settings = self
+            .pages
+            .payables
+            .get_settings(db, scope, company)
+            .await
+            .ok();
         self.taxes = self
             .pages
             .payables
-            .list_tax_codes(scope, company)
+            .list_tax_codes(db, scope, company)
             .await
             .unwrap_or_default();
         self.accounts = self
             .pages
             .ledger
-            .list_accounts(scope, company)
+            .list_accounts(db, scope, company)
             .await
             .unwrap_or_default()
             .into_iter()
@@ -171,7 +176,7 @@ impl Setup {
         self.changes = self
             .pages
             .payables
-            .list_settings_changes(scope, company, 0, 500)
+            .list_settings_changes(db, scope, company, 0, 500)
             .await
             .map(|page| page.rows)
             .unwrap_or_default();
@@ -247,7 +252,7 @@ impl Setup {
         })
     }
 
-    pub(super) async fn body(&self, scope: &Scope) -> Result<String> {
+    pub(super) async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {
             match kind {
@@ -263,7 +268,7 @@ impl Setup {
             title_actions: Html::EMPTY,
             ..Header::default()
         })?;
-        body.push(&self.settings_card(scope).await?);
+        body.push(&self.settings_card(db, scope).await?);
         body.push(&self.taxes_card()?);
         View {
             flash,
@@ -276,7 +281,7 @@ impl Setup {
 
     /// The payable account and the tolerances, each saved as it changes,
     /// then the account's history folded away.
-    async fn settings_card(&self, scope: &Scope) -> Result<Html> {
+    async fn settings_card(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Html> {
         let s = self.settings.as_ref();
         let account = s.map(|s| s.payable_account_id);
         let mut field = self.inline(
@@ -342,7 +347,7 @@ impl Setup {
             id: "payables-settings-facts",
             items,
         })?;
-        b.push(&self.history(scope).await?);
+        b.push(&self.history(db, scope).await?);
         heading.push(&render(Card {
             id: "payables-settings",
             role: "region",
@@ -355,10 +360,11 @@ impl Setup {
 
     /// Changes to the payable account, folded under one line until the
     /// reader asks (`DESIGN.md`: History is a quiet disclosure, not a button).
-    async fn history(&self, scope: &Scope) -> Result<Html> {
+    async fn history(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Html> {
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 self.changes.iter().flat_map(|c| {
                     [
@@ -368,7 +374,7 @@ impl Setup {
                 }),
             )
             .await?;
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let mut rows = Vec::new();
         for c in self.changes.iter().rev() {
             let id = c["id"].as_i64().unwrap_or_default();
@@ -628,7 +634,13 @@ impl Setup {
 
     /// A settings fact changed in place: one `settings.put` with that value
     /// alone (omitted values keep what is saved).
-    async fn save_setting(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<()> {
+    async fn save_setting(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
         let field = v["field"].as_str().ok_or(Error::Invalid)?;
         let (key, label) = match field {
             "payable_account_id" => ("payable-account", "Payable account"),
@@ -681,6 +693,7 @@ impl Setup {
         let written = self
             .pages
             .write(
+                db,
                 scope,
                 credential,
                 "save_settings",
@@ -694,7 +707,13 @@ impl Setup {
     }
 
     /// A tax code's name, rate or account changed in its row.
-    async fn save_tax(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<()> {
+    async fn save_tax(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
         let id = v["id"]
             .as_str()
             .and_then(|i| i.parse::<i64>().ok())
@@ -746,6 +765,7 @@ impl Setup {
         let written = self
             .pages
             .write(
+                db,
                 scope,
                 credential,
                 "save_tax_code",
@@ -758,7 +778,12 @@ impl Setup {
         Ok(())
     }
 
-    async fn add_tax(&mut self, scope: &Scope, credential: &str) -> Result<()> {
+    async fn add_tax(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some(company) = company(scope) else {
             return Ok(());
         };
@@ -779,6 +804,7 @@ impl Setup {
         match self
             .pages
             .write(
+                db,
                 scope,
                 credential,
                 "save_tax_code_new",
@@ -824,7 +850,13 @@ impl Setup {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<bool> {
         let event = v["type"].as_str().ok_or(Error::Invalid)?;
         match event {
             "clear-flash" => {
@@ -852,11 +884,11 @@ impl Setup {
                 Ok(false)
             }
             "save_settings" => {
-                self.save_setting(scope, credential, v).await?;
+                self.save_setting(db, scope, credential, v).await?;
                 Ok(true)
             }
             "save_tax_code" => {
-                self.save_tax(scope, credential, v).await?;
+                self.save_tax(db, scope, credential, v).await?;
                 Ok(true)
             }
             "show_tax" => {
@@ -890,7 +922,7 @@ impl Setup {
                     }
                 }
                 if event == "save_tax_code_new" {
-                    self.add_tax(scope, credential).await?;
+                    self.add_tax(db, scope, credential).await?;
                     return Ok(true);
                 }
                 Ok(false)
@@ -909,6 +941,7 @@ impl Setup {
                 let written = self
                     .pages
                     .write(
+                        db,
                         scope,
                         credential,
                         "toggle_tax_code",
@@ -971,13 +1004,13 @@ impl LiveState<Scope, Error> for Setup {
         Box::pin(async move {
             let reload = match r.input {
                 LiveInput::Refresh | LiveInput::Params(_) => true,
-                LiveInput::Event(v) => self.event(r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
             };
             if reload {
-                self.reload(r.scope).await?;
+                self.reload(r.db, r.scope).await?;
             }
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 ..LiveBody::default()
             })
         })

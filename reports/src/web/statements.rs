@@ -5,7 +5,7 @@ use super::figures::{
 };
 use super::PATH;
 use crate::{CashFlow, CashFlowDirection, CashFlowRow, ChangesInEquity, Column, Header};
-use bilibi_database::Result;
+use bilibi_database::{Db, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::Money;
 use bilibi_ui::{
@@ -608,6 +608,7 @@ pub(super) fn issue_target(
 
 pub(super) async fn displayed_fingerprint(
     reports: &crate::Reports,
+    db: &Db,
     scope: &bilibi_tenancy::Scope,
     company_id: i64,
     view: &str,
@@ -616,7 +617,7 @@ pub(super) async fn displayed_fingerprint(
     through: i64,
 ) -> Option<String> {
     let issue = issue_target(view, query, current)?;
-    let client = reports.db.get().await.ok()?;
+    let client = db.get().await.ok()?;
     reports
         .build_issued_payload(&**client, scope, company_id, &issue, Some(through))
         .await
@@ -674,6 +675,7 @@ pub(super) fn issue_input(
 
 pub(super) async fn submit_issue_snapshot(
     pages: &super::Pages,
+    db: &mut Db,
     scope: &bilibi_tenancy::Scope,
     credential: &str,
     view: &str,
@@ -700,7 +702,7 @@ pub(super) async fn submit_issue_snapshot(
         event: "confirm_issue_snapshot",
         contract: "finance.reports.issue",
     };
-    match pages.contracts.submit(&call, input).await {
+    match pages.contracts.submit(db, &call, input).await {
         Ok(res) => {
             let id = res["result"]["id"].as_i64().unwrap_or_default();
             let pin = res["result"]["through_entry_number"]

@@ -87,13 +87,14 @@ impl Detail {
         })
     }
 
-    async fn body(&mut self, s: &Scope) -> Result<String> {
-        let (units, accounts) = self.pages.account_context(s).await?;
-        let display = self.pages.display(s).await?;
+    async fn body(&mut self, db: &mut bilibi_database::Db, s: &Scope) -> Result<String> {
+        let (units, accounts) = self.pages.account_context(db, s).await?;
+        let display = self.pages.display(db, s).await?;
         let read = match company(s) {
             Some(c) => {
                 self.pages
                     .read::<AssetDetail>(
+                        db,
                         s,
                         "finance.fixed_assets.asset.get",
                         serde_json::json!({"company_id":c,"asset_id":self.asset_id}),
@@ -129,12 +130,12 @@ impl Detail {
                 .map_err(|_| Error::Internal);
             }
         };
-        let standing = Standing::of(&d, self.source_reversed(s, &d).await);
+        let standing = Standing::of(&d, self.source_reversed(db, s, &d).await);
         let next = standing.next();
         // An action the state does not allow, or this person may not take, is
         // not offered: a dialog the address asked for closes.
         let allowed = match next {
-            Some(act) => self.pages.allowed(s, act.cap()).await?,
+            Some(act) => self.pages.allowed(db, s, act.cap()).await?,
             None => false,
         };
         if self
@@ -156,6 +157,7 @@ impl Detail {
         let people = self
             .pages
             .people(
+                db,
                 s,
                 std::iter::once(d.asset.recorded_by_user_id)
                     .chain(d.asset.recorded_by_impersonator_id)
@@ -167,7 +169,7 @@ impl Detail {
                     })),
             )
             .await?;
-        let mut sections = vec![self.facts(s, &d, &standing, units, &people).await?];
+        let mut sections = vec![self.facts(db, s, &d, &standing, units, &people).await?];
         if standing.voided {
             sections.push(render(bilibi_ui::Alert {
                 id: "asset-voided",
@@ -370,7 +372,14 @@ impl Detail {
         Ok(input)
     }
 
-    async fn perform(&self, s: &Scope, credential: &str, act: Act, d: &Draft) -> crate::Result<()> {
+    async fn perform(
+        &self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        credential: &str,
+        act: Act,
+        d: &Draft,
+    ) -> crate::Result<()> {
         let mut input = self.input(s, d)?;
         let (event, key) = if act == Act::Dispose {
             input["proceeds"] = serde_json::json!(d.value("proceeds"));
@@ -384,7 +393,9 @@ impl Detail {
         } else {
             ("reverse_disposal", "finance.fixed_assets.disposal.reverse")
         };
-        self.pages.submit(s, credential, event, key, input).await?;
+        self.pages
+            .submit(db, s, credential, event, key, input)
+            .await?;
         Ok(())
     }
 
@@ -399,7 +410,13 @@ impl Detail {
         self.dialog = Some((act, draft));
     }
 
-    async fn event(&mut self, s: &Scope, credential: &str, v: &serde_json::Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        credential: &str,
+        v: &serde_json::Value,
+    ) -> Result<()> {
         let event = v["type"].as_str().unwrap_or("");
         match event {
             event if event.starts_with("source_evidence_grid:") => {
@@ -458,7 +475,7 @@ impl Detail {
             "reverse_disposal" => Act::Reverse,
             _ => Act::Void,
         };
-        if !self.pages.allowed(s, act.cap()).await? {
+        if !self.pages.allowed(db, s, act.cap()).await? {
             self.pending_void = None;
             self.dialog = None;
             self.flash = Some((StatusKind::Error, DENIED.into()));
@@ -472,6 +489,7 @@ impl Detail {
                 .pages
                 .contracts
                 .commit(
+                    db,
                     &self.pages.call(
                         s,
                         credential,
@@ -495,7 +513,7 @@ impl Detail {
         if act == Act::Void {
             let review=async{
                 let input=self.input(s,&draft)?;
-                let result=self.pages.contracts.preview(&self.pages.call(s,credential,"void","finance.fixed_assets.acquisition.void"),input.clone()).await.map_err(contract_error)?;
+                let result=self.pages.contracts.preview(db, &self.pages.call(s,credential,"void","finance.fixed_assets.acquisition.void"), input.clone()).await.map_err(contract_error)?;
                 if result["results"][0]["valid"]!=true{
                     let fields=result["results"][0]["error"]["fields"].clone();
                     return Err(contract_error(bilibi_agent_api::Error::InvalidInput(serde_json::from_value(fields).unwrap_or_else(|_|std::collections::BTreeMap::from([("base".into(),vec!["The acquisition could not be reviewed. Check its source and permissions.".into()])])))));
@@ -511,7 +529,7 @@ impl Detail {
             }
             return Ok(());
         }
-        match self.perform(s, credential, act, &draft).await {
+        match self.perform(db, s, credential, act, &draft).await {
             Ok(()) => {
                 self.dialog = None;
                 self.flash = Some((
@@ -540,7 +558,7 @@ impl LiveState<Scope, Error> for Detail {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match r.input {
-                LiveInput::Event(v) => self.event(r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
                 LiveInput::Params(p) => {
                     if let Some(id) = p.get("id") {
                         let id = params::positive_integer(Some(id))
@@ -559,7 +577,7 @@ impl LiveState<Scope, Error> for Detail {
                 LiveInput::Refresh => {}
             }
             let mut query = HashMap::new();
-            let html = self.body(r.scope).await?;
+            let html = self.body(r.db, r.scope).await?;
             if let Some((act, _)) = &self.dialog {
                 query.insert("act".to_owned(), act.key().to_owned());
             }

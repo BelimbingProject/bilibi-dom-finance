@@ -2,11 +2,12 @@
 use crate::{Column, Group, Header, Money, Period, Reports, Section};
 use askama::Template;
 use bilibi_artifacts::{HtmlFuture, HtmlOwner, Operation, Owner, Reference};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_datetime::DisplayContext;
 use bilibi_locale::Locales;
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::download::{Download, DownloadFuture, DownloadRequest, FileBody};
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
@@ -160,7 +161,7 @@ impl Owner for Printable {
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -182,6 +183,7 @@ impl Owner for Printable {
 impl HtmlOwner for Printable {
     fn render_html<'a>(
         &'a self,
+        _: &'a dyn bilibi_tenancy::ReadClient,
         _: &'a Scope,
         _: OrganisationId,
         _: &'a Reference,
@@ -191,10 +193,15 @@ impl HtmlOwner for Printable {
     }
 }
 impl Downloads {
-    async fn sheet(&self, scope: &Scope, query: &HashMap<String, String>) -> Result<Sheet, Error> {
+    async fn sheet(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+    ) -> Result<Sheet, Error> {
         let company = scope.current_company().ok_or(Error::NotFound)?.get();
         let display = {
-            let client = self.reports.db.get().await?;
+            let client = db.get().await?;
             DisplayContext {
                 locale: self.locales.resolve(&**client, scope, None).await?.locale,
                 ..DisplayContext::anonymous()
@@ -226,7 +233,7 @@ impl Downloads {
             "profit-and-loss" => {
                 let r = self
                     .reports
-                    .profit_and_loss(scope, company, &periods, through)
+                    .profit_and_loss(db, scope, company, &periods, through)
                     .await
                     .map_err(|_| Error::Forbidden)?;
                 let mut s = Sheet::new("Profit and loss", &r.header, &display);
@@ -237,7 +244,7 @@ impl Downloads {
             "balance-sheet" => {
                 let r = self
                     .reports
-                    .balance_sheet(scope, company, &dates, through)
+                    .balance_sheet(db, scope, company, &dates, through)
                     .await
                     .map_err(|_| Error::Forbidden)?;
                 let mut s = Sheet::new("Balance sheet", &r.header, &display);
@@ -284,7 +291,7 @@ impl Downloads {
             "cash-position" => {
                 let r = self
                     .reports
-                    .cash_position(scope, company, &dates, through)
+                    .cash_position(db, scope, company, &dates, through)
                     .await
                     .map_err(|_| Error::Forbidden)?;
                 let mut s = Sheet::new("Cash position", &r.header, &display);
@@ -295,7 +302,7 @@ impl Downloads {
             "cash-flow" => {
                 let r = self
                     .reports
-                    .cash_flow(scope, company, &periods, through)
+                    .cash_flow(db, scope, company, &periods, through)
                     .await
                     .map_err(|_| Error::Forbidden)?;
                 let mut s = Sheet::new("Statement of cash flows", &r.header, &display);
@@ -389,7 +396,7 @@ impl Downloads {
             "changes-in-equity" => {
                 let r = self
                     .reports
-                    .changes_in_equity(scope, company, &periods, through)
+                    .changes_in_equity(db, scope, company, &periods, through)
                     .await
                     .map_err(|_| Error::Forbidden)?;
                 let mut s = Sheet::new("Statement of changes in equity", &r.header, &display);
@@ -466,7 +473,7 @@ impl Downloads {
                     comparison.unwrap_or(crate::previous_year(period).map_err(|_| Error::Invalid)?);
                 let r = self
                     .reports
-                    .overview_compared(scope, company, period, previous, through)
+                    .overview_compared(db, scope, company, period, previous, through)
                     .await
                     .map_err(|_| Error::Forbidden)?;
                 let mut s = Sheet::new("Overview", &r.header, &display);
@@ -497,20 +504,19 @@ impl Downloads {
 impl Download<Scope, Error> for Downloads {
     fn serve<'a>(&'a self, request: DownloadRequest<'a, Scope>) -> DownloadFuture<'a, Error> {
         Box::pin(async move {
-            let sheet = self.sheet(request.scope, request.query).await?;
+            let sheet = self.sheet(request.db, request.scope, request.query).await?;
             match request.query.get("format").map(String::as_str) {
                 Some("csv") => Ok(FileBody::attachment(sheet.csv(), "text/csv", "report.csv")),
                 Some("pdf" | "save") => {
                     let html = sheet.render().map_err(|_| Error::Internal)?;
                     let owner = Printable { html };
                     let company = request.scope.current_company().ok_or(Error::NotFound)?;
-                    let mut client = self.reports.db.get().await?;
                     let owned = self
                         .reports
                         .artifacts
                         .for_owner(request.scope, company, &owner);
                     let artifact = Box::pin(owned.render_inline(
-                        &mut client,
+                        request.db,
                         Reference {
                             subject: "report".into(),
                             kind: "management-report".into(),
@@ -519,7 +525,8 @@ impl Download<Scope, Error> for Downloads {
                     ))
                     .await
                     .map_err(|_| Error::Internal)?;
-                    let file = Box::pin(owned.read(&mut client, &artifact.id))
+                    let client = request.db.get_mut().await?;
+                    let file = Box::pin(owned.read(client, &artifact.id))
                         .await
                         .map_err(|_| Error::Internal)?;
                     if request

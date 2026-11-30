@@ -1,5 +1,4 @@
 //! Disposable conversion bridge proof; run around the MCP operation walkthrough.
-use bilibi_database::pool;
 use bilibi_finance_attachments::{Attachments, NewFile};
 use bilibi_finance_reconciliation::{
     NewReconciliation, Pins, Reconciliation, OPENING_BRIDGE_SOURCE,
@@ -22,22 +21,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    let services = bilibi_finance_walkthrough_fixture::services(&db, &modules)?;
-    let manager = sign_in(&db, &services, 1, 1)
+    let services = bilibi_finance_walkthrough_fixture::services(&pool, &modules)?;
+    let manager = sign_in(db, &services, 1, 1)
         .await
         .map_err(|e| format!("manager sign in: {e}"))?;
-    let reviewer = sign_in(&db, &services, 1, 7)
+    let reviewer = sign_in(db, &services, 1, 7)
         .await
         .map_err(|e| format!("reviewer sign in: {e}"))?;
-    let admin = sign_in(&db, &services, 1, 4)
+    let admin = sign_in(db, &services, 1, 4)
         .await
         .map_err(|e| format!("admin sign in: {e}"))?;
     let bank = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;
     let attachments = services.get::<Attachments>(bilibi_finance_attachments::SERVICE)?;
     let account = bank
-        .list_bank_accounts(&reviewer, 2)
+        .list_bank_accounts(db, &reviewer, 2)
         .await
         .map_err(|e| format!("list bank accounts: {e}"))?
         .into_iter()
@@ -51,6 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("prepare") => {
             let preview = bank
                 .preview_reconciliation(
+                    db,
                     &reviewer,
                     2,
                     account.id,
@@ -64,7 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let root = std::env::var("FINANCE_UI_STORAGE")?;
             std::fs::create_dir_all(&root)?;
             bilibi_finance_walkthrough_fixture::attachments::configure_storage(
-                &db, &services, &admin, &root,
+                db, &services, &admin, &root,
             )
             .await
             .map_err(|e| format!("configure storage: {e}"))?;
@@ -80,6 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let source_bytes = b"Source bank statement at 2026-07-01: balance MYR 10,200.00";
             let source = attachments
                 .attach(
+                    db,
                     &reviewer,
                     2,
                     OPENING_BRIDGE_SOURCE,
@@ -91,7 +94,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 )
                 .await?;
-            let kept = attachments.read_attachment(&reviewer, 2, source.id).await?;
+            let kept = attachments
+                .read_attachment(db, &reviewer, 2, source.id)
+                .await?;
             assert_eq!(kept.bytes.as_slice(), source_bytes);
             assert_eq!(source.document_id, bridge_id);
             assert_eq!(source.document_date, date(2026, 7, 1));
@@ -103,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .to_vec(),
             };
             let refusal = bank
-                .import_statement(&reviewer, 2, account.id, &before_conversion)
+                .import_statement(db, &reviewer, 2, account.id, &before_conversion)
                 .await
                 .expect_err("a statement before conversion must be refused");
             assert!(format!("{refusal:?}").contains(
@@ -111,12 +116,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ));
             let file = NewFile { file_name:"clearing.csv".into(), content_type:Some("text/csv".into()), content:b"Date,Details,Ref,Amount,Balance\n2026-07-01,Payment cleared,PAY-1,-500,9700\n2026-07-03,Deposit cleared,DEP-1,300,10000\n".to_vec() };
             let imported = bank
-                .import_statement(&reviewer, 2, account.id, &file)
+                .import_statement(db, &reviewer, 2, account.id, &file)
                 .await
                 .map_err(|e| format!("import statement: {e}"))?;
             assert_eq!(imported.statement.line_count, 2);
             assert!(bank
-                .import_statement(&reviewer, 2, account.id, &file)
+                .import_statement(db, &reviewer, 2, account.id, &file)
                 .await
                 .is_err());
             println!("Opening report balances with two source items; source statement retained; pre-conversion statement refused, conversion-day statement imported and duplicate refused");
@@ -124,17 +129,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("report") => {
             let input = request(date(2026, 7, 3), "10000");
             let preview = bank
-                .preview_reconciliation(&reviewer, 2, account.id, &input, &Pins::default())
+                .preview_reconciliation(db, &reviewer, 2, account.id, &input, &Pins::default())
                 .await?;
             assert!(preview.figures.difference.is_zero());
             assert!(preview.figures.items.is_empty());
             let opened = bank
-                .open_reconciliation(&manager, 2, account.id, &input)
+                .open_reconciliation(db, &manager, 2, account.id, &input)
                 .await?;
             let finalised = bank
-                .finalise_reconciliation(&reviewer, 2, opened.id, None)
+                .finalise_reconciliation(db, &reviewer, 2, opened.id, None)
                 .await?;
-            let report = bank.get_reconciliation(&reviewer, 2, finalised.id).await?;
+            let report = bank
+                .get_reconciliation(db, &reviewer, 2, finalised.id)
+                .await?;
             assert!(report
                 .figures
                 .as_ref()

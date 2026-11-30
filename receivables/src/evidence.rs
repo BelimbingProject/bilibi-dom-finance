@@ -1,6 +1,7 @@
 //! Frozen auditor export mirroring Bilimbi `Finance.Receivables.Evidence`.
 //! Dates and UTC instants follow Ledger.Evidence; decimals retain exact SQL text.
 use crate::{authorize, ReceivableError, Receivables, Result, VIEW};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 use serde::Serialize;
@@ -452,13 +453,14 @@ impl Receivables {
     /// options return `InvalidOption`, after authorization.
     pub async fn evidence_page(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         dataset: &str,
         limit: Option<i64>,
         after: Option<i64>,
     ) -> Result<EvidencePage> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.evidence_page_on(&**client, scope, company_id, dataset, limit, after)
             .await
     }

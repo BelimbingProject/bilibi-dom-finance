@@ -2,7 +2,7 @@
 //! 4abfaf829321f8540581d833752a086b21b45ba9. Ledger owns all reads and writes.
 use crate::{Reports, VIEW};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{
     Clock, DisplayContext, DisplayPolicy, Format, Period, PeriodFilter, Precision,
 };
@@ -41,18 +41,19 @@ impl Pages {
     /// The names of the people a page mentions.
     async fn people(
         &self,
+        db: &Db,
         scope: &Scope,
         ids: impl IntoIterator<Item = Option<i64>>,
     ) -> Result<People> {
-        let client = self.reports.db.get().await?;
+        let client = db.get().await?;
         Ok(People::read(&self.directory, &**client, scope, ids).await)
     }
 
-    async fn company_name(&self, scope: &Scope) -> Result<String> {
+    async fn company_name(&self, db: &Db, scope: &Scope) -> Result<String> {
         let Some(company) = scope.current_company() else {
             return Ok(String::new());
         };
-        let client = self.reports.db.get().await?;
+        let client = db.get().await?;
         Ok(self
             .parties
             .organisation_name(&**client, scope, company)
@@ -259,8 +260,8 @@ impl State {
         }
         params::address(self.path(), &query)
     }
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.pages.reports.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         match bilibi_company::authorize_work_target(&**client, scope, company(scope)?, capability)
             .await
         {
@@ -269,8 +270,8 @@ impl State {
             Err(error) => Err(error),
         }
     }
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.pages.reports.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -318,7 +319,12 @@ impl State {
         self.flash = Some((StatusKind::Success, text.into()));
     }
 
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         if scope.current_company().is_none() {
             self.close();
             self.flash = Some((
@@ -345,7 +351,7 @@ impl State {
             return Ok(());
         }
         if !self.bookkeeping {
-            let display = self.display(scope).await?;
+            let display = self.display(db, scope).await?;
             let clock = self.sync_period(&display);
             let applied = match self.period.as_mut() {
                 Some(filter) => filter
@@ -396,7 +402,7 @@ impl State {
             },
             _ => return Ok(()),
         };
-        if !self.allowed(scope, capability).await? {
+        if !self.allowed(db, scope, capability).await? {
             self.refused(LedgerError::Unauthorized);
             return Ok(());
         }
@@ -407,7 +413,7 @@ impl State {
             self.close();
             self.dialog = match dialog_kind {
                 Some("controlled-off") => Some(Dialog::ControlledOff),
-                Some("separation") => match ledger.get_duty_separation(scope, company).await {
+                Some("separation") => match ledger.get_duty_separation(db, scope, company).await {
                     Ok(state) => Some(Dialog::Separation {
                         required: !state.required,
                     }),
@@ -437,7 +443,7 @@ impl State {
         self.text = text.clone();
         match (event, self.dialog) {
             ("turn_on", _) => match ledger
-                .set_controlled_bookkeeping(scope, company, true, None)
+                .set_controlled_bookkeeping(db, scope, company, true, None)
                 .await
             {
                 Ok(_) => {
@@ -446,7 +452,7 @@ impl State {
                 Err(error) => self.refused(error),
             },
             ("turn_off", Some(Dialog::ControlledOff)) => match ledger
-                .set_controlled_bookkeeping(scope, company, false, Some(&text))
+                .set_controlled_bookkeeping(db, scope, company, false, Some(&text))
                 .await
             {
                 Ok(_) => self
@@ -454,7 +460,7 @@ impl State {
                 Err(error) => self.refused(error),
             },
             ("change_separation", Some(Dialog::Separation { required })) => match ledger
-                .set_duty_separation(scope, company, required, Some(&text))
+                .set_duty_separation(db, scope, company, required, Some(&text))
                 .await
             {
                 Ok(state) => self.success(if state.required {
@@ -465,7 +471,7 @@ impl State {
                 Err(error) => self.refused(error),
             },
             ("review", Some(Dialog::Review { id })) => match ledger
-                .review_approval_exception(scope, company, id, Some(&text))
+                .review_approval_exception(db, scope, company, id, Some(&text))
                 .await
             {
                 Ok(exception) => self.success(format!(
@@ -479,8 +485,8 @@ impl State {
         Ok(())
     }
 
-    async fn render(&mut self, scope: &Scope) -> Result<String> {
-        self.company_name = self.pages.company_name(scope).await?;
+    async fn render(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<String> {
+        self.company_name = self.pages.company_name(db, scope).await?;
         let title = if self.bookkeeping {
             "Bookkeeping controls"
         } else {
@@ -525,15 +531,15 @@ impl State {
             .render()
             .map_err(|_| Error::Internal);
         }
-        let display = self.display(scope).await?;
-        if !self.allowed(scope, VIEW).await? {
+        let display = self.display(db, scope).await?;
+        if !self.allowed(db, scope, VIEW).await? {
             self.close();
             parts.push(self.read_refusal(&LedgerError::Unauthorized)?);
         } else {
             let result = if self.bookkeeping {
-                self.bookkeeping_parts(scope, &display).await
+                self.bookkeeping_parts(db, scope, &display).await
             } else {
-                self.exception_parts(scope, &display).await
+                self.exception_parts(db, scope, &display).await
             };
             match result {
                 Ok(content) if self.bookkeeping => {
@@ -589,18 +595,22 @@ impl State {
     }
     async fn bookkeeping_parts(
         &mut self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         display: &DisplayContext,
     ) -> std::result::Result<Vec<Html>, LedgerError> {
         let ledger = self.pages.reports.ledger.clone();
         let company = company(scope)?;
-        let controlled = ledger.get_controlled_bookkeeping(scope, company).await?;
+        let controlled = ledger
+            .get_controlled_bookkeeping(db, scope, company)
+            .await?;
         let mut changes = ledger
-            .list_controlled_bookkeeping_changes(scope, company)
+            .list_controlled_bookkeeping_changes(db, scope, company)
             .await?;
         changes.reverse();
         let awaiting = ledger
             .list_late_recordings(
+                db,
                 scope,
                 company,
                 &LateRecordingQuery {
@@ -613,6 +623,7 @@ impl State {
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 changes
                     .iter()
@@ -620,7 +631,9 @@ impl State {
                     .flat_map(|c| [Some(c.changed_by_user_id), c.changed_by_impersonator_id]),
             )
             .await?;
-        let can_manage = self.allowed(scope, MANAGE_CONTROLLED_BOOKKEEPING).await?;
+        let can_manage = self
+            .allowed(db, scope, MANAGE_CONTROLLED_BOOKKEEPING)
+            .await?;
         let change = controlled.change.as_ref();
         // On/off is the Toggle: switching it off asks for the reason the
         // override is listed under; switching it back on does not.
@@ -723,16 +736,18 @@ impl State {
             content,
             false,
         )?];
-        let separation = ledger.get_duty_separation(scope, company).await?;
-        let mut changes = ledger.list_duty_separation_changes(scope, company).await?;
+        let separation = ledger.get_duty_separation(db, scope, company).await?;
+        let mut changes = ledger
+            .list_duty_separation_changes(db, scope, company)
+            .await?;
         changes.reverse();
         let mentioned: Vec<Option<i64>> = changes
             .iter()
             .chain(separation.change.iter())
             .flat_map(|c| [Some(c.changed_by_user_id), c.changed_by_impersonator_id])
             .collect();
-        let people = self.pages.people(scope, mentioned).await?;
-        let can_manage = self.allowed(scope, MANAGE_DUTY_SEPARATION).await?;
+        let people = self.pages.people(db, scope, mentioned).await?;
+        let can_manage = self.allowed(db, scope, MANAGE_DUTY_SEPARATION).await?;
         let change = separation.change.as_ref();
         let mut content = html(Summary {
             status_id: "duty-separation-status",
@@ -803,11 +818,12 @@ impl State {
     }
     async fn exception_parts(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         display: &DisplayContext,
     ) -> std::result::Result<Vec<Html>, LedgerError> {
         if self.filter("area") == "journals" {
-            return self.journal_exception_parts(scope, display).await;
+            return self.journal_exception_parts(db, scope, display).await;
         }
         let ledger = self.pages.reports.ledger.clone();
         let company = company(scope)?;
@@ -819,6 +835,7 @@ impl State {
             .map_err(|_| LedgerError::InvalidOption)?;
         let exceptions = ledger
             .list_approval_exceptions(
+                db,
                 scope,
                 company,
                 &ApprovalExceptionQuery {
@@ -845,8 +862,8 @@ impl State {
                 ]);
             }
         }
-        let people = self.pages.people(scope, mentioned).await?;
-        let can_review = self.allowed(scope, REVIEW_EXCEPTIONS).await?;
+        let people = self.pages.people(db, scope, mentioned).await?;
+        let can_review = self.allowed(db, scope, REVIEW_EXCEPTIONS).await?;
         let mut parts = vec![self.tabs(
             "approval-areas",
             "Approval area",
@@ -972,6 +989,7 @@ impl State {
     }
     async fn journal_exception_parts(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         display: &DisplayContext,
     ) -> std::result::Result<Vec<Html>, LedgerError> {
@@ -1027,7 +1045,7 @@ impl State {
         // The contract filters only by review state and cursor; the period and the Reviewed tab are
         // applied here, so keep reading pages until one has a row to show or the list ends.
         for _ in 0..20 {
-            let envelope=match self.pages.contracts.read(scope,"base.workflow.approvals.exceptions",&json!({"company":company,"case":"finance.ledger.manual_journal","after":after,"page_size":100,"unreviewed":self.filter("review")=="pending"})).await {
+            let envelope=match self.pages.contracts.read(db, scope, "base.workflow.approvals.exceptions", &json!({"company":company,"case":"finance.ledger.manual_journal","after":after,"page_size":100,"unreviewed":self.filter("review")=="pending"})).await {
                 Ok(value)=>value,
                 Err(error)=>{parts.push(html(Alert {id:"journal-exceptions-refused",kind:StatusKind::Error,body:Html::text(match error {bilibi_agent_api::Error::Forbidden=>"You do not have permission to read approval exceptions.",_=>"The journal approval exceptions could not be read. Reload the page and try again."}),..Alert::default()})?);return Ok(parts);}
             };
@@ -1070,6 +1088,7 @@ impl State {
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 shown.iter().flat_map(|e| {
                     [
@@ -1556,7 +1575,7 @@ impl Page<Scope, Error> for Pages {
             )?;
             Ok(PageBody {
                 html: state
-                    .render(request.scope.ok_or(Error::Unauthorized)?)
+                    .render(request.db, request.scope.ok_or(Error::Unauthorized)?)
                     .await?,
                 live: true,
                 title: None,
@@ -1579,7 +1598,7 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
                 LiveInput::Params(query) => {
                     self.list = ListState::parse(
                         query,
@@ -1596,7 +1615,7 @@ impl LiveState<Scope, Error> for State {
                 LiveInput::Refresh => {}
             }
             Ok(LiveBody {
-                html: self.render(request.scope).await?,
+                html: self.render(request.db, request.scope).await?,
                 query: self.query(),
                 ..LiveBody::default()
             })

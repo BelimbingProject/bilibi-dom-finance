@@ -11,7 +11,7 @@ use crate::{
 };
 use bilibi_artifacts::Retention as StorageRetention;
 use bilibi_company::WriteError;
-use bilibi_database::{Change, Error, MutationTransaction};
+use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use jiff::{civil::Date, Timestamp};
@@ -202,8 +202,13 @@ impl Attachments {
 
     /// The company's retention (`finance.attachments.view`): the years and the
     /// latest change, or none for a company that keeps the default.
-    pub async fn get_retention(&self, scope: &Scope, company_id: i64) -> Result<Retention> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_retention(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Retention> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let change = store::latest_change(&**client, scope.tenant(), company_id).await?;
         Ok(Retention {
@@ -219,15 +224,16 @@ impl Attachments {
     /// the same years is `RetentionNotLengthened`.
     pub async fn set_retention(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         years: i32,
         reason: &str,
     ) -> Result<Retention> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 MANAGE_RETENTION,
@@ -288,10 +294,11 @@ impl Attachments {
     /// (`finance.attachments.view`).
     pub async fn list_retention_changes(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<RetentionChange>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         Ok(store::changes(&**client, scope.tenant(), company_id).await?)
     }
@@ -302,11 +309,12 @@ impl Attachments {
     /// because the financial year is the ledger's, `finance.ledger.view`.
     pub async fn retain_until(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         date: Date,
     ) -> Result<Timestamp> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         authorize(&**client, scope, company_id, bilibi_finance_ledger::VIEW).await?;
         let years = self.retention_years(&**client, scope, company_id).await?;
@@ -327,6 +335,7 @@ impl Attachments {
     /// `InvalidContentType`) and Base Artifacts' storage refusals.
     pub async fn attach(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         source: &str,
@@ -334,26 +343,25 @@ impl Attachments {
         file: &files::NewFile,
     ) -> Result<Attachment> {
         let capture = {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             authorize(&**client, scope, company_id, CREATE).await?;
             let registered = self.registered(source)?;
             let document = self
                 .source_document(
-                    SourceClient::Client(&client),
+                    SourceClient::Client(client),
                     scope,
                     company_id,
                     registered,
                     document_id,
                 )
                 .await?;
-            drop(client);
-            self.store_file(scope, company_id, registered, file, document.date)
+            self.store_file(db, scope, company_id, registered, file, document.date)
                 .await?
         };
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 CREATE,
@@ -373,6 +381,7 @@ impl Attachments {
     /// [`Attachments::attach_capture`] inside that transaction.
     pub async fn capture_file(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         source: &str,
@@ -380,23 +389,24 @@ impl Attachments {
         document_date: Date,
     ) -> Result<Capture> {
         {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             authorize(&**client, scope, company_id, CREATE).await?;
         }
         let registered = self.registered(source)?;
-        self.store_file(scope, company_id, registered, file, document_date)
+        self.store_file(db, scope, company_id, registered, file, document_date)
             .await
     }
 
     async fn store_file(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         source: &Registered,
         file: &files::NewFile,
         document_date: Date,
     ) -> Result<Capture> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, CREATE).await?;
         authorize(&**client, scope, company_id, bilibi_finance_ledger::VIEW).await?;
         // An archived company takes no document: refuse before any byte is stored.
@@ -416,7 +426,7 @@ impl Attachments {
             .artifacts
             .for_owner(scope, company, &owner)
             .put_retained(
-                &mut client,
+                client,
                 owner::reference(source.id),
                 &file.content,
                 &valid.content_type,
@@ -562,20 +572,21 @@ impl Attachments {
     /// removed one is `AttachmentNotStanding`.
     pub async fn replace(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         attachment_id: i64,
         file: &files::NewFile,
     ) -> Result<Attachment> {
         let capture = {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             authorize(&**client, scope, company_id, CREATE).await?;
             let (attachment, source) = self
                 .standing_attachment(&**client, scope, company_id, attachment_id)
                 .await?;
             let document = self
                 .source_document(
-                    SourceClient::Client(&client),
+                    SourceClient::Client(client),
                     scope,
                     company_id,
                     source,
@@ -583,14 +594,13 @@ impl Attachments {
                 )
                 .await?;
             changeable(&document)?;
-            drop(client);
-            self.store_file(scope, company_id, source, file, document.date)
+            self.store_file(db, scope, company_id, source, file, document.date)
                 .await?
         };
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 CREATE,
@@ -662,15 +672,16 @@ impl Attachments {
     /// record's attachment is `DocumentFinal`.
     pub async fn remove(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         attachment_id: i64,
         reason: &str,
     ) -> Result<Attachment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 DELETE,
@@ -741,12 +752,13 @@ impl Attachments {
     /// caller cannot read the source's records.
     pub async fn list_attachments(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         source: &str,
         document_id: i64,
     ) -> Result<Vec<Attachment>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let registered = self.registered(source)?;
         if self
@@ -774,11 +786,12 @@ impl Attachments {
     /// caller cannot read (`finance.attachments.view`).
     pub async fn list_company_attachments(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         query: &AttachmentQuery,
     ) -> Result<Vec<Attachment>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let status = query.status.as_deref().unwrap_or("standing");
         let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
@@ -813,8 +826,13 @@ impl Attachments {
     /// The kinds of record the company has attachments for, whatever their
     /// standing, leaving out the sources the caller cannot read: the filter
     /// options of [`Attachments::list_company_attachments`].
-    pub async fn list_sources(&self, scope: &Scope, company_id: i64) -> Result<Vec<SourceKind>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_sources(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<SourceKind>> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         Ok(self
             .readable_sources(&**client, scope, company_id)
@@ -834,18 +852,24 @@ impl Attachments {
     /// (`Unauthorized` otherwise).
     pub async fn get_attachment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         attachment_id: i64,
     ) -> Result<Attachment> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let (attachment, _) = self
-            .readable_attachment(&client, scope, company_id, attachment_id)
+            .readable_attachment(client, scope, company_id, attachment_id)
             .await?;
-        drop(client);
-        self.catch_up(&retain::Who::Scope(scope), scope, company_id, attachment)
-            .await
+        self.catch_up(
+            db,
+            &retain::Who::Scope(scope),
+            scope,
+            company_id,
+            attachment,
+        )
+        .await
     }
 
     /// An attachment's bytes, for a download (`finance.attachments.view`).
@@ -855,17 +879,18 @@ impl Attachments {
     /// attachment is still read: its bytes are retained.
     pub async fn read_attachment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         attachment_id: i64,
     ) -> Result<AttachmentFile> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let (attachment, source) = self
-            .readable_attachment(&client, scope, company_id, attachment_id)
+            .readable_attachment(client, scope, company_id, attachment_id)
             .await?;
         self.source_document(
-            SourceClient::Client(&client),
+            SourceClient::Client(client),
             scope,
             company_id,
             source,
@@ -878,10 +903,10 @@ impl Attachments {
         let document = self
             .artifacts
             .for_owner(scope, company, &owner)
-            .read(&mut client, &attachment.artifact_id)
+            .read(client, &attachment.artifact_id)
             .await?;
-        drop(client);
         self.catch_up(
+            db,
             &retain::Who::Scope(scope),
             scope,
             company_id,

@@ -8,7 +8,7 @@ use crate::{
     authorize, balance, flow, json, layout, periods_checked, Header, Period, Read, Reports,
     ReportsError, Result, CASH_FLOW_CLASSIFICATIONS, VIEW,
 };
-use bilibi_database::Error;
+use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::{Account, AccountType, Money, TotalsQuery};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
@@ -340,12 +340,13 @@ impl Reports {
     /// four periods, reconciled to Cash position opening and closing balances.
     pub async fn cash_flow(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         periods: &[Period],
         through_entry_number: Option<i64>,
     ) -> Result<CashFlow> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         Ok(self
             .cash_flow_read(&**client, scope, company_id, periods, through_entry_number)
@@ -357,10 +358,11 @@ impl Reports {
     /// default cash flow classifications, plus any unmatched configured codes.
     pub async fn cash_flow_classifications(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<(Vec<AccountCashFlowClassification>, Vec<String>)> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let (_, accounts, unmatched) = self
             .cash_flow_classifications_read(&**client, scope, company_id)

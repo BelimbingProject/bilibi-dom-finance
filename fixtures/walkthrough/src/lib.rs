@@ -14,7 +14,7 @@
 //! fixture's roles hold ledger capabilities only through
 //! [`walkthrough_ledger_roles!`], which the expanding example declares beside
 //! the Platform fixture's two macros: the manager holds every ledger
-//! capability, staff view and maintain the chart, the viewer only views.
+//! capability, the clerk views and maintains the chart, the viewer only views.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::{
@@ -96,18 +96,29 @@ pub fn without_step_up(services: &Services) -> bilibi_module_registry::Result<()
 }
 
 /// The registry of a fixture binary that composes the modules itself rather
-/// than through `bilibi_web::App::new`: both bootstrap values the pinned
-/// Platform needs at install (`bootstrap.database`, and
+/// than through `bilibi_web::App::new`: the bootstrap values the pinned
+/// Platform needs at install (`bootstrap.independent` and
+/// `bootstrap.background` from this binary's pool, and
 /// `bootstrap.composition`, which Base Software reads), the modules
 /// installed, and step-up off. Boot with this, never a bare
-/// `Services::default()` plus `provide("bootstrap.database")`, which the
-/// registry now refuses as `Service("bootstrap.composition")`.
+/// `Services::default()`.
 pub fn services(
-    db: &Db,
+    pool: &bilibi_database_pool::Pool,
     modules: &[&'static bilibi_module_registry::Module],
 ) -> bilibi_module_registry::Result<Services> {
     let mut services = Services::default();
-    services.provide("bootstrap.database", std::sync::Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
+    services.provide(
+        bilibi_database::NOTIFICATIONS,
+        std::sync::Arc::new(pool.notifications()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -120,7 +131,7 @@ pub fn services(
 /// The Platform fixture's accounts and tenants. The Platform fixture inserts
 /// the Core default relationship roles (customer, vendor, ...) for them, so a
 /// customer or supplier can be added straight away.
-pub async fn install_platform(db: &Db) -> Result<()> {
+pub async fn install_platform(db: &mut Db) -> Result<()> {
     bilibi_walkthrough_fixture::install(db).await?;
     Ok(())
 }
@@ -156,7 +167,7 @@ pub async fn install_staff(db: &Db) -> Result<()> {
 
 /// Installs the Platform fixture, reconciles the contributed roles, and opens
 /// Company 001's book and chart through the ledger facade as the manager.
-pub async fn install(db: &Db, services: &Services) -> Result<Installed> {
+pub async fn install(db: &mut Db, services: &Services) -> Result<Installed> {
     install_platform(db).await?;
     install_staff(db).await?;
     // The administrator proves cross-company scope in Companies 002 and 003
@@ -167,7 +178,7 @@ pub async fn install(db: &Db, services: &Services) -> Result<Installed> {
     services
         .get::<Grants>("base/authz.grants")
         .map_err(Error::from)?
-        .reconcile()
+        .reconcile(db)
         .await?;
     let ledger = services.get::<Ledger>(SERVICE).map_err(Error::from)?;
     let administrator = sign_in(db, services, 1, 4).await?;
@@ -188,14 +199,15 @@ pub async fn install(db: &Db, services: &Services) -> Result<Installed> {
         services
             .get::<bilibi_core::user::UserService>("core/user.accounts")
             .map_err(Error::from)?
-            .set_desk(&administrator, 2, 1, true)
+            .set_desk(db, &administrator, 2, 1, true)
             .await?;
     }
     let manager = sign_in(db, services, 1, MANAGER).await?;
-    let book = match ledger.get_book(&manager, COMPANY).await {
+    let book = match ledger.get_book(db, &manager, COMPANY).await {
         Err(LedgerError::BookNotOpen) => {
             ledger
                 .open_book(
+                    db,
                     &manager,
                     COMPANY,
                     &NewBook {
@@ -207,23 +219,24 @@ pub async fn install(db: &Db, services: &Services) -> Result<Installed> {
         }
         other => other?,
     };
-    let existing = ledger.list_accounts(&manager, COMPANY).await?;
+    let existing = ledger.list_accounts(db, &manager, COMPANY).await?;
     for (code, name, account_type, retained_earnings) in CHART {
         if existing.iter().any(|account| account.code == code) {
             continue;
         }
         let mut new = NewAccount::new(code, name, account_type);
         new.retained_earnings = retained_earnings;
-        ledger.create_account(&manager, COMPANY, &new).await?;
+        ledger.create_account(db, &manager, COMPANY, &new).await?;
     }
-    let accounts = ledger.list_accounts(&manager, COMPANY).await?;
+    let accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
     if ledger
-        .list_fiscal_years(&manager, COMPANY)
+        .list_fiscal_years(db, &manager, COMPANY)
         .await?
         .is_empty()
     {
         ledger
             .open_fiscal_year(
+                db,
                 &manager,
                 COMPANY,
                 &NewFiscalYear {
@@ -240,7 +253,7 @@ pub async fn install(db: &Db, services: &Services) -> Result<Installed> {
 
 /// Explicit disposable setup through Workflow, never a boot-time seed.
 pub async fn initialize_journal_approvals(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     company: i64,
@@ -249,7 +262,7 @@ pub async fn initialize_journal_approvals(
         .get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)
         .map_err(Error::from)?;
     match engine
-        .approval_policy(scope, "finance.ledger.manual_journal", company)
+        .approval_policy(db, scope, "finance.ledger.manual_journal", company)
         .await
     {
         Ok(_) => return Ok(()),
@@ -257,10 +270,10 @@ pub async fn initialize_journal_approvals(
         Err(e) => return Err(e.into()),
     }
     let ledger = services.get::<Ledger>(SERVICE).map_err(Error::from)?;
-    let mut client = db.get().await.map_err(Error::from)?;
+    let client = db.get_mut().await.map_err(Error::from)?;
     let mut tx = ledger
         .write(
-            &mut client,
+            client,
             scope,
             company,
             &[bilibi_finance_ledger::MANAGE_DUTY_SEPARATION],
@@ -344,7 +357,7 @@ macro_rules! walkthrough_ledger_roles {
                     "finance.ledger.journals.approve", "finance.ledger.approval-exceptions.review",
                     "workflow.approvals.view",
                 ] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "finance.ledger.view", "finance.ledger.accounts.manage",
                 ] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
@@ -509,7 +522,7 @@ pub mod records {
 }
 
 /// What the Platform fixture's roles hold in the attachments module: the
-/// manager every capability, staff view and attach, the viewer only view.
+/// manager every capability, the clerk views and attaches, the viewer only view.
 /// Declared in the expanding example's own crate beside
 /// [`walkthrough_ledger_roles!`].
 #[macro_export]
@@ -524,7 +537,7 @@ macro_rules! walkthrough_attachments_roles {
                     "finance.attachments.view", "finance.attachments.create", "finance.attachments.delete",
                     "finance.attachments.retention.manage",
                 ] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "finance.attachments.view", "finance.attachments.create",
                 ] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
@@ -537,7 +550,7 @@ macro_rules! walkthrough_attachments_roles {
 }
 
 /// What the Platform fixture's roles hold in e-invoicing, declared beside
-/// [`walkthrough_ledger_roles!`]: the manager every capability, staff and the
+/// [`walkthrough_ledger_roles!`]: the manager every capability, the clerk and the
 /// viewer only the read.
 #[macro_export]
 macro_rules! walkthrough_einvoice_roles {
@@ -551,7 +564,7 @@ macro_rules! walkthrough_einvoice_roles {
                     "finance.einvoice.view", "finance.einvoice.documents.issue", "finance.einvoice.documents.submit",
                     "finance.einvoice.documents.cancel", "finance.einvoice.settings.manage",
                 ] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "finance.einvoice.view",
                 ] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
@@ -565,7 +578,7 @@ macro_rules! walkthrough_einvoice_roles {
 
 /// What the Platform fixture's roles hold in the reports module, declared
 /// beside [`walkthrough_ledger_roles!`]: the manager issues reports and
-/// exports the auditor pack; staff and the viewer read reports through the
+/// exports the auditor pack; the clerk and the viewer read reports through the
 /// ledger's view capability only.
 #[macro_export]
 macro_rules! walkthrough_reports_roles {
@@ -609,7 +622,7 @@ macro_rules! walkthrough_fixed_assets_roles {
 }
 
 /// What the Platform fixture's roles hold in the reconciliation module: the
-/// manager every capability, staff view and import statements, the viewer
+/// manager every capability, the clerk views and imports statements, the viewer
 /// only view. Declared in the expanding example's own crate beside
 /// [`walkthrough_ledger_roles!`].
 #[macro_export]
@@ -626,7 +639,7 @@ macro_rules! walkthrough_reconciliation_roles {
                     "finance.reconciliation.reconciliations.manage", "finance.reconciliation.reconciliations.finalise",
                     "finance.reconciliation.statement-lines.post", "finance.reconciliation.statement-lines.manage",
                 ] },
-                $crate::authz::RoleDefinition { code: "staff", name: "staff", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "finance.reconciliation.view", "finance.reconciliation.statements.import",
                 ] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &[

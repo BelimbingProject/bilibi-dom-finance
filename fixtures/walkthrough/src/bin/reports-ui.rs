@@ -3,7 +3,7 @@
 //! the browser fixture and exercises real Page/LiveState contracts. `post`
 //! later records a real entry for the two-browser live/pinned demonstration.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Db, Error, MutationBoundary};
+use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_finance_ledger::{
     AccountType, Ledger, MinorUnits, Money, NewAccount, NewEntry, NewLine, PostOptions,
 };
@@ -27,9 +27,15 @@ type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 type State = Box<dyn LiveState<Scope, Error>>;
 static CREDENTIALS: std::sync::OnceLock<HashMap<i64, String>> = std::sync::OnceLock::new();
 
-async fn update(state: &mut State, scope: &Scope, input: LiveInput<'_>) -> Outcome<LiveBody> {
+async fn update(
+    db: &mut bilibi_database::Db,
+    state: &mut State,
+    scope: &Scope,
+    input: LiveInput<'_>,
+) -> Outcome<LiveBody> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential: CREDENTIALS
                 .get()
@@ -41,6 +47,7 @@ async fn update(state: &mut State, scope: &Scope, input: LiveInput<'_>) -> Outco
         .await?)
 }
 async fn mount(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &Scope,
     account: Option<i64>,
@@ -53,6 +60,7 @@ async fn mount(
     Ok(pages
         .0
         .mount(PageRequest {
+            db,
             operation: if account.is_some() {
                 "activity"
             } else {
@@ -68,6 +76,7 @@ async fn mount(
         .unwrap())
 }
 async fn post(
+    db: &mut bilibi_database::Db,
     ledger: &Ledger,
     scope: &Scope,
     debit: i64,
@@ -79,6 +88,7 @@ async fn post(
     let amount = Money::parse(value, MinorUnits::new(2).unwrap())?;
     Ok(ledger
         .post_entry(
+            db,
             scope,
             1,
             &NewEntry {
@@ -136,23 +146,25 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    bilibi_database::migrate(&db, &modules).await?;
-    let services = bilibi_finance_walkthrough_fixture::services(&db, &modules)?;
-    bilibi_finance_walkthrough_fixture::without_step_up(&services)?;
-    let installed = install(&db, &services).await?;
+    bilibi_web::verify_composition(db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    let services = bilibi_finance_walkthrough_fixture::services(&pool, &modules)?;
+    let installed = install(db, &services).await?;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     let login = users
         .login(
+            db,
             "manager@example.test",
             bilibi_finance_walkthrough_fixture::PASSWORD,
         )
         .await?;
     let _ = CREDENTIALS.set(HashMap::from([(1, login.token)]));
-    let manager = sign_in(&db, &services, 1, 1).await?;
-    let admin = sign_in(&db, &services, 1, 4).await?;
+    let manager = sign_in(db, &services, 1, 1).await?;
+    let admin = sign_in(db, &services, 1, 4).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let find = |code: &str| {
         installed
@@ -165,6 +177,7 @@ async fn main() -> Outcome<()> {
     let (cash, sales, expense, capital) = (find("1000"), find("4000"), find("5000"), find("3000"));
     if std::env::args().nth(1).as_deref() == Some("post") {
         let through = post(
+            db,
             &ledger,
             &manager,
             cash,
@@ -177,8 +190,9 @@ async fn main() -> Outcome<()> {
         println!("NT2 real posting committed: through entry {through}; income increases by 17.25");
         return Ok(());
     }
-    configure(&db, &services, &manager).await?;
+    configure(db, &services, &manager).await?;
     post(
+        db,
         &ledger,
         &manager,
         cash,
@@ -189,6 +203,7 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     post(
+        db,
         &ledger,
         &manager,
         cash,
@@ -199,6 +214,7 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     post(
+        db,
         &ledger,
         &manager,
         cash,
@@ -209,6 +225,7 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     post(
+        db,
         &ledger,
         &manager,
         expense,
@@ -225,10 +242,11 @@ async fn main() -> Outcome<()> {
         ("from".into(), "2026-10-01".into()),
         ("to".into(), "2026-10-31".into()),
     ]);
-    let mut latest = mount(&services, &manager, None, &q).await?;
+    let mut latest = mount(db, &services, &manager, None, &q).await?;
     let mut wakes = latest.subscriptions();
     // A commit after LISTEN but before the first mounted read must be counted.
     let through = post(
+        db,
         &ledger,
         &manager,
         cash,
@@ -239,7 +257,7 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     tokio::time::timeout(Duration::from_secs(3), wakes[0].receiver.recv()).await??;
-    let first = update(&mut latest, &manager, LiveInput::Refresh).await?;
+    let first = update(db, &mut latest, &manager, LiveInput::Refresh).await?;
     assert!(cell(&first.html, "profit-and-loss-net-income").contains("1,101.00"));
     assert!(first
         .html
@@ -260,6 +278,7 @@ async fn main() -> Outcome<()> {
     let csv = downloads
         .0
         .serve(bilibi_ui::download::DownloadRequest {
+            db,
             operation: "export",
             scope: &manager,
             path: &path,
@@ -300,6 +319,7 @@ async fn main() -> Outcome<()> {
         let sheet = downloads
             .0
             .serve(bilibi_ui::download::DownloadRequest {
+                db,
                 operation: "export",
                 scope: &manager,
                 path: &path,
@@ -319,6 +339,7 @@ async fn main() -> Outcome<()> {
 
     // Advance state before clicking the old control: it must pin the old value.
     let after = post(
+        db,
         &ledger,
         &manager,
         cash,
@@ -329,9 +350,10 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     tokio::time::timeout(Duration::from_secs(3), wakes[0].receiver.recv()).await??;
-    let new = update(&mut latest, &manager, LiveInput::Refresh).await?;
+    let new = update(db, &mut latest, &manager, LiveInput::Refresh).await?;
     assert!(new.html.contains(&format!("through={after}")));
     let pinned = update(
+        db,
         &mut latest,
         &manager,
         LiveInput::Event(&json!({"type":"pin","through":through.to_string()})),
@@ -341,6 +363,7 @@ async fn main() -> Outcome<()> {
     assert!(cell(&pinned.html, "profit-and-loss-net-income").contains("1,101.00"));
     // A pinned Refresh and a customization event must not reread latest figures.
     let _ = post(
+        db,
         &ledger,
         &manager,
         cash,
@@ -351,9 +374,10 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     tokio::time::timeout(Duration::from_secs(3), wakes[0].receiver.recv()).await??;
-    let unchanged = update(&mut latest, &manager, LiveInput::Refresh).await?;
+    let unchanged = update(db, &mut latest, &manager, LiveInput::Refresh).await?;
     assert_eq!(pinned.html, unchanged.html);
     let compact = update(
+        db,
         &mut latest,
         &manager,
         LiveInput::Event(
@@ -363,6 +387,7 @@ async fn main() -> Outcome<()> {
     .await?;
     has(&compact, "data-mode=\"compact\"");
     update(
+        db,
         &mut latest,
         &manager,
         LiveInput::Event(
@@ -371,6 +396,7 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     let invalid = update(
+        db,
         &mut latest,
         &manager,
         LiveInput::Event(
@@ -381,6 +407,7 @@ async fn main() -> Outcome<()> {
     has(&invalid, "Start date must be on or before end date.");
     assert_eq!(invalid.query["from"], "2026-10-01");
     let _ = post(
+        db,
         &ledger,
         &manager,
         cash,
@@ -392,16 +419,18 @@ async fn main() -> Outcome<()> {
     .await?;
     tokio::time::timeout(Duration::from_secs(3), wakes[0].receiver.recv()).await??;
     has(
-        &update(&mut latest, &manager, LiveInput::Refresh).await?,
+        &update(db, &mut latest, &manager, LiveInput::Refresh).await?,
         "report-period-range-error",
     );
     update(
+        db,
         &mut latest,
         &manager,
         LiveInput::Event(&json!({"type":"period_cancel:report-period"})),
     )
     .await?;
     let unpinned = update(
+        db,
         &mut latest,
         &manager,
         LiveInput::Event(&json!({"type":"unpin"})),
@@ -420,7 +449,7 @@ async fn main() -> Outcome<()> {
     ] {
         let mut params = q.clone();
         params.insert("view".into(), view.into());
-        let page = update(&mut latest, &manager, LiveInput::Params(&params)).await?;
+        let page = update(db, &mut latest, &manager, LiveInput::Params(&params)).await?;
         has(
             &page,
             match view {
@@ -439,6 +468,7 @@ async fn main() -> Outcome<()> {
             assert!(!page.html.contains("id=\"cash-flow-unexplained-alert\""));
             has(&page, "id=\"issue-snapshot\"");
             let opened = update(
+                db,
                 &mut latest,
                 &manager,
                 LiveInput::Event(&json!({"type":"open_issue_snapshot"})),
@@ -446,6 +476,7 @@ async fn main() -> Outcome<()> {
             .await?;
             has(&opened, "id=\"issue-snapshot-modal\"");
             let confirmed = update(
+                db,
                 &mut latest,
                 &manager,
                 LiveInput::Event(&json!({"type":"confirm_issue_snapshot"})),
@@ -457,12 +488,12 @@ async fn main() -> Outcome<()> {
             assert!(cell(&page.html, "changes-in-equity-closing-total").contains("2,371.25"));
         }
     }
-
     // Finding 2 & 4: post a loan draw and repayment in the same period -> separate
     // receipts/payments rows in cash flow, and refuse stale fingerprint issuance when
     // classifications change with the confirmation dialog open.
     let loan = ledger
         .create_account(
+            db,
             &manager,
             1,
             &NewAccount::new("2300", "Bank loan", AccountType::Liability),
@@ -470,6 +501,7 @@ async fn main() -> Outcome<()> {
         .await?
         .id;
     post(
+        db,
         &ledger,
         &manager,
         cash,
@@ -480,6 +512,7 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     post(
+        db,
         &ledger,
         &manager,
         loan,
@@ -491,7 +524,7 @@ async fn main() -> Outcome<()> {
     .await?;
     let mut cf_params = q.clone();
     cf_params.insert("view".into(), "cash-flow".into());
-    let cf_gross = update(&mut latest, &manager, LiveInput::Params(&cf_params)).await?;
+    let cf_gross = update(db, &mut latest, &manager, LiveInput::Params(&cf_params)).await?;
     let receipt_row = cell(
         &cf_gross.html,
         &format!("cash-flow-financing-account-{loan}-receipt"),
@@ -504,6 +537,7 @@ async fn main() -> Outcome<()> {
     assert!(payment_row.contains("— payments") && payment_row.contains("400.00"));
 
     let opened_stale = update(
+        db,
         &mut latest,
         &manager,
         LiveInput::Event(&json!({"type":"open_issue_snapshot"})),
@@ -515,6 +549,7 @@ async fn main() -> Outcome<()> {
     let mut stale_sec = sec_pages
         .0
         .mount(PageRequest {
+            db,
             operation: "sections",
             scope: Some(&manager),
             path: &HashMap::new(),
@@ -524,14 +559,16 @@ async fn main() -> Outcome<()> {
         })
         .await?
         .unwrap();
-    let _ = update(&mut stale_sec, &manager, LiveInput::Refresh).await?;
+    let _ = update(db, &mut stale_sec, &manager, LiveInput::Refresh).await?;
     update(
+        db,
         &mut stale_sec,
         &manager,
         LiveInput::Event(&json!({"type":"save_classification","id":"4000","value":"financing"})),
     )
     .await?;
     let conflicted = update(
+        db,
         &mut latest,
         &manager,
         LiveInput::Event(&json!({"type":"confirm_issue_snapshot"})),
@@ -540,14 +577,16 @@ async fn main() -> Outcome<()> {
     has(&conflicted, "changed while the dialog was open");
     assert!(!conflicted.html.contains("Issued snapshot #"));
     update(
+        db,
         &mut stale_sec,
         &manager,
         LiveInput::Event(&json!({"type":"save_classification","id":"4000","value":"default"})),
     )
     .await?;
-    let reloaded = update(&mut latest, &manager, LiveInput::Params(&cf_params)).await?;
+    let reloaded = update(db, &mut latest, &manager, LiveInput::Params(&cf_params)).await?;
     let _ = reloaded;
     let reopened = update(
+        db,
         &mut latest,
         &manager,
         LiveInput::Event(&json!({"type":"open_issue_snapshot"})),
@@ -555,6 +594,7 @@ async fn main() -> Outcome<()> {
     .await?;
     has(&reopened, "id=\"issue-snapshot-modal\"");
     let issued_fresh = update(
+        db,
         &mut latest,
         &manager,
         LiveInput::Event(&json!({"type":"confirm_issue_snapshot"})),
@@ -571,6 +611,7 @@ async fn main() -> Outcome<()> {
         let csv = downloads
             .0
             .serve(bilibi_ui::download::DownloadRequest {
+                db,
                 operation: "export",
                 scope: &manager,
                 path: &path,
@@ -591,6 +632,7 @@ async fn main() -> Outcome<()> {
     let mut sec = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "sections",
             scope: Some(&manager),
             path: &HashMap::new(),
@@ -603,6 +645,7 @@ async fn main() -> Outcome<()> {
     let mut sec2 = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "sections",
             scope: Some(&manager),
             path: &HashMap::new(),
@@ -612,10 +655,11 @@ async fn main() -> Outcome<()> {
         })
         .await?
         .unwrap();
-    let sec_view = update(&mut sec, &manager, LiveInput::Refresh).await?;
-    let _ = update(&mut sec2, &manager, LiveInput::Refresh).await?;
+    let sec_view = update(db, &mut sec, &manager, LiveInput::Refresh).await?;
+    let _ = update(db, &mut sec2, &manager, LiveInput::Refresh).await?;
     has(&sec_view, "id=\"cash-flow-classifications\"");
     let saved = update(
+        db,
         &mut sec,
         &manager,
         LiveInput::Event(
@@ -625,6 +669,7 @@ async fn main() -> Outcome<()> {
     .await?;
     has(&saved, "Saved");
     let saved2 = update(
+        db,
         &mut sec2,
         &manager,
         LiveInput::Event(&json!({"type":"save_classification","id":"5000","value":"financing"})),
@@ -633,10 +678,10 @@ async fn main() -> Outcome<()> {
     has(&saved2, "Saved");
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     {
-        let mut client = db.get().await?;
+        let client = db.get().await?;
         let cls = registry
-            .call(
-                &mut **client,
+            .call_on(
+                &**client,
                 &manager,
                 "finance.reports.cash_flow_classifications.get",
                 &json!({"company_id": 1}),
@@ -654,6 +699,7 @@ async fn main() -> Outcome<()> {
     }
     for code in ["4000", "5000"] {
         update(
+            db,
             &mut sec,
             &manager,
             LiveInput::Event(&json!({"type":"save_classification","id":code,"value":"default"})),
@@ -663,12 +709,15 @@ async fn main() -> Outcome<()> {
 
     // Company 2 has no open book yet; both Sections tabs must load cleanly.
     let auth = services.get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
-    let admin_co2 = auth
-        .authenticate_session(&**db.get().await?, 1, 4, None, Some(2), String::new())
-        .await?;
+    let admin_co2 = {
+        let client = db.get().await?;
+        auth.authenticate_session(&**client, 1, 4, None, Some(2), String::new())
+            .await?
+    };
     let mut co2_default = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "sections",
             scope: Some(&admin_co2),
             path: &HashMap::new(),
@@ -681,6 +730,7 @@ async fn main() -> Outcome<()> {
     let mut co2_cf = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "sections",
             scope: Some(&admin_co2),
             path: &HashMap::new(),
@@ -690,12 +740,13 @@ async fn main() -> Outcome<()> {
         })
         .await?
         .unwrap();
-    let co2_default_view = update(&mut co2_default, &admin_co2, LiveInput::Refresh).await?;
+    let co2_default_view = update(db, &mut co2_default, &admin_co2, LiveInput::Refresh).await?;
     has(&co2_default_view, "Report sections");
-    let co2_cf_view = update(&mut co2_cf, &admin_co2, LiveInput::Refresh).await?;
+    let co2_cf_view = update(db, &mut co2_cf, &admin_co2, LiveInput::Refresh).await?;
     has(&co2_cf_view, "No chart of accounts yet");
-    update(&mut latest, &manager, LiveInput::Params(&q)).await?;
+    update(db, &mut latest, &manager, LiveInput::Params(&q)).await?;
     let single = update(
+        db,
         &mut latest,
         &manager,
         LiveInput::Event(&json!({"type":"compare","filters[compare]":"none"})),
@@ -703,39 +754,40 @@ async fn main() -> Outcome<()> {
     .await?;
     assert_eq!(single.query["compare"], "none");
     assert!(!single.html.contains("id=\"profit-and-loss-head-v1\""));
-    let contractor = sign_in(&db, &services, 1, 7).await?;
-    let mut forbidden = mount(&services, &contractor, None, &q).await?;
-    let refusal = update(&mut forbidden, &contractor, LiveInput::Refresh).await?;
+    let contractor = sign_in(db, &services, 1, 7).await?;
+    let mut forbidden = mount(db, &services, &contractor, None, &q).await?;
+    let refusal = update(db, &mut forbidden, &contractor, LiveInput::Refresh).await?;
     has(&refusal, "The ledger is not open");
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             bilibi_finance_reports::VIEW,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let revoked = update(&mut latest, &manager, LiveInput::Params(&q)).await?;
+    let revoked = update(db, &mut latest, &manager, LiveInput::Params(&q)).await?;
     has(&revoked, "You do not have permission to view the ledger.");
     assert!(!revoked.html.contains("id=\"profit-and-loss-card\""));
     grants
-        .set_direct(&admin, 1, bilibi_finance_reports::VIEW, None)
+        .set_direct(db, &admin, 1, bilibi_finance_reports::VIEW, None)
         .await?;
     println!("NT2: all four views, comparisons, scoped empty/refusal and grant revocation clear old figures");
 
-    pagination(&services, &manager, &ledger, cash, capital).await?;
+    pagination(db, &services, &manager, &ledger, cash, capital).await?;
     println!("NT2: all executable page proofs passed; disposable browser fixture ready (manager@example.test)");
     Ok(())
 }
 
-async fn configure(db: &Db, services: &Services, scope: &Scope) -> Outcome<()> {
+async fn configure(db: &mut Db, services: &Services, scope: &Scope) -> Outcome<()> {
     let settings = services.get::<Settings>("base/settings.store")?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             scope.mutation_context("walkthrough.reports.sections"),
         )
         .await?;
@@ -748,6 +800,7 @@ async fn configure(db: &Db, services: &Services, scope: &Scope) -> Outcome<()> {
     Ok(())
 }
 async fn pagination(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &Scope,
     ledger: &Ledger,
@@ -756,6 +809,7 @@ async fn pagination(
 ) -> Outcome<()> {
     let account = ledger
         .create_account(
+            db,
             scope,
             1,
             &NewAccount::new("1010", "Activity boundary", AccountType::Asset),
@@ -768,6 +822,7 @@ async fn pagination(
     ]);
     for _ in 0..99 {
         post(
+            db,
             ledger,
             scope,
             account.id,
@@ -778,15 +833,16 @@ async fn pagination(
         )
         .await?;
     }
-    let mut state = mount(services, scope, Some(account.id), &q).await?;
+    let mut state = mount(db, services, scope, Some(account.id), &q).await?;
     assert!(state.subscriptions().is_empty());
-    let ninety_nine = update(&mut state, scope, LiveInput::Refresh).await?;
+    let ninety_nine = update(db, &mut state, scope, LiveInput::Refresh).await?;
     assert!(!ninety_nine.html.contains("id=\"activity-next\""));
     assert_eq!(
         ninety_nine.html.matches("<tr id=\"activity-entry-").count(),
         99
     );
     post(
+        db,
         ledger,
         scope,
         account.id,
@@ -799,12 +855,15 @@ async fn pagination(
     // Timed Refresh does not turn activity into a moving window.
     assert_eq!(
         ninety_nine.html,
-        update(&mut state, scope, LiveInput::Refresh).await?.html
+        update(db, &mut state, scope, LiveInput::Refresh)
+            .await?
+            .html
     );
-    let hundred = update(&mut state, scope, LiveInput::Params(&q)).await?;
+    let hundred = update(db, &mut state, scope, LiveInput::Params(&q)).await?;
     has(&hundred, "id=\"activity-next\"");
     let old_next = query(&href(&hundred.html, "activity-next"));
     post(
+        db,
         ledger,
         scope,
         account.id,
@@ -814,15 +873,15 @@ async fn pagination(
         "Hundred and first",
     )
     .await?;
-    let old = update(&mut state, scope, LiveInput::Params(&old_next)).await?;
+    let old = update(db, &mut state, scope, LiveInput::Params(&old_next)).await?;
     assert_eq!(old.html.matches("<tr id=\"activity-entry-").count(), 0);
     assert!(old.html.contains("1.00"));
-    let first = update(&mut state, scope, LiveInput::Params(&q)).await?;
+    let first = update(db, &mut state, scope, LiveInput::Params(&q)).await?;
     assert_eq!(first.html.matches("<tr id=\"activity-entry-").count(), 100);
     assert!(first.html.contains("1.01"));
     let next = query(&href(&first.html, "activity-next"));
     assert_eq!(next["closing"], "excluded");
-    let second = update(&mut state, scope, LiveInput::Params(&next)).await?;
+    let second = update(db, &mut state, scope, LiveInput::Params(&next)).await?;
     assert_eq!(second.html.matches("<tr id=\"activity-entry-").count(), 1);
     assert!(second.html.contains("1.01"));
     assert!(!second.html.contains("id=\"activity-next\""));
@@ -830,8 +889,8 @@ async fn pagination(
     assert!(first.html.contains("by Ada Manager"));
     assert!(!first.html.contains("by user 1"));
     // Exercise escaping through the shared activity cells as well.
-    let mut own = mount(services, scope, Some(cash), &q).await?;
-    let html = update(&mut own, scope, LiveInput::Refresh).await?.html;
+    let mut own = mount(db, services, scope, Some(cash), &q).await?;
+    let html = update(db, &mut own, scope, LiveInput::Refresh).await?.html;
     assert!(html.contains("Current income &lt;escaped&gt;"));
     assert!(html.contains("report &lt;evidence&gt; &amp; history"));
     println!("NT2: activity 99/100/101 boundary, empty final page, stable 1.01 whole-window total, pinned cursor, no timed reread, escaped labels");

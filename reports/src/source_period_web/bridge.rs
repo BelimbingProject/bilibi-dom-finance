@@ -37,9 +37,14 @@ fn sided(value: &Value, units: MinorUnits) -> String {
 }
 
 impl State {
-    pub(super) async fn bridge(&self, scope: &Scope, company: i64) -> Result<Html> {
+    pub(super) async fn bridge(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Html> {
         let bridge = self
-            .read(scope, BRIDGE, json!({"company_id": company}))
+            .read(db, scope, BRIDGE, json!({"company_id": company}))
             .await?;
         let mut body = render(SectionHeading {
             id: "source-period-bridge-heading",

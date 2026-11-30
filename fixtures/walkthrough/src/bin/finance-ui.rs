@@ -2,7 +2,7 @@
 //! Run with DATABASE_URL, APP_ORIGIN, BIND_ADDR and BILIBI_SETTINGS_KEY.
 //! Identity fixture SQL only; every Finance record is created by its facade.
 use bilibi_authz::{RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_attachments::{Attachments, NewFile};
 use bilibi_finance_ledger::{
     AccountType, EntryOwner, Ledger, Money, NewAccount, NewEntry, NewLine, PostOptions,
@@ -76,6 +76,7 @@ const COMPANY: i64 = 100;
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 async fn setup_page(
+    db: &mut bilibi_database::Db,
     pages: &PageService<Scope, Error>,
     scope: &Scope,
     operation: &'static str,
@@ -84,6 +85,7 @@ async fn setup_page(
     Ok(pages
         .0
         .render(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &none,
@@ -102,13 +104,15 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN")?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     let services = &app.services;
-    install(&db, services).await?;
+    install(db, services).await?;
     db.get().await?.batch_execute(
         "INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Alex Admin','human','admin@example.test'),(5,1,'person_5','Lee Viewer','human','viewer@example.test') ON CONFLICT DO NOTHING;
          INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title,work_email) VALUES(3,1,4,1,'Reviewer','admin@example.test'),(4,1,5,1,'Reader','viewer@example.test') ON CONFLICT DO NOTHING;
@@ -130,20 +134,21 @@ async fn main() -> Outcome<()> {
          SELECT setval(pg_get_serial_sequence('person_affiliations','id'),(SELECT max(id) FROM person_affiliations));
          SELECT setval(pg_get_serial_sequence('users','id'),(SELECT max(id) FROM users))"
     ).await?;
-    let manager = sign_in(&db, services, 2, 5).await?;
-    let admin = sign_in(&db, services, 2, 8).await?;
-    let operator = sign_in(&db, services, 1, 4).await?;
+    let manager = sign_in(db, services, 2, 5).await?;
+    let admin = sign_in(db, services, 2, 8).await?;
+    let operator = sign_in(db, services, 1, 4).await?;
     let setup_pages = services.get::<PageService<Scope, Error>>("finance/reports.setup-pages")?;
-    let start = setup_page(&setup_pages, &manager, "setup").await?;
+    let start = setup_page(db, &setup_pages, &manager, "setup").await?;
     assert!(start.contains("Start here") && !start.contains("home-assistant"));
-    let details = setup_page(&setup_pages, &manager, "details").await?;
+    let details = setup_page(db, &setup_pages, &manager, "details").await?;
     assert!(details.contains("Start here") && !details.contains("id=\"setup-home\""));
     println!("Finance setup: before the required steps, /finance/setup and its details show the checklist with no Finance home link");
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-    let book = match ledger.get_book(&manager, COMPANY).await {
+    let book = match ledger.get_book(db, &manager, COMPANY).await {
         Err(bilibi_finance_ledger::LedgerError::BookNotOpen) => {
             ledger
                 .open_book(
+                    db,
                     &manager,
                     COMPANY,
                     &bilibi_finance_ledger::NewBook {
@@ -155,21 +160,24 @@ async fn main() -> Outcome<()> {
         }
         other => other?,
     };
-    let existing = ledger.list_accounts(&manager, COMPANY).await?;
+    let existing = ledger.list_accounts(db, &manager, COMPANY).await?;
     for (code, name, kind, retained) in bilibi_finance_walkthrough_fixture::CHART {
         if !existing.iter().any(|a| a.code == code) {
             let mut account = NewAccount::new(code, name, kind);
             account.retained_earnings = retained;
-            ledger.create_account(&manager, COMPANY, &account).await?;
+            ledger
+                .create_account(db, &manager, COMPANY, &account)
+                .await?;
         }
     }
     if ledger
-        .list_fiscal_years(&manager, COMPANY)
+        .list_fiscal_years(db, &manager, COMPANY)
         .await?
         .is_empty()
     {
         ledger
             .open_fiscal_year(
+                db,
                 &manager,
                 COMPANY,
                 &bilibi_finance_ledger::NewFiscalYear {
@@ -182,14 +190,14 @@ async fn main() -> Outcome<()> {
     // This fixture's first year is 2026. Check the real Reports page while
     // that year contains today; the browser fixture is also used in later years.
     if jiff::Zoned::now().date().year() == 2026 {
-        let years = ledger.list_fiscal_years(&manager, COMPANY).await?;
+        let years = ledger.list_fiscal_years(db, &manager, COMPANY).await?;
         assert_eq!(
             years.len(),
             1,
             "the preset proof needs a first-year company"
         );
         let pages = services.get::<PageService<Scope, Error>>("finance/reports.pages")?;
-        let html = setup_page(&pages, &manager, "reports").await?;
+        let html = setup_page(db, &pages, &manager, "reports").await?;
         assert!(html.contains("This financial year"));
         assert!(html.contains("Year to date"));
         assert!(!html.contains("Last financial year"));
@@ -197,7 +205,7 @@ async fn main() -> Outcome<()> {
     }
     let installed = bilibi_finance_walkthrough_fixture::Installed {
         book,
-        accounts: ledger.list_accounts(&manager, COMPANY).await?,
+        accounts: ledger.list_accounts(db, &manager, COMPANY).await?,
     };
     let account = |code: &str| {
         installed
@@ -210,11 +218,16 @@ async fn main() -> Outcome<()> {
     let root = std::env::var("FINANCE_UI_STORAGE")?;
     std::fs::create_dir_all(&root)?;
     std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    configure_storage(&db, services, &operator, &root).await?;
+    configure_storage(db, services, &operator, &root).await?;
     let payables = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
-    if payables.list_tax_codes(&manager, COMPANY).await?.is_empty() {
+    if payables
+        .list_tax_codes(db, &manager, COMPANY)
+        .await?
+        .is_empty()
+    {
         payables
             .create_tax_code(
+                db,
                 &manager,
                 COMPANY,
                 &bilibi_finance_payables::NewTaxCode {
@@ -235,17 +248,17 @@ async fn main() -> Outcome<()> {
     // credited), receipts (one reversed). Every record is made by its facade.
     let ar = services
         .get::<bilibi_finance_receivables::Receivables>(bilibi_finance_receivables::SERVICE)?;
-    if ar.list_customers(&manager, COMPANY).await?.is_empty() {
-        ar.configure(
+    if ar.list_customers(db, &manager, COMPANY).await?.is_empty() {
+        ar.configure(db,
             &manager,
             COMPANY,
             &json!({"receivable_account_id": account("1100")?, "income_account_id": account("4000")?, "invoice_layout":{"address":"12 Market Way, Kuala Lumpur"}}),
         )
         .await?;
-        let invoices = ar.create_series(&manager, COMPANY, &json!({"code":"INV","name":"Invoices","kind":"invoice","prefix":"INV-","number_width":5})).await?;
-        let credits = ar.create_series(&manager, COMPANY, &json!({"code":"CN","name":"Credit notes","kind":"credit_note","prefix":"CN-","number_width":5})).await?;
-        let receipts = ar.create_series(&manager, COMPANY, &json!({"code":"RCP","name":"Receipts","kind":"payment","prefix":"RCP-","number_width":5})).await?;
-        let tax = ar.create_tax_code(&manager, COMPANY, &json!({"code":"SVC","name":"Service tax","rate":"6","account_id":account("2100")?})).await?;
+        let invoices = ar.create_series(db, &manager, COMPANY, &json!({"code":"INV","name":"Invoices","kind":"invoice","prefix":"INV-","number_width":5})).await?;
+        let credits = ar.create_series(db, &manager, COMPANY, &json!({"code":"CN","name":"Credit notes","kind":"credit_note","prefix":"CN-","number_width":5})).await?;
+        let receipts = ar.create_series(db, &manager, COMPANY, &json!({"code":"RCP","name":"Receipts","kind":"payment","prefix":"RCP-","number_width":5})).await?;
+        let tax = ar.create_tax_code(db, &manager, COMPANY, &json!({"code":"SVC","name":"Service tax","rate":"6","account_id":account("2100")?})).await?;
         // Each customer is a Core company of this tenant, with a billing
         // address in Core Address; the first two are recorded as customers
         // of Company 100 in Companies; Finance records the remaining links
@@ -253,7 +266,7 @@ async fn main() -> Outcome<()> {
         let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
         let addresses = services.get::<bilibi_address::AddressService>(bilibi_address::SERVICE)?;
         let customer_role = companies
-            .relationship_roles(&manager, false)
+            .relationship_roles(db, &manager, false)
             .await?
             .into_iter()
             .find(|role| role.code == "customer")
@@ -312,6 +325,7 @@ async fn main() -> Outcome<()> {
         {
             let created = match companies
                 .create_company(
+                    db,
                     &manager,
                     &bilibi_company::NewCompany {
                         name: name.into(),
@@ -335,6 +349,7 @@ async fn main() -> Outcome<()> {
             );
             addresses
                 .create_and_attach(
+                    db,
                     &manager,
                     target,
                     &bilibi_address::AddressInput {
@@ -354,6 +369,7 @@ async fn main() -> Outcome<()> {
             if related {
                 companies
                     .assign_relationship(
+                        db,
                         &manager,
                         &bilibi_party::RelationshipInput {
                             source_organisation_id: bilibi_party::OrganisationId::new(COMPANY)?,
@@ -368,7 +384,7 @@ async fn main() -> Outcome<()> {
                     .map_err(|e| format!("customer relationship for {name}: {e:?}"))?;
             }
             customer.push(
-                ar.create_customer(
+                ar.create_customer(db,
                     &manager,
                     COMPANY,
                     &json!({"record_kind":"company","record_id": created.id, "payment_terms_days": terms}),
@@ -376,10 +392,12 @@ async fn main() -> Outcome<()> {
                 .await?,
             );
         }
-        let draft = |customer: i64, date: &str, lines: serde_json::Value| {
+        let draft = async |db: &mut bilibi_database::Db,
+                           customer: i64,
+                           date: &str,
+                           lines: serde_json::Value| {
             let attrs = json!({"kind":"invoice","series_id":invoices.id,"customer_id":customer,"issue_date":date,"lines":lines});
-            let (ar, manager) = (&ar, &manager);
-            async move { ar.create_draft(manager, COMPANY, &attrs).await }
+            ar.create_draft(db, &manager, COMPANY, &attrs).await
         };
         let lines = |n: &str, price: &str, taxed: bool| {
             let mut line = json!({"description":"Consulting","quantity":n,"unit_price":price});
@@ -396,38 +414,40 @@ async fn main() -> Outcome<()> {
             (2, "2026-10-05", "2", "99.90", true),
             (3, "2026-05-20", "8", "175.00", true),
         ] {
-            let d = draft(customer[who].id, date, lines(n, price, taxed)).await?;
-            issued.push(ar.issue_document(&manager, COMPANY, d.id).await?);
+            let d = draft(db, customer[who].id, date, lines(n, price, taxed)).await?;
+            issued.push(ar.issue_document(db, &manager, COMPANY, d.id).await?);
         }
-        let credit = ar.create_draft(&manager, COMPANY, &json!({
+        let credit = ar.create_draft(db, &manager, COMPANY, &json!({
             "kind":"credit_note","series_id":credits.id,"customer_id":customer[0].id,
             "credited_document_id":issued[1].id,"issue_date":"2026-09-25","description":"Travel not charged",
             "lines":[{"description":"Travel not charged","quantity":"1","unit_price":"80.00"}]
         })).await?;
-        ar.issue_document(&manager, COMPANY, credit.id).await?;
-        draft(customer[2].id, "2026-10-18", lines("3", "120.00", true)).await?;
+        ar.issue_document(db, &manager, COMPANY, credit.id).await?;
+        draft(db, customer[2].id, "2026-10-18", lines("3", "120.00", true)).await?;
         ar.create_draft(
+            db,
             &manager,
             COMPANY,
             &json!({"kind":"invoice","series_id":invoices.id,"customer_id":customer[3].id}),
         )
         .await?;
-        let first = ar.record_payment(&manager, COMPANY, &json!({
+        let first = ar.record_payment(db, &manager, COMPANY, &json!({
             "series_id":receipts.id,"customer_id":customer[0].id,"payment_date":"2026-08-05",
             "amount":issued[0].total.to_string(),"deposit_account_id":account("1000")?,
             "reference":"TRF 88121","allocations":[{"document_id":issued[0].id,"amount":issued[0].total.to_string()}]
         })).await?;
-        ar.record_payment(&manager, COMPANY, &json!({
+        ar.record_payment(db, &manager, COMPANY, &json!({
             "series_id":receipts.id,"customer_id":customer[1].id,"payment_date":"2026-09-01",
             "amount":"500.00","deposit_account_id":account("1000")?,
             "reference":"Cheque 4471","allocations":[{"document_id":issued[2].id,"amount":"500.00"}]
         })).await?;
-        let wrong = ar.record_payment(&manager, COMPANY, &json!({
+        let wrong = ar.record_payment(db, &manager, COMPANY, &json!({
             "series_id":receipts.id,"customer_id":customer[3].id,"payment_date":"2026-10-02",
             "amount":"100.00","deposit_account_id":account("1000")?,
             "reference":"Posted twice","allocations":[{"document_id":issued[4].id,"amount":"100.00"}]
         })).await?;
         ar.reverse_payment(
+            db,
             &manager,
             COMPANY,
             wrong.id,
@@ -441,19 +461,19 @@ async fn main() -> Outcome<()> {
     }
     if std::env::args().any(|arg| arg == "journals") {
         bilibi_finance_walkthrough_fixture::initialize_journal_approvals(
-            &db, services, &manager, COMPANY,
+            db, services, &manager, COMPANY,
         )
         .await?;
         let payroll =
             services.get::<bilibi_finance_payroll::Payroll>(bilibi_finance_payroll::SERVICE)?;
         if !payroll
-            .list_postings(&manager, COMPANY)
+            .list_postings(db, &manager, COMPANY)
             .await?
             .iter()
             .any(|posting| posting.source_kind == "payroll_run" && posting.source_id == 9004)
         {
             historical_payroll(
-                &db,
+                db,
                 &ledger,
                 &manager,
                 account("5000")?,
@@ -472,7 +492,7 @@ async fn main() -> Outcome<()> {
     }
     if std::env::args().any(|arg| arg == "serve") {
         let _authority = bilibi_finance_walkthrough_fixture::browser::prepare_einvoice(
-            &db, services, &manager, &operator, COMPANY,
+            &pool, db, services, &manager, &operator, COMPANY,
         )
         .await?;
         axum::serve(
@@ -484,6 +504,7 @@ async fn main() -> Outcome<()> {
     }
     payables
         .put_settings(
+            db,
             &manager,
             COMPANY,
             &SettingsInput {
@@ -497,22 +518,22 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     for n in 1..=3 {
+        let vendor_id = bilibi_finance_walkthrough_fixture::vendors::vendor(
+            db,
+            services,
+            &manager,
+            COMPANY,
+            "browser-supplier",
+            "Paper supplier",
+        )
+        .await?;
         let bill = payables
             .create_bill(
+                db,
                 &manager,
                 COMPANY,
                 &NewDocument {
-                    vendor_id: Some(
-                        bilibi_finance_walkthrough_fixture::vendors::vendor(
-                            &db,
-                            services,
-                            &manager,
-                            COMPANY,
-                            "browser-supplier",
-                            "Paper supplier",
-                        )
-                        .await?,
-                    ),
+                    vendor_id: Some(vendor_id),
                     party_document_number: Some(format!("BROWSER-{n}")),
                     document_date: date(2026, 10, 1),
                     due_date: Some(date(2026, 10, 31)),
@@ -533,13 +554,14 @@ async fn main() -> Outcome<()> {
         // Approving posts in the same press, so bills 2 and 3 are in the books.
         if n > 1 {
             bilibi_finance_walkthrough_fixture::payables::approve_then_post(
-                &payables, &admin, &manager, COMPANY, bill.id,
+                db, &payables, &admin, &manager, COMPANY, bill.id,
             )
             .await?;
         }
         let attachments = services.get::<Attachments>(bilibi_finance_attachments::SERVICE)?;
         let attachment = attachments
             .attach(
+                db,
                 &manager,
                 COMPANY,
                 DOCUMENT_SOURCE,
@@ -553,7 +575,7 @@ async fn main() -> Outcome<()> {
             .await?;
         if n == 1 {
             attachments
-                .place_hold(&manager, COMPANY, attachment.id, "Browser review")
+                .place_hold(db, &manager, COMPANY, attachment.id, "Browser review")
                 .await?;
         }
         println!("Bill {n}: /finance/payables/bills/{}", bill.id);
@@ -561,6 +583,7 @@ async fn main() -> Outcome<()> {
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let cost = ledger
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("1200", "Equipment cost", AccountType::Asset),
@@ -568,6 +591,7 @@ async fn main() -> Outcome<()> {
         .await?;
     let accumulated = ledger
         .create_account(
+            db,
             &manager,
             COMPANY,
             &NewAccount::new("1290", "Accumulated depreciation", AccountType::Asset),
@@ -575,22 +599,22 @@ async fn main() -> Outcome<()> {
         .await?;
     // A posted bill that bought equipment and is not yet registered: "+ Asset"
     // offers its line under "Bought on".
+    let vendor_id = bilibi_finance_walkthrough_fixture::vendors::vendor(
+        db,
+        services,
+        &manager,
+        COMPANY,
+        "browser-supplier",
+        "Paper supplier",
+    )
+    .await?;
     let laptop = payables
         .create_bill(
+            db,
             &manager,
             COMPANY,
             &NewDocument {
-                vendor_id: Some(
-                    bilibi_finance_walkthrough_fixture::vendors::vendor(
-                        &db,
-                        services,
-                        &manager,
-                        COMPANY,
-                        "browser-supplier",
-                        "Paper supplier",
-                    )
-                    .await?,
-                ),
+                vendor_id: Some(vendor_id),
                 party_document_number: Some("BROWSER-LAPTOP".into()),
                 document_date: date(2026, 10, 15),
                 due_date: Some(date(2026, 11, 14)),
@@ -609,11 +633,12 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     bilibi_finance_walkthrough_fixture::payables::approve_then_post(
-        &payables, &admin, &manager, COMPANY, laptop.id,
+        db, &payables, &admin, &manager, COMPANY, laptop.id,
     )
     .await?;
     let entry = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &NewEntry {
@@ -639,6 +664,7 @@ async fn main() -> Outcome<()> {
         .get::<bilibi_finance_fixed_assets::FixedAssets>(bilibi_finance_fixed_assets::SERVICE)?;
     let revision = assets
         .create_category(
+            db,
             &manager,
             COMPANY,
             "Walkthrough equipment",
@@ -659,6 +685,7 @@ async fn main() -> Outcome<()> {
         .await?;
     let asset = assets
         .acquire_from_entry(
+            db,
             &manager,
             COMPANY,
             entry.id,
@@ -674,41 +701,37 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
-    bilibi_finance_walkthrough_fixture::browser::prove_messages(services, &manager, asset.id)
+    bilibi_finance_walkthrough_fixture::browser::prove_messages(db, services, &manager, asset.id)
         .await?;
     println!("Asset: /finance/fixed-assets/register/{}", asset.id);
-    let bank = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?.create_bank_account(&manager,COMPANY,&NewBankAccount {
+    let bank = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?.create_bank_account(db, &manager, COMPANY, &NewBankAccount {
         name:"Operating account".into(),ledger_account_id:account("1000")?,charges_account_id:Some(account("5000")?),interest_account_id:Some(account("4000")?),match_window_days:None,active:None,reason:None,
         import_mapping:json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount","balance":"Balance"}),
     }).await?;
     let reconciliation = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;
-    reconciliation.import_statement(&manager, COMPANY, bank.id, &NewFile {
+    reconciliation.import_statement(db, &manager, COMPANY, bank.id, &NewFile {
         file_name: "home-statement.csv".into(),
         content: b"Date,Details,Ref,Amount,Balance\n2026-10-01,Deposit,DEP1,100.00,1100.00\n2026-10-02,Bank charge,FEE1,-5.00,1095.00\n".to_vec(),
         content_type: Some("text/csv".into()),
     }).await?;
-    let unmatched_count = |expected: i64| {
-        let reconciliation = &reconciliation;
-        let manager = &manager;
-        async move {
-            let counts = reconciliation
-                .unmatched_statement_counts(manager, COMPANY)
-                .await?;
-            assert_eq!(
-                counts
-                    .iter()
-                    .find(|c| c.bank_account_id == bank.id)
-                    .map(|c| c.count),
-                Some(expected)
-            );
-            let items = reconciliation
-                .unmatched_items(manager, COMPANY, bank.id, None)
-                .await?;
-            assert_eq!(items.lines.len() as i64, expected);
-            Ok::<_, Box<dyn std::error::Error>>(items)
-        }
+    let unmatched_count = async |db: &bilibi_database::Db, expected: i64| {
+        let counts = reconciliation
+            .unmatched_statement_counts(db, &manager, COMPANY)
+            .await?;
+        assert_eq!(
+            counts
+                .iter()
+                .find(|c| c.bank_account_id == bank.id)
+                .map(|c| c.count),
+            Some(expected)
+        );
+        let items = reconciliation
+            .unmatched_items(db, &manager, COMPANY, bank.id, None)
+            .await?;
+        assert_eq!(items.lines.len() as i64, expected);
+        Ok::<_, Box<dyn std::error::Error>>(items)
     };
-    let items = unmatched_count(2).await?;
+    let items = unmatched_count(db, 2).await?;
     let charge_line = items
         .lines
         .iter()
@@ -718,6 +741,7 @@ async fn main() -> Outcome<()> {
         .id;
     let charge = ledger
         .post_entry(
+            db,
             &manager,
             COMPANY,
             &NewEntry {
@@ -740,6 +764,7 @@ async fn main() -> Outcome<()> {
         .await?;
     let charge_match = reconciliation
         .record_match(
+            db,
             &manager,
             COMPANY,
             bank.id,
@@ -750,9 +775,10 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
-    unmatched_count(1).await?;
+    unmatched_count(db, 1).await?;
     let sst = services.get::<bilibi_finance_sst::Sst>(bilibi_finance_sst::SERVICE)?;
     sst.register(
+        db,
         &manager,
         COMPANY,
         &bilibi_finance_sst::RegistrationInput {
@@ -764,6 +790,7 @@ async fn main() -> Outcome<()> {
     .await?;
     let tax_return = sst
         .open_return(
+            db,
             &manager,
             COMPANY,
             bilibi_finance_sst::TaxType::SalesTax,
@@ -776,6 +803,7 @@ async fn main() -> Outcome<()> {
         services.get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
     let home = contracts
         .read(
+            db,
             &manager,
             "finance.reports.home.get",
             &json!({"company_id":COMPANY,"as_of":today,"timezone":zone}),
@@ -796,10 +824,10 @@ async fn main() -> Outcome<()> {
         (failed["refused"].as_u64(), failed["invalid"].as_u64()),
         (Some(0), Some(0))
     );
-    let home_page = setup_page(&setup_pages, &manager, "setup").await?;
+    let home_page = setup_page(db, &setup_pages, &manager, "setup").await?;
     assert!(home_page.contains("Ask your AI assistant") && home_page.contains("id=\"home-setup\""));
     assert!(!home_page.contains("setup-required"));
-    let details = setup_page(&setup_pages, &manager, "details").await?;
+    let details = setup_page(db, &setup_pages, &manager, "details").await?;
     assert!(details.contains("id=\"setup-home\"") && details.contains("Needed to start work"));
     assert!(!details.contains("Start here"));
     println!("Finance home: after the required steps, /finance/setup is the home and its details link back to it");
@@ -808,17 +836,18 @@ async fn main() -> Outcome<()> {
     );
     reconciliation
         .unmatch(
+            db,
             &manager,
             COMPANY,
             charge_match.id,
             Some("Walkthrough unmatch"),
         )
         .await?;
-    unmatched_count(2).await?;
+    unmatched_count(db, 2).await?;
     println!("Finance home: one line left to match after a match agrees with the reconciliation facade; an unmatch counts it again");
     println!("Bank account: /finance/reconciliation/accounts/{}", bank.id);
     historical_payroll(
-        &db,
+        db,
         &ledger,
         &manager,
         account("5000")?,
@@ -828,7 +857,7 @@ async fn main() -> Outcome<()> {
     .await?;
     // Existing authority stand-in creates documents and serves submit/poll locally.
     let _authority = bilibi_finance_walkthrough_fixture::browser::prepare_einvoice(
-        &db, services, &manager, &operator, COMPANY,
+        &pool, db, services, &manager, &operator, COMPANY,
     )
     .await?;
     println!(
@@ -843,7 +872,7 @@ async fn main() -> Outcome<()> {
 }
 
 async fn historical_payroll(
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     ledger: &Ledger,
     manager: &bilibi_tenancy::Scope,
     expense: i64,
@@ -852,10 +881,10 @@ async fn historical_payroll(
 ) -> Outcome<()> {
     // A historical posting gives the browser a reversal to inspect while
     // People is unmounted, as in the payroll walkthrough's historical proof.
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = ledger
         .write(
-            &mut client,
+            client,
             manager,
             COMPANY,
             &[bilibi_finance_payroll::POST_POSTINGS],

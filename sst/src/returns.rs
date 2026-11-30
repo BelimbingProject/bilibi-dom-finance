@@ -8,6 +8,7 @@ use crate::form::{self, BoxFigure};
 use crate::registrations::{self, Registration};
 use crate::store::{self, Table};
 use crate::*;
+use bilibi_database::Db;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -705,13 +706,14 @@ impl Sst {
     /// last id already read, page them.
     pub async fn list_returns(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         tax_type: Option<TaxType>,
         limit: Option<i64>,
         after: Option<i64>,
     ) -> Result<Vec<TaxReturn>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         let (limit, after) = page_options(limit, after)?;
         let tax_type = tax_type.map(TaxType::as_str);
@@ -730,20 +732,27 @@ impl Sst {
     /// figures are read now and need the receivables, payables and ledger
     /// view capabilities; a finalised one's snapshot needs only
     /// `finance.sst.view`.
-    pub async fn get_return(&self, s: &Scope, company: i64, id: i64) -> Result<ReturnReport> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_return(
+        &self,
+        db: &Db,
+        s: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<ReturnReport> {
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         let loaded = load(&**c, s, company, id).await?;
-        self.report(c, s, company, loaded).await
+        self.report(db, s, company, loaded).await
     }
 
     async fn report(
         &self,
-        c: bilibi_database::Connection,
+        db: &Db,
         s: &Scope,
         company: i64,
         loaded: Loaded,
     ) -> Result<ReturnReport> {
+        let c = db.get().await.map_err(Error::from)?;
         let tenant = s.tenant();
         let registration =
             registrations::get(&**c, tenant, company, loaded.tax_return.registration_id).await?;
@@ -762,8 +771,6 @@ impl Sst {
             }
             None => None,
         };
-        drop(c);
-
         let (figures, posted_since) = match loaded.status() {
             ReturnStatus::Discarded => (None, None),
             ReturnStatus::Open => {
@@ -771,6 +778,7 @@ impl Sst {
                 let standing = loaded.standing(i64::MAX);
                 let figures = self
                     .compute(
+                        db,
                         s,
                         company,
                         &loaded.period(),
@@ -785,7 +793,7 @@ impl Sst {
                 let stored = stored.ok_or(Error::Invalid)?;
                 let posted_since = match registration.as_ref() {
                     Some(registration) => {
-                        self.posted_since(s, company, &loaded, registration, &stored)
+                        self.posted_since(db, s, company, &loaded, registration, &stored)
                             .await
                     }
                     None => None,
@@ -823,6 +831,7 @@ impl Sst {
     /// the actor may not read them.
     async fn posted_since(
         &self,
+        db: &bilibi_database::Db,
         s: &Scope,
         company: i64,
         loaded: &Loaded,
@@ -833,6 +842,7 @@ impl Sst {
         let standing = loaded.standing(event.through_adjustment_number?);
         let now = self
             .compute(
+                db,
                 s,
                 company,
                 &loaded.period(),
@@ -859,9 +869,15 @@ impl Sst {
     /// entry, mapping and adjustment numbers it recorded, and whether they
     /// equal its snapshot (`ReturnNotFinalised` otherwise). Needs the
     /// receivables, payables and ledger view capabilities.
-    pub async fn reproduce_return(&self, s: &Scope, company: i64, id: i64) -> Result<Reproduction> {
+    pub async fn reproduce_return(
+        &self,
+        db: &Db,
+        s: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Reproduction> {
         let (loaded, registration, stored) = {
-            let c = self.db.get().await.map_err(Error::from)?;
+            let c = db.get().await.map_err(Error::from)?;
             authorize(&**c, s, company, VIEW).await?;
             let loaded = load(&**c, s, company, id).await?;
             if loaded.finalised().is_none() {
@@ -877,6 +893,7 @@ impl Sst {
         let standing = loaded.standing(stored.through_adjustment_number.unwrap_or_default());
         let figures = self
             .compute(
+                db,
                 s,
                 company,
                 &loaded.period(),
@@ -901,20 +918,15 @@ impl Sst {
     /// `ReturnFinalised` (amend it instead) and `PeriodOverlaps`.
     pub async fn open_return(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         tax_type: TaxType,
         period_start: Date,
     ) -> Result<TaxReturn> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                PREPARE_RETURNS,
-                "finance.sst.open-return",
-            )
+            .write(c, s, company, PREPARE_RETURNS, "finance.sst.open-return")
             .await?;
         let tenant = s.tenant();
         let registration = registrations::governing(tx.sql(), tenant, company, period_start)
@@ -968,20 +980,15 @@ impl Sst {
     /// `ReturnOpen`); a missing reason is `Invalid`.
     pub async fn amend_return(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         reason: Option<&str>,
     ) -> Result<TaxReturn> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                AMEND_RETURNS,
-                "finance.sst.amend-return",
-            )
+            .write(c, s, company, AMEND_RETURNS, "finance.sst.amend-return")
             .await?;
         let tenant = s.tenant();
         let amended = load(tx.sql(), s, company, id).await?;
@@ -1041,20 +1048,15 @@ impl Sst {
     /// `ReturnDiscarded`, and `Invalid` with Bilimbi's field messages.
     pub async fn add_adjustment(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         return_id: i64,
         input: &AdjustmentInput,
     ) -> Result<Adjustment> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                PREPARE_RETURNS,
-                "finance.sst.add-adjustment",
-            )
+            .write(c, s, company, PREPARE_RETURNS, "finance.sst.add-adjustment")
             .await?;
         let tenant = s.tenant();
         let loaded = load(tx.sql(), s, company, return_id).await?;
@@ -1137,15 +1139,16 @@ impl Sst {
     /// `ReturnDiscarded`, and `Invalid` on `description` (the reason).
     pub async fn withdraw_adjustment(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         adjustment_id: i64,
         reason: Option<&str>,
     ) -> Result<Adjustment> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 PREPARE_RETURNS,
@@ -1209,7 +1212,13 @@ impl Sst {
     /// they were read at, every box, every source row and the ledger
     /// reconciliation, difference included. Needs the receivables, payables
     /// and ledger view capabilities.
-    pub async fn finalise_return(&self, s: &Scope, company: i64, id: i64) -> Result<TaxReturn> {
+    pub async fn finalise_return(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<TaxReturn> {
         let tenant = s.tenant();
         for _ in 0..FINALISE_ATTEMPTS {
             // Read the figures through the sibling facades' pooled reads
@@ -1217,7 +1226,7 @@ impl Sst {
             // held while it is; then check, under the lock, that nothing the
             // reading depends on was recorded in between.
             let (loaded, figures) = {
-                let c = self.db.get().await.map_err(Error::from)?;
+                let c = db.get().await.map_err(Error::from)?;
                 authorize(&**c, s, company, FINALISE_RETURNS).await?;
                 let loaded = load(&**c, s, company, id).await?;
                 loaded.open()?;
@@ -1228,10 +1237,10 @@ impl Sst {
                     registrations::get(&**c, tenant, company, loaded.tax_return.registration_id)
                         .await?
                         .ok_or(Error::Invalid)?;
-                drop(c);
                 let standing = loaded.standing(i64::MAX);
                 let figures = self
                     .compute(
+                        db,
                         s,
                         company,
                         &loaded.period(),
@@ -1248,10 +1257,10 @@ impl Sst {
             if !figures.rate_mismatches.is_empty() {
                 return Err(SstError::RateMismatch(figures.rate_mismatches));
             }
-            let mut c = self.db.get().await.map_err(Error::from)?;
+            let c = db.get_mut().await.map_err(Error::from)?;
             let mut tx = self
                 .write(
-                    &mut c,
+                    c,
                     s,
                     company,
                     FINALISE_RETURNS,
@@ -1372,20 +1381,15 @@ impl Sst {
     /// `ReturnDiscarded`, and `Invalid` on `reason`.
     pub async fn discard_return(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         reason: Option<&str>,
     ) -> Result<TaxReturn> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                PREPARE_RETURNS,
-                "finance.sst.discard-return",
-            )
+            .write(c, s, company, PREPARE_RETURNS, "finance.sst.discard-return")
             .await?;
         let tenant = s.tenant();
         load(tx.sql(), s, company, id).await?.open()?;
@@ -1419,11 +1423,12 @@ impl Sst {
     /// was discarded.
     pub(crate) async fn export_report(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         id: i64,
     ) -> Result<(String, ReturnReport)> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         let name = bilibi_company::identity(&**c, s, company)
             .await?
@@ -1433,7 +1438,7 @@ impl Sst {
         if loaded.status() == ReturnStatus::Discarded {
             return Err(SstError::ReturnDiscarded);
         }
-        Ok((name, self.report(c, s, company, loaded).await?))
+        Ok((name, self.report(db, s, company, loaded).await?))
     }
 }
 

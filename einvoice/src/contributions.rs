@@ -39,7 +39,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/einvoice", provenanc
     domains: &["finance"],
     verbs: &["issue", "submit", "cancel"],
     capabilities: &[C::company(VIEW), C::tenant(ISSUE), C::tenant(SUBMIT), C::tenant(CANCEL), C::tenant(SETTINGS)],
-    roles: &[RoleDefinition {
+    roles: &[RoleDefinition::staff(&CAPABILITIES), RoleDefinition {
         code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly",
         grant_all: false, capabilities: &CAPABILITIES,
     }, RoleDefinition {

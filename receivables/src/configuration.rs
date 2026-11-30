@@ -7,7 +7,7 @@ use crate::{
     SetupChange, TaxCode, MANAGE_CUSTOMERS, MANAGE_SETUP, VIEW,
 };
 use bilibi_agent_api::OperationClient;
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{Account, AccountType};
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
@@ -23,8 +23,8 @@ pub(super) struct Prepared {
 }
 
 impl Receivables {
-    pub async fn get_setup(&self, scope: &Scope, company: i64) -> Result<Setup> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_setup(&self, db: &Db, scope: &Scope, company: i64) -> Result<Setup> {
+        let client = db.get().await.map_err(Error::from)?;
         self.get_setup_on(&**client, scope, company).await
     }
 
@@ -43,11 +43,17 @@ impl Receivables {
         )?)
     }
 
-    pub async fn configure(&self, scope: &Scope, company: i64, attrs: &Value) -> Result<Setup> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn configure(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        attrs: &Value,
+    ) -> Result<Setup> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 MANAGE_SETUP,
@@ -186,60 +192,82 @@ impl Receivables {
 
     pub async fn list_setup_changes(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         page: &Page,
     ) -> Result<Vec<SetupChange>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         let (limit, after) = page.bounds()?;
         client.query("SELECT to_jsonb(r) FROM finance_receivables_setup_changes r WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4", &[&scope.tenant(), &company, &after, &limit]).await.map_err(Error::from)?.iter().map(|r| store::decode(r.get(0)).map_err(R::from)).collect()
     }
-    pub async fn list_series(&self, scope: &Scope, company: i64) -> Result<Vec<Series>> {
-        self.code_list(scope, company, SERIES).await
+    pub async fn list_series(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<Series>> {
+        self.code_list(db, scope, company, SERIES).await
     }
     pub async fn create_series(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         attrs: &Value,
     ) -> Result<Series> {
-        self.save_code(scope, company, SERIES, None, attrs).await
+        self.save_code(db, scope, company, SERIES, None, attrs)
+            .await
     }
     pub async fn update_series(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
         attrs: &Value,
     ) -> Result<Series> {
-        self.save_code(scope, company, SERIES, Some(id), attrs)
+        self.save_code(db, scope, company, SERIES, Some(id), attrs)
             .await
     }
-    pub async fn list_tax_codes(&self, scope: &Scope, company: i64) -> Result<Vec<TaxCode>> {
-        self.code_list(scope, company, TAX).await
+    pub async fn list_tax_codes(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<TaxCode>> {
+        self.code_list(db, scope, company, TAX).await
     }
     pub async fn create_tax_code(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         attrs: &Value,
     ) -> Result<TaxCode> {
-        self.save_code(scope, company, TAX, None, attrs).await
+        self.save_code(db, scope, company, TAX, None, attrs).await
     }
     pub async fn update_tax_code(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
         attrs: &Value,
     ) -> Result<TaxCode> {
-        self.save_code(scope, company, TAX, Some(id), attrs).await
+        self.save_code(db, scope, company, TAX, Some(id), attrs)
+            .await
     }
     /// Customers in code order, each with its linked company as this reader
     /// may see it (name and status for everyone, facts under Companies view).
-    pub async fn list_customers(&self, scope: &Scope, company: i64) -> Result<Vec<Customer>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_customers(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<Customer>> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         let mut customers = Vec::new();
         for row in store::list(&**client, CUSTOMERS, scope.tenant(), company).await? {
@@ -248,8 +276,14 @@ impl Receivables {
         customers.sort_by(|a, b| a.code.cmp(&b.code).then(a.id.cmp(&b.id)));
         Ok(customers)
     }
-    pub async fn get_customer(&self, scope: &Scope, company: i64, id: i64) -> Result<Customer> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_customer(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Customer> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         let row = store::find(&**client, CUSTOMERS, scope.tenant(), company, Some(id))
             .await?
@@ -261,34 +295,38 @@ impl Receivables {
     /// relationship share one transaction. Finance retains only code and terms.
     pub async fn create_customer(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         attrs: &Value,
     ) -> Result<Customer> {
-        self.save_customer(scope, company, None, attrs).await
+        self.save_customer(db, scope, company, None, attrs).await
     }
     /// Changes payment terms or availability; the linked Core party's facts
     /// are refused here.
     pub async fn update_customer(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
         attrs: &Value,
     ) -> Result<Customer> {
-        self.save_customer(scope, company, Some(id), attrs).await
+        self.save_customer(db, scope, company, Some(id), attrs)
+            .await
     }
     async fn save_customer(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: Option<i64>,
         attrs: &Value,
     ) -> Result<Customer> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 MANAGE_CUSTOMERS,
@@ -324,11 +362,12 @@ impl Receivables {
 
     async fn code_list<T: DeserializeOwned>(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         table: Table,
     ) -> Result<Vec<T>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         store::list(&**client, table, scope.tenant(), company)
             .await?
@@ -339,6 +378,7 @@ impl Receivables {
 
     async fn save_code<T: DeserializeOwned>(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         table: Table,
@@ -363,9 +403,9 @@ impl Receivables {
                 "series"
             }
         );
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(&mut client, scope, company, capability, &action)
+            .write(client, scope, company, capability, &action)
             .await?;
         let record = store::decode(
             self.save_code_on(&mut tx, scope, company, table, id, attrs)

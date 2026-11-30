@@ -75,9 +75,9 @@ they govern this code and are not copied here.
   scenarios, not with unit tests or mocks: the gate is
   `scripts/domain-ci.sh` mounted, and the running proof is the facade's own
   answers. A fixture binary that composes the modules itself boots through
-  `bilibi_finance_walkthrough_fixture::services` (or `bilibi_web::App::new`),
-  never a bare `Services::default()` with only `bootstrap.database`: the
-  pinned Platform refuses to install without `bootstrap.composition`.
+  `bilibi_finance_walkthrough_fixture::services` (or `bilibi_web::App::new`).
+  These supply the host services for composition and posting notifications.
+  Pass the unit from `Pool::open()` to fixture calls (ADR 37).
 - The ledger owns no CSS or JavaScript. Bilimbi's ledger has no pages
   (`web: nil`); this port's are in `ledger/src/web/`. A Finance module with
   pages uses only `bilibi_ui` components and `FlexTable` for every list, per

@@ -33,10 +33,11 @@ pub(super) struct Owing {
 }
 
 impl Owing {
-    pub(super) async fn read(pages: &Pages, scope: &Scope) -> Self {
-        let today = pages.today(scope).await;
+    pub(super) async fn read(db: &mut bilibi_database::Db, pages: &Pages, scope: &Scope) -> Self {
+        let today = pages.today(db, scope).await;
         let report = pages
             .read(
+                db,
                 scope,
                 "finance.receivables.aging.get",
                 json!({"as_of": today}),

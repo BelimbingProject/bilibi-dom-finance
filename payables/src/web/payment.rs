@@ -95,8 +95,8 @@ impl Request {
         })
     }
 
-    pub(super) async fn reload(&mut self, scope: &Scope) -> Result<()> {
-        self.can_decide = self.pages.allowed(scope, POST_PAYMENTS).await?;
+    pub(super) async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.can_decide = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         self.request = None;
         self.payment = None;
         self.reversal = None;
@@ -108,18 +108,18 @@ impl Request {
         self.awaits_someone_else = self
             .pages
             .payables
-            .payment_awaits_someone_else(scope, company, self.id)
+            .payment_awaits_someone_else(db, scope, company, self.id)
             .await
             .unwrap_or(false);
         self.can_change_approval = self.awaits_someone_else
             && self
                 .pages
-                .allowed(scope, bilibi_finance_ledger::MANAGE_DUTY_SEPARATION)
+                .allowed(db, scope, bilibi_finance_ledger::MANAGE_DUTY_SEPARATION)
                 .await?;
         self.request = self
             .pages
             .payables
-            .get_payment_request(scope, company, self.id)
+            .get_payment_request(db, scope, company, self.id)
             .await
             .ok();
         let Some(request) = &self.request else {
@@ -129,7 +129,7 @@ impl Request {
             self.payment = self
                 .pages
                 .payables
-                .get_payment(scope, company, id)
+                .get_payment(db, scope, company, id)
                 .await
                 .ok();
         }
@@ -137,7 +137,7 @@ impl Request {
             self.reversal = self
                 .pages
                 .payables
-                .get_payment(scope, company, id)
+                .get_payment(db, scope, company, id)
                 .await
                 .ok();
         }
@@ -145,7 +145,7 @@ impl Request {
             if let Ok(d) = self
                 .pages
                 .payables
-                .get_document(scope, company, a.document_id)
+                .get_document(db, scope, company, a.document_id)
                 .await
             {
                 self.bills.insert(d.id, d);
@@ -154,14 +154,14 @@ impl Request {
         self.units = self
             .pages
             .ledger
-            .get_book(scope, company)
+            .get_book(db, scope, company)
             .await
             .ok()
             .map(|b| b.minor_units);
         self.accounts = self
             .pages
             .ledger
-            .list_accounts(scope, company)
+            .list_accounts(db, scope, company)
             .await
             .unwrap_or_default();
         self.allocations
@@ -170,11 +170,20 @@ impl Request {
     }
 
     /// Opens the dialog an address asked for, as its menu item's link does.
-    pub(super) async fn open_requested(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn open_requested(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         if let Some(action) = self.requested.take() {
             if matches!(action.as_str(), "reject" | "reverse") && self.request.is_some() {
-                self.event(scope, "", &json!({"type": "open_dialog", "dialog": action}))
-                    .await?;
+                self.event(
+                    db,
+                    scope,
+                    "",
+                    &json!({"type": "open_dialog", "dialog": action}),
+                )
+                .await?;
             }
         }
         Ok(())
@@ -186,7 +195,7 @@ impl Request {
             .map(|r| format!("Payment #{} to {}", r.request_number, r.party_name))
     }
 
-    pub(super) async fn body(&self, scope: &Scope) -> Result<String> {
+    pub(super) async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {
             match kind {
@@ -215,7 +224,7 @@ impl Request {
             .render()
             .map_err(|_| Error::Internal);
         };
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let mut mentioned = vec![Some(r.submitted_by_user_id), r.submitted_by_impersonator_id];
         if let Some(d) = &r.decision {
             mentioned.extend([Some(d.actor_user_id), d.actor_impersonator_id]);
@@ -223,7 +232,7 @@ impl Request {
         if let Some(re) = &self.reversal {
             mentioned.extend([Some(re.posted_by_user_id), re.posted_by_impersonator_id]);
         }
-        let people = self.pages.people(scope, mentioned).await?;
+        let people = self.pages.people(db, scope, mentioned).await?;
         let account = self
             .accounts
             .iter()
@@ -542,7 +551,13 @@ impl Request {
         }
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<bool> {
         let event = v["type"].as_str().ok_or(Error::Invalid)?;
         match event {
             "clear-flash" => {
@@ -587,7 +602,7 @@ impl Request {
                 self.flash = None;
                 self.reason.clear();
                 self.description.clear();
-                self.date = self.pages.today(scope).await?.to_string();
+                self.date = self.pages.today(db, scope).await?.to_string();
                 self.dialog = match v["dialog"].as_str() {
                     Some("reject") => Some(Dialog::Reject),
                     Some("reverse") => Some(Dialog::Reverse),
@@ -634,7 +649,7 @@ impl Request {
         };
         let written = self
             .pages
-            .write(scope, credential, event, contract, input)
+            .write(db, scope, credential, event, contract, input)
             .await?;
         self.flash = Some(match written {
             Written::Done(_) => (
@@ -666,7 +681,7 @@ impl Request {
                     && self
                         .pages
                         .payables
-                        .payment_awaits_someone_else(scope, company, self.id)
+                        .payment_awaits_someone_else(db, scope, company, self.id)
                         .await
                         .unwrap_or(false) =>
             {
@@ -685,14 +700,14 @@ impl LiveState<Scope, Error> for Request {
         Box::pin(async move {
             let reload = match r.input {
                 LiveInput::Refresh | LiveInput::Params(_) => true,
-                LiveInput::Event(v) => self.event(r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
             };
             if reload {
-                self.reload(r.scope).await?;
+                self.reload(r.db, r.scope).await?;
             }
-            self.open_requested(r.scope).await?;
+            self.open_requested(r.db, r.scope).await?;
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 ..LiveBody::default()
             })
         })

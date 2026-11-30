@@ -337,12 +337,13 @@ impl Sst {
     /// payables and ledger view capabilities.
     pub async fn export_return(
         &self,
+        db: &bilibi_database::Db,
         s: &Scope,
         company: i64,
         id: i64,
         format: ExportFormat,
     ) -> Result<Export> {
-        let (name, report) = self.export_report(s, company, id).await?;
+        let (name, report) = self.export_report(db, s, company, id).await?;
         render(&report, &name, format)
     }
 }

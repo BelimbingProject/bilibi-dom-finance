@@ -4,6 +4,7 @@
 //! tables. Dates, times and amounts are written as text (an amount keeps all
 //! its places), and nothing here is a credential.
 use crate::{authorize, Reconciliation, ReconciliationError, Result, VIEW};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use serde::Serialize;
 use serde_json::Value;
@@ -319,13 +320,14 @@ impl Reconciliation {
     /// are live reads.
     pub async fn evidence_page(
         &self,
+        db: &Db,
         scope: &bilibi_tenancy::Scope,
         company_id: i64,
         dataset: &str,
         limit: Option<i64>,
         after: Option<i64>,
     ) -> Result<EvidencePage> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.evidence_page_on(&**client, scope, company_id, dataset, limit, after)
             .await
     }

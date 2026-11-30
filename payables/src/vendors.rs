@@ -2,6 +2,7 @@
 //! balances are grouped under its one settlement key, `vendor:{id}`.
 use crate::*;
 use crate::{settings::account, store::Table};
+use bilibi_database::Db;
 use bilibi_finance_ledger::{AccountType, PartyFacts, PartyLinks};
 use serde_json::{json, Value};
 
@@ -88,19 +89,20 @@ impl Payables {
         value["party"] = json!(facts);
         serde_json::from_value(value).map_err(|_| Error::Invalid.into())
     }
-    pub async fn get_vendor(&self, s: &Scope, company: i64, id: i64) -> Result<Vendor> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_vendor(&self, db: &Db, s: &Scope, company: i64, id: i64) -> Result<Vendor> {
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         self.vendor_on(&**c, s, company, id).await
     }
     pub async fn list_vendors(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         after: i64,
         limit: i64,
     ) -> Result<Vec<Vendor>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         self.vendors_on(&**c, s, company, after, limit).await
     }
@@ -193,32 +195,35 @@ impl Payables {
     }
     pub async fn create_vendor(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         input: &VendorInput,
     ) -> Result<Vendor> {
-        self.save_vendor(s, company, None, input).await
+        self.save_vendor(db, s, company, None, input).await
     }
     pub async fn update_vendor(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         id: i64,
         input: &VendorInput,
     ) -> Result<Vendor> {
-        self.save_vendor(s, company, Some(id), input).await
+        self.save_vendor(db, s, company, Some(id), input).await
     }
     async fn save_vendor(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: Option<i64>,
         input: &VendorInput,
     ) -> Result<Vendor> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 MANAGE_SETTINGS,

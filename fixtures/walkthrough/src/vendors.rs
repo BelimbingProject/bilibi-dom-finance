@@ -4,7 +4,7 @@ use bilibi_module_registry::Services;
 use bilibi_tenancy::Scope;
 
 pub async fn vendor(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     company: i64,
@@ -13,7 +13,7 @@ pub async fn vendor(
 ) -> Result<i64, Box<dyn std::error::Error>> {
     let p = services.get::<bilibi_finance_payables::Payables>(bilibi_finance_payables::SERVICE)?;
     if let Some(v) = p
-        .list_vendors(scope, company, 0, 500)
+        .list_vendors(db, scope, company, 0, 500)
         .await?
         .into_iter()
         .find(|v| v.code == code)
@@ -23,9 +23,9 @@ pub async fn vendor(
     let core = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     let name = format!("{name} ({code})");
     let existing = {
-        let mut client = db.get().await?;
+        let client = db.get_mut().await?;
         bilibi_company::list(
-            &mut client,
+            client,
             scope,
             &bilibi_company::Params {
                 q: name.clone(),
@@ -42,6 +42,7 @@ pub async fn vendor(
     } else {
         match core
             .create_company(
+                db,
                 scope,
                 &bilibi_company::NewCompany {
                     name,
@@ -59,6 +60,7 @@ pub async fn vendor(
         }
     };
     Ok(p.create_vendor(
+        db,
         scope,
         company,
         &bilibi_finance_payables::VendorInput {
