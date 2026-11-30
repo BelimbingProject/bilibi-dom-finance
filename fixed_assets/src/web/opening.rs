@@ -3,7 +3,7 @@
 use crate::*;
 use askama::Template;
 use bilibi_agent_api::{page::Call, Error as ContractError};
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_ui::{
     page::{LiveInput, LiveRequest},
     params, Alert, BuiltinColumn, Button, ButtonVariant, Cell, ErrorSummary, Field, FlashGroup,
@@ -162,7 +162,7 @@ impl Opening {
             }
         }
     }
-    pub(super) async fn body(&mut self, scope: &Scope) -> Result<Html> {
+    pub(super) async fn body(&mut self, db: &mut Db, scope: &Scope) -> Result<Html> {
         let mut page = Html::EMPTY;
         let company = scope.current_company().ok_or(Error::Invalid)?.get();
         // A refused context read leaves the dialog with no form, so its
@@ -172,7 +172,7 @@ impl Opening {
         let context = match self
             .pages
             .contracts
-            .read(scope, CONTEXT, &json!({"company_id":company}))
+            .read(db, scope, CONTEXT, &json!({"company_id":company}))
             .await
         {
             Ok(value) => value["result"].clone(),
@@ -218,9 +218,8 @@ impl Opening {
             })?);
         }
         if !context.is_null() {
-            let c = self.pages.db.get().await?;
+            let c = db.get().await?;
             let allowed = bilibi_authz::decide(&**c, scope, ACQUIRE).await?.allowed;
-            drop(c);
             let currency = context["book"]["currency_code"].as_str().unwrap_or("");
             let conversion = context["opening"]["entry"]["entry_date"]
                 .as_str()
@@ -518,7 +517,7 @@ impl Opening {
             let mut body = self
                 .pages
                 .plans
-                .instance()
+                .instance(db)
                 .await?
                 .banner("conversion-instance", "")
                 .map_err(|_| Error::Internal)?;
@@ -691,7 +690,7 @@ impl Opening {
     }
 }
 impl Opening {
-    pub(super) async fn update(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    pub(super) async fn update(&mut self, r: &mut LiveRequest<'_, Scope>) -> Result<()> {
         if let LiveInput::Event(value) = r.input {
             match value["type"].as_str().unwrap_or("") {
                 "preview_opening" => {
@@ -765,7 +764,12 @@ impl Opening {
                         event: "preview_opening",
                         contract,
                     };
-                    match self.pages.contracts.preview(&call, input.clone()).await {
+                    match self
+                        .pages
+                        .contracts
+                        .preview(r.db, &call, input.clone())
+                        .await
+                    {
                         Ok(answer) => {
                             let result = &answer["results"][0];
                             if result["valid"] == true {
@@ -796,7 +800,7 @@ impl Opening {
                             event: "import_opening",
                             contract: review.contract,
                         };
-                        match self.pages.contracts.commit(&call, review.input).await {
+                        match self.pages.contracts.commit(r.db, &call, review.input).await {
                             Ok(_) => {
                                 self.completed = review.contract != STAGE;
                                 self.message = Some((

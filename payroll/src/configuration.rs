@@ -3,14 +3,14 @@ use crate::{
     authorize, ledger_error, reason, store, Mapping, MappingChange, Payroll, PayrollError, Result,
     Settings, SettingsChange, MANAGE_SETTINGS, VIEW,
 };
-use bilibi_database::{Change, Error};
+use bilibi_database::{Change, Db, Error};
 use bilibi_finance_ledger::{Account, AccountType, FieldError};
 use bilibi_tenancy::Scope;
 use serde_json::Value;
 
 impl Payroll {
-    pub async fn get_settings(&self, scope: &Scope, company: i64) -> Result<Settings> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_settings(&self, db: &Db, scope: &Scope, company: i64) -> Result<Settings> {
+        let client = db.get().await.map_err(Error::from)?;
         self.get_settings_on(&**client, scope, company).await
     }
 
@@ -28,8 +28,13 @@ impl Payroll {
                 .ok_or(PayrollError::PayrollNotConfigured)?,
         )
     }
-    pub async fn list_mappings(&self, scope: &Scope, company: i64) -> Result<Vec<Mapping>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_mappings(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<Mapping>> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         store::mappings(&**client, scope.tenant(), company)
             .await?
@@ -40,15 +45,16 @@ impl Payroll {
 
     pub async fn put_settings(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         new: &SettingsChange,
     ) -> Result<Settings> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .ledger
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 &[MANAGE_SETTINGS],
@@ -116,15 +122,16 @@ impl Payroll {
 
     pub async fn put_mapping(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         new: &MappingChange,
     ) -> Result<Mapping> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .ledger
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 &[MANAGE_SETTINGS],

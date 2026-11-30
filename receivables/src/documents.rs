@@ -7,7 +7,7 @@ use crate::{
     MANAGE_DOCUMENTS, VIEW,
 };
 use bilibi_agent_api::OperationClient;
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{Account, AccountType, MinorUnits, Money};
 use bilibi_tenancy::Scope;
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -35,26 +35,34 @@ pub(crate) const READ: &str = "SELECT to_jsonb(d) || jsonb_build_object(
 impl Receivables {
     pub async fn create_draft(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         attrs: &Value,
     ) -> Result<Document> {
-        self.save_draft(scope, company, None, attrs).await
+        self.save_draft(db, scope, company, None, attrs).await
     }
     pub async fn update_draft(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
         attrs: &Value,
     ) -> Result<Document> {
-        self.save_draft(scope, company, Some(id), attrs).await
+        self.save_draft(db, scope, company, Some(id), attrs).await
     }
-    pub async fn discard_draft(&self, scope: &Scope, company: i64, id: i64) -> Result<Document> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn discard_draft(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Document> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 MANAGE_DOCUMENTS,
@@ -100,18 +108,25 @@ impl Receivables {
         let document = read(tx.sql(), tenant, company, id).await?;
         Ok(document)
     }
-    pub async fn get_document(&self, scope: &Scope, company: i64, id: i64) -> Result<Document> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_document(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Document> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         read(&**client, scope.tenant(), company, id).await
     }
     pub async fn list_documents(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         query: &DocumentQuery,
     ) -> Result<Vec<Document>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         let (limit, after) = query.page.bounds()?;
         if query
@@ -156,15 +171,16 @@ impl Receivables {
 
     async fn save_draft(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: Option<i64>,
         attrs: &Value,
     ) -> Result<Document> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 MANAGE_DOCUMENTS,

@@ -121,23 +121,27 @@ impl Index {
         })
     }
     /// Opens the New e-invoice dialog for the document the address names.
-    pub(super) async fn open_requested(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn open_requested(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         if let Some((module, record)) = self.requested.take() {
-            self.new = Some(NewDocument::start(&self.pages, scope, &module, &record).await?);
+            self.new = Some(NewDocument::start(db, &self.pages, scope, &module, &record).await?);
         }
         Ok(())
     }
     /// Recording it against the invoice's journal entry and sending it take
     /// all three grants.
-    async fn can_start(&self, scope: &Scope) -> Result<bool> {
-        Ok(self.pages.allowed(scope, crate::ISSUE).await?
-            && self.pages.allowed(scope, crate::SUBMIT).await?
+    async fn can_start(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<bool> {
+        Ok(self.pages.allowed(db, scope, crate::ISSUE).await?
+            && self.pages.allowed(db, scope, crate::SUBMIT).await?
             && self
                 .pages
-                .allowed(scope, bilibi_finance_ledger::VIEW)
+                .allowed(db, scope, bilibi_finance_ledger::VIEW)
                 .await?)
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let query = DocumentQuery {
             search: self.list.search.clone(),
             status: self.list.filters["status"].clone(),
@@ -150,7 +154,7 @@ impl Index {
         self.documents = match self
             .pages
             .einvoice
-            .list_documents(scope, company(scope)?, &query)
+            .list_documents(db, scope, company(scope)?, &query)
             .await
         {
             Ok(page) => {
@@ -168,8 +172,8 @@ impl Index {
         );
         Ok(())
     }
-    async fn body(&self, scope: &Scope) -> Result<String> {
-        let display = self.pages.display(scope).await?;
+    async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
+        let display = self.pages.display(db, scope).await?;
         let mut statuses = vec![Choice::new("All statuses", "")];
         statuses.extend(crate::documents::STATUS_EVENTS.iter().map(|s| {
             Choice::new(
@@ -310,7 +314,7 @@ impl Index {
             Html::EMPTY
         };
         let mut actions = render(HeaderLinks)?;
-        if self.documents.is_some() && self.can_start(scope).await? {
+        if self.documents.is_some() && self.can_start(db, scope).await? {
             actions.push(&render(CreateButton {
                 noun: "E-invoice",
                 id: "einvoice-documents-new",
@@ -346,15 +350,18 @@ impl LiveState<Scope, Error> for Index {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                     if self.new.is_none() {
                         self.requested = FiscalStart::read(values);
-                        self.open_requested(request.scope).await?;
+                        self.open_requested(request.db, request.scope).await?;
                     }
                     true
                 }
                 LiveInput::Event(value) => {
                     match value.get("type").and_then(serde_json::Value::as_str) {
                         Some("new_einvoice") => {
-                            self.new = if self.can_start(request.scope).await? {
-                                Some(NewDocument::choose(&self.pages, request.scope).await?)
+                            self.new = if self.can_start(request.db, request.scope).await? {
+                                Some(
+                                    NewDocument::choose(request.db, &self.pages, request.scope)
+                                        .await?,
+                                )
                             } else {
                                 None
                             };
@@ -365,7 +372,13 @@ impl LiveState<Scope, Error> for Index {
                                 return Err(Error::Invalid);
                             };
                             match dialog
-                                .event(&self.pages, request.scope, request.credential, value)
+                                .event(
+                                    request.db,
+                                    &self.pages,
+                                    request.scope,
+                                    request.credential,
+                                    value,
+                                )
                                 .await?
                             {
                                 Outcome::Stay => false,
@@ -410,25 +423,25 @@ impl LiveState<Scope, Error> for Index {
                 }
             };
             if reload {
-                self.load(request.scope).await?;
+                self.load(request.db, request.scope).await?;
             }
             if let Some(href) = back {
                 return Ok(LiveBody {
-                    html: self.body(request.scope).await?,
+                    html: self.body(request.db, request.scope).await?,
                     redirect: Some(href),
                     ..Default::default()
                 });
             }
             if let Some((href, flash)) = opened {
                 return Ok(LiveBody {
-                    html: self.body(request.scope).await?,
+                    html: self.body(request.db, request.scope).await?,
                     redirect: Some(href),
                     flash: Some(flash),
                     ..Default::default()
                 });
             }
             Ok(LiveBody {
-                html: self.body(request.scope).await?,
+                html: self.body(request.db, request.scope).await?,
                 query: self.list.to_params(),
                 ..Default::default()
             })

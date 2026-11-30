@@ -13,6 +13,7 @@
 //! facade call proves its own capability for that company, so an area the
 //! person may not read is `no_access`, apart from one that is `not_set_up`.
 use crate::{Reports, Result};
+use bilibi_database::Db;
 use bilibi_finance_ledger::{AccountType, LedgerError, PeriodStatus};
 use bilibi_tenancy::Scope;
 use serde::{Deserialize, Serialize};
@@ -107,8 +108,13 @@ fn failed(state: SetupState) -> String {
 impl Reports {
     /// The setup of `company_id` (`finance.ledger.view` and the view or
     /// settings capability of each area).
-    pub async fn setup_overview(&self, scope: &Scope, company_id: i64) -> Result<SetupOverview> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+    pub async fn setup_overview(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<SetupOverview> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.setup_overview_on(&**client, scope, company_id).await
     }
 

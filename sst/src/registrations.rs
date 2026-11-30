@@ -5,6 +5,7 @@
 use crate::periods::Cycle;
 use crate::store::{self, Table};
 use crate::*;
+use bilibi_database::Db;
 use serde_json::json;
 
 /// One version of the registration: its registration numbers (at least one,
@@ -199,15 +200,25 @@ async fn reported_through(
 
 impl Sst {
     /// The current registration, the latest version, or `None` before any.
-    pub async fn get_registration(&self, s: &Scope, company: i64) -> Result<Option<Registration>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_registration(
+        &self,
+        db: &Db,
+        s: &Scope,
+        company: i64,
+    ) -> Result<Option<Registration>> {
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         Ok(latest(&**c, s.tenant(), company).await?)
     }
 
     /// Every version of the registration, oldest first: its history.
-    pub async fn list_registrations(&self, s: &Scope, company: i64) -> Result<Vec<Registration>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_registrations(
+        &self,
+        db: &Db,
+        s: &Scope,
+        company: i64,
+    ) -> Result<Vec<Registration>> {
+        let c = db.get().await.map_err(Error::from)?;
         self.list_registrations_on(&**c, s, company).await
     }
 
@@ -228,13 +239,14 @@ impl Sst {
     /// Bilimbi's field messages.
     pub async fn register(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         input: &RegistrationInput,
     ) -> Result<Registration> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(&mut c, s, company, MANAGE_SETTINGS, "finance.sst.register")
+            .write(c, s, company, MANAGE_SETTINGS, "finance.sst.register")
             .await?;
         let tenant = s.tenant();
         let current = latest(tx.sql(), tenant, company).await?;

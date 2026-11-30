@@ -39,6 +39,7 @@ fn said<T>(result: &Result<T, ReconciliationError>) -> String {
 }
 
 pub async fn run(
+    db: &mut bilibi_database::Db,
     reconciliation: &Reconciliation,
     ledger: &Ledger,
     manager: &Scope,
@@ -46,7 +47,7 @@ pub async fn run(
 ) -> Outcome<()> {
     println!("\n== A bank account mapped on its first import");
     let ledger_account = match ledger
-        .list_accounts(manager, COMPANY)
+        .list_accounts(db, manager, COMPANY)
         .await?
         .into_iter()
         .find(|a| a.code == "1895")
@@ -55,6 +56,7 @@ pub async fn run(
         None => {
             ledger
                 .create_account(
+                    db,
                     manager,
                     COMPANY,
                     &NewAccount::new("1895", "Second current account", AccountType::Asset),
@@ -65,6 +67,7 @@ pub async fn run(
     };
     let account = reconciliation
         .create_bank_account(
+            db,
             manager,
             COMPANY,
             &NewBankAccount {
@@ -93,7 +96,7 @@ pub async fn run(
                  02/03/2026,Service charge,FEE-1,12.50,,987.50\n\
                  04/03/2026,\"Receipt, INV-9\",INV-9,,250.00,1237.50\n";
     let refused = reconciliation
-        .import_statement(manager, COMPANY, account.id, &file("march.csv", first))
+        .import_statement(db, manager, COMPANY, account.id, &file("march.csv", first))
         .await;
     println!(
         "an import before the columns are mapped: {}",
@@ -102,7 +105,7 @@ pub async fn run(
     assert!(matches!(refused, Err(ReconciliationError::MappingNotSet)));
 
     let preview = reconciliation
-        .preview_statement(manager, COMPANY, account.id, first.as_bytes(), None)
+        .preview_statement(db, manager, COMPANY, account.id, first.as_bytes(), None)
         .await?;
     println!(
         "the preview guesses (guessed={}): {}",
@@ -130,7 +133,14 @@ pub async fn run(
     let mut wrong = preview.mapping.clone();
     wrong["description"] = Value::Null;
     let refused = reconciliation
-        .preview_statement(manager, COMPANY, account.id, first.as_bytes(), Some(&wrong))
+        .preview_statement(
+            db,
+            manager,
+            COMPANY,
+            account.id,
+            first.as_bytes(),
+            Some(&wrong),
+        )
         .await?;
     println!(
         "the preview with no description column: refusal {:?}",
@@ -138,6 +148,7 @@ pub async fn run(
     );
     let refused = reconciliation
         .import_statement_mapped(
+            db,
             manager,
             COMPANY,
             account.id,
@@ -147,7 +158,7 @@ pub async fn run(
         .await;
     println!("importing through it: {}", said(&refused));
     let after = reconciliation
-        .get_bank_account(manager, COMPANY, account.id)
+        .get_bank_account(db, manager, COMPANY, account.id)
         .await?;
     println!(
         "the account's mapping after the refusal: {:?}",
@@ -158,6 +169,7 @@ pub async fn run(
     // The first mapping is set by whoever imports: staff imports here.
     let done = reconciliation
         .import_statement_mapped(
+            db,
             staff,
             COMPANY,
             account.id,
@@ -173,7 +185,7 @@ pub async fn run(
         done.statement.end_date
     );
     let kept = reconciliation
-        .get_bank_account(manager, COMPANY, account.id)
+        .get_bank_account(db, manager, COMPANY, account.id)
         .await?;
     println!(
         "the account keeps the columns: {}",
@@ -181,7 +193,7 @@ pub async fn run(
     );
     assert!(kept.import_mapping.is_some());
     let log = reconciliation
-        .list_bank_account_changes(manager, COMPANY, account.id, &Default::default())
+        .list_bank_account_changes(db, manager, COMPANY, account.id, &Default::default())
         .await?;
     println!(
         "its change log: {:?}",
@@ -197,7 +209,13 @@ pub async fn run(
                   Txn Date,Transaction Description,Ref No,Withdrawal,Deposit,Balance\n\
                   05/03/2026,Supplier payment,CHQ-2,100.00,,1137.50\n";
     let next = reconciliation
-        .import_statement(manager, COMPANY, account.id, &file("march-2.csv", second))
+        .import_statement(
+            db,
+            manager,
+            COMPANY,
+            account.id,
+            &file("march-2.csv", second),
+        )
         .await?;
     println!(
         "the next file imports in one step: statement {}, {} line",
@@ -212,6 +230,7 @@ pub async fn run(
                  06/03/2026,Card refund,,,20.00,1157.50\n";
     let by_staff = reconciliation
         .import_statement_mapped(
+            db,
             staff,
             COMPANY,
             account.id,
@@ -223,6 +242,7 @@ pub async fn run(
     assert!(matches!(by_staff, Err(ReconciliationError::Unauthorized)));
     let by_manager = reconciliation
         .import_statement_mapped(
+            db,
             manager,
             COMPANY,
             account.id,
@@ -236,7 +256,7 @@ pub async fn run(
     );
     assert!(by_manager.is_ok());
     let kept = reconciliation
-        .get_bank_account(manager, COMPANY, account.id)
+        .get_bank_account(db, manager, COMPANY, account.id)
         .await?;
     println!(
         "the account now reads the reference from {:?}",

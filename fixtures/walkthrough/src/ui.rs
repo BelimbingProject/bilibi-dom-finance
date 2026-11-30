@@ -13,7 +13,7 @@
 //! `finance.attachments-panel`, exactly as they will. Sign in as
 //! `manager@example.test` (every attachments capability), `staff@example.test`
 //! (view and attach) or `viewer@example.test` (view), password `PASSWORD`.
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_attachments::{NewFile, PANEL_EMBED};
 use bilibi_finance_walkthrough_fixture::{
     attachments::configure_storage,
@@ -127,17 +127,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").map_err(|_| Error::Invalid)?;
     let bind = std::env::var("BIND_ADDR").map_err(|_| Error::Invalid)?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
+    bilibi_database::migrate(db, &modules).await?;
     // The app's own services serve the proof too: a second install in one
     // process would register the Platform's bindings twice.
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     let services = &app.services;
-    install(&db, services).await?;
+    install(db, services).await?;
     // Company 001's viewer and staff accounts join the company, as the
     // attachments walkthrough does.
     db.get()
@@ -163,14 +166,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     std::fs::create_dir_all(&root)?;
     std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    let admin = sign_in(&db, services, 1, 4).await?;
-    configure_storage(&db, services, &admin, &root).await?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    configure_storage(db, services, &admin, &root).await?;
 
     let attachments = services
         .get::<bilibi_finance_attachments::Attachments>(bilibi_finance_attachments::SERVICE)?;
-    let manager = sign_in(&db, services, 1, 1).await?;
-    let draft = records::add(&db, 1, COMPANY, "open", "Bill 12", date(2026, 3, 15), false).await?;
-    let posted = records::add(&db, 1, COMPANY, "open", "Bill 7", date(2025, 11, 2), true).await?;
+    let manager = sign_in(db, services, 1, 1).await?;
+    let draft = records::add(db, 1, COMPANY, "open", "Bill 12", date(2026, 3, 15), false).await?;
+    let posted = records::add(db, 1, COMPANY, "open", "Bill 7", date(2025, 11, 2), true).await?;
     for (id, name, bytes) in [
         (
             draft,
@@ -185,6 +188,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         attachments
             .attach(
+                db,
                 &manager,
                 COMPANY,
                 OPEN_SOURCE,

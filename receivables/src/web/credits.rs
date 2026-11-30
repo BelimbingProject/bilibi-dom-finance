@@ -93,12 +93,13 @@ impl Credits {
     }
     pub(super) async fn load(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         s: &Scope,
         record: i64,
         kind: &str,
     ) -> Result<()> {
-        self.allowed = pages.allowed(s, POST_PAYMENTS).await?;
+        self.allowed = pages.allowed(db, s, POST_PAYMENTS).await?;
         if kind == "opening_credit" && self.allowed {
             let search = self
                 .draft
@@ -106,15 +107,23 @@ impl Credits {
                 .and_then(|d| d.values.get("search"))
                 .cloned()
                 .unwrap_or_default();
-            self.search(pages, s, record, &search).await?;
+            self.search(db, pages, s, record, &search).await?;
         }
         Ok(())
     }
-    async fn search(&mut self, pages: &Pages, s: &Scope, record: i64, search: &str) -> Result<()> {
+    async fn search(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        pages: &Pages,
+        s: &Scope,
+        record: i64,
+        search: &str,
+    ) -> Result<()> {
         let company = s.current_company().ok_or(Error::Unauthorized)?.get();
         let mut answer = pages
             .contracts
             .read(
+                db,
                 s,
                 "finance.receivables.credit.context",
                 &json!({"company_id":company,"credit_document_id":record,"search":search}),
@@ -422,6 +431,7 @@ impl Credits {
     }
     pub(super) async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         s: &Scope,
         credential: &str,
@@ -440,7 +450,7 @@ impl Credits {
             self.draft = None;
             return Ok(());
         }
-        if !pages.allowed(s, POST_PAYMENTS).await? {
+        if !pages.allowed(db, s, POST_PAYMENTS).await? {
             self.message = Some((
                 StatusKind::Error,
                 "You do not have permission to settle this credit.".into(),
@@ -449,7 +459,7 @@ impl Credits {
         }
         if let Some(action) = event.strip_prefix("ask_credit_") {
             let mut values = BTreeMap::new();
-            values.insert("effective_date".into(), pages.today(s).await);
+            values.insert("effective_date".into(), pages.today(db, s).await);
             values.insert("settlement_id".into(), text(&v["settlement_id"]));
             self.draft = Some(Draft {
                 action: action.into(),
@@ -472,7 +482,7 @@ impl Credits {
             let search = d.values.get("search").cloned().unwrap_or_default();
             if before != search {
                 d.values.remove("target_document_id");
-                self.search(pages, s, record, &search).await?;
+                self.search(db, pages, s, record, &search).await?;
             }
             return Ok(());
         }
@@ -514,7 +524,7 @@ impl Credits {
                 event: "preview_credit",
                 contract: contract(&d.action),
             };
-            match pages.contracts.preview(&call, input.clone()).await {
+            match pages.contracts.preview(db, &call, input.clone()).await {
                 Ok(answer) => {
                     let result = &answer["results"][0];
                     if result["valid"] == true {
@@ -523,7 +533,7 @@ impl Credits {
                             facts: result["preview"]["result"]["changes"].clone(),
                             banner: pages
                                 .plans
-                                .instance()
+                                .instance(db)
                                 .await?
                                 .banner("credit-instance", "")
                                 .map_err(|_| Error::Internal)?,
@@ -555,7 +565,7 @@ impl Credits {
                         event: "commit_credit",
                         contract: contract(&d.action),
                     };
-                    match pages.contracts.commit(&call, review.input).await {
+                    match pages.contracts.commit(db, &call, review.input).await {
                         Ok(_) => {
                             self.draft = None;
                             self.message =

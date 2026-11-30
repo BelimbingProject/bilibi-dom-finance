@@ -62,7 +62,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 /// The module's page adapter, shared by mounted states.
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub attachments: Arc<Attachments>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
@@ -190,7 +189,7 @@ impl Index {
     }
 
     /// Reads the first `pages_loaded` requests again (a filter resets it to one).
-    async fn reload(&mut self, scope: &Scope) -> Result<()> {
+    async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.shown.clear();
         self.more = false;
         let Some(company) = company_of(scope) else {
@@ -201,7 +200,7 @@ impl Index {
             let page = or_empty(
                 self.pages
                     .attachments
-                    .list_company_attachments(scope, company, &self.query(after))
+                    .list_company_attachments(db, scope, company, &self.query(after))
                     .await,
             )?;
             self.more = page.len() as i64 == PAGE;
@@ -213,7 +212,7 @@ impl Index {
         Ok(())
     }
 
-    async fn more(&mut self, scope: &Scope) -> Result<()> {
+    async fn more(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let Some(company) = company_of(scope) else {
             return Ok(());
         };
@@ -224,7 +223,7 @@ impl Index {
         let page = or_empty(
             self.pages
                 .attachments
-                .list_company_attachments(scope, company, &self.query(Some(last)))
+                .list_company_attachments(db, scope, company, &self.query(Some(last)))
                 .await,
         )?;
         self.more = page.len() as i64 == PAGE;
@@ -233,15 +232,15 @@ impl Index {
         Ok(())
     }
 
-    async fn can_manage(&self, scope: &Scope) -> Result<bool> {
-        let client = self.pages.db.get().await?;
+    async fn can_manage(&self, db: &Db, scope: &Scope) -> Result<bool> {
+        let client = db.get().await?;
         Ok(bilibi_authz::decide(&**client, scope, MANAGE_RETENTION)
             .await?
             .allowed)
     }
 
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let client = self.pages.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let client = db.get().await?;
         let locale = self
             .pages
             .locales
@@ -254,17 +253,17 @@ impl Index {
             .await
     }
 
-    async fn body(&mut self, scope: &Scope) -> Result<String> {
-        let display = self.display(scope).await?;
+    async fn body(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
+        let display = self.display(db, scope).await?;
         let company = company_of(scope);
-        let can_manage = self.can_manage(scope).await?;
+        let can_manage = self.can_manage(db, scope).await?;
 
         let sources = match company {
             Some(company) => {
                 let mut sources: Vec<(String, String)> = or_empty(
                     self.pages
                         .attachments
-                        .list_sources(scope, company)
+                        .list_sources(db, scope, company)
                         .await
                         .map(|kinds| {
                             kinds
@@ -282,11 +281,15 @@ impl Index {
         };
         let (retention, changes): (Option<Retention>, Vec<RetentionChange>) = match company {
             Some(company) => {
-                let retention = self.pages.attachments.get_retention(scope, company).await;
+                let retention = self
+                    .pages
+                    .attachments
+                    .get_retention(db, scope, company)
+                    .await;
                 let changes = self
                     .pages
                     .attachments
-                    .list_retention_changes(scope, company)
+                    .list_retention_changes(db, scope, company)
                     .await;
                 match (retention, changes) {
                     (Ok(retention), Ok(mut changes)) => {
@@ -444,8 +447,8 @@ impl Index {
         .map_err(|_| Error::Internal)
     }
 
-    async fn set_retention(&mut self, scope: &Scope) -> Result<()> {
-        if !self.can_manage(scope).await? {
+    async fn set_retention(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        if !self.can_manage(db, scope).await? {
             self.dialog_alert = Some(DENIED.into());
             return Ok(());
         }
@@ -476,7 +479,7 @@ impl Index {
         match told(
             self.pages
                 .attachments
-                .set_retention(scope, company, years, &self.draft_reason)
+                .set_retention(db, scope, company, years, &self.draft_reason)
                 .await,
         )? {
             Ok(retention) => {
@@ -499,7 +502,12 @@ impl Index {
     }
 
     /// One live event; returns whether the rows must be read again.
-    async fn event(&mut self, scope: &Scope, value: &serde_json::Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        value: &serde_json::Value,
+    ) -> Result<bool> {
         let get = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
         match get("type").ok_or(Error::Invalid)? {
             "filter" => {
@@ -511,7 +519,7 @@ impl Index {
                 Ok(true)
             }
             "more" => {
-                self.more(scope).await?;
+                self.more(db, scope).await?;
                 Ok(false)
             }
             "retention_change" => {
@@ -539,7 +547,7 @@ impl Index {
                     .map_err(bilibi_database::Error::refused)?;
                 self.draft_years = posted.get("years").cloned().unwrap_or_default();
                 self.draft_reason = posted.get("reason").cloned().unwrap_or_default();
-                self.set_retention(scope).await?;
+                self.set_retention(db, scope).await?;
                 // A recorded change reads the page again (Bilimbi `load/1`).
                 Ok(matches!(self.flash, Some((StatusKind::Success, _))))
             }
@@ -581,9 +589,9 @@ impl Page<Scope, Error> for Pages {
             }
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut page = Index::new(self, request.query)?;
-            page.reload(scope).await?;
+            page.reload(request.db, scope).await?;
             Ok(PageBody {
-                html: page.body(scope).await?,
+                html: page.body(request.db, scope).await?,
                 live: true,
                 title: None,
             })
@@ -612,12 +620,12 @@ impl LiveState<Scope, Error> for Index {
                     self.pages_loaded = 1;
                     true
                 }
-                LiveInput::Event(value) => self.event(request.scope, value).await?,
+                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
             };
             if reload || self.shown.is_empty() {
-                self.reload(request.scope).await?;
+                self.reload(request.db, request.scope).await?;
             }
-            let html = self.body(request.scope).await?;
+            let html = self.body(request.db, request.scope).await?;
             Ok(LiveBody {
                 html,
                 query: self.list.to_params(),

@@ -135,13 +135,17 @@ async fn raw(client: &Client, label: &str, sql: &str) {
     }
 }
 
-pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
+pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+) -> Outcome<()> {
     let ledger = services.get::<Ledger>(SERVICE)?;
     let manager = sign_in(db, services, 1, 1).await?;
     let viewer = sign_in(db, services, 1, 2).await?;
     let admin = sign_in(db, services, 1, 4).await?;
     let contractor = sign_in(db, services, 1, 7).await?;
-    let book = ledger.get_book(&manager, COMPANY).await?;
+    let book = ledger.get_book(db, &manager, COMPANY).await?;
     let money = |text: &str| Money::parse(text, book.minor_units).expect("fixture amount");
 
     let today = Zoned::now().date();
@@ -158,7 +162,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         account("9500", "Rent", AccountType::Expense),
         account("9300", "Accumulated profit", AccountType::Equity),
     ] {
-        ids.push(ledger.create_account(&manager, COMPANY, &new).await?.id);
+        ids.push(ledger.create_account(db, &manager, COMPANY, &new).await?.id);
     }
     let [bank, fees, rent, accumulated] = ids[..] else {
         return Err("four accounts".into());
@@ -177,33 +181,41 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("\n== Fiscal years (company 2, controlled since its book opened)");
     show(
         "manager reads company 2's controlled bookkeeping",
-        ledger.get_controlled_bookkeeping(&manager, COMPANY).await,
+        ledger
+            .get_controlled_bookkeeping(db, &manager, COMPANY)
+            .await,
     );
     show(
         "manager posts into company 2 before it has a fiscal year",
         ledger
-            .post_entry(&manager, COMPANY, &simple(today, "No year yet"), &manual)
+            .post_entry(
+                db,
+                &manager,
+                COMPANY,
+                &simple(today, "No year yet"),
+                &manual,
+            )
             .await
             .map(|e| entry(&e)),
     );
     show(
         "viewer (no affiliation with company 2) opens a fiscal year",
         ledger
-            .open_fiscal_year(&viewer, COMPANY, &NewFiscalYear::default())
+            .open_fiscal_year(db, &viewer, COMPANY, &NewFiscalYear::default())
             .await
             .map(|y| year(&y)),
     );
     show(
         "contractor (staff: no periods.manage) opens a fiscal year",
         ledger
-            .open_fiscal_year(&contractor, COMPANY, &NewFiscalYear::default())
+            .open_fiscal_year(db, &contractor, COMPANY, &NewFiscalYear::default())
             .await
             .map(|y| year(&y)),
     );
     show(
         "admin opens a fiscal year for company 4, whose book is not open",
         ledger
-            .open_fiscal_year(&admin, 4, &NewFiscalYear::default())
+            .open_fiscal_year(db, &admin, 4, &NewFiscalYear::default())
             .await
             .map(|y| year(&y)),
     );
@@ -241,13 +253,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             &format!("manager opens the first fiscal year {step}"),
             ledger
-                .open_fiscal_year(&manager, COMPANY, &new)
+                .open_fiscal_year(db, &manager, COMPANY, &new)
                 .await
                 .map(|y| year(&y)),
         );
     }
     let first = ledger
         .open_fiscal_year(
+            db,
             &manager,
             COMPANY,
             &NewFiscalYear {
@@ -264,6 +277,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager opens the next year starting a month late",
         ledger
             .open_fiscal_year(
+                db,
                 &manager,
                 COMPANY,
                 &NewFiscalYear {
@@ -275,7 +289,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .map(|y| year(&y)),
     );
     let second = ledger
-        .open_fiscal_year(&manager, COMPANY, &NewFiscalYear::default())
+        .open_fiscal_year(db, &manager, COMPANY, &NewFiscalYear::default())
         .await?;
     println!(
         "manager opens the next year with no dates (starts the day after the first ends): {}",
@@ -284,21 +298,21 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reads controlled bookkeeping again",
         ledger
-            .get_controlled_bookkeeping(&manager, COMPANY)
+            .get_controlled_bookkeeping(db, &manager, COMPANY)
             .await
             .map(|c| (c.controlled, c.fiscal_years)),
     );
     show(
         "viewer lists company 2's fiscal years",
         ledger
-            .list_fiscal_years(&viewer, COMPANY)
+            .list_fiscal_years(db, &viewer, COMPANY)
             .await
             .map(|y| y.len()),
     );
     show(
         "manager reads a fiscal year of another company",
         ledger
-            .get_fiscal_year(&manager, 1, first.id)
+            .get_fiscal_year(db, &manager, 1, first.id)
             .await
             .map(|y| year(&y)),
     );
@@ -306,6 +320,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager posts the day before the first fiscal year",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &simple(first_start.yesterday()?, "Too early"),
@@ -318,6 +333,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager posts the day after the last fiscal year",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &simple(second.end_date.tomorrow()?, "Too late"),
@@ -349,6 +365,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             &format!("manager posts {note:?} on {date}"),
             ledger
                 .post_entry(
+                    db,
                     &manager,
                     COMPANY,
                     &NewEntry {
@@ -368,97 +385,103 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager closes period 2 while period 1 is open",
         ledger
-            .close_period(&manager, COMPANY, p(2).id, None)
+            .close_period(db, &manager, COMPANY, p(2).id, None)
             .await
             .map(|x| period(&x)),
     );
     show(
         "contractor closes period 1",
         ledger
-            .close_period(&contractor, COMPANY, p(1).id, None)
+            .close_period(db, &contractor, COMPANY, p(1).id, None)
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager closes period 1 with a 501-character reason",
         ledger
-            .close_period(&manager, COMPANY, p(1).id, Some(&"x".repeat(501)))
+            .close_period(db, &manager, COMPANY, p(1).id, Some(&"x".repeat(501)))
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager closes period 1",
         ledger
-            .close_period(&manager, COMPANY, p(1).id, Some("  Month end  "))
+            .close_period(db, &manager, COMPANY, p(1).id, Some("  Month end  "))
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager closes period 1 again",
         ledger
-            .close_period(&manager, COMPANY, p(1).id, None)
+            .close_period(db, &manager, COMPANY, p(1).id, None)
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager closes a period id of no company 2 year",
         ledger
-            .close_period(&manager, COMPANY, i64::MAX, None)
+            .close_period(db, &manager, COMPANY, i64::MAX, None)
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager posts into closed period 1",
         ledger
-            .post_entry(&manager, COMPANY, &simple(p(1).end_date, "Late"), &manual)
+            .post_entry(
+                db,
+                &manager,
+                COMPANY,
+                &simple(p(1).end_date, "Late"),
+                &manual,
+            )
             .await
             .map(|e| entry(&e)),
     );
     for n in 2..=11 {
         ledger
-            .close_period(&manager, COMPANY, p(n).id, None)
+            .close_period(db, &manager, COMPANY, p(n).id, None)
             .await?;
     }
     println!("manager closes periods 2 to 11 in order");
     show(
         "manager closes period 12, the year's last",
         ledger
-            .close_period(&manager, COMPANY, p(12).id, None)
+            .close_period(db, &manager, COMPANY, p(12).id, None)
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager locks period 2 before period 1",
         ledger
-            .lock_period(&manager, COMPANY, p(2).id, None)
+            .lock_period(db, &manager, COMPANY, p(2).id, None)
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager locks open period 12",
         ledger
-            .lock_period(&manager, COMPANY, p(12).id, None)
+            .lock_period(db, &manager, COMPANY, p(12).id, None)
             .await
             .map(|x| period(&x)),
     );
     show(
         "contractor locks period 1",
         ledger
-            .lock_period(&contractor, COMPANY, p(1).id, None)
+            .lock_period(db, &contractor, COMPANY, p(1).id, None)
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager locks period 1",
         ledger
-            .lock_period(&manager, COMPANY, p(1).id, Some("Audited"))
+            .lock_period(db, &manager, COMPANY, p(1).id, Some("Audited"))
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager locks period 1 again",
         ledger
-            .lock_period(&manager, COMPANY, p(1).id, None)
+            .lock_period(db, &manager, COMPANY, p(1).id, None)
             .await
             .map(|x| period(&x)),
     );
@@ -466,6 +489,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager posts into locked period 1",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &simple(p(1).start_date, "Locked"),
@@ -477,42 +501,42 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reopens locked period 1",
         ledger
-            .reopen_period(&manager, COMPANY, p(1).id, "Correction")
+            .reopen_period(db, &manager, COMPANY, p(1).id, "Correction")
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager reopens open period 12",
         ledger
-            .reopen_period(&manager, COMPANY, p(12).id, "Correction")
+            .reopen_period(db, &manager, COMPANY, p(12).id, "Correction")
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager reopens period 10 while period 11 is closed",
         ledger
-            .reopen_period(&manager, COMPANY, p(10).id, "Correction")
+            .reopen_period(db, &manager, COMPANY, p(10).id, "Correction")
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager reopens period 11 with a blank reason",
         ledger
-            .reopen_period(&manager, COMPANY, p(11).id, "   ")
+            .reopen_period(db, &manager, COMPANY, p(11).id, "   ")
             .await
             .map(|x| period(&x)),
     );
     show(
         "contractor (no periods.reopen) reopens period 11",
         ledger
-            .reopen_period(&contractor, COMPANY, p(11).id, "Correction")
+            .reopen_period(db, &contractor, COMPANY, p(11).id, "Correction")
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager reopens period 11 with a reason",
         ledger
-            .reopen_period(&manager, COMPANY, p(11).id, "Supplier invoice missed")
+            .reopen_period(db, &manager, COMPANY, p(11).id, "Supplier invoice missed")
             .await
             .map(|x| period(&x)),
     );
@@ -520,6 +544,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager posts into reopened period 11",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &NewEntry {
@@ -539,7 +564,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager closes period 11 again",
         ledger
-            .close_period(&manager, COMPANY, p(11).id, None)
+            .close_period(db, &manager, COMPANY, p(11).id, None)
             .await
             .map(|x| period(&x)),
     );
@@ -548,19 +573,20 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager closes the second year while the first is open",
         ledger
-            .close_fiscal_year(&manager, COMPANY, second.id, &YearClose::default())
+            .close_fiscal_year(db, &manager, COMPANY, second.id, &YearClose::default())
             .await
             .map(|y| year(&y)),
     );
     show(
         "manager closes the first year with no retained-earnings account designated",
         ledger
-            .close_fiscal_year(&manager, COMPANY, first.id, &YearClose::default())
+            .close_fiscal_year(db, &manager, COMPANY, first.id, &YearClose::default())
             .await
             .map(|y| year(&y)),
     );
     ledger
         .update_account(
+            db,
             &manager,
             COMPANY,
             accumulated,
@@ -574,14 +600,14 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "contractor (no periods.manage, no entries.post) closes the first year",
         ledger
-            .close_fiscal_year(&contractor, COMPANY, first.id, &YearClose::default())
+            .close_fiscal_year(db, &contractor, COMPANY, first.id, &YearClose::default())
             .await
             .map(|y| year(&y)),
     );
     show(
         "manager closes a fiscal year id of another company",
         ledger
-            .close_fiscal_year(&manager, 1, first.id, &YearClose::default())
+            .close_fiscal_year(db, &manager, 1, first.id, &YearClose::default())
             .await
             .map(|y| year(&y)),
     );
@@ -589,6 +615,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager closes the first year with a 501-character description",
         ledger
             .close_fiscal_year(
+                db,
                 &manager,
                 COMPANY,
                 first.id,
@@ -602,6 +629,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     );
     let closed = ledger
         .close_fiscal_year(
+            db,
             &manager,
             COMPANY,
             first.id,
@@ -614,8 +642,8 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     println!("manager closes the first year: {}", year(&closed));
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     let default_month = registry
-        .call(
-            &mut **db.get().await?,
+        .read(
+            db,
             &manager,
             "finance.ledger.book.get",
             &serde_json::json!({"company_id":COMPANY}),
@@ -625,6 +653,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .map(str::to_owned);
     let real = ledger
         .list_entries(
+            db,
             &manager,
             COMPANY,
             &EntryQuery {
@@ -636,7 +665,12 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         .await?;
     let latest_real = real.iter().map(|e| e.entry_date.to_string()).max();
     let closing_date = match closed.closing_entry_id {
-        Some(id) => Some(ledger.get_entry(&manager, COMPANY, id).await?.entry_date),
+        Some(id) => Some(
+            ledger
+                .get_entry(db, &manager, COMPANY, id)
+                .await?
+                .entry_date,
+        ),
         None => None,
     };
     if default_month != latest_real {
@@ -652,7 +686,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         show(
             "the closing entry (income and expense to zero, profit to 9300)",
             ledger
-                .get_entry(&manager, COMPANY, id)
+                .get_entry(db, &manager, COMPANY, id)
                 .await
                 .map(|e| entry(&e)),
         );
@@ -660,52 +694,53 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager closes the first year again (unchanged)",
         ledger
-            .close_fiscal_year(&manager, COMPANY, first.id, &YearClose::default())
+            .close_fiscal_year(db, &manager, COMPANY, first.id, &YearClose::default())
             .await
             .map(|y| y == closed),
     );
     show(
         "manager reopens period 11 of the closed year",
         ledger
-            .reopen_period(&manager, COMPANY, p(11).id, "Correction")
+            .reopen_period(db, &manager, COMPANY, p(11).id, "Correction")
             .await
             .map(|x| period(&x)),
     );
     show(
         "manager reopens the open second year",
         ledger
-            .reopen_fiscal_year(&manager, COMPANY, second.id, "Correction")
+            .reopen_fiscal_year(db, &manager, COMPANY, second.id, "Correction")
             .await
             .map(|y| year(&y)),
     );
     show(
         "manager reopens the first year with no reason",
         ledger
-            .reopen_fiscal_year(&manager, COMPANY, first.id, "")
+            .reopen_fiscal_year(db, &manager, COMPANY, first.id, "")
             .await
             .map(|y| year(&y)),
     );
     ledger
-        .close_period(&manager, COMPANY, second.periods[0].id, None)
+        .close_period(db, &manager, COMPANY, second.periods[0].id, None)
         .await?;
     println!("manager closes the second year's period 1");
     show(
         "manager reopens the first year while the next period is closed",
         ledger
-            .reopen_fiscal_year(&manager, COMPANY, first.id, "Correction")
+            .reopen_fiscal_year(db, &manager, COMPANY, first.id, "Correction")
             .await
             .map(|y| year(&y)),
     );
     ledger
-        .reopen_period(&manager, COMPANY, second.periods[0].id, "Wrong month")
+        .reopen_period(db, &manager, COMPANY, second.periods[0].id, "Wrong month")
         .await?;
     println!("manager reopens the second year's period 1");
     let reopened = ledger
-        .reopen_fiscal_year(&manager, COMPANY, first.id, "Audit adjustment")
+        .reopen_fiscal_year(db, &manager, COMPANY, first.id, "Audit adjustment")
         .await?;
     println!("manager reopens the first year: {}", year(&reopened));
     let all = ledger
         .list_entries(
+            db,
             &manager,
             COMPANY,
             &EntryQuery {
@@ -722,6 +757,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager posts an audit adjustment into the reopened period 12",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &NewEntry {
@@ -739,38 +775,40 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             .map(|e| entry(&e)),
     );
     let again = ledger
-        .close_fiscal_year(&manager, COMPANY, first.id, &YearClose::default())
+        .close_fiscal_year(db, &manager, COMPANY, first.id, &YearClose::default())
         .await?;
     println!("manager closes the first year again: {}", year(&again));
     if let Some(id) = again.closing_entry_id {
         show(
             "the new closing entry",
             ledger
-                .get_entry(&manager, COMPANY, id)
+                .get_entry(db, &manager, COMPANY, id)
                 .await
                 .map(|e| entry(&e)),
         );
     }
     for n in 2..=12 {
-        ledger.lock_period(&manager, COMPANY, p(n).id, None).await?;
+        ledger
+            .lock_period(db, &manager, COMPANY, p(n).id, None)
+            .await?;
     }
     println!("manager locks periods 2 to 12 in order");
     show(
         "manager reopens the first year, whose last period is locked",
         ledger
-            .reopen_fiscal_year(&manager, COMPANY, first.id, "Correction")
+            .reopen_fiscal_year(db, &manager, COMPANY, first.id, "Correction")
             .await
             .map(|y| year(&y)),
     );
     show(
         "viewer reads the first year's closing log",
         ledger
-            .list_closing_events(&viewer, COMPANY, first.id)
+            .list_closing_events(db, &viewer, COMPANY, first.id)
             .await
             .map(|events| events.len()),
     );
     for logged in ledger
-        .list_closing_events(&manager, COMPANY, first.id)
+        .list_closing_events(db, &manager, COMPANY, first.id)
         .await?
     {
         println!("  closing log: {}", event(&logged));
@@ -778,15 +816,16 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reads the closing log of a fiscal year id of another company",
         ledger
-            .list_closing_events(&manager, 1, first.id)
+            .list_closing_events(db, &manager, 1, first.id)
             .await
             .map(|events| events.len()),
     );
     let everything = ledger
-        .list_entries(&manager, COMPANY, &EntryQuery::default())
+        .list_entries(db, &manager, COMPANY, &EntryQuery::default())
         .await?;
     let without = ledger
         .list_entries(
+            db,
             &manager,
             COMPANY,
             &EntryQuery {
@@ -806,28 +845,28 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "contractor turns controlled bookkeeping off",
         ledger
-            .set_controlled_bookkeeping(&contractor, COMPANY, false, Some("Catch-up"))
+            .set_controlled_bookkeeping(db, &contractor, COMPANY, false, Some("Catch-up"))
             .await
             .map(|c| c.controlled),
     );
     show(
         "manager turns it off with no reason",
         ledger
-            .set_controlled_bookkeeping(&manager, COMPANY, false, Some("  "))
+            .set_controlled_bookkeeping(db, &manager, COMPANY, false, Some("  "))
             .await
             .map(|c| c.controlled),
     );
     show(
         "manager turns it on while it is on (records nothing)",
         ledger
-            .set_controlled_bookkeeping(&manager, COMPANY, true, None)
+            .set_controlled_bookkeeping(db, &manager, COMPANY, true, None)
             .await
             .map(|c| c.change.map(|c| c.change_number)),
     );
     show(
         "manager turns it off with a reason",
         ledger
-            .set_controlled_bookkeeping(&manager, COMPANY, false, Some("  Migrating history  "))
+            .set_controlled_bookkeeping(db, &manager, COMPANY, false, Some("  Migrating history  "))
             .await
             .map(|c| (c.controlled, c.change.map(|c| (c.change_number, c.reason)))),
     );
@@ -835,6 +874,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager posts the day after the last fiscal year, uncontrolled",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &simple(beyond, "Beyond the years"),
@@ -847,6 +887,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager posts before the first fiscal year, uncontrolled",
         ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &simple(first_start.yesterday()?, "Before the years"),
@@ -858,26 +899,32 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager turns it on again",
         ledger
-            .set_controlled_bookkeeping(&manager, COMPANY, true, None)
+            .set_controlled_bookkeeping(db, &manager, COMPANY, true, None)
             .await
             .map(|c| (c.controlled, c.change.map(|c| c.change_number))),
     );
     show(
         "manager posts the day after the last fiscal year, controlled",
         ledger
-            .post_entry(&manager, COMPANY, &simple(beyond, "Beyond again"), &manual)
+            .post_entry(
+                db,
+                &manager,
+                COMPANY,
+                &simple(beyond, "Beyond again"),
+                &manual,
+            )
             .await
             .map(|e| entry(&e)),
     );
     show(
         "viewer (no affiliation) lists company 2's bookkeeping changes",
         ledger
-            .list_controlled_bookkeeping_changes(&viewer, COMPANY)
+            .list_controlled_bookkeeping_changes(db, &viewer, COMPANY)
             .await
             .map(|c| c.len()),
     );
     for change in ledger
-        .list_controlled_bookkeeping_changes(&manager, COMPANY)
+        .list_controlled_bookkeeping_changes(db, &manager, COMPANY)
         .await?
     {
         println!(
@@ -912,6 +959,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     for (days, note) in [(50, "Approaching"), (70, "Late")] {
         let posted = ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &simple(today.checked_sub(days.days())?, note),
@@ -925,7 +973,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         late_ids.push(posted.id);
     }
     let recent = ledger
-        .post_entry(&admin, COMPANY, &simple(today, "On time"), &manual)
+        .post_entry(db, &admin, COMPANY, &simple(today, "On time"), &manual)
         .await?;
     println!("admin posts an entry dated today: {}", entry(&recent));
     for (step, query) in [
@@ -945,7 +993,10 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
             },
         ),
     ] {
-        match ledger.list_late_recordings(&manager, COMPANY, &query).await {
+        match ledger
+            .list_late_recordings(db, &manager, COMPANY, &query)
+            .await
+        {
             Ok(listed) => {
                 println!("late recordings ({step}): {}", listed.len());
                 for listed in listed {
@@ -959,6 +1010,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager lists 501 late recordings",
         ledger
             .list_late_recordings(
+                db,
                 &manager,
                 COMPANY,
                 &LateRecordingQuery {
@@ -975,39 +1027,40 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "manager reviews the late entry they posted",
         ledger
-            .record_late_recording_review(&manager, COMPANY, overdue, "Explained")
+            .record_late_recording_review(db, &manager, COMPANY, overdue, "Explained")
             .await,
     );
     show(
         "admin reviews the entry recorded today",
         ledger
-            .record_late_recording_review(&admin, COMPANY, recent.id, "Explained")
+            .record_late_recording_review(db, &admin, COMPANY, recent.id, "Explained")
             .await,
     );
     if let Some(id) = again.closing_entry_id {
         show(
             "admin reviews the year's closing entry",
             ledger
-                .record_late_recording_review(&admin, COMPANY, id, "Explained")
+                .record_late_recording_review(db, &admin, COMPANY, id, "Explained")
                 .await,
         );
     }
     show(
         "contractor (no late-recordings.review) reviews the late entry",
         ledger
-            .record_late_recording_review(&contractor, COMPANY, overdue, "Explained")
+            .record_late_recording_review(db, &contractor, COMPANY, overdue, "Explained")
             .await,
     );
     show(
         "admin reviews the late entry with a blank reason",
         ledger
-            .record_late_recording_review(&admin, COMPANY, overdue, "  ")
+            .record_late_recording_review(db, &admin, COMPANY, overdue, "  ")
             .await,
     );
     show(
         "admin reviews the late entry",
         ledger
             .record_late_recording_review(
+                db,
                 &admin,
                 COMPANY,
                 overdue,
@@ -1019,13 +1072,13 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     show(
         "admin reviews it again",
         ledger
-            .record_late_recording_review(&admin, COMPANY, overdue, "Again")
+            .record_late_recording_review(db, &admin, COMPANY, overdue, "Again")
             .await,
     );
     show(
         "admin reviews the approaching entry",
         ledger
-            .record_late_recording_review(&admin, COMPANY, approaching, "Bank statement delay")
+            .record_late_recording_review(db, &admin, COMPANY, approaching, "Bank statement delay")
             .await
             .map(|r| r.entry_id),
     );
@@ -1033,6 +1086,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager lists reviewed late recordings",
         ledger
             .list_late_recordings(
+                db,
                 &manager,
                 COMPANY,
                 &LateRecordingQuery {
@@ -1047,6 +1101,7 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
         "manager lists unreviewed late recordings after the first",
         ledger
             .list_late_recordings(
+                db,
                 &manager,
                 COMPANY,
                 &LateRecordingQuery {
@@ -1065,18 +1120,26 @@ pub async fn run(db: &Db, services: &Services) -> Outcome<()> {
     for n in 0..6 {
         let (ledger, manager) = (ledger.clone(), manager.clone());
         let new = simple(racing.start_date, &format!("Racing {n}"));
+        let mut work = pool.open();
         tasks.push(tokio::spawn(async move {
             ledger
-                .post_entry(&manager, COMPANY, &new, &PostOptions::default())
+                .post_entry(&mut work, &manager, COMPANY, &new, &PostOptions::default())
                 .await
                 .map(|_| ())
         }));
     }
     let closing = {
         let (ledger, manager) = (ledger.clone(), manager.clone());
+        let mut work = pool.open();
         tokio::spawn(async move {
             ledger
-                .close_period(&manager, COMPANY, racing.id, Some("Racing close"))
+                .close_period(
+                    &mut work,
+                    &manager,
+                    COMPANY,
+                    racing.id,
+                    Some("Racing close"),
+                )
                 .await
                 .map(|_| ())
         })

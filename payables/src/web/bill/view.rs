@@ -35,7 +35,11 @@ struct Can {
 }
 
 impl Bill {
-    pub(in crate::web) async fn body(&self, scope: &Scope) -> Result<String> {
+    pub(in crate::web) async fn body(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<String> {
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {
             match kind {
@@ -67,13 +71,13 @@ impl Bill {
         };
         let historical = self.balance_pins.is_object();
         let can = Can {
-            approve: !historical && self.pages.allowed(scope, APPROVE_DOCUMENTS).await?,
-            post: !historical && self.pages.allowed(scope, POST_DOCUMENTS).await?,
-            match_: !historical && self.pages.allowed(scope, APPROVE_MATCH).await?,
-            create: !historical && self.pages.allowed(scope, CREATE_DOCUMENTS).await?,
-            pay: !historical && self.pages.allowed(scope, SUBMIT_PAYMENTS).await?,
+            approve: !historical && self.pages.allowed(db, scope, APPROVE_DOCUMENTS).await?,
+            post: !historical && self.pages.allowed(db, scope, POST_DOCUMENTS).await?,
+            match_: !historical && self.pages.allowed(db, scope, APPROVE_MATCH).await?,
+            create: !historical && self.pages.allowed(db, scope, CREATE_DOCUMENTS).await?,
+            pay: !historical && self.pages.allowed(db, scope, SUBMIT_PAYMENTS).await?,
         };
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let mut mentioned = vec![
             Some(d.created_by_user_id),
             d.created_by_impersonator_id,
@@ -88,7 +92,7 @@ impl Bill {
             mentioned.push(Some(e.actor_user_id));
             mentioned.push(e.actor_impersonator_id);
         }
-        let people = self.pages.people(scope, mentioned).await?;
+        let people = self.pages.people(db, scope, mentioned).await?;
         let units = self.units;
         // Where the money is today; a balance read as of an earlier date
         // keeps the plain status, since "overdue" would be about today.
@@ -107,7 +111,7 @@ impl Bill {
                     d.total.amount(),
                     outstanding.amount(),
                     Some(d.due_date),
-                    self.pages.today(scope).await?,
+                    self.pages.today(db, scope).await?,
                 ))
             }
             _ => None,

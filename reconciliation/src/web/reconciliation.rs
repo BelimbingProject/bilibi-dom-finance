@@ -221,12 +221,12 @@ impl Detail {
     }
     /// Bilimbi `load`: the reconciliation and its bank account, or the
     /// refusal the page shows in their place.
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let company = company(scope)?;
         let r = &self.pages.reconciliation;
-        let read = match told(r.get_reconciliation(scope, company, self.id).await)? {
+        let read = match told(r.get_reconciliation(db, scope, company, self.id).await)? {
             Ok(report) => match told(
-                r.get_bank_account(scope, company, report.bank_account_id)
+                r.get_bank_account(db, scope, company, report.bank_account_id)
                     .await,
             )? {
                 Ok(account) => Ok((report, account)),
@@ -239,13 +239,19 @@ impl Detail {
                 self.report = Some(report);
                 self.account = Some(account);
                 self.refusal = None;
-                self.can_finalise = self.pages.allowed(scope, FINALISE_RECONCILIATIONS).await?;
-                self.can_abandon = self.pages.allowed(scope, MANAGE_RECONCILIATIONS).await?;
-                self.can_post = self.pages.allowed(scope, POST_STATEMENT_LINES).await?
-                    && self.pages.allowed(scope, POST_ENTRIES).await?;
-                self.can_match = self.pages.allowed(scope, MANAGE_MATCHES).await?;
-                self.can_receive = self.pages.allowed(scope, RECEIPTS.1).await?;
-                self.can_pay = self.pages.allowed(scope, PAYMENTS.1).await?;
+                self.can_finalise = self
+                    .pages
+                    .allowed(db, scope, FINALISE_RECONCILIATIONS)
+                    .await?;
+                self.can_abandon = self
+                    .pages
+                    .allowed(db, scope, MANAGE_RECONCILIATIONS)
+                    .await?;
+                self.can_post = self.pages.allowed(db, scope, POST_STATEMENT_LINES).await?
+                    && self.pages.allowed(db, scope, POST_ENTRIES).await?;
+                self.can_match = self.pages.allowed(db, scope, MANAGE_MATCHES).await?;
+                self.can_receive = self.pages.allowed(db, scope, RECEIPTS.1).await?;
+                self.can_pay = self.pages.allowed(db, scope, PAYMENTS.1).await?;
             }
             Err(e) => {
                 self.report = None;
@@ -258,9 +264,14 @@ impl Detail {
 
     /// Bilimbi `authorize_event`: refused, the page says so and nothing else
     /// happens.
-    async fn may(&mut self, scope: &Scope, capabilities: &[&str]) -> Result<bool> {
+    async fn may(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        capabilities: &[&str],
+    ) -> Result<bool> {
         for capability in capabilities {
-            if !self.pages.allowed(scope, capability).await? {
+            if !self.pages.allowed(db, scope, capability).await? {
                 self.flash = Some((StatusKind::Error, super::DENIED.into()));
                 return Ok(false);
             }
@@ -269,7 +280,12 @@ impl Detail {
     }
 
     /// Handles one event; whether the reconciliation is to be read again.
-    async fn event(&mut self, scope: &Scope, v: &serde_json::Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        v: &serde_json::Value,
+    ) -> Result<bool> {
         let r = self.pages.reconciliation.clone();
         match event_type(v)? {
             "clear-flash" => {
@@ -307,12 +323,12 @@ impl Detail {
                 if let Some(reason) = v["finalise[reason]"].as_str() {
                     self.finalise_reason = reason.into();
                 }
-                if !self.may(scope, &[FINALISE_RECONCILIATIONS]).await? {
+                if !self.may(db, scope, &[FINALISE_RECONCILIATIONS]).await? {
                     return Ok(false);
                 }
                 let reason = self.finalising.then_some(self.finalise_reason.as_str());
                 match r
-                    .finalise_reconciliation(scope, company(scope)?, self.id, reason)
+                    .finalise_reconciliation(db, scope, company(scope)?, self.id, reason)
                     .await
                 {
                     // Lines are missing from the books and no reason came with
@@ -340,7 +356,7 @@ impl Detail {
             }
             kind @ ("post_charge" | "post_interest") => {
                 if !self
-                    .may(scope, &[POST_STATEMENT_LINES, POST_ENTRIES])
+                    .may(db, scope, &[POST_STATEMENT_LINES, POST_ENTRIES])
                     .await?
                 {
                     return Ok(false);
@@ -356,7 +372,7 @@ impl Detail {
                     description: None,
                 };
                 let result = r
-                    .post_statement_line(scope, company(scope)?, line, &post)
+                    .post_statement_line(db, scope, company(scope)?, line, &post)
                     .await;
                 self.flash = Some(match told(result)? {
                     Ok(posted) => (
@@ -382,11 +398,11 @@ impl Detail {
             }
             "abandon" => {
                 self.reason = v["abandon[reason]"].as_str().unwrap_or_default().into();
-                if !self.may(scope, &[MANAGE_RECONCILIATIONS]).await? {
+                if !self.may(db, scope, &[MANAGE_RECONCILIATIONS]).await? {
                     return Ok(false);
                 }
                 let result = r
-                    .abandon_reconciliation(scope, company(scope)?, self.id, Some(&self.reason))
+                    .abandon_reconciliation(db, scope, company(scope)?, self.id, Some(&self.reason))
                     .await;
                 match told(result)? {
                     Ok(_) => {
@@ -405,7 +421,7 @@ impl Detail {
         }
     }
 
-    async fn body(&self, scope: &Scope) -> Result<String> {
+    async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
         let (back_href, back_title) = self.account.as_ref().map_or_else(
             || {
                 (
@@ -605,10 +621,11 @@ impl Detail {
             None => None,
         };
 
-        let display = self.pages.display(scope).await?;
+        let display = self.pages.display(db, scope).await?;
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 report
                     .events
@@ -766,17 +783,18 @@ impl LiveState<Scope, Error> for Detail {
                             .is_none_or(|r| r.status == ReconciliationStatus::Open)
                 }
                 LiveInput::Params(_) => true,
-                LiveInput::Event(v) => self.event(request.scope, v).await?,
+                LiveInput::Event(v) => self.event(request.db, request.scope, v).await?,
             };
             if reload {
-                self.load(request.scope).await?;
+                self.load(request.db, request.scope).await?;
             }
             if let Some((line, entry)) = self.returned.take() {
-                self.match_returned(request.scope, line, entry).await?;
-                self.load(request.scope).await?;
+                self.match_returned(request.db, request.scope, line, entry)
+                    .await?;
+                self.load(request.db, request.scope).await?;
             }
             Ok(LiveBody {
-                html: self.body(request.scope).await?,
+                html: self.body(request.db, request.scope).await?,
                 ..Default::default()
             })
         })

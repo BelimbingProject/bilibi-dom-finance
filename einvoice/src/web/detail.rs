@@ -438,11 +438,11 @@ impl Detail {
             flash: None,
         })
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.document = match self
             .pages
             .einvoice
-            .get_document(scope, company(scope)?, self.document_id)
+            .get_document(db, scope, company(scope)?, self.document_id)
             .await
         {
             Ok(d) => Some(d),
@@ -453,7 +453,7 @@ impl Detail {
             Some(d) if !d.source_links.is_empty() => self
                 .pages
                 .einvoice
-                .source_records(scope, company(scope)?, &d.source_links)
+                .source_records(db, scope, company(scope)?, &d.source_links)
                 .await
                 .unwrap_or_default(),
             _ => Vec::new(),
@@ -475,7 +475,12 @@ impl Detail {
             )
         })
     }
-    async fn event(&mut self, scope: &Scope, value: &serde_json::Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        value: &serde_json::Value,
+    ) -> Result<bool> {
         let action = value
             .get("type")
             .and_then(serde_json::Value::as_str)
@@ -526,7 +531,7 @@ impl Detail {
             "generate_pdf" => VIEW,
             _ => return Err(Error::Invalid),
         };
-        if !self.pages.allowed(scope, capability).await? {
+        if !self.pages.allowed(db, scope, capability).await? {
             self.cancelling = false;
             self.confirming = false;
             let name = if capability == CANCEL {
@@ -565,7 +570,7 @@ impl Detail {
         let company = company(scope)?;
         let outcome = match action {
             "submit" => facade
-                .submit_document(scope, company, self.document_id)
+                .submit_document(db, scope, company, self.document_id)
                 .await
                 .map(|_| {
                     (
@@ -574,7 +579,7 @@ impl Detail {
                     )
                 }),
             "refresh" => facade
-                .refresh_status(scope, company, self.document_id)
+                .refresh_status(db, scope, company, self.document_id)
                 .await
                 .map(|d| {
                     (
@@ -583,7 +588,7 @@ impl Detail {
                     )
                 }),
             "cancel" => facade
-                .cancel_document(scope, company, self.document_id, &self.reason)
+                .cancel_document(db, scope, company, self.document_id, &self.reason)
                 .await
                 .map(|d| {
                     let message = if d.already_cancelled {
@@ -594,7 +599,7 @@ impl Detail {
                     (StatusKind::Success, message.into())
                 }),
             _ => facade
-                .generate_pdf(scope, company, self.document_id)
+                .generate_pdf(db, scope, company, self.document_id)
                 .await
                 .map(|_| (StatusKind::Success, "PDF generated.".into())),
         };
@@ -605,8 +610,8 @@ impl Detail {
         self.reason.clear();
         Ok(true)
     }
-    async fn body(&self, scope: &Scope) -> Result<String> {
-        let display = self.pages.display(scope).await?;
+    async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
+        let display = self.pages.display(db, scope).await?;
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {
             match kind {
@@ -635,8 +640,8 @@ impl Detail {
         };
         if let Some(d) = &self.document {
             view.title_actions = bilibi_ui::Html::EMPTY;
-            let can_submit = self.pages.allowed(scope, SUBMIT).await?;
-            let can_cancel = self.pages.allowed(scope, CANCEL).await?;
+            let can_submit = self.pages.allowed(db, scope, SUBMIT).await?;
+            let can_cancel = self.pages.allowed(db, scope, CANCEL).await?;
             view.header_subtitle = render(Subtitle {
                 d,
                 environment: sentence(&d.document.environment),
@@ -889,6 +894,7 @@ impl Detail {
             let people = self
                 .pages
                 .people(
+                    db,
                     scope,
                     d.events
                         .iter()
@@ -977,15 +983,15 @@ impl LiveState<Scope, Error> for Detail {
                     ) {
                         self.flash = None;
                     }
-                    self.event(request.scope, value).await?
+                    self.event(request.db, request.scope, value).await?
                 }
                 _ => true,
             };
             if reload || self.document.is_none() {
-                self.load(request.scope).await?;
+                self.load(request.db, request.scope).await?;
             }
             Ok(LiveBody {
-                html: self.body(request.scope).await?,
+                html: self.body(request.db, request.scope).await?,
                 ..Default::default()
             })
         })

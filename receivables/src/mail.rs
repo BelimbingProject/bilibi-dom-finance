@@ -3,6 +3,7 @@ use crate::{
     documents, invalid, store, ReceivableError, Receivables, Result, MANAGE_DOCUMENTS, MODULE,
 };
 use bilibi_agent_api::OperationClient;
+use bilibi_database::Db;
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{
@@ -187,9 +188,14 @@ pub(crate) struct SendInvoice {
     pub mailer: Arc<bilibi_mail::Mailer>,
 }
 impl Handler for SendInvoice {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
-            match self.run(execution, args).await {
+            match self.run(db, execution, args).await {
                 Ok(()) => Outcome::Completed,
                 Err(ReceivableError::Unauthorized) => Outcome::Cancel("actor_refused"),
                 Err(_) => Outcome::Retry("invoice_mail_failed"),
@@ -198,7 +204,7 @@ impl Handler for SendInvoice {
     }
 }
 impl SendInvoice {
-    async fn run(&self, execution: &Execution, args: Value) -> Result<()> {
+    async fn run(&self, db: &mut Db, execution: &Execution, args: Value) -> Result<()> {
         let scope = execution.scope().ok_or(ReceivableError::Unauthorized)?;
         if scope.principal() != Some(PRINCIPAL) {
             return Err(ReceivableError::Unauthorized);
@@ -209,9 +215,9 @@ impl SendInvoice {
         let id = args["mail_id"]
             .as_i64()
             .ok_or(ReceivableError::InvalidOption)?;
-        let mut client = self.receivables.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let tx = execution
-            .begin(&mut client, "finance.receivables.send_invoice_check")
+            .begin(client, "finance.receivables.send_invoice_check")
             .await?;
         self.receivables
             .join(tx.sql(), scope, company, MANAGE_DOCUMENTS)
@@ -224,14 +230,13 @@ impl SendInvoice {
             return Ok(());
         }
         tx.commit().await?;
-        drop(client);
         let pdf = if let Some(document_id) = row["document_id"].as_i64() {
             self.receivables
-                .print_document(scope, company, document_id)
+                .print_document(db, scope, company, document_id)
                 .await?
         } else {
             self.receivables
-                .print_statement(scope, company, id, &row["statement"])
+                .print_statement(db, scope, company, id, &row["statement"])
                 .await?
         };
         let address =
@@ -247,18 +252,18 @@ impl SendInvoice {
             content_type: "application/pdf".into(),
             bytes: pdf.bytes,
         });
-        self.mailer.ready().await.map_err(|_| Error::Internal)?;
+        self.mailer.ready(db).await.map_err(|_| Error::Internal)?;
         let rendered = self
             .mailer
-            .render(&message)
+            .render(db, &message)
             .await
             .map_err(|_| Error::Invalid)?;
         // Claim the external effect before SMTP: a crash after delivery must not
         // cause Queue to send the same message again. A stranded attempt is
         // shown as uncertain so a person can check before sending again.
-        let mut client = self.receivables.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = execution
-            .begin(&mut client, "finance.receivables.invoice_sending")
+            .begin(client, "finance.receivables.invoice_sending")
             .await?;
         self.receivables
             .join(tx.sql(), scope, company, MANAGE_DOCUMENTS)
@@ -282,15 +287,14 @@ impl SendInvoice {
         })
         .await?;
         tx.commit().await?;
-        drop(client);
-        let status = match self.mailer.deliver_rendered(rendered).await {
+        let status = match self.mailer.deliver_rendered(db, rendered).await {
             Ok(_) => "sent",
             Err(bilibi_mail::Error::Invalid | bilibi_mail::Error::Config(_)) => "failed",
             Err(_) => return Ok(()),
         };
-        let mut client = self.receivables.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = execution
-            .begin(&mut client, "finance.receivables.invoice_sent")
+            .begin(client, "finance.receivables.invoice_sent")
             .await?;
         self.receivables
             .join_waiting(tx.sql(), scope, company, MANAGE_DOCUMENTS)

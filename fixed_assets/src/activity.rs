@@ -1,6 +1,7 @@
 //! Bilimbi.Finance.FixedAssets runs/corrections. Decisions use the caller's
 //! company-locked transaction; records and their owned postings commit together.
 use crate::*;
+use bilibi_database::Db;
 use bilibi_finance_ledger::{
     AccountType, Entry, EntryOwner, MinorUnits, NewEntry, NewLine, PeriodStatus, PostOptions,
     Reversal,
@@ -220,8 +221,8 @@ impl Activity {
 }
 
 impl FixedAssets {
-    pub async fn list_runs(&self, s: &Scope, company: i64) -> Result<Vec<Run>> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_runs(&self, db: &mut Db, s: &Scope, company: i64) -> Result<Vec<Run>> {
+        let c = db.get_mut().await.map_err(Error::from)?;
         let tx = c
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
@@ -243,8 +244,14 @@ impl FixedAssets {
         runs.reverse();
         Ok(runs)
     }
-    pub async fn list_events(&self, s: &Scope, company: i64, asset_id: i64) -> Result<Vec<Event>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_events(
+        &self,
+        db: &Db,
+        s: &Scope,
+        company: i64,
+        asset_id: i64,
+    ) -> Result<Vec<Event>> {
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         if store::raw(&**c, Table::Asset, s.tenant(), company, asset_id)
             .await?
@@ -263,16 +270,16 @@ impl FixedAssets {
         Ok(events)
     }
     /// A successful month is consumed forever, even after reversal.
-    pub async fn depreciate(&self, s: &Scope, company: i64, period: Date) -> Result<Run> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+    pub async fn depreciate(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        period: Date,
+    ) -> Result<Run> {
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                DEPRECIATE,
-                "finance.fixed-assets.depreciate",
-            )
+            .write(c, s, company, DEPRECIATE, "finance.fixed-assets.depreciate")
             .await?;
         let run = self.depreciate_on(&mut tx, s, company, period).await?;
         tx.commit().await?;
@@ -411,20 +418,15 @@ impl FixedAssets {
     }
     pub async fn reverse_run(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         input: &EventInput,
     ) -> Result<Event> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                REVERSE,
-                "finance.fixed-assets.reverse-run",
-            )
+            .write(c, s, company, REVERSE, "finance.fixed-assets.reverse-run")
             .await?;
         let event = self.reverse_run_on(&mut tx, s, company, id, input).await?;
         tx.commit().await?;
@@ -525,14 +527,15 @@ impl FixedAssets {
     }
     pub async fn dispose(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         input: &DisposalInput,
     ) -> Result<Event> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(&mut c, s, company, DISPOSE, "finance.fixed-assets.dispose")
+            .write(c, s, company, DISPOSE, "finance.fixed-assets.dispose")
             .await?;
         let event = self.dispose_on(&mut tx, s, company, id, input).await?;
         tx.commit().await?;
@@ -653,15 +656,16 @@ impl FixedAssets {
     }
     pub async fn reverse_disposal(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         input: &EventInput,
     ) -> Result<Event> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 REVERSE,
@@ -727,20 +731,15 @@ impl FixedAssets {
     }
     pub async fn void_acquisition(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         input: &EventInput,
     ) -> Result<Event> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                VOID,
-                "finance.fixed-assets.void-acquisition",
-            )
+            .write(c, s, company, VOID, "finance.fixed-assets.void-acquisition")
             .await?;
         let event = self
             .void_acquisition_on(&mut tx, s, company, id, input)

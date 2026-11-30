@@ -48,7 +48,6 @@ inventory::submit! { Module {
         ("finance-fixed-assets-005-fully-depreciated-opening", include_str!("../migrations/005-fully-depreciated-opening.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let assets = Arc::new(FixedAssets {
-        db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
         payables: s.get(bilibi_finance_payables::SERVICE)?,
         parties: s.get("base/tenancy.parties")?,
@@ -56,7 +55,6 @@ inventory::submit! { Module {
     }); opening_operations::bind(assets.clone())?; operations::bind(assets.clone())?; Ok(assets) } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
         plans: s.get("base/agent_api.plans")?,
-        db: s.get::<Db>("base/database.pool")?.as_ref().clone(),
         display: s.get("base/datetime.display")?,
         locales: s.get("base/locale.locales")?,
         directory: s.get("base/principal_directory.directory")?,
@@ -274,7 +272,6 @@ impl AssetDetail {
 }
 
 pub struct FixedAssets {
-    db: Db,
     parties: Arc<bilibi_tenancy::PartyProofs>,
     ledger: Arc<Ledger>,
     payables: Arc<Payables>,
@@ -303,13 +300,14 @@ impl FixedAssets {
     }
     pub async fn evidence_page(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         dataset: &str,
         limit: Option<i64>,
         after: Option<i64>,
     ) -> Result<EvidencePage> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         self.evidence_page_on(&**c, s, company, dataset, limit, after)
             .await
     }

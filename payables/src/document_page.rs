@@ -2,6 +2,7 @@
 //! and the three figures above the list. Both read "overdue" against one day,
 //! `as_of`, which a page sends as today where the company is.
 use crate::*;
+use bilibi_database::Db;
 use bilibi_finance_ledger::{Owed, OwedSummary, Tally};
 
 /// An opening bill a later opening register replaced: it stays as source
@@ -25,11 +26,12 @@ fn today() -> Date {
 impl Payables {
     pub async fn page_documents(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         q: &DocumentPageQuery,
     ) -> Result<DocumentPage> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         self.page_documents_on(&**c, s, company, q).await
     }
@@ -135,11 +137,12 @@ impl Payables {
     /// (today in UTC when absent).
     pub async fn summarize_documents(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         as_of: Option<Date>,
     ) -> Result<OwedSummary> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         self.summarize_documents_on(&**c, s, company, as_of).await
     }

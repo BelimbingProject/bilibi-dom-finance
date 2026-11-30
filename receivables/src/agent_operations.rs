@@ -480,6 +480,14 @@ impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn requires_transaction(&self) -> bool {
+        matches!(self, Self::Aging | Self::Document)
+    }
+
+    fn isolation(&self) -> tokio_postgres::IsolationLevel {
+        tokio_postgres::IsolationLevel::RepeatableRead
+    }
+
     fn call<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -498,14 +506,10 @@ impl ReadHandler for Read {
                     ]
                     .iter()
                     .any(|key| !input[key].is_null()));
-            let owns_snapshot =
-                (matches!(self, Self::Aging) || pinned_document) && client.detached_read();
-            if !owns_snapshot {
-                service
-                    .authorize_on(client, scope, company, VIEW)
-                    .await
-                    .map_err(|e| failure(e, "lines"))?;
-            }
+            service
+                .authorize_on(client, scope, company, VIEW)
+                .await
+                .map_err(|e| failure(e, "lines"))?;
             let tenant = scope.tenant();
             let limit = input["page_size"].as_i64().unwrap_or(100).clamp(1, 100);
             let after = input["after"].as_i64().unwrap_or(0);
@@ -537,13 +541,7 @@ impl ReadHandler for Read {
                         if let Some(days) = input["bucket_days"].as_array() {
                             options.bucket_days = days.iter().filter_map(Value::as_i64).collect();
                         }
-                        let report = if owns_snapshot {
-                            service.aged_receivables(scope, company, as_of, &options).await?
-                        } else if let Some(tx) = client.transaction() {
-                            service.aged_receivables_on(tx, scope, company, as_of, &options).await?
-                        } else {
-                            service.aged_receivables_on(client.sql_client().await?, scope, company, as_of, &options).await?
-                        };
+                        let report = service.aged_receivables_on(client.transaction().ok_or(bilibi_database::Error::Internal)?, scope, company, as_of, &options).await?;
                         let ids: Vec<i64> = report.customers.iter().map(|c| c.customer_id).collect();
                         let rows = client.query("SELECT DISTINCT ON (customer_id) customer_id,status FROM finance_receivables_mail WHERE tenant_id=$1 AND company_id=$2 AND customer_id=ANY($3) ORDER BY customer_id,id DESC", &[&tenant,&company,&ids]).await?;
                         let statuses: BTreeMap<i64, String> = rows.into_iter().map(|row| (row.get(0),row.get(1))).collect();
@@ -561,13 +559,7 @@ impl ReadHandler for Read {
                     Self::Document => {
                         if pinned_document {
                             let document = id(input,"document_id")?;
-                            if owns_snapshot {
-                                service.document_at(scope, company, document, input).await?
-                            } else if let Some(tx) = client.transaction() {
-                                service.document_at_on(tx, scope, company, document, input).await?
-                            } else {
-                                service.document_at_on(client.sql_client().await?, scope, company, document, input).await?
-                            }
+                            service.document_at_on(client.transaction().ok_or(bilibi_database::Error::Internal)?, scope, company, document, input).await?
                         } else {
                             let mut document = documents::read(client,tenant,company,id(input,"document_id")?).await?;
                             let asked = [(document.id, document.kind.as_str(), document.status.as_str(), document.opening.is_some())];

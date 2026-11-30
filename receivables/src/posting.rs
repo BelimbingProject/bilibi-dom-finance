@@ -7,7 +7,7 @@ use crate::{
     ISSUE, MODULE, POST_PAYMENTS, VIEW,
 };
 use bilibi_agent_api::OperationClient;
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_attachments::{AttachmentError, Refresh};
 use bilibi_finance_ledger::{
     Account, AccountType, EntryOwner, MinorUnits, Money, NewEntry, NewLine, PostOptions, Reversal,
@@ -118,11 +118,17 @@ pub(super) const PAYMENT_READ: &str = "SELECT to_jsonb(p) || jsonb_build_object(
 impl Receivables {
     /// Issue the saved draft as it stands; party/control are frozen now,
     /// whereas saved line/tax snapshots are never recalculated.
-    pub async fn issue_document(&self, scope: &Scope, company: i64, id: i64) -> Result<Document> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn issue_document(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Document> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 ISSUE,
@@ -430,14 +436,15 @@ impl Receivables {
     /// Immutable receipt, allocated in full to distinct invoices at record time.
     pub async fn record_payment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         attrs: &Value,
     ) -> Result<Payment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 POST_PAYMENTS,
@@ -701,15 +708,16 @@ impl Receivables {
 
     pub async fn reverse_payment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         attrs: &Value,
     ) -> Result<Payment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 POST_PAYMENTS,
@@ -803,18 +811,25 @@ impl Receivables {
         Ok(result)
     }
 
-    pub async fn get_payment(&self, scope: &Scope, company: i64, id: i64) -> Result<Payment> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_payment(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Payment> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         read_payment(&**client, scope.tenant(), company, id).await
     }
     pub async fn list_payments(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         query: &PaymentQuery,
     ) -> Result<Vec<Payment>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         let (limit, after) = query.page.bounds()?;
         if query.customer_id.is_some_and(|id| id <= 0) {
@@ -825,12 +840,13 @@ impl Receivables {
     /// Follow issued documents in posting order, for consumers such as e-invoice.
     pub async fn list_issued_documents(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         limit: Option<i64>,
         after_entry_number: Option<i64>,
     ) -> Result<Vec<Document>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         let limit = limit.unwrap_or(100);
         let after = after_entry_number.unwrap_or(0);

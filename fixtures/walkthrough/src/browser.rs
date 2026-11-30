@@ -12,7 +12,8 @@ use std::sync::Arc;
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 pub async fn prepare_einvoice(
-    db: &Db,
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
     services: &Services,
     manager: &bilibi_tenancy::Scope,
     admin: &bilibi_tenancy::Scope,
@@ -55,11 +56,12 @@ pub async fn prepare_einvoice(
         .await?;
     }
     let facade = services.get::<Einvoice>(bilibi_finance_einvoice::SERVICE)?;
-    let executor = Executor::from_services(services, Config::default())?;
+    let executor = Executor::from_services(services, pool, Config::default())?;
     let (stop, shutdown) = tokio::sync::watch::channel(false);
     tokio::spawn(executor.run(shutdown));
     if facade
         .list_documents(
+            db,
             manager,
             company,
             &bilibi_finance_einvoice::DocumentQuery::default(),
@@ -79,32 +81,33 @@ pub async fn prepare_einvoice(
             _ => format!("BROWSER-E-{n}"),
         };
         let document = facade
-            .issue_document(manager, company, &clearance::draft(&code, None))
+            .issue_document(db, manager, company, &clearance::draft(&code, None))
             .await?;
         if n == 3 {
             last_document = Some(document.document.id);
         }
         if matches!(n, 1 | 4 | 5 | 6) {
             facade
-                .submit_document(manager, company, document.document.id)
+                .submit_document(db, manager, company, document.document.id)
                 .await?;
             let client = db.get().await?;
-            clearance::jobs_settle(&client).await?;
+            clearance::jobs_settle(client).await?;
         }
         println!(
             "E-invoice: /finance/einvoice/documents/{}",
             document.document.id
         );
     }
-    prove_document_messages(services, manager, last_document.unwrap()).await?;
+    prove_document_messages(db, services, manager, last_document.unwrap()).await?;
     prove_invoice_einvoice(db, services, manager, company).await?;
-    prove_report_messages(services, manager).await?;
-    prove_payroll_messages(services, manager, company).await?;
+    prove_report_messages(db, services, manager).await?;
+    prove_payroll_messages(db, services, manager, company).await?;
     Ok(stop)
 }
 
 /// Exercise the mounted pages against real facade records, without mocks.
 pub async fn prove_messages(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &bilibi_tenancy::Scope,
     asset: i64,
@@ -136,6 +139,7 @@ pub async fn prove_messages(
         let mut state = pages
             .0
             .mount(PageRequest {
+                db,
                 operation,
                 scope: Some(scope),
                 path: &path,
@@ -147,6 +151,7 @@ pub async fn prove_messages(
             .unwrap();
         state
             .update(LiveRequest {
+                db,
                 scope,
                 credential: "",
                 input: LiveInput::Event(&open),
@@ -154,6 +159,7 @@ pub async fn prove_messages(
             .await?;
         let body = state
             .update(LiveRequest {
+                db,
                 scope,
                 credential: "",
                 input: LiveInput::Event(&refusal),
@@ -169,6 +175,7 @@ pub async fn prove_messages(
         );
         let refreshed = state
             .update(LiveRequest {
+                db,
                 scope,
                 credential: "",
                 input: LiveInput::Refresh,
@@ -181,6 +188,7 @@ pub async fn prove_messages(
         let stale = json!({"type":"clear-flash","key":"success"});
         let unchanged = state
             .update(LiveRequest {
+                db,
                 scope,
                 credential: "",
                 input: LiveInput::Event(&stale),
@@ -192,6 +200,7 @@ pub async fn prove_messages(
         );
         let closed = state
             .update(LiveRequest {
+                db,
                 scope,
                 credential: "",
                 input: LiveInput::Event(&close),
@@ -211,7 +220,7 @@ pub async fn prove_messages(
 /// opens New e-invoice with what the invoice says, a refusal stays beside its
 /// field, and the recorded e-invoice is sent and shows on the invoice.
 async fn prove_invoice_einvoice(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &bilibi_tenancy::Scope,
     company: i64,
@@ -225,12 +234,13 @@ async fn prove_invoice_einvoice(
     // A page write goes through its contract with the person's own session.
     let login = services
         .get::<bilibi_core::user::UserService>("core/user.accounts")?
-        .login("manager@other.example.test", crate::PASSWORD)
+        .login(db, "manager@other.example.test", crate::PASSWORD)
         .await?;
     assert!(!login.pending);
     let token = login.token.as_str();
     let listed = contracts
         .read(
+            db,
             scope,
             "finance.receivables.document.page",
             &json!({"company_id":company,"kind":"invoice","status":"issued","page_size":100}),
@@ -260,6 +270,7 @@ async fn prove_invoice_einvoice(
     let mut state = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "index",
             scope: Some(scope),
             path: &HashMap::new(),
@@ -271,6 +282,7 @@ async fn prove_invoice_einvoice(
         .unwrap();
     let opened = state
         .update(LiveRequest {
+            db,
             scope,
             credential: token,
             input: LiveInput::Refresh,
@@ -283,6 +295,7 @@ async fn prove_invoice_einvoice(
     let mut cancelled = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "index",
             scope: Some(scope),
             path: &HashMap::new(),
@@ -295,6 +308,7 @@ async fn prove_invoice_einvoice(
     let cancel = json!({"type":"cancel_einvoice"});
     let back = cancelled
         .update(LiveRequest {
+            db,
             scope,
             credential: token,
             input: LiveInput::Event(&cancel),
@@ -309,6 +323,7 @@ async fn prove_invoice_einvoice(
     let bare = json!({"type":"create_einvoice"});
     let refused = state
         .update(LiveRequest {
+            db,
             scope,
             credential: token,
             input: LiveInput::Event(&bare),
@@ -335,6 +350,7 @@ async fn prove_invoice_einvoice(
     });
     let sent = state
         .update(LiveRequest {
+            db,
             scope,
             credential: token,
             input: LiveInput::Event(&filled),
@@ -345,10 +361,10 @@ async fn prove_invoice_einvoice(
     };
     assert!(href.starts_with("/finance/einvoice/documents/"), "{href}");
     let client = db.get().await?;
-    clearance::jobs_settle(&client).await?;
-    drop(client);
+    clearance::jobs_settle(client).await?;
     let read = contracts
         .read(
+            db,
             scope,
             "finance.receivables.document.get",
             &json!({"company_id":company,"document_id":id}),
@@ -372,9 +388,9 @@ async fn prove_invoice_einvoice(
         .next()
         .and_then(|id| id.parse::<i64>().ok())
         .ok_or("e-invoice id")?;
-    let view = facade.get_document(scope, company, document).await?;
+    let view = facade.get_document(db, scope, company, document).await?;
     let made_for = facade
-        .source_records(scope, company, &view.source_links)
+        .source_records(db, scope, company, &view.source_links)
         .await?;
     assert_eq!(
         made_for,
@@ -387,6 +403,7 @@ async fn prove_invoice_einvoice(
     let mut again = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "index",
             scope: Some(scope),
             path: &HashMap::new(),
@@ -398,6 +415,7 @@ async fn prove_invoice_einvoice(
         .unwrap();
     let again = again
         .update(LiveRequest {
+            db,
             scope,
             credential: token,
             input: LiveInput::Refresh,
@@ -412,6 +430,7 @@ async fn prove_invoice_einvoice(
 }
 
 async fn prove_document_messages(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &bilibi_tenancy::Scope,
     document: i64,
@@ -425,6 +444,7 @@ async fn prove_document_messages(
     let mut state = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "detail",
             scope: Some(scope),
             path: &path,
@@ -437,6 +457,7 @@ async fn prove_document_messages(
     let refused = json!({"type":"refresh"});
     let body = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&refused),
@@ -449,6 +470,7 @@ async fn prove_document_messages(
     for input in [LiveInput::Refresh, LiveInput::Event(&stale)] {
         let kept = state
             .update(LiveRequest {
+                db,
                 scope,
                 credential: "",
                 input,
@@ -462,6 +484,7 @@ async fn prove_document_messages(
     let dismiss = json!({"type":"clear-flash","key":"error"});
     let cleared = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&dismiss),
@@ -474,7 +497,11 @@ async fn prove_document_messages(
     Ok(())
 }
 
-async fn prove_report_messages(services: &Services, scope: &bilibi_tenancy::Scope) -> Outcome<()> {
+async fn prove_report_messages(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    scope: &bilibi_tenancy::Scope,
+) -> Outcome<()> {
     use bilibi_database::Error;
     use bilibi_tenancy::Scope;
     use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
@@ -483,6 +510,7 @@ async fn prove_report_messages(services: &Services, scope: &bilibi_tenancy::Scop
     let mut state = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "reports",
             scope: Some(scope),
             path: &HashMap::new(),
@@ -494,6 +522,7 @@ async fn prove_report_messages(services: &Services, scope: &bilibi_tenancy::Scop
         .unwrap();
     state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Refresh,
@@ -502,6 +531,7 @@ async fn prove_report_messages(services: &Services, scope: &bilibi_tenancy::Scop
     let export = json!({"type":"export_auditor_pack"});
     let body = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&export),
@@ -511,6 +541,7 @@ async fn prove_report_messages(services: &Services, scope: &bilibi_tenancy::Scop
     let wrong = json!({"type":"clear-flash","key":"error"});
     let kept = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&wrong),
@@ -520,6 +551,7 @@ async fn prove_report_messages(services: &Services, scope: &bilibi_tenancy::Scop
     let dismiss = json!({"type":"clear-flash","key":"success"});
     let cleared = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&dismiss),
@@ -529,6 +561,7 @@ async fn prove_report_messages(services: &Services, scope: &bilibi_tenancy::Scop
     let params = HashMap::from([("view".into(), "profit-and-loss".into())]);
     let changed = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Params(&params),
@@ -542,6 +575,7 @@ async fn prove_report_messages(services: &Services, scope: &bilibi_tenancy::Scop
 }
 
 async fn prove_payroll_messages(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &bilibi_tenancy::Scope,
     company: i64,
@@ -551,7 +585,7 @@ async fn prove_payroll_messages(
     use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
     use std::collections::HashMap;
     let ledger = services.get::<bilibi_finance_ledger::Ledger>(bilibi_finance_ledger::SERVICE)?;
-    let accounts = ledger.list_accounts(scope, company).await?;
+    let accounts = ledger.list_accounts(db, scope, company).await?;
     let id = |code: &str| {
         accounts
             .iter()
@@ -564,6 +598,7 @@ async fn prove_payroll_messages(
     let mut state = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "setup",
             scope: Some(scope),
             path: &HashMap::new(),
@@ -581,27 +616,30 @@ async fn prove_payroll_messages(
         json!({"type":"save_account","field":"net_pay_account_id","id":"","value":id("2000")});
     let waiting = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&first),
         })
         .await?;
     assert!(waiting.html.contains("they are saved together"));
-    assert!(payroll.get_settings(scope, company).await.is_err());
+    assert!(payroll.get_settings(db, scope, company).await.is_err());
     let second = json!({"type":"save_account","field":"claims_payable_account_id","id":"","value":id("2000")});
     let saved = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&second),
         })
         .await?;
     assert!(!saved.html.contains("they are saved together"));
-    assert!(payroll.get_settings(scope, company).await.is_ok());
+    assert!(payroll.get_settings(db, scope, company).await.is_ok());
     // A refusal in the "+ Mapping" dialog stays in the dialog, not the page.
     let open = json!({"type":"new_mapping"});
     state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&open),
@@ -610,6 +648,7 @@ async fn prove_payroll_messages(
     let invalid = json!({"type":"save_mapping","mapping[kind]":"component","mapping[code]":"","mapping[direction]":"earning","mapping[expense_account_id]":id("5000")});
     let refused = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&invalid),
@@ -621,6 +660,7 @@ async fn prove_payroll_messages(
     let stale = json!({"type":"clear-flash","key":"success"});
     let kept = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&stale),
@@ -630,6 +670,7 @@ async fn prove_payroll_messages(
     let close = json!({"type":"close_mapping"});
     let closed = state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&close),

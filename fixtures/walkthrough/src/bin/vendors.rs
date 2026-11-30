@@ -1,6 +1,6 @@
 //! Linked-vendor proof on a disposable PostgreSQL database.
 //! VENDORS_UI=1 keeps the composed app running for browser verification.
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_ledger::{Ledger, Money};
 use bilibi_finance_payables::{
     AgingQuery, AllocationInput, DocumentLineInput, NewDocument, NewPayment, Payables,
@@ -34,10 +34,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:3198".into());
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     if std::env::args().nth(1).as_deref() == Some("serve") {
         println!("Vendor browser fixture at {origin} (existing proof database)");
@@ -49,15 +51,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let services = &app.services;
-    let installed = install(&db, services).await?;
-    let manager = sign_in(&db, services, 1, 1).await?;
-    let reviewer = sign_in(&db, services, 1, 4).await?;
-    let other = sign_in(&db, services, 2, 5).await?;
-    let viewer = sign_in(&db, services, 1, 2).await?;
+    let installed = install(db, services).await?;
+    let manager = sign_in(db, services, 1, 1).await?;
+    let reviewer = sign_in(db, services, 1, 4).await?;
+    let other = sign_in(db, services, 2, 5).await?;
+    let viewer = sign_in(db, services, 1, 2).await?;
     let p = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-    let id = vendor(&db, services, &manager, 1, "VEN-A", "Vendor company").await?;
-    let v = p.get_vendor(&manager, 1, id).await?;
+    let id = vendor(db, services, &manager, 1, "VEN-A", "Vendor company").await?;
+    let v = p.get_vendor(db, &manager, 1, id).await?;
     assert_eq!(v.record_kind, "company");
     let account = |code: &str| {
         installed
@@ -70,6 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let payable = account("2000")?;
     let vendor_control = ledger
         .create_account(
+            db,
             &manager,
             1,
             &bilibi_finance_ledger::NewAccount::new(
@@ -83,6 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get::<bilibi_finance_receivables::Receivables>(bilibi_finance_receivables::SERVICE)?;
     let customer = ar
         .create_customer(
+            db,
             &manager,
             1,
             &serde_json::json!({"record_kind":"company","record_id":v.party.id}),
@@ -93,6 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let expense = account("5000")?;
     let bank = account("1000")?;
     p.put_settings(
+        db,
         &manager,
         1,
         &SettingsInput {
@@ -107,6 +112,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     let before_book = p
         .create_vendor(
+            db,
             &manager,
             2,
             &VendorInput {
@@ -123,13 +129,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     assert_eq!(
-        p.get_vendor(&manager, 2, before_book.id)
+        p.get_vendor(db, &manager, 2, before_book.id)
             .await?
             .payment_terms_days,
         7
     );
     refused(
-        p.get_vendor(&manager, 1, before_book.id).await,
+        p.get_vendor(db, &manager, 1, before_book.id).await,
         "vendor_id",
         "this company",
     );
@@ -144,13 +150,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tax_code_id: None,
         active: true,
     };
-    p.update_vendor(&manager, 1, id, &input).await?;
+    p.update_vendor(db, &manager, 1, id, &input).await?;
     let mut inactive = input.clone();
     inactive.active = false;
-    p.update_vendor(&manager, 1, id, &inactive).await?;
+    p.update_vendor(db, &manager, 1, id, &inactive).await?;
 
     refused(
-        p.create_vendor(&manager, 1, &input).await,
+        p.create_vendor(db, &manager, 1, &input).await,
         "record_id",
         "already a supplier",
     );
@@ -158,31 +164,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     invalid.record_id = Some(1);
     refused(
-        p.create_vendor(&manager, 1, &invalid).await,
+        p.create_vendor(db, &manager, 1, &invalid).await,
         "record_id",
         "itself",
     );
     invalid.record_id = Some(100);
     refused(
-        p.create_vendor(&manager, 1, &invalid).await,
+        p.create_vendor(db, &manager, 1, &invalid).await,
         "record_id",
         "",
     );
     invalid.record_id = Some(999999);
     refused(
-        p.create_vendor(&manager, 1, &invalid).await,
+        p.create_vendor(db, &manager, 1, &invalid).await,
         "record_id",
         "",
     );
     invalid = input.clone();
     invalid.payable_account_id = Some(expense);
     refused(
-        p.update_vendor(&manager, 1, id, &invalid).await,
+        p.update_vendor(db, &manager, 1, id, &invalid).await,
         "payable_account_id",
         "",
     );
-    assert!(p.create_vendor(&viewer, 1, &input).await.is_err());
-    assert!(p.get_vendor(&other, 1, id).await.is_err());
+    assert!(p.create_vendor(db, &viewer, 1, &input).await.is_err());
+    assert!(p.get_vendor(db, &other, 1, id).await.is_err());
     let money = |s: &str| Money::parse(s, installed.book.minor_units).expect("proof money");
     let draft = |number: &str| NewDocument {
         vendor_id: Some(id),
@@ -202,15 +208,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tax_lines: None,
     };
     refused(
-        p.create_bill(&manager, 1, &draft("INACTIVE-VENDOR")).await,
+        p.create_bill(db, &manager, 1, &draft("INACTIVE-VENDOR"))
+            .await,
         "vendor_id",
         "inactive vendor",
     );
-    p.update_vendor(&manager, 1, id, &input).await?;
+    p.update_vendor(db, &manager, 1, id, &input).await?;
     let mut unlinked = draft("MISSING");
     unlinked.vendor_id = None;
     refused(
-        p.create_bill(&manager, 1, &unlinked).await,
+        p.create_bill(db, &manager, 1, &unlinked).await,
         "vendor_id",
         "required",
     );
@@ -225,7 +232,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
         refused(
-            p.create_bill(&manager, 1, &draft(&format!("REFUSED-{status}")))
+            p.create_bill(db, &manager, 1, &draft(&format!("REFUSED-{status}")))
                 .await,
             "vendor_id",
             status,
@@ -235,6 +242,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
     grants
         .set_direct(
+            db,
             &reviewer,
             manager.user(),
             bilibi_company::VIEW,
@@ -242,30 +250,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     refused(
-        p.create_bill(&manager, 1, &draft("NO-COMPANY-VIEW")).await,
+        p.create_bill(db, &manager, 1, &draft("NO-COMPANY-VIEW"))
+            .await,
         "vendor_id",
         // Without Companies view the company's facts cannot be copied onto
         // the bill, so the refusal names the missing permission.
         "needs Companies view permission to copy the company's tax ID onto the document",
     );
     grants
-        .set_direct(&reviewer, manager.user(), bilibi_company::VIEW, None)
+        .set_direct(db, &reviewer, manager.user(), bilibi_company::VIEW, None)
         .await?;
     db.get().await?.execute("INSERT INTO field_restrictions(tenant_id,role_id,table_id,field_id) SELECT 1,id,'companies','tax_id' FROM roles WHERE tenant_id=1 AND code='manager' ON CONFLICT DO NOTHING",&[]).await?;
     refused(
-        p.create_bill(&manager, 1, &draft("MASKED-TAX")).await,
+        p.create_bill(db, &manager, 1, &draft("MASKED-TAX")).await,
         "vendor_id",
         "restricted",
     );
     db.get().await?.execute("DELETE FROM field_restrictions WHERE tenant_id=1 AND table_id='companies' AND field_id='tax_id' AND role_id IN (SELECT id FROM roles WHERE tenant_id=1 AND code='manager')",&[]).await?;
-    let bill = p.create_bill(&manager, 1, &draft("VENDOR-BILL")).await?;
+    let bill = p
+        .create_bill(db, &manager, 1, &draft("VENDOR-BILL"))
+        .await?;
     assert_eq!(bill.party.tax_id.as_deref(), Some("CORE-TAX"));
     assert_eq!(bill.party.registration_id.as_deref(), Some("CORE-REG"));
     assert!(bill.party.address.is_none());
     assert_eq!(bill.due_date, date(2026, 11, 9));
     assert_eq!(bill.vendor_id, Some(id));
     let bill = bilibi_finance_walkthrough_fixture::payables::approve_then_post(
-        &p, &reviewer, &manager, 1, bill.id,
+        db, &p, &reviewer, &manager, 1, bill.id,
     )
     .await?;
     assert_eq!(bill.payable_account_id, Some(vendor_control.id));
@@ -273,12 +284,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // matched to a vendor, so every read of the vendor's records shares it.
     assert_eq!(bill.party.key, format!("vendor:{id}"));
     refused(
-        p.create_bill(&manager, 1, &draft("VENDOR-BILL")).await,
+        p.create_bill(db, &manager, 1, &draft("VENDOR-BILL")).await,
         "party_document_number",
         "already recorded",
     );
     let requested = p
         .submit_payment(
+            db,
             &manager,
             1,
             &NewPayment {
@@ -298,6 +310,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(requested.vendor_id, Some(id));
     refused(
         p.submit_payment(
+            db,
             &manager,
             1,
             &NewPayment {
@@ -317,7 +330,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "vendor_id",
         "required",
     );
-    let payment = p.approve_payment(&reviewer, 1, requested.id).await?;
+    let payment = p.approve_payment(db, &reviewer, 1, requested.id).await?;
     assert_eq!(payment.party_key, format!("vendor:{id}"));
     assert_eq!(payment.vendor_id, Some(id));
     db.get()
@@ -327,19 +340,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &[&v.party.id],
         )
         .await?;
-    p.reverse_payment(&reviewer, 1, payment.id, date(2026, 10, 13), None)
+    p.reverse_payment(db, &reviewer, 1, payment.id, date(2026, 10, 13), None)
         .await?;
     let mut note = draft("NOTE");
     note.vendor_id = None;
     note.document_date = date(2026, 10, 14);
     note.lines[0].amount = money("5");
-    let note = p.create_debit_note(&manager, 1, bill.id, &note).await?;
+    let note = p.create_debit_note(db, &manager, 1, bill.id, &note).await?;
     bilibi_finance_walkthrough_fixture::payables::approve_then_post(
-        &p, &reviewer, &manager, 1, note.id,
+        db, &p, &reviewer, &manager, 1, note.id,
     )
     .await?;
     let aged = p
-        .aged_payables(&manager, 1, date(2026, 10, 31), &AgingQuery::default())
+        .aged_payables(db, &manager, 1, date(2026, 10, 31), &AgingQuery::default())
         .await?;
     assert!(aged
         .parties
@@ -355,6 +368,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         let answer = contracts
             .read(
+                db,
                 &manager,
                 key,
                 &serde_json::json!({"company_id":1,"vendor_id":id,"page_size":100}),
@@ -368,15 +382,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let c = db.get().await?;
     assert!(c.execute("UPDATE finance_payables_vendors SET record_id='1' WHERE tenant_id=1 AND company_id=1 AND id=$1",&[&id]).await.is_err());
-    drop(c);
     for dataset in ["vendor"] {
         assert!(!p
-            .evidence_page(&manager, 1, dataset, Some(500), None)
+            .evidence_page(db, &manager, 1, dataset, Some(500), None)
             .await?
             .rows
             .is_empty());
     }
-    let _ = ledger.get_book(&manager, 1).await?;
+    let _ = ledger.get_book(db, &manager, 1).await?;
     db.get()
         .await?
         .execute(

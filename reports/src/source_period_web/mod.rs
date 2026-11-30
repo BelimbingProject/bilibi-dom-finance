@@ -215,10 +215,16 @@ impl State {
             .map(|id| id.get())
             .ok_or(Error::NotFound)
     }
-    async fn read(&self, scope: &Scope, key: &str, input: Value) -> Result<Value> {
+    async fn read(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        key: &str,
+        input: Value,
+    ) -> Result<Value> {
         self.pages
             .contracts
-            .read(scope, key, &input)
+            .read(db, scope, key, &input)
             .await
             .map(|v| v["result"].clone())
             .map_err(|error| match error {
@@ -228,7 +234,7 @@ impl State {
                 _ => Error::Internal,
             })
     }
-    async fn body(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn body(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
         let company = Self::company(scope)?;
         let mut input = json!({"company_id":company,"kind":self.kind});
         if let Some(id) = self.id {
@@ -236,7 +242,7 @@ impl State {
         } else if self.after > 0 {
             input["after"] = json!(self.after);
         }
-        let list = match self.read(scope, LIST, input).await {
+        let list = match self.read(db, scope, LIST, input).await {
             Ok(list) => list,
             Err(Error::Forbidden) => {
                 self.records.clear();
@@ -295,7 +301,7 @@ impl State {
             })?);
         }
         if self.id.is_some() {
-            body.push(&self.detail(scope, company).await?);
+            body.push(&self.detail(db, scope, company).await?);
         } else {
             let tabs = KINDS
                 .iter()
@@ -381,7 +387,7 @@ impl State {
                 })?);
             }
             if self.kind == "movement" {
-                body.push(&self.bridge(scope, company).await?);
+                body.push(&self.bridge(db, scope, company).await?);
             }
         }
         // The schedule is entered (or corrected) in a dialog, which the
@@ -403,7 +409,7 @@ impl State {
                 description: &description,
                 cancel_event: "close_schedule",
                 width: ModalWidth::Wide,
-                body: self.form(scope, company).await?,
+                body: self.form(db, scope, company).await?,
                 ..Modal::default()
             })?);
         }
@@ -435,7 +441,7 @@ impl State {
     }
 }
 impl LiveState<Scope, Error> for State {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = r.input {
                 match value["type"].as_str().unwrap_or("") {
@@ -453,20 +459,23 @@ impl LiveState<Scope, Error> for State {
                             );
                         }
                     }
-                    "preview" => self.preview(&r, IMPORT, "preview", "do_confirm").await?,
+                    "preview" => {
+                        self.preview(&mut r, IMPORT, "preview", "do_confirm")
+                            .await?
+                    }
                     "preview_correction" => {
                         self.preview(
-                            &r,
+                            &mut r,
                             crate::source_period::REPLACE,
                             "preview_correction",
                             "do_correct",
                         )
                         .await?
                     }
-                    "preview_withdraw" => self.preview_withdraw(&r, value).await?,
+                    "preview_withdraw" => self.preview_withdraw(&mut r, value).await?,
                     "do_confirm" | "do_correct" | "do_withdraw" => {
                         let event = value["type"].as_str().unwrap_or("");
-                        self.commit(&r, event).await?
+                        self.commit(&mut r, event).await?
                     }
                     "correct_schedule" => self.open_correction()?,
                     "withdraw_schedule" => {
@@ -504,7 +513,7 @@ impl LiveState<Scope, Error> for State {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.body(r.scope).await
+            self.body(r.db, r.scope).await
         })
     }
     fn panels(&self) -> Vec<PanelSpec> {
@@ -534,7 +543,9 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, r: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let mut state = State::new(self.clone(), &r)?;
-            let body = state.body(r.scope.ok_or(Error::Unauthorized)?).await?;
+            let body = state
+                .body(r.db, r.scope.ok_or(Error::Unauthorized)?)
+                .await?;
             Ok(PageBody {
                 html: body.html,
                 live: true,

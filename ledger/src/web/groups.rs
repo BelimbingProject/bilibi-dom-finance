@@ -142,8 +142,8 @@ impl Groups {
         })
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
-        let can_manage = self.pages.allowed(scope, MANAGE_ACCOUNTS).await?;
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
+        let can_manage = self.pages.allowed(db, scope, MANAGE_ACCOUNTS).await?;
         let mut body = Html::EMPTY;
         let mut actions = Html::EMPTY;
         let mut rows_shown = 0;
@@ -152,7 +152,7 @@ impl Groups {
             body.push(&no_company("ledger-groups-no-company")?);
         } else {
             let company = self.company.ok_or(Error::Invalid)?;
-            match self.pages.chart_in(scope, company).await? {
+            match self.pages.chart_in(db, scope, company).await? {
                 Err(refused) => body.push(&unavailable(
                     "ledger-groups-refused",
                     "the account groups",
@@ -162,7 +162,7 @@ impl Groups {
                     chart = listed;
                     let book_open = self
                         .pages
-                        .book_in(scope, company)
+                        .book_in(db, scope, company)
                         .await?
                         .ok()
                         .is_some_and(|b| b.book.is_some());
@@ -177,7 +177,7 @@ impl Groups {
                         })?);
                     }
                     let figures = if book_open {
-                        self.pages.chart_figures_in(scope, company).await?
+                        self.pages.chart_figures_in(db, scope, company).await?
                     } else {
                         None
                     };
@@ -187,7 +187,7 @@ impl Groups {
             }
         }
         let company_name = match self.company {
-            Some(company) => self.pages.company_name_in(scope, company).await?,
+            Some(company) => self.pages.company_name_in(db, scope, company).await?,
             None => String::new(),
         };
         let mut page = render(Header {
@@ -495,13 +495,14 @@ impl Groups {
         })
     }
 
-    async fn create(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn create(&mut self, r: &mut LiveRequest<'_, Scope>) -> Result<()> {
         let Some(draft) = &mut self.draft else {
             return Ok(());
         };
         match self
             .pages
             .submit_in(
+                r.db,
                 r.scope,
                 self.company.ok_or(Error::Invalid)?,
                 r.credential,
@@ -547,7 +548,7 @@ pub(super) fn holds(accounts: usize, groups: usize) -> String {
 }
 
 impl LiveState<Scope, Error> for Groups {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match r.input {
                 LiveInput::Refresh => {}
@@ -584,7 +585,7 @@ impl LiveState<Scope, Error> for Groups {
                     "new" => {
                         if self
                             .pages
-                            .allowed(r.scope, capability_for("create_account"))
+                            .allowed(r.db, r.scope, capability_for("create_account"))
                             .await?
                         {
                             self.draft = Some(Draft::new());
@@ -598,12 +599,12 @@ impl LiveState<Scope, Error> for Groups {
                             draft.notice.clear();
                         }
                     }
-                    "create_group" => self.create(&r).await?,
+                    "create_group" => self.create(&mut r).await?,
                     "clear-flash" => self.flash.dismiss(value),
                     _ => return Err(Error::Invalid),
                 },
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }

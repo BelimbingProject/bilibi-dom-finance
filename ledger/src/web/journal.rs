@@ -109,13 +109,14 @@ impl Journal {
         })
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
         if Pages::company(scope).is_none() {
             return self.simple("Journal", no_company("ledger-journal-no-company")?);
         }
         let journal: view::Journal = match self
             .pages
             .read(
+                db,
                 scope,
                 "finance.ledger.journal.get",
                 json!({"journal_id": self.id}),
@@ -150,16 +151,17 @@ impl Journal {
                 );
             }
         };
-        let state = self.pages.book(scope).await?.ok();
+        let state = self.pages.book(db, scope).await?.ok();
         let units = state
             .as_ref()
             .and_then(|s| s.book.as_ref())
             .map_or(2, |b| b.minor_units);
-        let chart = self.pages.chart(scope).await?.unwrap_or_default();
-        let display = self.pages.display(scope).await?;
+        let chart = self.pages.chart(db, scope).await?.unwrap_or_default();
+        let display = self.pages.display(db, scope).await?;
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 [
                     Some(journal.submitted_by_user_id),
@@ -172,8 +174,8 @@ impl Journal {
                 ],
             )
             .await?;
-        let can_decide = self.pages.allowed(scope, APPROVE_JOURNALS).await?;
-        let can_submit = self.pages.allowed(scope, SUBMIT_JOURNALS).await?;
+        let can_decide = self.pages.allowed(db, scope, APPROVE_JOURNALS).await?;
+        let can_submit = self.pages.allowed(db, scope, SUBMIT_JOURNALS).await?;
         let waiting = journal.status == "submitted";
         let mine = scope.user() == journal.submitted_by_user_id;
         let can_correct = waiting && mine && can_submit;
@@ -507,6 +509,7 @@ impl Journal {
             Some(entry_id) => match self
                 .pages
                 .read(
+                    db,
                     scope,
                     "finance.ledger.entry.get",
                     json!({"entry_id": entry_id}),
@@ -639,10 +642,11 @@ impl Journal {
         })
     }
 
-    async fn ask_approve(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn ask_approve(&mut self, r: &mut LiveRequest<'_, Scope>) -> Result<()> {
         match self
             .pages
             .review(
+                r.db,
                 r.scope,
                 r.credential,
                 "ask_approve",
@@ -657,15 +661,21 @@ impl Journal {
         Ok(())
     }
 
-    async fn approve(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn approve(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some(review) = self.approving.take() else {
             return Ok(());
         };
         match self
             .pages
             .commit(
-                r.scope,
-                r.credential,
+                db,
+                scope,
+                credential,
                 "approve",
                 "finance.ledger.journal.approve",
                 review,
@@ -678,7 +688,7 @@ impl Journal {
         Ok(())
     }
 
-    async fn withdraw(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn withdraw(&mut self, r: &mut LiveRequest<'_, Scope>) -> Result<()> {
         let Some(withdrawing) = &mut self.withdrawing else {
             return Ok(());
         };
@@ -689,6 +699,7 @@ impl Journal {
         match self
             .pages
             .submit(
+                r.db,
                 r.scope,
                 r.credential,
                 "withdraw",
@@ -711,13 +722,14 @@ impl Journal {
         Ok(())
     }
 
-    async fn reject(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn reject(&mut self, r: &mut LiveRequest<'_, Scope>) -> Result<()> {
         let Some(rejecting) = &mut self.rejecting else {
             return Ok(());
         };
         match self
             .pages
             .submit(
+                r.db,
                 r.scope,
                 r.credential,
                 "reject",
@@ -742,13 +754,13 @@ impl Journal {
 }
 
 impl LiveState<Scope, Error> for Journal {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = r.input {
                 match event_type(value)? {
-                    "ask_approve" => self.ask_approve(&r).await?,
+                    "ask_approve" => self.ask_approve(&mut r).await?,
                     "cancel_approve" => self.approving = None,
-                    "approve" => self.approve(&r).await?,
+                    "approve" => self.approve(r.db, r.scope, r.credential).await?,
                     "open_reject" => self.rejecting = Some(Reasoning::default()),
                     "close_reject" => self.rejecting = None,
                     "open_withdraw" => self.withdrawing = Some(Reasoning::default()),
@@ -765,7 +777,7 @@ impl LiveState<Scope, Error> for Journal {
                             withdrawing.notice.clear();
                         }
                     }
-                    "withdraw" => self.withdraw(&r).await?,
+                    "withdraw" => self.withdraw(&mut r).await?,
                     "validate" => {
                         if let Some(rejecting) = &mut self.rejecting {
                             rejecting.reason =
@@ -778,12 +790,12 @@ impl LiveState<Scope, Error> for Journal {
                             rejecting.notice.clear();
                         }
                     }
-                    "reject" => self.reject(&r).await?,
+                    "reject" => self.reject(&mut r).await?,
                     "clear-flash" => self.flash.dismiss(value),
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }

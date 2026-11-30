@@ -80,7 +80,7 @@ fn opening_import(
         input,
     }
 }
-pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
+pub async fn before(db: &mut Db, services: &Services) -> Outcome<Kept> {
     let s = crate::in_company(db, services, 4, COMPANY).await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let authority = Authority {
@@ -92,14 +92,14 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let reconciliation = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;
     let bank_account_id = ledger
-        .list_accounts(&s, COMPANY)
+        .list_accounts(db, &s, COMPANY)
         .await?
         .into_iter()
         .find(|account| account.code == "1000")
         .ok_or("bank ledger account")?
         .id;
     let bank = reconciliation
-        .list_bank_accounts(&s, COMPANY)
+        .list_bank_accounts(db, &s, COMPANY)
         .await?
         .into_iter()
         .find(|bank| bank.ledger_account_id == bank_account_id)
@@ -112,9 +112,9 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
         "source_id,item_date,description,amount\ndeposit-in-transit,2026-06-30,Deposit in transit,500\nlate-clearing,2026-06-30,Later clearing item,100\n",
         None,
     )];
-    let review = plans.preview(&authority, &first).await?;
+    let review = plans.preview(db, &authority, &first).await?;
     assert_eq!(review["valid"], true, "{review}");
-    plans.commit(&s, &authority, &first).await?;
+    plans.commit(db, &s, &authority, &first).await?;
     let first_bridge = registry
         .read(
             db,
@@ -132,9 +132,9 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
         "source_id,item_date,description,amount\ndeposit-in-transit,2026-06-30,Corrected deposit in transit,600\nlate-clearing,2026-06-30,Later clearing item,100\n",
         Some(first_bridge),
     )];
-    let review = plans.preview(&authority, &corrected).await?;
+    let review = plans.preview(db, &authority, &corrected).await?;
     assert_eq!(review["valid"], true, "{review}");
-    plans.commit(&s, &authority, &corrected).await?;
+    plans.commit(db, &s, &authority, &corrected).await?;
     let opening = registry
         .read(
             db,
@@ -154,6 +154,7 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
     for cap in VIEWS {
         grants
             .set_direct(
+                db,
                 &s,
                 2,
                 cap,
@@ -165,6 +166,7 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
     }
     grants
         .set_direct(
+            db,
             &s,
             2,
             bilibi_finance_reconciliation::IMPORT_STATEMENTS,
@@ -175,6 +177,7 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
         .await?;
     grants
         .set_direct(
+            db,
             &s,
             2,
             bilibi_finance_attachments::CREATE,
@@ -188,12 +191,18 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
         bilibi_finance_einvoice::VIEW,
     ] {
         grants
-            .set_direct(&s, 2, unrelated, Some(bilibi_authz::grants::Direct::Deny))
+            .set_direct(
+                db,
+                &s,
+                2,
+                unrelated,
+                Some(bilibi_authz::grants::Direct::Deny),
+            )
             .await?;
     }
     let viewer = crate::in_company(db, services, 2, COMPANY).await?;
     let statement = reconciliation
-        .import_statement(
+        .import_statement(db,
             &viewer,
             COMPANY,
             bank.id,
@@ -213,11 +222,12 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
             "statement_line_id": statement.statement.lines[0].id,
         }),
     }];
-    let review = plans.preview(&authority, &opening_match).await?;
+    let review = plans.preview(db, &authority, &opening_match).await?;
     assert_eq!(review["valid"], true, "{review}");
-    plans.commit(&s, &authority, &opening_match).await?;
+    plans.commit(db, &s, &authority, &opening_match).await?;
     let opened = reconciliation
         .open_reconciliation(
+            db,
             &s,
             COMPANY,
             bank.id,
@@ -234,6 +244,7 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
     ] {
         grants
             .set_direct(
+                db,
                 &s,
                 1,
                 capability,
@@ -245,7 +256,7 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
     }
     let manager = crate::in_company(db, services, 1, COMPANY).await?;
     reconciliation
-        .finalise_reconciliation(&manager, COMPANY, opened.id, Some("Conversion proof"))
+        .finalise_reconciliation(db, &manager, COMPANY, opened.id, Some("Conversion proof"))
         .await?;
     let preview = registry
         .read(
@@ -339,27 +350,28 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
         false
     );
     let op = [issue()];
-    let review = plans.preview(&authority, &op).await?;
+    let review = plans.preview(db, &authority, &op).await?;
     assert_eq!(review["valid"], true, "{review}");
-    let done = plans.commit(&s, &authority, &op).await?;
+    let done = plans.commit(db, &s, &authority, &op).await?;
     let id = done["results"][0]["result"]["result"]["id"]
         .as_i64()
         .ok_or_else(|| format!("missing issued result: {done}"))?;
-    let kept = reports.get_issued_report(&s, COMPANY, id).await?;
+    let kept = reports.get_issued_report(db, &s, COMPANY, id).await?;
     assert_eq!(kept.kind, "conversion");
     assert_eq!(
         kept.content["source_trial_balance"]["rows"],
         preview["source_trial_balance"]["rows"]
     );
     assert!(kept.content.get("accounts").is_none());
-    let second_review = plans.preview(&authority, &op).await?;
+    let second_review = plans.preview(db, &authority, &op).await?;
     assert_eq!(second_review["valid"], true, "{second_review}");
-    let second = plans.commit(&s, &authority, &op).await?;
+    let second = plans.commit(db, &s, &authority, &op).await?;
     let second_id = second["results"][0]["result"]["result"]["id"]
         .as_i64()
         .ok_or("second issued conversion report")?;
     grants
         .set_direct(
+            db,
             &s,
             2,
             bilibi_finance_reports::ISSUE,
@@ -379,7 +391,7 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
     );
     assert_eq!(
         reports
-            .get_issued_report(&viewer, COMPANY, id)
+            .get_issued_report(db, &viewer, COMPANY, id)
             .await?
             .content,
         kept.content
@@ -388,7 +400,7 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
     let mut issued_ids = Vec::new();
     loop {
         let page = reports
-            .evidence_page(&viewer, COMPANY, "issued", Some(500), after)
+            .evidence_page(db, &viewer, COMPANY, "issued", Some(500), after)
             .await?;
         assert!(page.rows.len() <= 1, "issued bodies were not page-bounded");
         issued_ids.extend(page.rows.iter().filter_map(|row| row["id"].as_i64()));
@@ -401,6 +413,7 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
     assert!(issued_ids.contains(&second_id));
     grants
         .set_direct(
+            db,
             &s,
             2,
             bilibi_finance_payroll::VIEW,
@@ -408,15 +421,16 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
         )
         .await?;
     assert!(reports
-        .get_issued_report(&viewer, COMPANY, id)
+        .get_issued_report(db, &viewer, COMPANY, id)
         .await
         .is_err());
     assert!(reports
-        .evidence_page(&viewer, COMPANY, "issued", Some(500), None)
+        .evidence_page(db, &viewer, COMPANY, "issued", Some(500), None)
         .await
         .is_err());
     grants
         .set_direct(
+            db,
             &s,
             2,
             bilibi_finance_payroll::VIEW,
@@ -440,7 +454,7 @@ pub async fn before(db: &Db, services: &Services) -> Outcome<Kept> {
         content: kept.content,
     })
 }
-pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
+pub async fn after(db: &mut Db, services: &Services, kept: Kept) -> Outcome<()> {
     let s = crate::in_company(db, services, 4, COMPANY).await?;
     let reports = services.get::<Reports>(bilibi_finance_reports::SERVICE)?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
@@ -451,16 +465,17 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
         user: 4,
     };
     let plans = services.get::<Plans>("base/agent_api.plans")?;
-    let before = reports.get_issued_report(&s, COMPANY, kept.id).await?;
+    let before = reports.get_issued_report(db, &s, COMPANY, kept.id).await?;
     assert_eq!(
         before.content, kept.content,
         "register source corrections changed issued content"
     );
-    let units = ledger.get_book(&s, COMPANY).await?.minor_units;
-    let chart = ledger.list_accounts(&s, COMPANY).await?;
+    let units = ledger.get_book(db, &s, COMPANY).await?.minor_units;
+    let chart = ledger.list_accounts(db, &s, COMPANY).await?;
     let account = |code: &str| chart.iter().find(|a| a.code == code).unwrap().id;
     ledger
         .post_entry(
+            db,
             &s,
             COMPANY,
             &NewEntry {
@@ -487,13 +502,14 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
         .await?;
     assert_eq!(
         reports
-            .get_issued_report(&s, COMPANY, kept.id)
+            .get_issued_report(db, &s, COMPANY, kept.id)
             .await?
             .content,
         kept.content
     );
     let deposit = ledger
         .post_entry(
+            db,
             &s,
             COMPANY,
             &NewEntry {
@@ -520,6 +536,7 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
         .await?;
     let withdrawal = ledger
         .post_entry(
+            db,
             &s,
             COMPANY,
             &NewEntry {
@@ -545,7 +562,7 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
         )
         .await?;
     let entry_only = reports
-        .conversion_report(&s, COMPANY, date(2026, 8, 1), &Default::default())
+        .conversion_report(db, &s, COMPANY, date(2026, 8, 1), &Default::default())
         .await?;
     let entry_only_bridge = entry_only["bank_bridges"]
         .as_array()
@@ -578,7 +595,7 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
     }
     let importer = crate::in_company(db, services, 2, COMPANY).await?;
     let imported = reconciliation
-        .import_statement(
+        .import_statement(db,
             &importer,
             COMPANY,
             kept.bank_id,
@@ -597,6 +614,7 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
     {
         reconciliation
             .record_match(
+                db,
                 &s,
                 COMPANY,
                 kept.bank_id,
@@ -609,7 +627,7 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
             .await?;
     }
     let before_opening_match = reports
-        .conversion_report(&s, COMPANY, date(2026, 8, 1), &Default::default())
+        .conversion_report(db, &s, COMPANY, date(2026, 8, 1), &Default::default())
         .await?;
     let before_opening_match = before_opening_match["bank_bridges"]
         .as_array()
@@ -617,7 +635,7 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
         .ok_or("conversion bank bridge before later opening match")?["source_boundary"]
         .clone();
     let later_statement = reconciliation
-        .import_statement(
+        .import_statement(db,
             &importer,
             COMPANY,
             kept.bank_id,
@@ -637,11 +655,11 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
             "statement_line_id": later_statement.statement.lines[0].id,
         }),
     }];
-    let review = plans.preview(&issuer, &opening_match).await?;
+    let review = plans.preview(db, &issuer, &opening_match).await?;
     assert_eq!(review["valid"], true, "{review}");
-    plans.commit(&s, &issuer, &opening_match).await?;
+    plans.commit(db, &s, &issuer, &opening_match).await?;
     let current = reports
-        .conversion_report(&s, COMPANY, date(2026, 8, 1), &Default::default())
+        .conversion_report(db, &s, COMPANY, date(2026, 8, 1), &Default::default())
         .await?;
     assert_ne!(
         current["through_entry_number"],
@@ -731,7 +749,7 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
         input: json!({"company_id":COMPANY,"report_id":kept.id,"reviewer_reference":"Independent accountant review C-109/S","note":"Qualified: the retained report's differences and excluded history remain; external tax/payroll schedules require separate review."}),
     }];
     assert_eq!(
-        plans.preview(&issuer, &sign).await?["valid"],
+        plans.preview(db, &issuer, &sign).await?["valid"],
         false,
         "issuer signed own work"
     );
@@ -740,7 +758,7 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
         user: 2,
     };
     assert_eq!(
-        plans.preview(&signer, &sign).await?["valid"],
+        plans.preview(db, &signer, &sign).await?["valid"],
         false,
         "statement importer signed retained source work"
     );
@@ -748,6 +766,7 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
     for cap in VIEWS {
         grants
             .set_direct(
+                db,
                 &s,
                 3,
                 cap,
@@ -762,7 +781,13 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
         bilibi_finance_einvoice::VIEW,
     ] {
         grants
-            .set_direct(&s, 3, unrelated, Some(bilibi_authz::grants::Direct::Deny))
+            .set_direct(
+                db,
+                &s,
+                3,
+                unrelated,
+                Some(bilibi_authz::grants::Direct::Deny),
+            )
             .await?;
     }
     let signer = Authority {
@@ -770,13 +795,13 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
         user: 3,
     };
     let scope = crate::in_company(db, services, 3, COMPANY).await?;
-    let preview = plans.preview(&signer, &sign).await?;
+    let preview = plans.preview(db, &signer, &sign).await?;
     assert_eq!(preview["valid"], true, "{preview}");
     let attestation = preview["results"][0]["preview"]["result"]["attestation"]
         .as_str()
         .ok_or("missing reviewed sign-off attestation")?
         .to_owned();
-    let done = plans.commit(&scope, &signer, &sign).await?;
+    let done = plans.commit(db, &scope, &signer, &sign).await?;
     let sign_id = done["results"][0]["result"]["result"]["id"]
         .as_i64()
         .ok_or("missing signoff")?;
@@ -785,12 +810,12 @@ pub async fn after(db: &Db, services: &Services, kept: Kept) -> Outcome<()> {
         attestation
     );
     assert_eq!(
-        plans.preview(&signer, &sign).await?["valid"],
+        plans.preview(db, &signer, &sign).await?["valid"],
         false,
         "second signoff accepted"
     );
     let evidence = reports
-        .evidence_page(&scope, COMPANY, "conversion_signoff", Some(1), None)
+        .evidence_page(db, &scope, COMPANY, "conversion_signoff", Some(1), None)
         .await?;
     assert_eq!(evidence.rows[0]["report_id"], kept.id);
     assert_eq!(evidence.rows[0]["attestation"], attestation);

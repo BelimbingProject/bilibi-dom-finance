@@ -156,12 +156,10 @@ inventory::submit! {
                 services.get("base/settings.store")?,
             )?;
             Ok(Arc::new(Ledger {
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             mutations: services.get("base/database.mutations")?,
-            postings: postings::Relay::new(),
+            postings: services.get(bilibi_database::NOTIFICATIONS)?,
         })) } }, Service { id: web::PAGES, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 display: services.get("base/datetime.display")?,
                 locales: services.get("base/locale.locales")?,
@@ -1147,7 +1145,7 @@ pub enum PostingEvent {
 pub struct PostingSubscription {
     tenant: i64,
     company_id: i64,
-    receiver: tokio::sync::broadcast::Receiver<postings::Heard>,
+    receiver: bilibi_database::Subscription,
 }
 
 /// The trial balance on one snapshot, for a caller that has already
@@ -1251,9 +1249,8 @@ pub(crate) async fn chart_template_preview(
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Ledger {
-    db: Db,
     mutations: Arc<MutationBoundary>,
-    postings: postings::Relay,
+    postings: Arc<bilibi_database::Notifications>,
 }
 
 impl Ledger {
@@ -1264,8 +1261,8 @@ impl Ledger {
 
     /// The company's book (`finance.ledger.view`), or `BookNotOpen` before
     /// [`Ledger::open_book`].
-    pub async fn get_book(&self, scope: &Scope, company_id: i64) -> Result<Book> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_book(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Book> {
+        let client = db.get().await.map_err(Error::from)?;
         self.get_book_on(&**client, scope, company_id).await
     }
 
@@ -1330,11 +1327,17 @@ impl Ledger {
     /// Opens the company's book once (`finance.ledger.accounts.manage`); a
     /// second call is `BookAlreadyOpen`. The new book is controlled from the
     /// start.
-    pub async fn open_book(&self, scope: &Scope, company_id: i64, new: &NewBook) -> Result<Book> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn open_book(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewBook,
+    ) -> Result<Book> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_ACCOUNTS],
@@ -1400,8 +1403,13 @@ impl Ledger {
     }
 
     /// The company's accounts, ordered by code (`finance.ledger.view`).
-    pub async fn list_accounts(&self, scope: &Scope, company_id: i64) -> Result<Vec<Account>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_accounts(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Account>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.list_accounts_on(&**client, scope, company_id).await
     }
 
@@ -1423,10 +1431,11 @@ impl Ledger {
     /// list of choices ([`money_first`]), never a posting rule.
     pub async fn bank_linked_account_ids(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<i64>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         agent_operations::authorize_on(&**client, scope, company_id, VIEW).await?;
         Ok(bank_links::account_ids(&**client, scope.tenant(), company_id).await?)
     }
@@ -1504,14 +1513,15 @@ impl Ledger {
     /// profit into; designating another account later moves the designation.
     pub async fn create_account(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewAccount,
     ) -> Result<Account> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_ACCOUNTS],
@@ -1564,15 +1574,16 @@ impl Ledger {
     /// zero; its history stays.
     pub async fn update_account(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         account_id: i64,
         change: &AccountChange,
     ) -> Result<Account> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_ACCOUNTS],
@@ -1635,14 +1646,15 @@ impl Ledger {
     /// and groups; its type and any enclosing group must match.
     pub async fn create_account_group(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewAccountGroup,
     ) -> Result<Account> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_ACCOUNTS],
@@ -1686,15 +1698,16 @@ impl Ledger {
     /// anything under it.
     pub async fn update_account_group(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         group_id: i64,
         change: &AccountGroupChange,
     ) -> Result<Account> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_ACCOUNTS],
@@ -1741,10 +1754,11 @@ impl Ledger {
     /// The starter charts a company may choose from, each with its rows.
     pub async fn chart_templates(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<ChartTemplate>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         saved_templates::all(&**client, scope.tenant()).await
     }
@@ -1754,12 +1768,13 @@ impl Ledger {
     /// for a key or section that names none.
     pub async fn preview_chart_template(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         key: &str,
         sections: &[String],
     ) -> Result<ChartTemplatePreview> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         chart_template_preview(&**client, scope.tenant(), company_id, key, sections).await
     }
@@ -1771,15 +1786,16 @@ impl Ledger {
     /// company's own afterwards; the template is not linked to them.
     pub async fn apply_chart_template(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         key: &str,
         sections: &[String],
     ) -> Result<ChartTemplateApplied> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_ACCOUNTS],
@@ -1873,15 +1889,16 @@ impl Ledger {
     /// year`), and, for a controlled company, never where no period exists.
     pub async fn post_entry(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewEntry,
         options: &PostOptions,
     ) -> Result<Entry> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[POST_ENTRIES],
@@ -2016,8 +2033,14 @@ impl Ledger {
 
     /// One posted entry with its lines (`finance.ledger.view`), or
     /// `EntryNotFound` for a missing id or another company's.
-    pub async fn get_entry(&self, scope: &Scope, company_id: i64, entry_id: i64) -> Result<Entry> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_entry(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        entry_id: i64,
+    ) -> Result<Entry> {
+        let client = db.get().await.map_err(Error::from)?;
         self.get_entry_on(&**client, scope, company_id, entry_id)
             .await
     }
@@ -2044,11 +2067,12 @@ impl Ledger {
     /// reversals. An out-of-range option is `InvalidOption`.
     pub async fn list_entries(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         query: &EntryQuery,
     ) -> Result<Vec<Entry>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.list_entries_on(&**client, scope, company_id, query)
             .await
     }
@@ -2096,17 +2120,25 @@ impl Ledger {
     /// committed after.
     pub async fn subscribe_postings(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<PostingSubscription> {
         {
-            let client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get().await.map_err(Error::from)?;
             authorize(&**client, scope, company_id, VIEW).await?;
         }
-        self.postings
-            .subscribe(scope.tenant(), company_id)
+        db.release();
+        let receiver = self
+            .postings
+            .subscribe(postings::CHANNEL)
             .await
-            .ok_or(LedgerError::NoticesUnavailable)
+            .map_err(|_| LedgerError::NoticesUnavailable)?;
+        Ok(PostingSubscription {
+            tenant: scope.tenant(),
+            company_id,
+            receiver,
+        })
     }
 
     // Totals
@@ -2122,12 +2154,13 @@ impl Ledger {
     /// book is opened.
     pub async fn trial_balance(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         as_of: Date,
         through_entry_number: Option<i64>,
     ) -> Result<TrialBalance> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.trial_balance_on(&**client, scope, company_id, as_of, through_entry_number)
             .await
     }
@@ -2159,12 +2192,13 @@ impl Ledger {
     /// balance, and no posting is counted twice.
     pub async fn chart_balances(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         as_of: Date,
         through_entry_number: Option<i64>,
     ) -> Result<ChartBalances> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         chart_balances_of(
             &**client,
@@ -2187,11 +2221,12 @@ impl Ledger {
     /// after `to` is `InvalidOption`; `BookNotOpen` before the book is opened.
     pub async fn account_totals(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         query: &TotalsQuery,
     ) -> Result<AccountTotals> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.account_totals_on(&**client, scope, company_id, query)
             .await
     }
@@ -2231,11 +2266,12 @@ impl Ledger {
     /// as a difference, never netted away.
     pub async fn account_totals_by_owner(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         query: &TotalsQuery,
     ) -> Result<OwnerTotals> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.account_totals_by_owner_on(&**client, scope, company_id, query)
             .await
     }
@@ -2282,13 +2318,14 @@ impl Ledger {
     /// pages read across a posting are not one snapshot of the ledger.
     pub async fn evidence_page(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         dataset: &str,
         limit: Option<i64>,
         after: Option<i64>,
     ) -> Result<EvidencePage> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.evidence_page_on(&**client, scope, company_id, dataset, limit, after)
             .await
     }
@@ -2323,15 +2360,16 @@ impl Ledger {
     /// its own reversal and calls [`Ledger::reverse_owned_entry`].
     pub async fn reverse_entry(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         entry_id: i64,
         reversal: &Reversal,
     ) -> Result<Entry> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[POST_ENTRIES],
@@ -2381,10 +2419,11 @@ impl Ledger {
     /// requires separation.
     pub async fn get_duty_separation(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<DutySeparation> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.get_duty_separation_on(&**client, scope, company_id)
             .await
     }
@@ -2409,15 +2448,16 @@ impl Ledger {
     /// in the approval exceptions with this change's reason.
     pub async fn set_duty_separation(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         required: bool,
         reason: Option<&str>,
     ) -> Result<DutySeparation> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_DUTY_SEPARATION],
@@ -2460,10 +2500,11 @@ impl Ledger {
     /// (`finance.ledger.view`).
     pub async fn list_duty_separation_changes(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<DutySeparationChange>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         Ok(duties::changes(&**client, scope.tenant(), company_id).await?)
     }
@@ -2509,11 +2550,12 @@ impl Ledger {
     /// (`finance.ledger.view`). An out-of-range option is `InvalidOption`.
     pub async fn list_approval_exceptions(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         query: &ApprovalExceptionQuery,
     ) -> Result<Vec<ApprovalException>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         duties::exceptions(&**client, scope.tenant(), company_id, query).await
     }
@@ -2522,11 +2564,12 @@ impl Ledger {
     /// it (`finance.ledger.view`), or `ExceptionNotFound`.
     pub async fn get_approval_exception(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         exception_id: i64,
     ) -> Result<ApprovalException> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         duties::exception(&**client, scope.tenant(), company_id, exception_id)
             .await?
@@ -2542,15 +2585,16 @@ impl Ledger {
     /// setting.
     pub async fn review_approval_exception(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         exception_id: i64,
         note: Option<&str>,
     ) -> Result<ApprovalException> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[REVIEW_EXCEPTIONS],
@@ -2611,14 +2655,15 @@ impl Ledger {
     /// the book is opened.
     pub async fn submit_journal(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewEntry,
     ) -> Result<Journal> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[SUBMIT_JOURNALS],
@@ -2685,14 +2730,15 @@ impl Ledger {
     /// Anything but a submitted journal is `JournalDecided`.
     pub async fn approve_journal(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         journal_id: i64,
     ) -> Result<Journal> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[APPROVE_JOURNALS],
@@ -2781,15 +2827,16 @@ impl Ledger {
     /// `JournalDecided`.
     pub async fn reject_journal(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         journal_id: i64,
         reason: &str,
     ) -> Result<Journal> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[APPROVE_JOURNALS],
@@ -2856,15 +2903,16 @@ impl Ledger {
     /// `JournalDecided`. To correct it, use [`Ledger::replace_journal`].
     pub async fn withdraw_journal(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         journal_id: i64,
         reason: Option<&str>,
     ) -> Result<Journal> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[SUBMIT_JOURNALS],
@@ -2942,16 +2990,17 @@ impl Ledger {
     /// post. The same rules as [`Ledger::withdraw_journal`] apply.
     pub async fn replace_journal(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         journal_id: i64,
         new: &NewEntry,
         reason: Option<&str>,
     ) -> Result<Journal> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[SUBMIT_JOURNALS],
@@ -3000,11 +3049,12 @@ impl Ledger {
     /// (`finance.ledger.view`), or `JournalNotFound`.
     pub async fn get_journal(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         journal_id: i64,
     ) -> Result<Journal> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         journals::find(&**client, scope.tenant(), company_id, journal_id)
             .await?
@@ -3016,18 +3066,24 @@ impl Ledger {
     /// `InvalidOption`.
     pub async fn list_journals(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         query: &JournalQuery,
     ) -> Result<Vec<Journal>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         journals::list(&**client, scope.tenant(), company_id, query).await
     }
 
     /// Count journals awaiting a decision (`finance.ledger.view`).
-    pub async fn pending_journal_count(&self, scope: &Scope, company_id: i64) -> Result<i64> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn pending_journal_count(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<i64> {
+        let client = db.get().await.map_err(Error::from)?;
         self.pending_journal_count_on(&**client, scope, company_id)
             .await
     }
@@ -3056,10 +3112,11 @@ impl Ledger {
     /// controlled.
     pub async fn get_controlled_bookkeeping(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<ControlledBookkeeping> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.get_controlled_bookkeeping_on(&**client, scope, company_id)
             .await
     }
@@ -3084,15 +3141,16 @@ impl Ledger {
     /// reason.
     pub async fn set_controlled_bookkeeping(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         controlled: bool,
         reason: Option<&str>,
     ) -> Result<ControlledBookkeeping> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_CONTROLLED_BOOKKEEPING],
@@ -3157,10 +3215,11 @@ impl Ledger {
     /// (`finance.ledger.view`).
     pub async fn list_controlled_bookkeeping_changes(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<BookkeepingChange>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         Ok(bookkeeping::changes(&**client, scope.tenant(), company_id).await?)
     }
@@ -3182,11 +3241,12 @@ impl Ledger {
     /// option is `InvalidOption`.
     pub async fn list_late_recordings(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         query: &LateRecordingQuery,
     ) -> Result<Vec<LateRecording>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         late_recordings::list(&**client, scope.tenant(), company_id, query).await
     }
@@ -3197,15 +3257,16 @@ impl Ledger {
     /// whoever posted it or impersonated its poster (`ReviewerNotIndependent`).
     pub async fn record_late_recording_review(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         entry_id: i64,
         reason: &str,
     ) -> Result<LateRecordingReview> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[REVIEW_LATE_RECORDINGS],
@@ -3260,14 +3321,15 @@ impl Ledger {
     /// before the first. `BookNotOpen` before the book is opened.
     pub async fn open_fiscal_year(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewFiscalYear,
     ) -> Result<FiscalYear> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_PERIODS],
@@ -3310,10 +3372,11 @@ impl Ledger {
     /// (`finance.ledger.view`).
     pub async fn list_fiscal_years(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<FiscalYear>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.list_fiscal_years_on(&**client, scope, company_id)
             .await
     }
@@ -3335,11 +3398,12 @@ impl Ledger {
     /// (`finance.ledger.view`), or `FiscalYearNotFound`.
     pub async fn get_fiscal_year(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         fiscal_year_id: i64,
     ) -> Result<FiscalYear> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         fiscal_year(&**client, scope.tenant(), company_id, fiscal_year_id).await
     }
@@ -3350,11 +3414,12 @@ impl Ledger {
     /// 1, 2, 3, ... without gaps.
     pub async fn list_closing_events(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         fiscal_year_id: i64,
     ) -> Result<Vec<ClosingEvent>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let tenant = scope.tenant();
         fiscal_year(&**client, tenant, company_id, fiscal_year_id).await?;
@@ -3367,15 +3432,16 @@ impl Ledger {
     /// year's last period closes only with the year (`ClosesWithFiscalYear`).
     pub async fn close_period(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         period_id: i64,
         reason: Option<&str>,
     ) -> Result<Period> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_PERIODS],
@@ -3431,15 +3497,16 @@ impl Ledger {
     /// overrides a close, so it is also recorded as an approval exception.
     pub async fn reopen_period(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         period_id: i64,
         reason: &str,
     ) -> Result<Period> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[REOPEN_PERIODS],
@@ -3503,15 +3570,16 @@ impl Ledger {
     /// order (`EarlierPeriodUnlocked`).
     pub async fn lock_period(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         period_id: i64,
         reason: Option<&str>,
     ) -> Result<Period> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[LOCK_PERIODS],
@@ -3568,15 +3636,16 @@ impl Ledger {
     /// [`Ledger::reopen_fiscal_year`] undoes it.
     pub async fn close_fiscal_year(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         fiscal_year_id: i64,
         close: &YearClose,
     ) -> Result<FiscalYear> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[MANAGE_PERIODS, POST_ENTRIES],
@@ -3724,15 +3793,16 @@ impl Ledger {
     /// (`LaterPeriodClosed`). The reopen is recorded as an approval exception.
     pub async fn reopen_fiscal_year(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         fiscal_year_id: i64,
         reason: &str,
     ) -> Result<FiscalYear> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 &[REOPEN_PERIODS, POST_ENTRIES],

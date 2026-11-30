@@ -2,6 +2,7 @@
 //! share one repeatable-read transaction; no sibling table is read here.
 use crate::{authorize, json, pack_owner, Reports, ReportsError, Result, EXPORT};
 use bilibi_artifacts::{Metadata, Reference};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_finance_attachments::Attachments;
 use bilibi_finance_einvoice::Einvoice;
@@ -54,11 +55,12 @@ impl Reports {
     /// Publication and download recheck the stored coverage's grants.
     pub async fn export_auditor_pack(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         as_of: Date,
     ) -> Result<Metadata> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorize(&**client, scope, company, EXPORT).await?;
         let company_id = OrganisationId::new(company).map_err(|_| ReportsError::CompanyNotFound)?;
         // Prove the ledger before collecting; source grants choose coverage,
@@ -99,7 +101,7 @@ impl Reports {
                 &pack_owner::ArtifactOwner,
             )
             .put(
-                &mut client,
+                client,
                 Reference {
                     subject: uuid::Uuid::new_v4().to_string(),
                     kind: coverage.kind().into(),
@@ -115,11 +117,12 @@ impl Reports {
     /// proves the live company and reads through Base Artifacts (expiry, hash, audit).
     pub async fn read_auditor_pack(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         artifact_id: &str,
     ) -> Result<AuditorPack> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorize(&**client, scope, company, EXPORT).await?;
         let document = self
             .artifacts
@@ -128,7 +131,7 @@ impl Reports {
                 OrganisationId::new(company).map_err(|_| ReportsError::CompanyNotFound)?,
                 &pack_owner::ArtifactOwner,
             )
-            .read(&mut client, artifact_id)
+            .read(client, artifact_id)
             .await
             .map_err(artifact_error)?;
         Ok(AuditorPack {
@@ -858,7 +861,7 @@ impl Download<Scope, Error> for Downloads {
             let id = request.path.get("artifact_id").ok_or(Error::NotFound)?;
             match self
                 .reports
-                .read_auditor_pack(request.scope, company, id)
+                .read_auditor_pack(request.db, request.scope, company, id)
                 .await
             {
                 Ok(pack) => Ok(FileBody::attachment(

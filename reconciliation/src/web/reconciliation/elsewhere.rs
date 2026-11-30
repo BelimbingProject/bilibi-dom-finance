@@ -41,6 +41,7 @@ impl Detail {
     /// else's entry. The facade still refuses sides that differ.
     pub(super) async fn match_returned(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         line: i64,
         entry: i64,
@@ -52,7 +53,7 @@ impl Detail {
             return Ok(());
         };
         let company = company(scope)?;
-        let mine = match self.pages.ledger.get_entry(scope, company, entry).await {
+        let mine = match self.pages.ledger.get_entry(db, scope, company, entry).await {
             Ok(posted) => posted.posted_by_user_id == scope.user(),
             Err(_) => false,
         };
@@ -65,7 +66,7 @@ impl Detail {
             note: Some("Recorded from the statement line".into()),
         };
         let r = &self.pages.reconciliation;
-        self.flash = match r.record_match(scope, company, account, &new).await {
+        self.flash = match r.record_match(db, scope, company, account, &new).await {
             Ok(_) => Some((
                 StatusKind::Success,
                 "Recorded and matched to the statement line.".into(),

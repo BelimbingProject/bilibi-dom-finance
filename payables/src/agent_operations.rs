@@ -857,6 +857,14 @@ impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn requires_transaction(&self) -> bool {
+        matches!(self, Self::Aging | Self::Document)
+    }
+
+    fn isolation(&self) -> tokio_postgres::IsolationLevel {
+        tokio_postgres::IsolationLevel::RepeatableRead
+    }
+
     fn call<'a>(
         &'a self,
         c: &'a dyn OperationClient,
@@ -870,11 +878,7 @@ impl ReadHandler for Read {
                     && (!v["as_of"].is_null()
                         || ["through_entry_number", "through_opening_batch_id", "through_settlement_number"]
                             .iter().any(|key| !v[key].is_null()));
-                // A standalone dated read owns its repeatable-read snapshot.
-                let owns_snapshot = (matches!(self, Self::Aging) || pinned_document) && c.detached_read();
-                if !owns_snapshot {
-                    authorize_on(c,s,company,VIEW).await?;
-                }
+                authorize_on(c,s,company,VIEW).await?;
                 let tenant=s.tenant();
                 let limit=v["page_size"].as_i64().unwrap_or(100);
                 // Requests and payments may list newest first: the cursor is then
@@ -888,13 +892,7 @@ impl ReadHandler for Read {
                         let mut options=AgingQuery{through_entry_number:v["through_entry_number"].as_i64(),through_opening_batch_id:v["through_opening_batch_id"].as_i64(),through_settlement_number:v["through_settlement_number"].as_i64(),..Default::default()};
                         if let Some(days)=v["bucket_days"].as_array(){options.bucket_days=days.iter().map(|n|n.as_i64().and_then(|n|i32::try_from(n).ok()).ok_or(PayablesError::InvalidOption)).collect::<Result<Vec<_>>>()?;}
                         let owner = owner()?;
-                        let report = if owns_snapshot {
-                            owner.aged_payables(s, company, as_of, &options).await?
-                        } else if let Some(tx) = c.transaction() {
-                            owner.aged_payables_on(tx, s, company, as_of, &options).await?
-                        } else {
-                            owner.aged_payables_on(c.sql_client().await?, s, company, as_of, &options).await?
-                        };
+                        let report = owner.aged_payables_on(c.transaction().ok_or(bilibi_database::Error::Internal)?, s, company, as_of, &options).await?;
                         json!(report)
                     },
                     Self::Vendor=>json!(owner()?.vendor_on(c,s,company,id(v,"vendor_id")?).await?),
@@ -916,13 +914,7 @@ impl ReadHandler for Read {
                         if pinned_document {
                             let owner = owner()?;
                             let document = id(v,"document_id")?;
-                            let (document, pins) = if owns_snapshot {
-                                owner.document_at(s, company, document, v).await?
-                            } else if let Some(tx) = c.transaction() {
-                                owner.document_at_on(tx, s, company, document, v).await?
-                            } else {
-                                owner.document_at_on(c.sql_client().await?, s, company, document, v).await?
-                            };
+                            let (document, pins) = owner.document_at_on(c.transaction().ok_or(bilibi_database::Error::Internal)?, s, company, document, v).await?;
                             let mut record=document_value(document);
                             record["balance_pins"]=pins;
                             record

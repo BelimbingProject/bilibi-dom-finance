@@ -105,7 +105,6 @@ inventory::submit! {
             ("finance-reports-004-source-period-corrections", include_str!("../migrations/004-source-period-corrections.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| { let reports = Arc::new(Reports {
-            db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
             mutations: services.get("base/database.mutations")?,
             settings: services.get("base/settings.store")?,
             ledger: services.get(bilibi_finance_ledger::SERVICE)?,
@@ -151,7 +150,6 @@ inventory::submit! {
             }))))
         } }, Service { id: setup_page::PAGES, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(setup_page::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 parties: services.get("base/tenancy.parties")?,
                 display: services.get("base/datetime.display")?,
@@ -159,7 +157,6 @@ inventory::submit! {
             }))))
         } }, Service { id: conversion_page::SERVICE, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(conversion_page::Pages {
-                db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 parties: services.get("base/tenancy.parties")?,
             }))))
@@ -467,7 +464,6 @@ pub fn previous_year(period: Period) -> Result<Period> {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Reports {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     ledger: Arc<Ledger>,
@@ -536,12 +532,13 @@ impl Reports {
     /// groups with their sections and rows, and `net_income` per column.
     pub async fn profit_and_loss(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         periods: &[Period],
         through_entry_number: Option<i64>,
     ) -> Result<ProfitAndLoss> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         Ok(self
             .profit_and_loss_read(&**client, scope, company_id, periods, through_entry_number)
@@ -552,12 +549,13 @@ impl Reports {
     /// The balance sheet as of each date (one to four).
     pub async fn balance_sheet(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         dates: &[Date],
         through_entry_number: Option<i64>,
     ) -> Result<BalanceSheet> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         Ok(self
             .balance_sheet_read(&**client, scope, company_id, dates, through_entry_number)
@@ -570,12 +568,13 @@ impl Reports {
     /// credits, by section, and the total.
     pub async fn cash_position(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         dates: &[Date],
         through_entry_number: Option<i64>,
     ) -> Result<CashPosition> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         Ok(self
             .cash_position_read(&**client, scope, company_id, dates, through_entry_number)
@@ -588,12 +587,14 @@ impl Reports {
     /// equity and cash as of each period's last day.
     pub async fn overview(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         period: Period,
         through_entry_number: Option<i64>,
     ) -> Result<Overview> {
         self.overview_compared(
+            db,
             scope,
             company_id,
             period,
@@ -606,13 +607,14 @@ impl Reports {
     /// Headline figures compared with the specified period at one ledger cutoff.
     pub async fn overview_compared(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         period: Period,
         comparison: Period,
         through_entry_number: Option<i64>,
     ) -> Result<Overview> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let current = periods_checked(&[period])?[0];
         let previous = periods_checked(&[comparison])?[0];
@@ -660,16 +662,17 @@ impl Reports {
     /// figure. `AccountNotFound` for an account of another company.
     pub async fn account_activity(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         account_id: i64,
         query: &ActivityQuery,
     ) -> Result<AccountActivity> {
-        self.authorize(scope, company_id, VIEW).await?;
+        self.authorize(db, scope, company_id, VIEW).await?;
         let limit = query.limit.unwrap_or(DEFAULT_ENTRY_LIMIT);
         let account = self
             .ledger
-            .list_accounts(scope, company_id)
+            .list_accounts(db, scope, company_id)
             .await?
             .into_iter()
             .find(|account| account.id == account_id && !account.is_group)
@@ -677,6 +680,7 @@ impl Reports {
         let totals = self
             .ledger
             .account_totals(
+                db,
                 scope,
                 company_id,
                 &TotalsQuery {
@@ -690,6 +694,7 @@ impl Reports {
         let entries = self
             .ledger
             .list_entries(
+                db,
                 scope,
                 company_id,
                 &EntryQuery {
@@ -743,8 +748,16 @@ impl Reports {
     /// The company's posting notices ([`Ledger::subscribe_postings`]), so a
     /// live report reads again when the ledger changes. A notice carries no
     /// figures; on [`PostingEvent::Refresh`] read again as well.
-    pub async fn subscribe(&self, scope: &Scope, company_id: i64) -> Result<PostingSubscription> {
-        Ok(self.ledger.subscribe_postings(scope, company_id).await?)
+    pub async fn subscribe(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<PostingSubscription> {
+        Ok(self
+            .ledger
+            .subscribe_postings(db, scope, company_id)
+            .await?)
     }
 
     /// Issues an immutable report ([`ISSUE`] and the source report's view
@@ -757,15 +770,16 @@ impl Reports {
     /// `CompanyArchived`.
     pub async fn issue_report(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         issue: &Issue,
         through_entry_number: Option<i64>,
     ) -> Result<IssuedReport> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 ISSUE,
@@ -866,11 +880,12 @@ impl Reports {
     /// company's.
     pub async fn get_issued_report(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         id: i64,
     ) -> Result<IssuedReport> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, VIEW).await?;
         let report = issued::find(&**client, scope.tenant(), company_id, id)
             .await?
@@ -899,13 +914,14 @@ impl Reports {
     /// `InvalidOption`.
     pub async fn evidence_page(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         dataset: &str,
         limit: Option<i64>,
         after: Option<i64>,
     ) -> Result<EvidencePage> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.evidence_page_on(&**client, scope, company_id, dataset, limit, after)
             .await
     }
@@ -1209,8 +1225,14 @@ impl Reports {
         }
     }
 
-    async fn authorize(&self, scope: &Scope, company_id: i64, capability: &str) -> Result<()> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    async fn authorize(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        capability: &str,
+    ) -> Result<()> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company_id, capability).await
     }
 

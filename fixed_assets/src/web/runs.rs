@@ -94,6 +94,7 @@ impl State {
 
     pub(super) async fn run(
         &self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         s: &Scope,
         credential: &str,
@@ -117,6 +118,7 @@ impl State {
         })?;
         let result = pages
             .submit(
+                db,
                 s,
                 credential,
                 "run_depreciation",
@@ -129,6 +131,7 @@ impl State {
 
     pub(super) async fn reverse(
         &self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         s: &Scope,
         credential: &str,
@@ -138,6 +141,7 @@ impl State {
         input["run_id"] = (*id).into();
         pages
             .submit(
+                db,
                 s,
                 credential,
                 "reverse_run",

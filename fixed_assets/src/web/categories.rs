@@ -139,6 +139,7 @@ impl State {
 
     pub(super) async fn create(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         s: &Scope,
         credential: &str,
@@ -172,6 +173,7 @@ impl State {
         input["name"] = serde_json::json!(name);
         pages
             .submit(
+                db,
                 s,
                 credential,
                 "create_category",
@@ -187,6 +189,7 @@ impl State {
     /// the page for its rate, so nothing half-set is saved.
     pub(super) async fn save(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &Pages,
         s: &Scope,
         credential: &str,
@@ -299,6 +302,7 @@ impl State {
         input["category_id"] = id.into();
         let status = match pages
             .submit(
+                db,
                 s,
                 credential,
                 "save_category",

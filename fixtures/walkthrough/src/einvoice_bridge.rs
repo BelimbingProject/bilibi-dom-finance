@@ -120,9 +120,15 @@ fn print_reconciliation(step: &str, result: Result<Reconciliation, EinvoiceError
     }
 }
 
-async fn print_entry(ledger: &Ledger, scope: &Scope, company: i64, id: Option<i64>) {
+async fn print_entry(
+    db: &bilibi_database::Db,
+    ledger: &Ledger,
+    scope: &Scope,
+    company: i64,
+    id: Option<i64>,
+) {
     if let Some(id) = id {
-        match ledger.get_entry(scope, company, id).await {
+        match ledger.get_entry(db, scope, company, id).await {
             Ok(entry) => println!("  {}", entry_line(&entry)),
             Err(error) => println!("  entry {id}: {error:?}"),
         }
@@ -163,9 +169,15 @@ fn issued_on(mut draft: Draft, at: &str) -> Draft {
     draft
 }
 
-async fn issue(einvoice: &Einvoice, scope: &Scope, company: i64, draft: &Draft) -> Outcome<i64> {
+async fn issue(
+    db: &mut bilibi_database::Db,
+    einvoice: &Einvoice,
+    scope: &Scope,
+    company: i64,
+    draft: &Draft,
+) -> Outcome<i64> {
     Ok(einvoice
-        .issue_document(scope, company, draft)
+        .issue_document(db, scope, company, draft)
         .await?
         .document
         .id)
@@ -174,22 +186,27 @@ async fn issue(einvoice: &Einvoice, scope: &Scope, company: i64, draft: &Draft) 
 /// Submits a document and waits for its jobs.
 async fn clear(
     einvoice: &Einvoice,
-    db: &Db,
+    db: &mut Db,
     scope: &Scope,
     company: i64,
     id: i64,
 ) -> Outcome<DocumentView> {
-    einvoice.submit_document(scope, company, id).await?;
+    einvoice.submit_document(db, scope, company, id).await?;
     jobs_settle(&**db.get().await?).await?;
-    Ok(einvoice.get_document(scope, company, id).await?)
+    Ok(einvoice.get_document(db, scope, company, id).await?)
 }
 
 /// Finance home's failed counts and the documents list's "Still to act on"
 /// rows in the same environment.
-async fn still_to_act(einvoice: &Einvoice, scope: &Scope) -> Outcome<(FailedDocuments, Vec<i64>)> {
-    let failed = einvoice.failed_documents(scope, LINKED_COMPANY).await?;
+async fn still_to_act(
+    db: &bilibi_database::Db,
+    einvoice: &Einvoice,
+    scope: &Scope,
+) -> Outcome<(FailedDocuments, Vec<i64>)> {
+    let failed = einvoice.failed_documents(db, scope, LINKED_COMPANY).await?;
     let ids = einvoice
         .list_documents(
+            db,
             scope,
             LINKED_COMPANY,
             &DocumentQuery {
@@ -209,7 +226,7 @@ async fn still_to_act(einvoice: &Einvoice, scope: &Scope) -> Outcome<(FailedDocu
 }
 
 pub(crate) async fn run(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     manager: &Scope,
     viewer: &Scope,
@@ -223,10 +240,10 @@ pub(crate) async fn run(
     );
     print_reconciliation(
         "reconciliation",
-        einvoice.reconciliation(manager, COMPANY).await,
+        einvoice.reconciliation(db, manager, COMPANY).await,
     );
     let first = einvoice
-        .reconciliation(manager, COMPANY)
+        .reconciliation(db, manager, COMPANY)
         .await?
         .unposted
         .last()
@@ -235,14 +252,14 @@ pub(crate) async fn run(
     show(
         "viewer retries a posting",
         einvoice
-            .retry_posting(viewer, COMPANY, first)
+            .retry_posting(db, viewer, COMPANY, first)
             .await
             .map(|view| ledger_side(&view)),
     );
     show(
         "manager retries it",
         einvoice
-            .retry_posting(manager, COMPANY, first)
+            .retry_posting(db, manager, COMPANY, first)
             .await
             .map(|view| ledger_side(&view)),
     );
@@ -281,8 +298,8 @@ pub(crate) async fn run(
     println!(
         "\n-- Company 001 keeps its book in MYR: a validation posts once its accounts are set"
     );
-    let book = ledger.get_book(manager, LINKED_COMPANY).await?;
-    let chart = ledger.list_accounts(manager, LINKED_COMPANY).await?;
+    let book = ledger.get_book(db, manager, LINKED_COMPANY).await?;
+    let chart = ledger.list_accounts(db, manager, LINKED_COMPANY).await?;
     println!(
         "Company 001's book: {} {}; chart {}",
         book.currency_code,
@@ -312,6 +329,7 @@ pub(crate) async fn run(
             .map_or(0, |account| account.id)
     };
     let first = issue(
+        db,
         &einvoice,
         manager,
         LINKED_COMPANY,
@@ -338,7 +356,7 @@ pub(crate) async fn run(
     show(
         "manager retries with a receivable account code the chart lacks",
         einvoice
-            .retry_posting(manager, LINKED_COMPANY, first)
+            .retry_posting(db, manager, LINKED_COMPANY, first)
             .await
             .map(|view| ledger_side(&view)),
     );
@@ -366,21 +384,23 @@ pub(crate) async fn run(
          1000, payable 2000, expense 5000, purchase tax 2100"
     );
     for row in einvoice
-        .reconciliation(manager, LINKED_COMPANY)
+        .reconciliation(db, manager, LINKED_COMPANY)
         .await?
         .unposted
     {
         let result = einvoice
-            .retry_posting(manager, LINKED_COMPANY, row.document.id)
+            .retry_posting(db, manager, LINKED_COMPANY, row.document.id)
             .await;
         let entry = result.as_ref().ok().and_then(|view| view.ledger_entry_id);
         show(
             &format!("retry posting {}", row.document.code_number),
             result.map(|view| ledger_side(&view)),
         );
-        print_entry(&ledger, manager, LINKED_COMPANY, entry).await;
+        print_entry(db, &ledger, manager, LINKED_COMPANY, entry).await;
     }
-    let again = einvoice.retry_posting(manager, LINKED_COMPANY, first).await;
+    let again = einvoice
+        .retry_posting(db, manager, LINKED_COMPANY, first)
+        .await;
     show(
         "retry the first one again (posts once)",
         again.map(|view| ledger_side(&view)),
@@ -388,17 +408,18 @@ pub(crate) async fn run(
     show(
         "retry a reversal of a valid document",
         einvoice
-            .retry_reversal(manager, LINKED_COMPANY, first)
+            .retry_reversal(db, manager, LINKED_COMPANY, first)
             .await
             .map(|view| ledger_side(&view)),
     );
     let posted = einvoice
-        .get_document(manager, LINKED_COMPANY, first)
+        .get_document(db, manager, LINKED_COMPANY, first)
         .await?;
     ledger_show(
         "the ledger refuses a second entry for the same document",
         ledger
             .post_entry(
+                db,
                 manager,
                 LINKED_COMPANY,
                 &NewEntry {
@@ -425,6 +446,7 @@ pub(crate) async fn run(
         "and a reversal of its entry by anyone but its owner",
         ledger
             .reverse_entry(
+                db,
                 manager,
                 LINKED_COMPANY,
                 posted.ledger_entry_id.unwrap_or_default(),
@@ -439,11 +461,12 @@ pub(crate) async fn run(
     );
     print_reconciliation(
         "reconciliation after the retries",
-        einvoice.reconciliation(manager, LINKED_COMPANY).await,
+        einvoice.reconciliation(db, manager, LINKED_COMPANY).await,
     );
 
     println!("\n-- A validation posts at once; a cancellation reverses");
     let sale = issue(
+        db,
         &einvoice,
         manager,
         LINKED_COMPANY,
@@ -453,24 +476,24 @@ pub(crate) async fn run(
     let view = clear(&einvoice, db, manager, LINKED_COMPANY, sale).await?;
     shown("NE4-INV-1 after its jobs", Ok(view.clone()));
     println!("  {}", ledger_side(&view));
-    print_entry(&ledger, manager, LINKED_COMPANY, view.ledger_entry_id).await;
+    print_entry(db, &ledger, manager, LINKED_COMPANY, view.ledger_entry_id).await;
     let view = einvoice
-        .cancel_document(manager, LINKED_COMPANY, sale, "Issued in error")
+        .cancel_document(db, manager, LINKED_COMPANY, sale, "Issued in error")
         .await?;
     shown("manager cancels NE4-INV-1", Ok(view.clone()));
     println!("  {}", ledger_side(&view));
-    print_entry(&ledger, manager, LINKED_COMPANY, view.reversal_entry_id).await;
+    print_entry(db, &ledger, manager, LINKED_COMPANY, view.reversal_entry_id).await;
     show(
         "retry its reversal (reverses once)",
         einvoice
-            .retry_reversal(manager, LINKED_COMPANY, sale)
+            .retry_reversal(db, manager, LINKED_COMPANY, sale)
             .await
             .map(|view| ledger_side(&view)),
     );
     show(
         "retry a posting of the cancelled document",
         einvoice
-            .retry_posting(manager, LINKED_COMPANY, sale)
+            .retry_posting(db, manager, LINKED_COMPANY, sale)
             .await
             .map(|view| ledger_side(&view)),
     );
@@ -503,6 +526,7 @@ pub(crate) async fn run(
 
     println!("\n-- A self-billed purchase posts to the payable side");
     let purchase = issue(
+        db,
         &einvoice,
         manager,
         LINKED_COMPANY,
@@ -516,11 +540,11 @@ pub(crate) async fn run(
         view.counterparty_name,
         ledger_side(&view)
     );
-    print_entry(&ledger, manager, LINKED_COMPANY, view.ledger_entry_id).await;
+    print_entry(db, &ledger, manager, LINKED_COMPANY, view.ledger_entry_id).await;
 
     println!("\n-- The printable document and its validation link's QR code");
     let pdf = einvoice
-        .generate_pdf(manager, LINKED_COMPANY, purchase)
+        .generate_pdf(db, manager, LINKED_COMPANY, purchase)
         .await;
     match &pdf {
         Ok(stored) => println!("generate NE4-SB-1's PDF: {stored:?}"),
@@ -529,20 +553,20 @@ pub(crate) async fn run(
     show(
         "generate it again (unchanged since)",
         einvoice
-            .generate_pdf(manager, LINKED_COMPANY, purchase)
+            .generate_pdf(db, manager, LINKED_COMPANY, purchase)
             .await,
     );
     if let Ok(pdf) = &pdf {
         show(
             "viewer reads it with a session from before joining Company 001",
             einvoice
-                .read_pdf(viewer, LINKED_COMPANY, &pdf.artifact_id)
+                .read_pdf(db, viewer, LINKED_COMPANY, &pdf.artifact_id)
                 .await
                 .map(|file| file.filename),
         );
         let viewer = crate::sign_in(db, services, 1, 2).await?;
         match einvoice
-            .read_pdf(&viewer, LINKED_COMPANY, &pdf.artifact_id)
+            .read_pdf(db, &viewer, LINKED_COMPANY, &pdf.artifact_id)
             .await
         {
             Ok(file) => println!(
@@ -556,24 +580,24 @@ pub(crate) async fn run(
         show(
             "read a PDF id that is not stored",
             einvoice
-                .read_pdf(manager, LINKED_COMPANY, "not-an-artifact")
+                .read_pdf(db, manager, LINKED_COMPANY, "not-an-artifact")
                 .await
                 .map(|file| file.filename),
         );
     }
     let refreshed = einvoice
-        .refresh_status(manager, LINKED_COMPANY, purchase)
+        .refresh_status(db, manager, LINKED_COMPANY, purchase)
         .await?;
     println!(
         "after a refresh adds {:?}, generate again: {:?}",
         refreshed.events.last().map(|event| event.event.clone()),
         einvoice
-            .generate_pdf(manager, LINKED_COMPANY, purchase)
+            .generate_pdf(db, manager, LINKED_COMPANY, purchase)
             .await
             .map(|pdf| pdf.artifact_id)
     );
     let view = einvoice
-        .get_document(manager, LINKED_COMPANY, purchase)
+        .get_document(db, manager, LINKED_COMPANY, purchase)
         .await?;
     println!("the view's pdf_artifact_id: {:?}", view.pdf_artifact_id);
     match view
@@ -611,12 +635,12 @@ pub(crate) async fn run(
         ),
         issued_on(draft("NE4-OCT-1", None), "2026-09-30T16:00:00Z"),
     ] {
-        issue(&einvoice, manager, LINKED_COMPANY, &code_draft).await?;
+        issue(db, &einvoice, manager, LINKED_COMPANY, &code_draft).await?;
     }
     let inside: Timestamp = "2026-10-03T00:00:00Z".parse()?;
     let month = date(2026, 9, 1);
     match einvoice
-        .consolidation_candidates(manager, LINKED_COMPANY, month, inside)
+        .consolidation_candidates(db, manager, LINKED_COMPANY, month, inside)
         .await
     {
         Ok(candidates) => {
@@ -673,6 +697,7 @@ pub(crate) async fn run(
             step,
             einvoice
                 .issue_consolidated_document(
+                    db,
                     manager,
                     LINKED_COMPANY,
                     &request("NE4-CONS-X", ids),
@@ -686,6 +711,7 @@ pub(crate) async fn run(
         "viewer issues one",
         einvoice
             .issue_consolidated_document(
+                db,
                 viewer,
                 LINKED_COMPANY,
                 &request("NE4-CONS-X", None),
@@ -698,6 +724,7 @@ pub(crate) async fn run(
         "manager issues it while Company 001 has retired state code 17 (Not Applicable)",
         einvoice
             .issue_consolidated_document(
+                db,
                 manager,
                 LINKED_COMPANY,
                 &request("NE4-CONS-REFUSE-1", None),
@@ -710,6 +737,7 @@ pub(crate) async fn run(
         "manager reinstates state code 17",
         einvoice
             .override_code(
+                db,
                 manager,
                 LINKED_COMPANY,
                 "state",
@@ -725,6 +753,7 @@ pub(crate) async fn run(
         "manager issues NE4-CONS-REFUSE-1 for September",
         einvoice
             .issue_consolidated_document(
+                db,
                 manager,
                 LINKED_COMPANY,
                 &request("NE4-CONS-REFUSE-1", None),
@@ -760,7 +789,7 @@ pub(crate) async fn run(
     );
     let source = refused.sources[0].document.id;
     let covered = einvoice
-        .get_document(manager, LINKED_COMPANY, source)
+        .get_document(db, manager, LINKED_COMPANY, source)
         .await?;
     println!(
         "source {} is {} and held by {:?}",
@@ -774,13 +803,14 @@ pub(crate) async fn run(
     show(
         "submit the held source on its own",
         einvoice
-            .submit_document(manager, LINKED_COMPANY, source)
+            .submit_document(db, manager, LINKED_COMPANY, source)
             .await,
     );
     show(
         "issue a second consolidated document for the month",
         einvoice
             .issue_consolidated_document(
+                db,
                 manager,
                 LINKED_COMPANY,
                 &request("NE4-CONS-X", None),
@@ -792,7 +822,7 @@ pub(crate) async fn run(
     let view = clear(&einvoice, db, manager, LINKED_COMPANY, refused.document.id).await?;
     shown("NE4-CONS-REFUSE-1 after its jobs", Ok(view.clone()));
     let covered = einvoice
-        .get_document(manager, LINKED_COMPANY, source)
+        .get_document(db, manager, LINKED_COMPANY, source)
         .await?;
     println!(
         "source {} is {} and held by {:?}",
@@ -806,11 +836,12 @@ pub(crate) async fn run(
     show(
         "submit the refused consolidated document again",
         einvoice
-            .submit_document(manager, LINKED_COMPANY, refused.document.id)
+            .submit_document(db, manager, LINKED_COMPANY, refused.document.id)
             .await,
     );
     let consolidated = einvoice
         .issue_consolidated_document(
+            db,
             manager,
             LINKED_COMPANY,
             &request("NE4-CONS-1", None),
@@ -830,11 +861,12 @@ pub(crate) async fn run(
         Ok(view.clone()),
     );
     println!("  {}", ledger_side(&view));
-    print_entry(&ledger, manager, LINKED_COMPANY, view.ledger_entry_id).await;
+    print_entry(db, &ledger, manager, LINKED_COMPANY, view.ledger_entry_id).await;
 
     println!("\n-- Company 001: documents for transactions Receivables and Payables recognised");
     let entries = ledger
         .list_entries(
+            db,
             manager,
             LINKED_COMPANY,
             &EntryQuery {
@@ -919,7 +951,7 @@ pub(crate) async fn run(
         show(
             step,
             einvoice
-                .issue_document(manager, LINKED_COMPANY, &attempt)
+                .issue_document(db, manager, LINKED_COMPANY, &attempt)
                 .await
                 .map(|view| view.document.code_number),
         );
@@ -933,6 +965,7 @@ pub(crate) async fn run(
             "an entry that was reversed",
             einvoice
                 .issue_document(
+                    db,
                     manager,
                     LINKED_COMPANY,
                     &Draft {
@@ -951,7 +984,7 @@ pub(crate) async fn run(
     let view = shown(
         "manager issues NE4-AR-1 for Receivables' document",
         einvoice
-            .issue_document(manager, LINKED_COMPANY, &linked_sale)
+            .issue_document(db, manager, LINKED_COMPANY, &linked_sale)
             .await,
     )
     .ok_or(Error::Internal)?;
@@ -972,7 +1005,7 @@ pub(crate) async fn run(
     show(
         "retry its posting (the source module's accounting)",
         einvoice
-            .retry_posting(manager, LINKED_COMPANY, view.document.id)
+            .retry_posting(db, manager, LINKED_COMPANY, view.document.id)
             .await
             .map(|view| ledger_side(&view)),
     );
@@ -980,6 +1013,7 @@ pub(crate) async fn run(
         "a second document for the same source while NE4-AR-1 stands",
         einvoice
             .issue_document(
+                db,
                 manager,
                 LINKED_COMPANY,
                 &Draft {
@@ -995,7 +1029,7 @@ pub(crate) async fn run(
     show(
         "a credit note against NE4-AR-1 without its own source",
         einvoice
-            .issue_document(manager, LINKED_COMPANY, &note)
+            .issue_document(db, manager, LINKED_COMPANY, &note)
             .await
             .map(|view| view.document.code_number),
     );
@@ -1004,6 +1038,7 @@ pub(crate) async fn run(
         "manager issues self-billed NE4-AP-1 for Payables' bill",
         einvoice
             .issue_document(
+                db,
                 manager,
                 LINKED_COMPANY,
                 &self_billed(Draft {
@@ -1021,9 +1056,10 @@ pub(crate) async fn run(
         );
     }
     println!("\n-- Failed documents still to act on (Finance home)");
-    let (before, ids) = still_to_act(&einvoice, manager).await?;
+    let (before, ids) = still_to_act(db, &einvoice, manager).await?;
     for consolidated in einvoice
         .list_documents(
+            db,
             manager,
             LINKED_COMPANY,
             &DocumentQuery {
@@ -1045,33 +1081,47 @@ pub(crate) async fn run(
             ..untaxed(code, "11", recognised(&payable))
         })
     };
-    let first = issue(&einvoice, manager, LINKED_COMPANY, &bill("NE4-AP-REFUSE-1")).await?;
+    let first = issue(
+        db,
+        &einvoice,
+        manager,
+        LINKED_COMPANY,
+        &bill("NE4-AP-REFUSE-1"),
+    )
+    .await?;
     let view = clear(&einvoice, db, manager, LINKED_COMPANY, first).await?;
     assert_eq!(view.status, "refused");
-    let (failed, ids) = still_to_act(&einvoice, manager).await?;
+    let (failed, ids) = still_to_act(db, &einvoice, manager).await?;
     assert_eq!(failed.refused, before.refused + 1);
     assert!(ids.contains(&first));
-    let second = issue(&einvoice, manager, LINKED_COMPANY, &bill("NE4-AP-REFUSE-2")).await?;
-    let (failed, ids) = still_to_act(&einvoice, manager).await?;
+    let second = issue(
+        db,
+        &einvoice,
+        manager,
+        LINKED_COMPANY,
+        &bill("NE4-AP-REFUSE-2"),
+    )
+    .await?;
+    let (failed, ids) = still_to_act(db, &einvoice, manager).await?;
     assert_eq!(failed.refused, before.refused + 1);
     assert!(ids.contains(&first) && !ids.contains(&second));
     println!("a newer issued document for the bill leaves the refused one to act on");
     let view = clear(&einvoice, db, manager, LINKED_COMPANY, second).await?;
     assert_eq!(view.status, "refused");
-    let (failed, ids) = still_to_act(&einvoice, manager).await?;
+    let (failed, ids) = still_to_act(db, &einvoice, manager).await?;
     assert_eq!(failed.refused, before.refused + 1);
     assert!(!ids.contains(&first) && ids.contains(&second));
     println!("a newer refused document for the bill is the one to act on");
-    let third = issue(&einvoice, manager, LINKED_COMPANY, &bill("NE4-AP-2")).await?;
+    let third = issue(db, &einvoice, manager, LINKED_COMPANY, &bill("NE4-AP-2")).await?;
     let view = clear(&einvoice, db, manager, LINKED_COMPANY, third).await?;
     assert_eq!(view.status, "valid");
-    let (failed, ids) = still_to_act(&einvoice, manager).await?;
+    let (failed, ids) = still_to_act(db, &einvoice, manager).await?;
     assert_eq!(failed.refused, before.refused);
     assert!(!ids.contains(&first) && !ids.contains(&second));
     println!("once a newer document for the bill stands, neither refused one is left to act on");
     print_reconciliation(
         "Company 001's reconciliation (linked documents never post)",
-        einvoice.reconciliation(manager, LINKED_COMPANY).await,
+        einvoice.reconciliation(db, manager, LINKED_COMPANY).await,
     );
 
     println!("\n-- Evidence for the auditor pack");
@@ -1083,7 +1133,7 @@ pub(crate) async fn run(
         (manager, LINKED_COMPANY, "consolidated_source", None),
     ] {
         match einvoice
-            .evidence_page(scope, company_id, dataset, limit, None)
+            .evidence_page(db, scope, company_id, dataset, limit, None)
             .await
         {
             Ok(page) => println!(
@@ -1105,7 +1155,7 @@ pub(crate) async fn run(
         show(
             step,
             einvoice
-                .evidence_page(manager, LINKED_COMPANY, dataset, limit, None)
+                .evidence_page(db, manager, LINKED_COMPANY, dataset, limit, None)
                 .await
                 .map(|page| page.rows.len()),
         );

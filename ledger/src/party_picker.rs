@@ -145,7 +145,12 @@ impl PartyChooser {
             self.reason = reason.trim().into();
         }
     }
-    async fn search(&mut self, pages: &PartyPickerContext, scope: &Scope) -> Result<()> {
+    async fn search(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        pages: &PartyPickerContext,
+        scope: &Scope,
+    ) -> Result<()> {
         self.hits.clear();
         self.hit_codes.clear();
         if self.query.trim().is_empty() {
@@ -156,7 +161,12 @@ impl PartyChooser {
             ("person", "core.person.list"),
         ] {
             let result = match pages
-                .read_core(scope, contract, json!({"search":self.query,"page_size":25}))
+                .read_core(
+                    db,
+                    scope,
+                    contract,
+                    json!({"search":self.query,"page_size":25}),
+                )
                 .await
             {
                 Ok(v) => v,
@@ -177,7 +187,7 @@ impl PartyChooser {
                     refs.push(Reference::new(kind, id.to_string()));
                 }
             }
-            for resolved in pages.records.resolve(scope, &refs).await? {
+            for resolved in pages.records.resolve(db, scope, &refs).await? {
                 if let Some(label) = resolved.label {
                     self.hits.push(Hit {
                         kind: kind.into(),
@@ -198,6 +208,7 @@ impl PartyChooser {
     }
     async fn choose(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &PartyPickerContext,
         scope: &Scope,
         value: &str,
@@ -208,7 +219,7 @@ impl PartyChooser {
         }
         let resolved = pages
             .records
-            .resolve(scope, &[Reference::new(kind, id)])
+            .resolve(db, scope, &[Reference::new(kind, id)])
             .await?
             .into_iter()
             .next()
@@ -220,7 +231,7 @@ impl PartyChooser {
         } else {
             ("core.company.get", json!({"company_id":numeric}))
         };
-        let core = pages.read_core(scope, contract, input).await?;
+        let core = pages.read_core(db, scope, contract, input).await?;
         self.code = core["code"].as_str().unwrap_or("").into();
         self.kind = kind.into();
         self.selected = Some(resolved);
@@ -229,6 +240,7 @@ impl PartyChooser {
     }
     pub async fn submit_composed(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &PartyPickerContext,
         scope: &Scope,
         credential: &str,
@@ -275,7 +287,7 @@ impl PartyChooser {
             input["record_id"] = json!(selected.id.parse::<i64>().map_err(|_| Error::Invalid)?);
         }
         let review = match pages
-            .review_core(scope, credential, event, contract, input.clone())
+            .review_core(db, scope, credential, event, contract, input.clone())
             .await?
         {
             Reviewed::Valid { review } => review,
@@ -306,7 +318,7 @@ impl PartyChooser {
         }
         Ok(
             match pages
-                .commit_core(scope, credential, event, contract, input)
+                .commit_core(db, scope, credential, event, contract, input)
                 .await?
             {
                 Written::Done(record) => PartySubmission::Done(record),
@@ -421,15 +433,17 @@ impl MultiPartyChooser {
     }
     pub async fn search(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &PartyPickerContext,
         scope: &Scope,
         query: &str,
     ) -> Result<()> {
         self.chooser.query = query.chars().take(255).collect();
-        self.chooser.search(pages, scope).await
+        self.chooser.search(db, pages, scope).await
     }
     pub async fn pick(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &PartyPickerContext,
         scope: &Scope,
         id: &str,
@@ -447,7 +461,7 @@ impl MultiPartyChooser {
             return Err(Error::Invalid);
         }
         let was_new = self.is_new();
-        self.chooser.choose(pages, scope, id).await?;
+        self.chooser.choose(db, pages, scope, id).await?;
         self.capture()?;
         if was_new {
             self.chooser.mode = Mode::New;
@@ -461,6 +475,7 @@ impl MultiPartyChooser {
     /// needed, since the reference names the record itself.
     pub async fn add(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &PartyPickerContext,
         scope: &Scope,
         kind: &str,
@@ -471,7 +486,7 @@ impl MultiPartyChooser {
             return Ok(());
         }
         let was_new = self.is_new();
-        self.chooser.choose(pages, scope, &value).await?;
+        self.chooser.choose(db, pages, scope, &value).await?;
         self.capture()?;
         if was_new {
             self.chooser.mode = Mode::New;
@@ -515,6 +530,7 @@ impl MultiPartyChooser {
     }
     pub async fn use_candidate(
         &mut self,
+        db: &mut bilibi_database::Db,
         pages: &PartyPickerContext,
         scope: &Scope,
         id: &str,
@@ -529,7 +545,7 @@ impl MultiPartyChooser {
             return Err(Error::Invalid);
         }
         self.chooser
-            .choose(pages, scope, &format!("company:{numeric}"))
+            .choose(db, pages, scope, &format!("company:{numeric}"))
             .await?;
         self.chooser.candidates.clear();
         self.chooser.likely = false;
@@ -623,6 +639,7 @@ impl MultiPartyChooser {
 
 /// Whether the current company records `target` as its customer now.
 pub async fn relation(
+    db: &mut bilibi_database::Db,
     pages: &PartyPickerContext,
     scope: &Scope,
     target_kind: &str,
@@ -633,6 +650,7 @@ pub async fn relation(
     };
     let links = match pages
         .read_core(
+            db,
             scope,
             "core.company.relationship.list",
             json!({"company_id": company}),
@@ -667,6 +685,7 @@ pub async fn relation(
 /// Records `target` as a customer of the current company through Core's
 /// reviewed write, unless Core already records it. Answers why it could not.
 pub async fn record_relationship(
+    db: &mut bilibi_database::Db,
     pages: &PartyPickerContext,
     scope: &Scope,
     credential: &str,
@@ -677,11 +696,11 @@ pub async fn record_relationship(
     let Some(company) = PartyPickerContext::company(scope) else {
         return Ok(Err(DENIED.into()));
     };
-    if let Relation::Recorded { .. } = relation(pages, scope, target_kind, target).await? {
+    if let Relation::Recorded { .. } = relation(db, pages, scope, target_kind, target).await? {
         return Ok(Ok(()));
     }
     let roles = match pages
-        .read_core(scope, "core.company.relationship_role.list", json!({}))
+        .read_core(db, scope, "core.company.relationship_role.list", json!({}))
         .await
     {
         Ok(roles) => roles,
@@ -707,6 +726,7 @@ pub async fn record_relationship(
     };
     match pages
         .write_core(
+            db,
             scope,
             credential,
             event,
@@ -803,10 +823,16 @@ impl PartyPickerContext {
     fn company(scope: &Scope) -> Option<i64> {
         scope.current_company().map(|id| id.get())
     }
-    async fn read_core(&self, scope: &Scope, key: &str, input: Value) -> Result<Value> {
+    async fn read_core(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        key: &str,
+        input: Value,
+    ) -> Result<Value> {
         let mut answer = self
             .contracts
-            .read(scope, key, &input)
+            .read(db, scope, key, &input)
             .await
             .map_err(read_error)?;
         Ok(answer["result"].take())
@@ -831,6 +857,7 @@ impl PartyPickerContext {
     /// with the input as given: Core names its own company, so none is added.
     pub async fn write_core(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -839,7 +866,7 @@ impl PartyPickerContext {
     ) -> Result<Written> {
         let answer = self
             .contracts
-            .submit(&self.call(scope, credential, event, contract), input)
+            .submit(db, &self.call(scope, credential, event, contract), input)
             .await;
         Self::written(contract, event, answer)
     }
@@ -847,6 +874,7 @@ impl PartyPickerContext {
     /// The review half of a confirmation on another module's contract.
     pub async fn review_core(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -855,7 +883,7 @@ impl PartyPickerContext {
     ) -> Result<Reviewed> {
         match self
             .contracts
-            .preview(&self.call(scope, credential, event, contract), input)
+            .preview(db, &self.call(scope, credential, event, contract), input)
             .await
         {
             Ok(value) => {
@@ -903,6 +931,7 @@ impl PartyPickerContext {
     /// submit answers the one result itself.
     pub async fn commit_core(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -911,7 +940,7 @@ impl PartyPickerContext {
     ) -> Result<Written> {
         let answer = self
             .contracts
-            .commit(&self.call(scope, credential, event, contract), input)
+            .commit(db, &self.call(scope, credential, event, contract), input)
             .await
             .map(|mut value| value["results"][0]["result"].take());
         Self::written(contract, event, answer)

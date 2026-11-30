@@ -6,7 +6,7 @@ use crate::{
     EinvoiceError, LoginOutcome, Reconciliation, Setup, ISSUE, SETTINGS, SUBMIT,
 };
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_finance_ledger::POST_ENTRIES;
 use bilibi_locale::Locales;
@@ -139,14 +139,14 @@ impl State {
         })
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let company = company(scope)?;
         match self.operation {
             "consolidation" => {
                 self.candidates = self
                     .pages
                     .einvoice
-                    .consolidation_candidates(scope, company, self.month, Timestamp::now())
+                    .consolidation_candidates(db, scope, company, self.month, Timestamp::now())
                     .await
                     .ok()
             }
@@ -154,14 +154,14 @@ impl State {
                 self.reconciliation = self
                     .pages
                     .einvoice
-                    .reconciliation(scope, company)
+                    .reconciliation(db, scope, company)
                     .await
                     .ok()
             }
             "setup" => {
-                self.setup = self.pages.einvoice.setup(scope, company).await.ok();
+                self.setup = self.pages.einvoice.setup(db, scope, company).await.ok();
                 self.posting
-                    .load(&self.pages.einvoice, scope, company)
+                    .load(db, &self.pages.einvoice, scope, company)
                     .await;
             }
             _ => unreachable!(),
@@ -169,8 +169,8 @@ impl State {
         Ok(())
     }
 
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.pages.einvoice.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         Ok(
             crate::authorize(&**client, scope, company(scope)?, capability)
                 .await
@@ -178,7 +178,12 @@ impl State {
         )
     }
 
-    async fn event(&mut self, scope: &Scope, value: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        value: &Value,
+    ) -> Result<()> {
         let event = value["type"].as_str().unwrap_or_default();
         if let Some(index) = event
             .strip_prefix("grid_")
@@ -200,14 +205,14 @@ impl State {
         match (self.operation, event) {
             ("consolidation", "month") => {
                 self.month = month(value["month"].as_str());
-                self.load(scope).await?;
+                self.load(db, scope).await?;
             }
             ("consolidation", "issue_change") => {
                 self.code_number = issue_number(value);
             }
             ("consolidation", "issue") => {
                 self.code_number = issue_number(value);
-                let result = if !self.allowed(scope, ISSUE).await? {
+                let result = if !self.allowed(db, scope, ISSUE).await? {
                     Err(EinvoiceError::Unauthorized)
                 } else if let Some(candidates) =
                     self.candidates.as_ref().filter(|c| !c.documents.is_empty())
@@ -216,6 +221,7 @@ impl State {
                     self.pages
                         .einvoice
                         .issue_consolidated_document(
+                            db,
                             scope,
                             company,
                             &ConsolidationRequest {
@@ -245,21 +251,27 @@ impl State {
                     }
                     Err(error) => {
                         self.flash = Some((StatusKind::Error, issue_error(&error)));
-                        self.load(scope).await?;
+                        self.load(db, scope).await?;
                     }
                 }
             }
             ("reconciliation", "retry_posting" | "retry_reversal") => {
                 let id = params::positive_id(value["id"].as_str()).unwrap_or(0);
                 let posting = event == "retry_posting";
-                let result = if !self.allowed(scope, SUBMIT).await?
-                    || !self.allowed(scope, POST_ENTRIES).await?
+                let result = if !self.allowed(db, scope, SUBMIT).await?
+                    || !self.allowed(db, scope, POST_ENTRIES).await?
                 {
                     Err(EinvoiceError::Unauthorized)
                 } else if posting {
-                    self.pages.einvoice.retry_posting(scope, company, id).await
+                    self.pages
+                        .einvoice
+                        .retry_posting(db, scope, company, id)
+                        .await
                 } else {
-                    self.pages.einvoice.retry_reversal(scope, company, id).await
+                    self.pages
+                        .einvoice
+                        .retry_reversal(db, scope, company, id)
+                        .await
                 };
                 self.flash = Some(match result {
                     Ok(_) => (
@@ -273,14 +285,14 @@ impl State {
                     ),
                     Err(error) => (StatusKind::Error, retry_error(&error)),
                 });
-                self.load(scope).await?;
+                self.load(db, scope).await?;
             }
             ("setup", super::posting_accounts::SAVE) => {
                 // Without the grant the page shows no setup to put a refusal
                 // beside, so the page itself says it.
-                if self.allowed(scope, SETTINGS).await? {
+                if self.allowed(db, scope, SETTINGS).await? {
                     self.posting
-                        .save(&self.pages.einvoice, scope, company, value)
+                        .save(db, &self.pages.einvoice, scope, company, value)
                         .await?;
                 } else {
                     self.flash = Some((
@@ -289,17 +301,22 @@ impl State {
                             .into(),
                     ));
                 }
-                self.load(scope).await?;
+                self.load(db, scope).await?;
             }
             ("setup", "test_connection") => {
                 let environment = self.setup.as_ref().map_or("", |s| s.environment.as_str());
-                self.flash = Some(if !self.allowed(scope, SETTINGS).await? {
+                self.flash = Some(if !self.allowed(db, scope, SETTINGS).await? {
                     (
                         StatusKind::Error,
                         connection_error(&EinvoiceError::Unauthorized).into(),
                     )
                 } else {
-                    match self.pages.einvoice.test_connection(scope, company).await {
+                    match self
+                        .pages
+                        .einvoice
+                        .test_connection(db, scope, company)
+                        .await
+                    {
                         Ok(LoginOutcome::Succeeded) => (
                             StatusKind::Info,
                             format!(
@@ -310,16 +327,16 @@ impl State {
                         Err(error) => (StatusKind::Error, connection_error(&error).into()),
                     }
                 });
-                self.load(scope).await?;
+                self.load(db, scope).await?;
             }
             _ => (),
         }
         Ok(())
     }
 
-    async fn render(&self, scope: &Scope) -> Result<String> {
+    async fn render(&self, db: &Db, scope: &Scope) -> Result<String> {
         let display = {
-            let client = self.pages.einvoice.db.get().await?;
+            let client = db.get().await?;
             let locale = self
                 .pages
                 .locales
@@ -377,8 +394,8 @@ impl State {
             })?,
         })?];
         match self.operation {
-            "consolidation" => parts.extend(self.consolidation(scope, &display).await?),
-            "reconciliation" => parts.extend(self.reconciliation(scope).await?),
+            "consolidation" => parts.extend(self.consolidation(db, scope, &display).await?),
+            "reconciliation" => parts.extend(self.reconciliation(db, scope).await?),
             _ => parts.extend(self.setup(&display, &settings)?),
         }
         let mut flash = NO_FLASH;
@@ -404,7 +421,12 @@ impl State {
         .map_err(|_| Error::Internal)
     }
 
-    async fn consolidation(&self, scope: &Scope, display: &DisplayContext) -> Result<Vec<Html>> {
+    async fn consolidation(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        display: &DisplayContext,
+    ) -> Result<Vec<Html>> {
         let mut parts = vec![render(ConsolidationForm {
             issue: false,
             month_control_revision: self.month_control_revision,
@@ -482,7 +504,7 @@ impl State {
                 ),
             ],
         )?;
-        if c.open && !c.documents.is_empty() && self.allowed(scope, ISSUE).await? {
+        if c.open && !c.documents.is_empty() && self.allowed(db, scope, ISSUE).await? {
             body.push(&render(ConsolidationForm {
                 issue: true,
                 month_control_revision: self.month_control_revision,
@@ -566,7 +588,7 @@ impl State {
         Ok(parts)
     }
 
-    async fn reconciliation(&self, scope: &Scope) -> Result<Vec<Html>> {
+    async fn reconciliation(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Vec<Html>> {
         let Some(reconciliation) = &self.reconciliation else {
             return Ok(vec![unavailable(
                 "reconciliation",
@@ -575,9 +597,9 @@ impl State {
             )?]);
         };
         let can_retry =
-            self.allowed(scope, SUBMIT).await? && self.allowed(scope, POST_ENTRIES).await?;
+            self.allowed(db, scope, SUBMIT).await? && self.allowed(db, scope, POST_ENTRIES).await?;
         let can_settle =
-            !reconciliation.unposted.is_empty() && self.allowed(scope, crate::SETTINGS).await?;
+            !reconciliation.unposted.is_empty() && self.allowed(db, scope, crate::SETTINGS).await?;
         let mut parts = Vec::new();
         for (index, rows, kind, title, empty, label, event) in [
             (
@@ -1179,9 +1201,9 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             let mut state = State::new(self.clone(), &request)?;
-            state.load(scope).await?;
+            state.load(request.db, scope).await?;
             Ok(PageBody {
-                html: state.render(scope).await?,
+                html: state.render(request.db, scope).await?,
                 live: true,
                 title: None,
             })
@@ -1191,7 +1213,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let mut state = State::new(self.clone(), &request)?;
             state
-                .load(request.scope.ok_or(Error::Unauthorized)?)
+                .load(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(Some(Box::new(state) as Box<dyn LiveState<Scope, Error>>))
         })
@@ -1202,7 +1224,7 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(value) => self.event(request.scope, value).await?,
+                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
                 LiveInput::Params(query) => {
                     let next = month(query.get("month").map(String::as_str));
                     if next != self.month {
@@ -1211,9 +1233,9 @@ impl LiveState<Scope, Error> for State {
                         self.month_control_revision += 1;
                     }
                     self.month = next;
-                    self.load(request.scope).await?;
+                    self.load(request.db, request.scope).await?;
                 }
-                LiveInput::Refresh => self.load(request.scope).await?,
+                LiveInput::Refresh => self.load(request.db, request.scope).await?,
             }
             let mut query = HashMap::new();
             if self.operation == "consolidation" {
@@ -1226,7 +1248,7 @@ impl LiveState<Scope, Error> for State {
                 None
             };
             Ok(LiveBody {
-                html: self.render(request.scope).await?,
+                html: self.render(request.db, request.scope).await?,
                 query,
                 redirect,
                 flash,

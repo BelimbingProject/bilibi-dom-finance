@@ -99,18 +99,18 @@ impl Vendors {
             role: "vendor",
         }
     }
-    pub(super) async fn reload(&mut self, s: &Scope) -> Result<()> {
-        self.can_manage = self.pages.allowed(s, MANAGE_SETTINGS).await?;
+    pub(super) async fn reload(&mut self, db: &mut bilibi_database::Db, s: &Scope) -> Result<()> {
+        self.can_manage = self.pages.allowed(db, s, MANAGE_SETTINGS).await?;
         let Some(company) = company(s) else {
             self.all.clear();
             return Ok(());
         };
-        self.company_name = self.pages.company_name(s).await;
+        self.company_name = self.pages.company_name(db, s).await;
         let mut input = json!({"company_id":company,"page_size":100});
         self.all.clear();
         loop {
             let result = self
-                .read(s, "finance.payables.vendor.list", input.clone())
+                .read(db, s, "finance.payables.vendor.list", input.clone())
                 .await?;
             for v in result["records"].as_array().into_iter().flatten() {
                 self.all
@@ -123,9 +123,10 @@ impl Vendors {
         }
         self.columns.load(&self.all, |v| v.id.to_string());
         // The aging report's first bucket is not yet due; the rest are overdue.
-        let today = self.pages.today(s).await?.to_string();
+        let today = self.pages.today(db, s).await?.to_string();
         self.owing = self
             .read(
+                db,
                 s,
                 "finance.payables.aging.get",
                 json!({"company_id":company,"as_of":today}),
@@ -143,7 +144,7 @@ impl Vendors {
                     })
                     .collect()
             });
-        self.units = self.pages.units(s).await;
+        self.units = self.pages.units(db, s).await;
         Ok(())
     }
     /// An Owed or Overdue cell: the amount, or "—" when nothing is owed or
@@ -157,10 +158,16 @@ impl Vendors {
             .filter(|amount| !amount.is_zero());
         Cell::text(amount.map_or_else(|| "—".into(), |amount| amount.display(self.units)))
     }
-    async fn read(&self, s: &Scope, key: &str, input: Value) -> Result<Value> {
+    async fn read(
+        &self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        key: &str,
+        input: Value,
+    ) -> Result<Value> {
         self.pages
             .contracts
-            .read(s, key, &input)
+            .read(db, s, key, &input)
             .await
             .map(|mut v| v["result"].take())
             .map_err(|e| match e {
@@ -196,11 +203,11 @@ impl LiveState<Scope, Error> for Vendors {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match r.input {
-                LiveInput::Event(v) => return self.event(r.scope, r.credential, v).await,
-                LiveInput::Refresh | LiveInput::Params(_) => self.reload(r.scope).await?,
+                LiveInput::Event(v) => return self.event(r.db, r.scope, r.credential, v).await,
+                LiveInput::Refresh | LiveInput::Params(_) => self.reload(r.db, r.scope).await?,
             }
             Ok(LiveBody {
-                html: self.body(r.scope).await?,
+                html: self.body(r.db, r.scope).await?,
                 ..LiveBody::default()
             })
         })

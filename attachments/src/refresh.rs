@@ -31,7 +31,7 @@ use crate::{
 };
 use bilibi_authz::SystemScope;
 use bilibi_company::WriteError;
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_queue::{Execution, Handler, HandlerFuture, Identity, Outcome};
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -101,11 +101,16 @@ pub(crate) struct RefreshJob {
     pub(crate) attachments: Arc<Attachments>,
 }
 impl Handler for RefreshJob {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             match self
                 .attachments
-                .run_retention_refresh(execution, &args)
+                .run_retention_refresh(db, execution, &args)
                 .await
             {
                 Ok(()) => Outcome::Completed,
@@ -201,6 +206,7 @@ impl Attachments {
     /// One attempt of the job, as the system principal.
     async fn run_retention_refresh(
         &self,
+        db: &mut Db,
         execution: &Execution,
         args: &Value,
     ) -> std::result::Result<(), Outcome> {
@@ -216,8 +222,8 @@ impl Attachments {
             .sources
             .get(&job.source)
             .ok_or(Outcome::Cancel("source_unavailable"))?;
-        let db = || Outcome::Retry("database_unavailable");
-        let client = self.db.get().await.map_err(|_| db())?;
+        let database_unavailable = || Outcome::Retry("database_unavailable");
+        let client = db.get().await.map_err(|_| database_unavailable())?;
         // The person who finalised the record is the one Base Artifacts proves
         // again; a removed or frozen account ends the job.
         let scope = self
@@ -241,8 +247,7 @@ impl Attachments {
             job.document_id,
         )
         .await
-        .map_err(|_| db())?;
-        drop(client);
+        .map_err(|_| database_unavailable())?;
         let who = Who::Job(execution, job.finalised_by);
         let reason = format!(
             "{}: retention follows the record's final date",
@@ -250,13 +255,13 @@ impl Attachments {
         );
         for attachment in standing {
             let attachment = self
-                .catch_up(&who, &scope, job.company_id, attachment)
+                .catch_up(db, &who, &scope, job.company_id, attachment)
                 .await
                 .map_err(classify)?;
             if job.until <= attachment.retain_until {
                 continue;
             }
-            self.extend(&who, &scope, &job, &attachment, &reason)
+            self.extend(db, &who, &scope, &job, &attachment, &reason)
                 .await
                 .map_err(classify)?;
         }
@@ -265,6 +270,7 @@ impl Attachments {
 
     async fn extend(
         &self,
+        db: &mut Db,
         who: &Who<'_>,
         scope: &Scope,
         job: &Job,
@@ -276,9 +282,9 @@ impl Attachments {
             let Who::Job(execution, _) = who else {
                 return Err(AttachmentError::Unauthorized);
             };
-            let mut client = self.db.get().await.map_err(Error::from)?;
+            let client = db.get_mut().await.map_err(Error::from)?;
             let tx = execution
-                .begin(&mut client, "finance.attachments.retention_refresh_check")
+                .begin(client, "finance.attachments.retention_refresh_check")
                 .await?;
             bilibi_company::require_writable(tx.sql(), scope, job.company_id, true)
                 .await
@@ -297,6 +303,7 @@ impl Attachments {
         }
         match self
             .apply(
+                db,
                 scope,
                 job.company_id,
                 &ArtifactOwner::refresh(),
@@ -309,7 +316,7 @@ impl Attachments {
             Ok(()) | Err(AttachmentError::RetentionNotExtended) => {}
             Err(error) => return Err(error),
         }
-        self.record(who, job.company_id, attachment.id, change, reason)
+        self.record(db, who, job.company_id, attachment.id, change, reason)
             .await?;
         Ok(())
     }

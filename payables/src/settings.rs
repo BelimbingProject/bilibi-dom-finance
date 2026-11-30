@@ -1,6 +1,7 @@
 //! Bilimbi.Finance.Payables settings and tax codes with append-only history.
 use crate::store::Table;
 use crate::*;
+use bilibi_database::Db;
 use bilibi_finance_ledger::{Account, AccountType};
 use serde_json::{json, Value};
 
@@ -78,8 +79,8 @@ fn tolerance(t: &Option<Tolerance>, field: &'static str) -> Result<()> {
     Ok(())
 }
 impl Payables {
-    pub async fn get_settings(&self, s: &Scope, company: i64) -> Result<Settings> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_settings(&self, db: &Db, s: &Scope, company: i64) -> Result<Settings> {
+        let c = db.get().await.map_err(Error::from)?;
         self.get_settings_on(&**c, s, company).await
     }
 
@@ -98,14 +99,15 @@ impl Payables {
     }
     pub async fn put_settings(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         input: &SettingsInput,
     ) -> Result<Settings> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 MANAGE_SETTINGS,
@@ -174,46 +176,43 @@ impl Payables {
         })).await?;
         Ok(input.settings.clone())
     }
-    pub async fn list_tax_codes(&self, s: &Scope, company: i64) -> Result<Vec<TaxCode>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_tax_codes(&self, db: &Db, s: &Scope, company: i64) -> Result<Vec<TaxCode>> {
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         Ok(store::taxes(&**c, s.tenant(), company).await?)
     }
     pub async fn create_tax_code(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         input: &NewTaxCode,
     ) -> Result<TaxCode> {
-        self.save_tax(s, company, None, Some(&input.code), &input.details)
+        self.save_tax(db, s, company, None, Some(&input.code), &input.details)
             .await
     }
     pub async fn update_tax_code(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         id: i64,
         input: &TaxCodeDetails,
     ) -> Result<TaxCode> {
-        self.save_tax(s, company, Some(id), None, input).await
+        self.save_tax(db, s, company, Some(id), None, input).await
     }
     async fn save_tax(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: Option<i64>,
         code: Option<&str>,
         input: &TaxCodeDetails,
     ) -> Result<TaxCode> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                MANAGE_SETTINGS,
-                "finance.payables.tax_code",
-            )
+            .write(c, s, company, MANAGE_SETTINGS, "finance.payables.tax_code")
             .await?;
         let result = self
             .save_tax_on(&mut tx, s, company, id, code, input)
@@ -314,33 +313,36 @@ impl Payables {
     }
     pub async fn list_settings_changes(
         &self,
+        db: &bilibi_database::Db,
         s: &Scope,
         company: i64,
         after: i64,
         limit: i64,
     ) -> Result<HistoryPage> {
-        self.history(s, company, Table::SettingsChanges, after, limit)
+        self.history(db, s, company, Table::SettingsChanges, after, limit)
             .await
     }
     pub async fn list_tax_code_changes(
         &self,
+        db: &bilibi_database::Db,
         s: &Scope,
         company: i64,
         after: i64,
         limit: i64,
     ) -> Result<HistoryPage> {
-        self.history(s, company, Table::TaxCodeChanges, after, limit)
+        self.history(db, s, company, Table::TaxCodeChanges, after, limit)
             .await
     }
     async fn history(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         t: Table,
         after: i64,
         limit: i64,
     ) -> Result<HistoryPage> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         if after < 0 || !(1..=500).contains(&limit) {
             return Err(PayablesError::InvalidOption);

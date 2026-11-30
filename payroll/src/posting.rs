@@ -4,7 +4,7 @@ use crate::{
     authorize, ledger_error, reason, source, store, Mapping, Payroll, PayrollError, Posting,
     Result, Reversal, Settings, MODULE, POST_POSTINGS,
 };
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{Book, EntryOwner, LedgerError, Money, NewEntry, NewLine, PostOptions};
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
@@ -40,20 +40,31 @@ impl Document {
 }
 
 impl Payroll {
-    pub async fn post_payroll_run(&self, scope: &Scope, company: i64, id: i64) -> Result<Posting> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn post_payroll_run(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Posting> {
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, POST_POSTINGS).await?;
         self.require_source()?;
         let run = source::run(&**client, scope, company, id).await?;
         if !run.finalised {
             return Err(PayrollError::NotFinalised);
         }
-        drop(client);
-        self.post(scope, company, &Document::Run(run)).await
+        self.post(db, scope, company, &Document::Run(run)).await
     }
 
-    pub async fn post_claim(&self, scope: &Scope, company: i64, id: i64) -> Result<Posting> {
-        self.post_claims(scope, company, &[id])
+    pub async fn post_claim(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Posting> {
+        self.post_claims(db, scope, company, &[id])
             .await?
             .pop()
             .ok_or(PayrollError::SourceNotFound)?
@@ -64,20 +75,21 @@ impl Payroll {
     /// A whole-source refusal (including unavailable) makes no attempt events.
     pub async fn post_claims(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         ids: &[i64],
     ) -> Result<Vec<(i64, Result<Posting>)>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, POST_POSTINGS).await?;
         self.require_source()?;
         let claims = source::claims(&**client, scope, company).await?;
-        drop(client);
         let mut results = Vec::new();
         for id in ids {
             let outcome = match claims.iter().find(|c| c.id == *id) {
                 Some(c) => {
                     self.post(
+                        db,
                         scope,
                         company,
                         &Document::Claim(source::Claim {
@@ -98,35 +110,47 @@ impl Payroll {
         Ok(results)
     }
 
-    async fn post(&self, scope: &Scope, company: i64, document: &Document) -> Result<Posting> {
-        let mut outcome = self.post_once(scope, company, document).await;
+    async fn post(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        document: &Document,
+    ) -> Result<Posting> {
+        let mut outcome = self.post_once(db, scope, company, document).await;
         if outcome.as_ref().is_err_and(transient) {
             // A lost COMMIT acknowledgement is not evidence of rollback.
             // Reconcile durable success before trying the transaction again.
             if let Some(post) = self
-                .committed(scope, company, document.source(), false)
+                .committed(db, scope, company, document.source(), false)
                 .await?
             {
                 return Ok(post);
             }
-            outcome = self.post_once(scope, company, document).await;
+            outcome = self.post_once(db, scope, company, document).await;
         }
         match outcome {
             Ok(posting) => Ok(posting),
             Err(PayrollError::AlreadyPosted) => Err(PayrollError::AlreadyPosted),
             Err(error) => {
-                self.failed(scope, company, document.source(), false, error)
+                self.failed(db, scope, company, document.source(), false, error)
                     .await
             }
         }
     }
 
-    async fn post_once(&self, scope: &Scope, company: i64, document: &Document) -> Result<Posting> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    async fn post_once(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        document: &Document,
+    ) -> Result<Posting> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .ledger
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 &[POST_POSTINGS],
@@ -206,28 +230,28 @@ impl Payroll {
     /// source remains posted forever; it cannot be recognised a second time.
     pub async fn reverse_posting(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         new: &Reversal,
     ) -> Result<Posting> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, POST_POSTINGS).await?;
         let why = reason(Some(&new.reason), true)?.expect("required reason");
         let original = store::posting(&**client, scope.tenant(), company, id).await?;
-        drop(client);
         let mut outcome = self
-            .reverse_once(scope, company, id, new.entry_date, &why)
+            .reverse_once(db, scope, company, id, new.entry_date, &why)
             .await;
         if outcome.as_ref().is_err_and(transient) {
             if let Some(post) = self
-                .committed(scope, company, identity(&original), true)
+                .committed(db, scope, company, identity(&original), true)
                 .await?
             {
                 return Ok(post);
             }
             outcome = self
-                .reverse_once(scope, company, id, new.entry_date, &why)
+                .reverse_once(db, scope, company, id, new.entry_date, &why)
                 .await;
         }
         match outcome {
@@ -235,7 +259,7 @@ impl Payroll {
             Err(PayrollError::AlreadyReversed) => Err(PayrollError::AlreadyReversed),
             Err(PayrollError::PostingNotFound) => Err(PayrollError::PostingNotFound),
             Err(error) => {
-                self.failed(scope, company, identity(&original), true, error)
+                self.failed(db, scope, company, identity(&original), true, error)
                     .await
             }
         }
@@ -243,17 +267,18 @@ impl Payroll {
 
     async fn reverse_once(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         date: Option<Date>,
         why: &str,
     ) -> Result<Posting> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .ledger
             .write(
-                &mut client,
+                client,
                 scope,
                 company,
                 &[POST_POSTINGS],
@@ -329,12 +354,13 @@ impl Payroll {
 
     async fn committed(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         source: store::Source<'_>,
         reverse: bool,
     ) -> Result<Option<Posting>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, POST_POSTINGS).await?;
         let row = client.query_opt("SELECT id FROM finance_payroll_posting_events WHERE tenant_id=$1 AND company_id=$2 AND source_kind=$3 AND source_id=$4 AND event='posted'", &[&scope.tenant(),&company,&source.kind,&source.id]).await?;
         match row {
@@ -348,6 +374,7 @@ impl Payroll {
 
     async fn failed(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         source: store::Source<'_>,
@@ -361,7 +388,7 @@ impl Payroll {
         }
         if transient(&error) {
             if let Some(post) = self
-                .committed(scope, company, store::Source { ..source }, reverse)
+                .committed(db, scope, company, store::Source { ..source }, reverse)
                 .await?
             {
                 return Ok(post);
@@ -371,11 +398,11 @@ impl Payroll {
         // The failed transaction has already dropped/rolled back. A new
         // authorized write records the failure; unwritable/unreachable means
         // best effort, never a success event without its ledger entry.
-        if let Ok(mut client) = self.db.get().await {
+        if let Ok(client) = db.get_mut().await {
             if let Ok(mut tx) = self
                 .ledger
                 .write(
-                    &mut client,
+                    client,
                     scope,
                     company,
                     &[POST_POSTINGS],

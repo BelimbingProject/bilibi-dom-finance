@@ -57,13 +57,14 @@ impl Entry {
         }
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
         if Pages::company(scope).is_none() {
             return self.simple("Journal", no_company("ledger-entry-no-company")?);
         }
         let entry: view::Entry = match self
             .pages
             .read(
+                db,
                 scope,
                 "finance.ledger.entry.get",
                 json!({"entry_id": self.id}),
@@ -100,14 +101,14 @@ impl Entry {
         };
         let units = self
             .pages
-            .book(scope)
+            .book(db, scope)
             .await?
             .ok()
             .and_then(|b| b.book)
             .map_or(2, |b| b.minor_units);
-        let chart = self.pages.chart(scope).await?.unwrap_or_default();
-        let display = self.pages.display(scope).await?;
-        let can_post = self.pages.allowed(scope, POST_ENTRIES).await?;
+        let chart = self.pages.chart(db, scope).await?.unwrap_or_default();
+        let display = self.pages.display(db, scope).await?;
+        let can_post = self.pages.allowed(db, scope, POST_ENTRIES).await?;
         let review = entry
             .late_recording
             .as_ref()
@@ -115,6 +116,7 @@ impl Entry {
         let people = self
             .pages
             .people(
+                db,
                 scope,
                 [
                     Some(entry.posted_by_user_id),
@@ -389,7 +391,7 @@ impl Entry {
                 body.push(&Html::text("Someone else should review why."));
                 if self
                     .pages
-                    .allowed(scope, crate::REVIEW_LATE_RECORDINGS)
+                    .allowed(db, scope, crate::REVIEW_LATE_RECORDINGS)
                     .await?
                 {
                     actions.push(&render(Button {
@@ -416,6 +418,7 @@ impl Entry {
             if let Read::Found(value) = self
                 .pages
                 .read(
+                    db,
                     scope,
                     "finance.ledger.fiscal_year.list",
                     json!({"page_size": 100}),
@@ -428,7 +431,7 @@ impl Entry {
             }
         }
         if std::mem::take(&mut self.ask_reverse) && can_post && reversible {
-            self.open_reverse(scope).await?;
+            self.open_reverse(db, scope).await?;
         }
         if can_post && reversible {
             actions.push(&render(Button {
@@ -660,14 +663,15 @@ impl Entry {
         })
     }
 
-    async fn open_reverse(&mut self, scope: &Scope) -> Result<()> {
-        if !self.pages.allowed(scope, POST_ENTRIES).await? {
+    async fn open_reverse(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        if !self.pages.allowed(db, scope, POST_ENTRIES).await? {
             self.flash.error(super::DENIED);
             return Ok(());
         }
         let Read::Found(value) = self
             .pages
             .read(
+                db,
                 scope,
                 "finance.ledger.entry.get",
                 json!({"entry_id": self.id}),
@@ -679,7 +683,7 @@ impl Entry {
         let Some(entry) = view::parse::<view::Entry>(value) else {
             return Ok(());
         };
-        let today = self.pages.today(scope).await?.to_string();
+        let today = self.pages.today(db, scope).await?.to_string();
         let date = if today > entry.entry_date {
             today
         } else {
@@ -703,7 +707,7 @@ impl Entry {
         Ok(())
     }
 
-    async fn reverse_now(&mut self, r: &LiveRequest<'_, Scope>) -> Result<()> {
+    async fn reverse_now(&mut self, r: &mut LiveRequest<'_, Scope>) -> Result<()> {
         let Some(reverse) = &mut self.reverse else {
             return Ok(());
         };
@@ -718,6 +722,7 @@ impl Entry {
         match self
             .pages
             .submit(
+                r.db,
                 r.scope,
                 r.credential,
                 "reverse",
@@ -745,14 +750,14 @@ impl Entry {
 }
 
 impl LiveState<Scope, Error> for Entry {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
+    fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = r.input {
                 match event_type(value)? {
                     "open_late_review" => {
                         if self
                             .pages
-                            .allowed(r.scope, crate::REVIEW_LATE_RECORDINGS)
+                            .allowed(r.db, r.scope, crate::REVIEW_LATE_RECORDINGS)
                             .await?
                         {
                             self.late_review = Some(LateReview::default());
@@ -769,6 +774,7 @@ impl LiveState<Scope, Error> for Entry {
                             match self
                                 .pages
                                 .submit(
+                                    r.db,
                                     r.scope,
                                     r.credential,
                                     "record_late_review",
@@ -786,7 +792,7 @@ impl LiveState<Scope, Error> for Entry {
                             }
                         }
                     }
-                    "open_reverse" => self.open_reverse(r.scope).await?,
+                    "open_reverse" => self.open_reverse(r.db, r.scope).await?,
                     "close_reverse" => self.reverse = None,
                     "validate" => {
                         if let Some(reverse) = &mut self.reverse {
@@ -802,12 +808,12 @@ impl LiveState<Scope, Error> for Entry {
                             reverse.notice.clear();
                         }
                     }
-                    "reverse" => self.reverse_now(&r).await?,
+                    "reverse" => self.reverse_now(&mut r).await?,
                     "clear-flash" => self.flash.dismiss(value),
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }

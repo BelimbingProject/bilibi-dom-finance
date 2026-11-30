@@ -21,6 +21,7 @@ use crate::form::{self, BoxFigure, BoxKind, FormBox};
 use crate::registrations::Registration;
 use crate::returns::Adjustment;
 use crate::*;
+use bilibi_database::Db;
 use bilibi_finance_ledger::TotalsQuery;
 use bilibi_finance_payables::TaxQuery;
 use bilibi_finance_receivables::{ReceivedTaxOptions, TaxOptions};
@@ -338,6 +339,7 @@ impl Sst {
     /// standing `adjustments`, read at `pins`.
     pub(crate) async fn compute(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         period: &Period,
@@ -352,14 +354,15 @@ impl Sst {
         let mapping_number = match pins.through_mapping_number {
             Some(number) => number,
             None => {
-                let c = self.db.get().await.map_err(Error::from)?;
+                let c = db.get().await.map_err(Error::from)?;
                 mappings::last_number(&**c, s.tenant(), company).await?
             }
         };
-        let book = self.ledger.get_book(s, company).await?;
+        let book = self.ledger.get_book(db, s, company).await?;
         let totals = self
             .ledger
             .account_totals(
+                db,
                 s,
                 company,
                 &TotalsQuery {
@@ -374,6 +377,7 @@ impl Sst {
         let receivables = self
             .receivables
             .tax_totals(
+                db,
                 s,
                 company,
                 &TaxOptions {
@@ -386,6 +390,7 @@ impl Sst {
         let payables = self
             .payables
             .tax_totals(
+                db,
                 s,
                 company,
                 &TaxQuery {
@@ -398,6 +403,7 @@ impl Sst {
         let received = if payment_basis {
             self.receivables
                 .received_tax_totals(
+                    db,
                     s,
                     company,
                     &ReceivedTaxOptions {
@@ -411,9 +417,9 @@ impl Sst {
         } else {
             Vec::new()
         };
-        let chart = self.ledger.list_accounts(s, company).await?;
+        let chart = self.ledger.list_accounts(db, s, company).await?;
         let mappings = {
-            let c = self.db.get().await.map_err(Error::from)?;
+            let c = db.get().await.map_err(Error::from)?;
             mappings::at(&**c, s.tenant(), company, mapping_number).await?
         };
 

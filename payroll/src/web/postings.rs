@@ -4,10 +4,14 @@
 use super::*;
 
 impl State {
-    pub(super) async fn postings_parts(&mut self, scope: &Scope) -> Result<Vec<Html>> {
+    pub(super) async fn postings_parts(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<Vec<Html>> {
         let mut parts = Vec::new();
         if self.pages.payroll.people_available() {
-            parts.extend(self.source_parts(scope).await?);
+            parts.extend(self.source_parts(db, scope).await?);
         } else {
             parts.push(render(
                 EmptyState::missing(
@@ -19,8 +23,8 @@ impl State {
         }
         let payroll = self.pages.payroll.clone();
         let company = company(scope)?;
-        let can_post = self.allowed(scope, POST_POSTINGS).await?;
-        let postings = payroll.list_postings(scope, company).await;
+        let can_post = self.allowed(db, scope, POST_POSTINGS).await?;
+        let postings = payroll.list_postings(db, scope, company).await;
         let body = match postings {
             Err(_) => render(
                 EmptyState::forbidden("view payroll postings").id("payroll-postings-unavailable"),
@@ -28,7 +32,7 @@ impl State {
             Ok(postings) => {
                 let places = payroll
                     .ledger
-                    .get_book(scope, company)
+                    .get_book(db, scope, company)
                     .await
                     .map(|b| b.minor_units.get())
                     .unwrap_or(2);
@@ -153,13 +157,13 @@ impl State {
         Ok(parts)
     }
 
-    async fn source_parts(&mut self, scope: &Scope) -> Result<Vec<Html>> {
+    async fn source_parts(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<Vec<Html>> {
         let payroll = self.pages.payroll.clone();
         let company = company(scope)?;
-        let can_post = self.allowed(scope, POST_POSTINGS).await?;
+        let can_post = self.allowed(db, scope, POST_POSTINGS).await?;
         let units = payroll
             .ledger
-            .get_book(scope, company)
+            .get_book(db, scope, company)
             .await
             .map(|b| Some(b.minor_units))
             .unwrap_or(MinorUnits::new(2));
@@ -171,9 +175,9 @@ impl State {
                 ("run", "Payroll runs", "No payroll runs yet.")
             };
             let result = if claims {
-                payroll.list_claims(scope, company).await
+                payroll.list_claims(db, scope, company).await
             } else {
-                payroll.list_payroll_runs(scope, company).await
+                payroll.list_payroll_runs(db, scope, company).await
             };
             let mut content = Html::EMPTY;
             let mut actions = Html::EMPTY;

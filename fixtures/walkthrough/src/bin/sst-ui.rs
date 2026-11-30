@@ -7,7 +7,7 @@
 //! manager's grants, so a revoked grant can be shown mid-page, and
 //! `post <date>` posts a manual sales tax entry that an open page follows.
 use bilibi_authz::{grants::Grants, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_ledger::{Ledger, Money, NewEntry, NewLine, PostOptions};
 use bilibi_finance_sst::{ReturnStatus, Sst};
 use bilibi_finance_walkthrough_fixture::{install, sign_in, COMPANY};
@@ -43,12 +43,14 @@ const VIEWER_GRANTS: [&str; 4] = [
 ];
 
 async fn event(
+    db: &mut bilibi_database::Db,
     state: &mut Box<dyn LiveState<Scope, Error>>,
     scope: &Scope,
     value: serde_json::Value,
 ) -> Outcome<bilibi_ui::page::LiveBody> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Event(&value),
@@ -57,6 +59,7 @@ async fn event(
 }
 
 async fn mount(
+    db: &mut bilibi_database::Db,
     pages: &PageService<Scope, Error>,
     scope: &Scope,
     operation: &'static str,
@@ -66,6 +69,7 @@ async fn mount(
     let mut state = pages
         .0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path,
@@ -77,6 +81,7 @@ async fn mount(
         .ok_or(Error::Internal)?;
     state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input: LiveInput::Refresh,
@@ -86,6 +91,7 @@ async fn mount(
 }
 
 async fn download(
+    db: &mut bilibi_database::Db,
     files: &DownloadService<Scope, Error>,
     scope: &Scope,
     operation: &'static str,
@@ -96,6 +102,7 @@ async fn download(
     files
         .0
         .serve(DownloadRequest {
+            db,
             operation,
             scope,
             path: &path,
@@ -105,6 +112,7 @@ async fn download(
 }
 
 async fn render(
+    db: &mut bilibi_database::Db,
     pages: &PageService<Scope, Error>,
     scope: &Scope,
     operation: &'static str,
@@ -114,6 +122,7 @@ async fn render(
     Ok(pages
         .0
         .render(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path,
@@ -131,14 +140,16 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://localhost:4316".into());
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_database::migrate(db, &modules).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     let services = &app.services;
-    install(&db, services).await?;
+    install(db, services).await?;
     // Only identity fixtures use SQL; every Finance record comes from facades.
     db.get().await?.batch_execute(
         "INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Alex Admin','human','admin@example.test'),(5,1,'person_5','Lee Viewer','human','viewer@example.test') ON CONFLICT DO NOTHING;
@@ -148,12 +159,13 @@ async fn main() -> Outcome<()> {
          SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons));
          SELECT setval(pg_get_serial_sequence('person_affiliations','id'),(SELECT max(id) FROM person_affiliations))"
     ).await?;
-    let manager = sign_in(&db, services, 1, 1).await?;
-    let admin = sign_in(&db, services, 1, 4).await?;
+    let manager = sign_in(db, services, 1, 1).await?;
+    let admin = sign_in(db, services, 1, 4).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     for key in VIEWER_GRANTS {
         grants
             .set_direct(
+                db,
                 &admin,
                 2,
                 key,
@@ -169,6 +181,7 @@ async fn main() -> Outcome<()> {
             let key = args.get(1).ok_or(Error::Invalid)?;
             grants
                 .set_direct(
+                    db,
                     &admin,
                     1,
                     key,
@@ -183,8 +196,8 @@ async fn main() -> Outcome<()> {
         Some("post") => {
             let entry_date = args.get(1).ok_or(Error::Invalid)?.parse()?;
             let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-            let units = ledger.get_book(&manager, COMPANY).await?.minor_units;
-            let accounts = ledger.list_accounts(&manager, COMPANY).await?;
+            let units = ledger.get_book(db, &manager, COMPANY).await?.minor_units;
+            let accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
             let account = |code: &str| {
                 accounts
                     .iter()
@@ -194,6 +207,7 @@ async fn main() -> Outcome<()> {
             };
             let entry = ledger
                 .post_entry(
+                    db,
                     &manager,
                     COMPANY,
                     &NewEntry {
@@ -216,7 +230,7 @@ async fn main() -> Outcome<()> {
     }
     let sst = services.get::<Sst>(bilibi_finance_sst::SERVICE)?;
     let returns = sst
-        .list_returns(&manager, COMPANY, None, Some(500), None)
+        .list_returns(db, &manager, COMPANY, None, Some(500), None)
         .await?;
     let finalised = returns
         .iter()
@@ -236,25 +250,26 @@ async fn main() -> Outcome<()> {
         .iter()
         .find(|r| r.status == ReturnStatus::Discarded)
         .ok_or("run `--bin sst` on this database first")?;
-    let viewer = sign_in(&db, services, 1, 2).await?;
-    let staff = sign_in(&db, services, 1, 3).await?;
+    let viewer = sign_in(db, services, 1, 2).await?;
+    let staff = sign_in(db, services, 1, 3).await?;
     let pages = services.get::<PageService<Scope, Error>>("finance/sst.pages")?;
     let none = HashMap::new();
 
     // Returns page: the manager prepares; a reader sees the withheld sentence,
     // and a forged prepare from the reader's page is refused and opens nothing.
-    let html = render(&pages, &manager, "returns", &none).await?;
+    let html = render(db, &pages, &manager, "returns", &none).await?;
     assert!(html.contains("id=\"sst-periods-table\"") && html.contains("id=\"sst-return-new\""));
     assert!(html.contains(&format!("id=\"return-{}\"", finalised.return_number)));
-    let html = render(&pages, &viewer, "returns", &none).await?;
+    let html = render(db, &pages, &viewer, "returns", &none).await?;
     assert!(html.contains("sst-prepare-forbidden") && !html.contains("sst-return-new"));
-    let mut state = mount(&pages, &viewer, "returns", &none).await?;
+    let mut state = mount(db, &pages, &viewer, "returns", &none).await?;
     let start = sst
-        .taxable_periods(&viewer, COMPANY, None, Some(1))
+        .taxable_periods(db, &viewer, COMPANY, None, Some(1))
         .await?
         .remove(0)
         .period_start;
     let body = event(
+        db,
         &mut state,
         &viewer,
         serde_json::json!({"type": "prepare", "period": format!("sales_tax|{start}")}),
@@ -262,7 +277,7 @@ async fn main() -> Outcome<()> {
     .await?;
     assert!(body.html.contains("You do not have permission to do that."));
     let after = sst
-        .list_returns(&manager, COMPANY, None, Some(500), None)
+        .list_returns(db, &manager, COMPANY, None, Some(500), None)
         .await?;
     assert_eq!(after.len(), returns.len());
     println!("returns page: reader sees no prepare control; a forged prepare is refused and opens nothing");
@@ -270,25 +285,27 @@ async fn main() -> Outcome<()> {
     // Return page: the finalised version shows its snapshot and Amend; the
     // reader sees it without Amend; a reason dialog refuses a blank reason.
     let path = HashMap::from([("id".into(), finalised.id.to_string())]);
-    let html = render(&pages, &manager, "return", &path).await?;
+    let html = render(db, &pages, &manager, "return", &path).await?;
     assert!(html.contains("sst-return-items-table") && html.contains("id=\"sst-return-amend\""));
-    let html = render(&pages, &viewer, "return", &path).await?;
+    let html = render(db, &pages, &viewer, "return", &path).await?;
     assert!(html.contains("sst-return-items-table") && !html.contains("id=\"sst-return-amend\""));
-    let mut state = mount(&pages, &manager, "return", &path).await?;
+    let mut state = mount(db, &pages, &manager, "return", &path).await?;
     event(
+        db,
         &mut state,
         &manager,
         serde_json::json!({"type": "open_modal", "modal": "amend"}),
     )
     .await?;
     let body = event(
+        db,
         &mut state,
         &manager,
         serde_json::json!({"type": "submit_reason", "reason[reason]": ""}),
     )
     .await?;
     assert!(body.html.contains("Refused: reason") && body.html.contains("sst-reason-modal"));
-    let still = sst.get_return(&manager, COMPANY, finalised.id).await?;
+    let still = sst.get_return(db, &manager, COMPANY, finalised.id).await?;
     assert_eq!(still.tax_return.superseded_by_return_id, None);
     println!(
         "return page: snapshot shown; amend refused without a reason, dialog kept, nothing opened"
@@ -296,21 +313,21 @@ async fn main() -> Outcome<()> {
 
     // Downloads: every request asks the facade again.
     let files = services.get::<DownloadService<Scope, Error>>("finance/sst.files")?;
-    let csv = download(&files, &manager, "csv", finalised.id).await?;
+    let csv = download(db, &files, &manager, "csv", finalised.id).await?;
     let headers = csv.headers();
     println!("csv: {} bytes, {:?}", csv.bytes.len(), headers);
     assert!(String::from_utf8(csv.bytes)?.contains("Finalised, version"));
-    let print = download(&files, &viewer, "print", finalised.id).await?;
+    let print = download(db, &files, &viewer, "print", finalised.id).await?;
     assert!(print
         .headers()
         .iter()
         .any(|(k, v)| *k == "content-disposition" && v.starts_with("inline;")));
     assert!(matches!(
-        download(&files, &staff, "csv", finalised.id).await,
+        download(db, &files, &staff, "csv", finalised.id).await,
         Err(Error::Forbidden)
     ));
     assert!(matches!(
-        download(&files, &manager, "csv", discarded.id).await,
+        download(db, &files, &manager, "csv", discarded.id).await,
         Err(Error::NotFound)
     ));
     println!("downloads: CSV attachment and inline print page; unaffiliated account refused; discarded return not exported");

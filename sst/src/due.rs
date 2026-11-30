@@ -2,6 +2,7 @@
 //! a period still running is not due yet, and a period before the registration
 //! was kept here is not an unprepared return.
 use crate::{Result, ReturnStatus, Sst, TaxType};
+use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
 use serde::Serialize;
@@ -20,12 +21,13 @@ impl Sst {
     /// Recent ended taxable periods still due and older open returns, in the company's calendar zone.
     pub async fn due_periods(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         today: Date,
         timezone: &str,
     ) -> Result<Vec<DuePeriod>> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.due_periods_on(&**client, scope, company, today, timezone)
             .await
     }

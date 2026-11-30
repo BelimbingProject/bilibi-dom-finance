@@ -40,7 +40,6 @@ const UPLOAD: &str = "file";
 /// The services of every mounted panel.
 #[derive(Clone)]
 pub(crate) struct Panels {
-    pub db: Db,
     pub attachments: Arc<Attachments>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
@@ -156,8 +155,8 @@ impl Panel {
         });
     }
 
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let client = self.pages.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let client = db.get().await?;
         Ok(bilibi_authz::decide(&**client, scope, capability)
             .await?
             .allowed)
@@ -165,14 +164,14 @@ impl Panel {
 
     /// Bilimbi `Attachments.list_attachments`: an unreadable record is an
     /// empty list; only a failure is raised.
-    async fn list(&self, scope: &Scope) -> Result<Vec<Attachment>> {
+    async fn list(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Vec<Attachment>> {
         let Some(company) = company_of(scope) else {
             return Ok(Vec::new());
         };
         match self
             .pages
             .attachments
-            .list_attachments(scope, company, &self.source, self.document)
+            .list_attachments(db, scope, company, &self.source, self.document)
             .await
         {
             Ok(list) => Ok(list),
@@ -183,11 +182,11 @@ impl Panel {
 
     /// Whether the source calls the record final now; one it cannot read
     /// offers no replace or remove.
-    async fn is_final(&self, scope: &Scope) -> Result<bool> {
+    async fn is_final(&self, db: &Db, scope: &Scope) -> Result<bool> {
         let Some(company) = company_of(scope) else {
             return Ok(true);
         };
-        let client = self.pages.db.get().await?;
+        let client = db.get().await?;
         let registered = match self.pages.attachments.registered(&self.source) {
             Ok(registered) => registered,
             Err(_) => return Ok(true),
@@ -196,7 +195,7 @@ impl Panel {
             .pages
             .attachments
             .source_document(
-                SourceClient::Client(&client),
+                SourceClient::Client(client),
                 scope,
                 company,
                 registered,
@@ -210,13 +209,13 @@ impl Panel {
         }
     }
 
-    async fn body(&self, scope: &Scope) -> Result<String> {
-        let attachments = self.list(scope).await?;
-        let can_create = self.allowed(scope, CREATE).await?;
-        let can_delete = self.allowed(scope, DELETE).await?;
-        let is_final = self.is_final(scope).await?;
+    async fn body(&self, db: &Db, scope: &Scope) -> Result<String> {
+        let attachments = self.list(db, scope).await?;
+        let can_create = self.allowed(db, scope, CREATE).await?;
+        let can_delete = self.allowed(db, scope, DELETE).await?;
+        let is_final = self.is_final(db, scope).await?;
         let display = {
-            let client = self.pages.db.get().await?;
+            let client = db.get().await?;
             let locale = self
                 .pages
                 .locales
@@ -311,8 +310,8 @@ impl Panel {
 
     /// Bilimbi `attach/1`: the uploaded bytes are taken once, here, and
     /// handed to the facade, which keeps them as a records-grade document.
-    async fn attach(&mut self, scope: &Scope) -> Result<()> {
-        if !self.allowed(scope, CREATE).await? {
+    async fn attach(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        if !self.allowed(db, scope, CREATE).await? {
             self.notice(true, DENIED);
             return Ok(());
         }
@@ -337,13 +336,13 @@ impl Panel {
             Action::Replace(id) => {
                 self.pages
                     .attachments
-                    .replace(scope, company, id, &file)
+                    .replace(db, scope, company, id, &file)
                     .await
             }
             _ => {
                 self.pages
                     .attachments
-                    .attach(scope, company, &self.source, self.document, &file)
+                    .attach(db, scope, company, &self.source, self.document, &file)
                     .await
             }
         };
@@ -364,8 +363,8 @@ impl Panel {
         Ok(())
     }
 
-    async fn remove(&mut self, scope: &Scope) -> Result<()> {
-        if !self.allowed(scope, DELETE).await? {
+    async fn remove(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        if !self.allowed(db, scope, DELETE).await? {
             self.notice(true, DENIED);
             return Ok(());
         }
@@ -382,7 +381,7 @@ impl Panel {
         match self
             .pages
             .attachments
-            .remove(scope, company, id, &self.reason)
+            .remove(db, scope, company, id, &self.reason)
             .await
         {
             Ok(attachment) => {
@@ -401,7 +400,12 @@ impl Panel {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, value: &serde_json::Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        value: &serde_json::Value,
+    ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
         let id = || {
             get("id")
@@ -409,7 +413,7 @@ impl Panel {
                 .filter(|id| *id > 0)
         };
         match get("type").ok_or(Error::Invalid)? {
-            "attach" => self.attach(scope).await,
+            "attach" => self.attach(db, scope).await,
             "open_replace" => {
                 self.action = Action::Replace(id().ok_or(Error::Invalid)?);
                 self.notice = None;
@@ -438,7 +442,7 @@ impl Panel {
                     .map_err(bilibi_database::Error::refused)?
                     .remove("reason")
                     .unwrap_or_default();
-                self.remove(scope).await
+                self.remove(db, scope).await
             }
             _ => Err(Error::Invalid),
         }
@@ -454,11 +458,11 @@ impl LiveState<Scope, Error> for Panel {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Event(value) => self.event(request.scope, value).await?,
+                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
                 LiveInput::Params(_) => return Err(Error::Invalid),
             }
             Ok(LiveBody {
-                html: self.body(request.scope).await?,
+                html: self.body(request.db, request.scope).await?,
                 ..LiveBody::default()
             })
         })

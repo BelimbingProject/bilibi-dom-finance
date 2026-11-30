@@ -1,6 +1,6 @@
 //! NT4 running proof: real facade, snapshot, artifact, download and page.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_attachments::{Attachments, NewFile};
 use bilibi_finance_ledger::{Ledger, Money, NewEntry, NewLine, PostOptions, TotalsQuery};
 use bilibi_finance_reports::{Issue, Period, Reports, ReportsError};
@@ -43,17 +43,17 @@ read_role!("finance/sst", bilibi_finance_sst::VIEW);
 read_role!("finance/fixed_assets", bilibi_finance_fixed_assets::VIEW);
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 async fn setting(
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
     key: &str,
     value: Value,
 ) -> Outcome<()> {
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let boundary = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
     let mut tx = boundary
         .begin(
-            &mut client,
+            client,
             admin.mutation_context("auditor-pack.fixture.configure"),
         )
         .await?;
@@ -108,10 +108,12 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
     let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:4324".into());
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     let services = &app.services;
     // Steering must not reinstall fixtures: install also restores their
@@ -128,7 +130,7 @@ async fn main() -> Outcome<()> {
         ]
         .contains(&s.as_str())
     }) {
-        let admin = sign_in(&db, services, 1, 4).await?;
+        let admin = sign_in(db, services, 1, 4).await?;
         let c = db.get().await?;
         if c.query_opt(
             "SELECT u.id FROM users u JOIN user_identities i ON i.id=u.identity_id WHERE u.tenant_id=1 AND u.id=2 AND i.email='viewer@example.test'",
@@ -139,9 +141,9 @@ async fn main() -> Outcome<()> {
         {
             return Err(Error::Invalid.into());
         }
-        drop(c);
         grants
             .set_direct(
+                db,
                 &admin,
                 if mode.ends_with("source") { 1 } else { 2 },
                 if mode.ends_with("journals") {
@@ -158,11 +160,11 @@ async fn main() -> Outcome<()> {
         println!("Browser source-grant steering applied: {mode}");
         return Ok(());
     }
-    let installed = install(&db, services).await?;
-    let manager = sign_in(&db, services, 1, 1).await?;
-    let admin = sign_in(&db, services, 1, 4).await?;
-    let viewer = sign_in(&db, services, 1, 2).await?;
-    let other = sign_in(&db, services, 2, 5).await?;
+    let installed = install(db, services).await?;
+    let manager = sign_in(db, services, 1, 1).await?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    let viewer = sign_in(db, services, 1, 2).await?;
+    let other = sign_in(db, services, 2, 5).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let reports = services.get::<Reports>(bilibi_finance_reports::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
@@ -173,7 +175,7 @@ async fn main() -> Outcome<()> {
     std::fs::create_dir_all(&storage)?;
     std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o700))?;
     match reports
-        .export_auditor_pack(&manager, COMPANY, date(2026, 3, 31))
+        .export_auditor_pack(db, &manager, COMPANY, date(2026, 3, 31))
         .await
     {
         Err(ReportsError::Artifact("policy" | "unsafe_root")) => {
@@ -181,7 +183,7 @@ async fn main() -> Outcome<()> {
         }
         other => panic!("Expected unconfigured private storage, received {other:?}"),
     }
-    configure_storage(&db, services, &admin, &storage).await?;
+    configure_storage(db, services, &admin, &storage).await?;
     let debit = installed
         .accounts
         .iter()
@@ -195,10 +197,10 @@ async fn main() -> Outcome<()> {
         .unwrap()
         .id;
     let amount = Money::parse("1.23", installed.book.minor_units)?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = ledger
         .write(
-            &mut client,
+            client,
             &manager,
             COMPANY,
             &[bilibi_finance_ledger::POST_ENTRIES],
@@ -217,9 +219,8 @@ async fn main() -> Outcome<()> {
             .await?;
     }
     tx.commit().await?;
-    drop(client);
     let record = records::add(
-        &db,
+        db,
         1,
         COMPANY,
         "open",
@@ -231,6 +232,7 @@ async fn main() -> Outcome<()> {
     let attachment = services
         .get::<Attachments>(bilibi_finance_attachments::SERVICE)?
         .attach(
+            db,
             &manager,
             COMPANY,
             records::OPEN_SOURCE,
@@ -245,14 +247,15 @@ async fn main() -> Outcome<()> {
     let reconciliation = services.get::<bilibi_finance_reconciliation::Reconciliation>(
         bilibi_finance_reconciliation::SERVICE,
     )?;
-    let bank = reconciliation.create_bank_account(&manager, COMPANY, &bilibi_finance_reconciliation::NewBankAccount {
+    let bank = reconciliation.create_bank_account(db, &manager, COMPANY, &bilibi_finance_reconciliation::NewBankAccount {
         name: "Auditor bank account".into(), ledger_account_id: debit,
         import_mapping: json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount","balance":"Balance"}),
         charges_account_id: None, interest_account_id: None, match_window_days: None, active: None, reason: None,
     }).await?;
-    reconciliation.import_statement(&manager, COMPANY, bank.id, &NewFile { file_name: "statement.csv".into(), content: b"Date,Details,Ref,Amount,Balance\n2026-03-15,Overdrawn account,REF,-1.23,-1.23\n".to_vec(), content_type: Some("text/csv".into()) }).await?;
+    reconciliation.import_statement(db, &manager, COMPANY, bank.id, &NewFile { file_name: "statement.csv".into(), content: b"Date,Details,Ref,Amount,Balance\n2026-03-15,Overdrawn account,REF,-1.23,-1.23\n".to_vec(), content_type: Some("text/csv".into()) }).await?;
     reports
         .issue_report(
+            db,
             &manager,
             COMPANY,
             &Issue::TrialBalance(date(2026, 3, 31)),
@@ -264,16 +267,17 @@ async fn main() -> Outcome<()> {
         .get::<bilibi_finance_receivables::Receivables>(bilibi_finance_receivables::SERVICE)?;
     let customer = ar
         .create_customer(
+            db,
             &admin,
             COMPANY,
             &json!({"record_kind":"company","record_id":20}),
         )
         .await?;
     let before_link = reports
-        .export_auditor_pack(&admin, COMPANY, date(2026, 3, 31))
+        .export_auditor_pack(db, &admin, COMPANY, date(2026, 3, 31))
         .await?;
     let trial_before = ledger
-        .trial_balance(&admin, COMPANY, date(2026, 3, 31), None)
+        .trial_balance(db, &admin, COMPANY, date(2026, 3, 31), None)
         .await?;
     let report_pin = trial_before.through_entry_number;
     let periods = [Period {
@@ -281,10 +285,10 @@ async fn main() -> Outcome<()> {
         to: date(2026, 3, 31),
     }];
     let profit_before = reports
-        .profit_and_loss(&admin, COMPANY, &periods, Some(report_pin))
+        .profit_and_loss(db, &admin, COMPANY, &periods, Some(report_pin))
         .await?;
     let before_bytes = reports
-        .read_auditor_pack(&admin, COMPANY, &before_link.id)
+        .read_auditor_pack(db, &admin, COMPANY, &before_link.id)
         .await?;
     let (_, before_files) = inspect(&before_bytes.bytes)?;
     let before_csv = String::from_utf8(before_files["receivables-customer.csv"].clone())?;
@@ -297,6 +301,7 @@ async fn main() -> Outcome<()> {
         .lines()
         .any(|row| row.contains(&customer.code) && row.ends_with(",\"company\",\"20\"")));
     ar.update_customer(
+        db,
         &admin,
         COMPANY,
         customer.id,
@@ -304,10 +309,10 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     let trial_after = ledger
-        .trial_balance(&admin, COMPANY, date(2026, 3, 31), Some(report_pin))
+        .trial_balance(db, &admin, COMPANY, date(2026, 3, 31), Some(report_pin))
         .await?;
     let profit_after = reports
-        .profit_and_loss(&admin, COMPANY, &periods, Some(report_pin))
+        .profit_and_loss(db, &admin, COMPANY, &periods, Some(report_pin))
         .await?;
     assert_eq!(
         serde_json::to_vec(&trial_before)?,
@@ -317,7 +322,7 @@ async fn main() -> Outcome<()> {
         serde_json::to_vec(&profit_before)?,
         serde_json::to_vec(&profit_after)?
     );
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let snapshot = (**client)
         .build_transaction()
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
@@ -334,12 +339,20 @@ async fn main() -> Outcome<()> {
         let ledger = ledger.clone();
         let manager = manager.clone();
         let new_entry = entry(debit, credit, amount);
+        let mut work = pool.open();
         tokio::spawn(async move {
             ledger
-                .post_entry(&manager, COMPANY, &new_entry, &PostOptions::default())
+                .post_entry(
+                    &mut work,
+                    &manager,
+                    COMPANY,
+                    &new_entry,
+                    &PostOptions::default(),
+                )
                 .await?;
             ledger
                 .update_account(
+                    &mut work,
                     &manager,
                     COMPANY,
                     debit,
@@ -371,7 +384,6 @@ async fn main() -> Outcome<()> {
         pin
     );
     snapshot.commit().await?;
-    drop(client);
     println!("Snapshot pages exclude a concurrent committed backdated entry");
     // An auditor needs only source views and export, not source-write or issue grants.
     for cap in [
@@ -380,14 +392,14 @@ async fn main() -> Outcome<()> {
         bilibi_finance_attachments::CREATE,
     ] {
         grants
-            .set_direct(&admin, 1, cap, Some(bilibi_authz::grants::Direct::Deny))
+            .set_direct(db, &admin, 1, cap, Some(bilibi_authz::grants::Direct::Deny))
             .await?;
     }
     let artifact = reports
-        .export_auditor_pack(&manager, COMPANY, date(2026, 3, 31))
+        .export_auditor_pack(db, &manager, COMPANY, date(2026, 3, 31))
         .await?;
     let pack = reports
-        .read_auditor_pack(&manager, COMPANY, &artifact.id)
+        .read_auditor_pack(db, &manager, COMPANY, &artifact.id)
         .await?;
     let (manifest, files) = inspect(&pack.bytes)?;
     let customer_csv = String::from_utf8(files["receivables-customer.csv"].clone())?;
@@ -423,26 +435,26 @@ async fn main() -> Outcome<()> {
         bilibi_finance_ledger::POST_ENTRIES,
         bilibi_finance_attachments::CREATE,
     ] {
-        grants.set_direct(&admin, 1, cap, None).await?;
+        grants.set_direct(db, &admin, 1, cap, None).await?;
     }
     println!(
         "{} archive members; hashes, GL totals, multi-page evidence and formula text checked",
         files.len()
     );
     assert!(reports
-        .read_auditor_pack(&other, COMPANY, &artifact.id)
+        .read_auditor_pack(db, &other, COMPANY, &artifact.id)
         .await
         .is_err());
     assert!(reports
-        .read_auditor_pack(&manager, 2, &artifact.id)
+        .read_auditor_pack(db, &manager, 2, &artifact.id)
         .await
         .is_err());
     assert!(reports
-        .export_auditor_pack(&viewer, COMPANY, date(2026, 3, 31))
+        .export_auditor_pack(db, &viewer, COMPANY, date(2026, 3, 31))
         .await
         .is_err());
     assert!(reports
-        .read_auditor_pack(&manager, COMPANY, "not-an-artifact")
+        .read_auditor_pack(db, &manager, COMPANY, "not-an-artifact")
         .await
         .is_err());
     {
@@ -454,14 +466,15 @@ async fn main() -> Outcome<()> {
             )
             .await?;
         let archived_pack = reports
-            .export_auditor_pack(&manager, COMPANY, date(2026, 3, 31))
+            .export_auditor_pack(db, &manager, COMPANY, date(2026, 3, 31))
             .await?;
         let archived_bytes = reports
-            .read_auditor_pack(&manager, COMPANY, &archived_pack.id)
+            .read_auditor_pack(db, &manager, COMPANY, &archived_pack.id)
             .await?;
         inspect(&archived_bytes.bytes)?;
         match ledger
             .post_entry(
+                db,
                 &manager,
                 COMPANY,
                 &entry(debit, credit, amount),
@@ -488,6 +501,7 @@ async fn main() -> Outcome<()> {
     let file = downloads
         .0
         .serve(DownloadRequest {
+            db,
             operation: "auditor-pack",
             scope: &manager,
             path: &paths,
@@ -509,6 +523,7 @@ async fn main() -> Outcome<()> {
     let mut state = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "reports",
             scope: Some(&manager),
             path: &empty,
@@ -520,6 +535,7 @@ async fn main() -> Outcome<()> {
         .unwrap();
     state
         .update(LiveRequest {
+            db,
             scope: &manager,
             credential: "",
             input: LiveInput::Refresh,
@@ -528,6 +544,7 @@ async fn main() -> Outcome<()> {
     let event = json!({"type":"export_auditor_pack"});
     let body = state
         .update(LiveRequest {
+            db,
             scope: &manager,
             credential: "",
             input: LiveInput::Event(&event),
@@ -548,12 +565,12 @@ async fn main() -> Outcome<()> {
         bilibi_finance_fixed_assets::VIEW,
     ] {
         grants
-            .set_direct(&admin, 1, cap, Some(bilibi_authz::grants::Direct::Deny))
+            .set_direct(db, &admin, 1, cap, Some(bilibi_authz::grants::Direct::Deny))
             .await?;
         assert!(
             matches!(
                 reports
-                    .read_auditor_pack(&manager, COMPANY, &artifact.id)
+                    .read_auditor_pack(db, &manager, COMPANY, &artifact.id)
                     .await,
                 Err(ReportsError::Unauthorized)
             ),
@@ -563,6 +580,7 @@ async fn main() -> Outcome<()> {
             downloads
                 .0
                 .serve(DownloadRequest {
+                    db,
                     operation: "auditor-pack",
                     scope: &manager,
                     path: &paths,
@@ -574,7 +592,7 @@ async fn main() -> Outcome<()> {
         let mandatory =
             [bilibi_finance_reports::EXPORT, bilibi_finance_ledger::VIEW].contains(&cap);
         let generated = reports
-            .export_auditor_pack(&manager, COMPANY, date(2026, 3, 31))
+            .export_auditor_pack(db, &manager, COMPANY, date(2026, 3, 31))
             .await;
         if mandatory {
             assert!(generated.is_err());
@@ -582,7 +600,7 @@ async fn main() -> Outcome<()> {
             let scoped = generated?;
             assert_eq!(scoped.reference.kind, "ledger-pack");
             let pack = reports
-                .read_auditor_pack(&manager, COMPANY, &scoped.id)
+                .read_auditor_pack(db, &manager, COMPANY, &scoped.id)
                 .await?;
             let (manifest, files) = inspect(&pack.bytes)?;
             assert_eq!(manifest["coverage"], "ledger-and-reports");
@@ -590,6 +608,7 @@ async fn main() -> Outcome<()> {
         }
         let body = state
             .update(LiveRequest {
+                db,
                 scope: &manager,
                 credential: "",
                 input: LiveInput::Event(&event),
@@ -606,33 +625,28 @@ async fn main() -> Outcome<()> {
             } else {
                 "Payroll and other source records are excluded"
             }));
-        grants.set_direct(&admin, 1, cap, None).await?;
+        grants.set_direct(db, &admin, 1, cap, None).await?;
     }
     println!(
         "Revocation blocks stored full packs; a new ledger-only pack omits all source evidence"
     );
-    setting(&db, services, &admin, "artifacts.max_bytes", json!(1)).await?;
+    setting(db, services, &admin, "artifacts.max_bytes", json!(1)).await?;
     assert!(matches!(
         reports
-            .export_auditor_pack(&manager, COMPANY, date(2026, 3, 31))
+            .export_auditor_pack(db, &manager, COMPANY, date(2026, 3, 31))
             .await,
         Err(ReportsError::InvalidSize)
     ));
     setting(
-        &db,
+        db,
         services,
         &admin,
         "artifacts.max_bytes",
         json!(10_485_760),
     )
     .await?;
-    bilibi_finance_walkthrough_fixture::external_accountant::run(
-        &db,
-        services,
-        &root,
-        &artifact.id,
-    )
-    .await?;
+    bilibi_finance_walkthrough_fixture::external_accountant::run(db, services, &root, &artifact.id)
+        .await?;
     if std::env::args().any(|v| v == "serve") {
         println!("Serving {origin}; manager@example.test reviews; viewer@example.test and staff@example.test prepare journals with the walkthrough password");
         let listener = tokio::net::TcpListener::bind(

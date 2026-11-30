@@ -107,15 +107,20 @@ impl Customer {
         self.record.as_ref().map(|c| c.name.clone())
     }
 
-    pub(super) async fn first(&mut self, scope: &Scope) -> Result<String> {
-        self.load(scope).await?;
+    pub(super) async fn first(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<String> {
+        self.load(db, scope).await?;
         self.body()
     }
 
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.record = match self
             .pages
             .read(
+                db,
                 scope,
                 "finance.receivables.customer.get",
                 json!({"customer_id": self.id}),
@@ -126,19 +131,20 @@ impl Customer {
             Err(Error::NotFound) => None,
             Err(error) => return Err(error),
         };
-        self.can_edit = self.pages.allowed(scope, MANAGE_CUSTOMERS).await?;
-        self.can_invoice = self.pages.allowed(scope, MANAGE_DOCUMENTS).await?;
-        self.can_receive = self.pages.allowed(scope, POST_PAYMENTS).await?;
-        self.figures = self.pages.figures(scope).await;
-        self.company_name = self.pages.company_name(scope).await;
+        self.can_edit = self.pages.allowed(db, scope, MANAGE_CUSTOMERS).await?;
+        self.can_invoice = self.pages.allowed(db, scope, MANAGE_DOCUMENTS).await?;
+        self.can_receive = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
+        self.figures = self.pages.figures(db, scope).await;
+        self.company_name = self.pages.company_name(db, scope).await;
         self.company = PartyView::default();
         if let Some(company) = self.record.as_ref().map(|c| c.party.clone()) {
-            self.company = self.read_company(scope, &company).await?;
+            self.company = self.read_company(db, scope, &company).await?;
         }
         if self.record.is_some() {
             self.documents = self
                 .pages
                 .read_all(
+                    db,
                     scope,
                     "finance.receivables.document.list",
                     json!({"customer_id": self.id}),
@@ -149,6 +155,7 @@ impl Customer {
             self.payments = self
                 .pages
                 .read_all(
+                    db,
                     scope,
                     "finance.receivables.payment.list",
                     json!({"customer_id": self.id}),
@@ -167,21 +174,28 @@ impl Customer {
     /// What Core says about the linked company for this reader: its name
     /// and page (Base Records), its current billing address (Core Address)
     /// and whether the current company records the relationship.
-    async fn read_company(&self, scope: &Scope, company: &PartyFacts) -> Result<PartyView> {
+    async fn read_company(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: &PartyFacts,
+    ) -> Result<PartyView> {
         let resolved = self
             .pages
             .records
             .resolve(
+                db,
                 scope,
                 &[Reference::new(&company.kind, company.id.to_string())],
             )
             .await?
             .into_iter()
             .next();
-        let today = self.pages.today(scope).await;
+        let today = self.pages.today(db, scope).await;
         let (billing, addresses_hidden) = match self
             .pages
             .read_core(
+                db,
                 scope,
                 if company.kind == "person" {
                     "core.address.person.list"
@@ -201,7 +215,7 @@ impl Customer {
             Err(error) => return Err(error),
         };
         let relation =
-            Some(company_pick::relation(&self.pages, scope, &company.kind, company.id).await?);
+            Some(company_pick::relation(db, &self.pages, scope, &company.kind, company.id).await?);
         Ok(PartyView {
             resolved,
             billing,
@@ -583,7 +597,13 @@ impl Customer {
         )
     }
 
-    async fn save_field(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<()> {
+    async fn save_field(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
         let key = v["field"].as_str().ok_or(Error::Invalid)?;
         let label = OWN
             .iter()
@@ -626,6 +646,7 @@ impl Customer {
         let written: Written = self
             .pages
             .write(
+                db,
                 scope,
                 credential,
                 "save_customer",
@@ -638,7 +659,13 @@ impl Customer {
         Ok(())
     }
 
-    async fn event(&mut self, scope: &Scope, credential: &str, v: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<()> {
         let pages = self.pages.clone();
         match v["type"].as_str().ok_or(Error::Invalid)? {
             "clear-flash" => self.flash.dismiss(v),
@@ -654,7 +681,7 @@ impl Customer {
                         .map_err(bilibi_database::Error::refused)?,
                 );
             }
-            "save_customer" => self.save_field(scope, credential, v).await?,
+            "save_customer" => self.save_field(db, scope, credential, v).await?,
             "record_relationship" => {
                 let target = self
                     .record
@@ -663,6 +690,7 @@ impl Customer {
                 match target {
                     Some((target_kind, target)) if self.can_edit => {
                         let recorded = company_pick::record_relationship(
+                            db,
                             &pages,
                             scope,
                             credential,
@@ -709,9 +737,9 @@ impl LiveState<Scope, Error> for Customer {
         Box::pin(async move {
             match r.input {
                 LiveInput::Refresh | LiveInput::Params(_) => {}
-                LiveInput::Event(v) => self.event(r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
             }
-            self.load(r.scope).await?;
+            self.load(r.db, r.scope).await?;
             if self.record.is_none() {
                 self.flash
                     .set(StatusKind::Error, "That customer is no longer available.");

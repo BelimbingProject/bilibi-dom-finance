@@ -5,7 +5,7 @@ use bilibi_core::agent::{
     code_challenge, AgentAccess, AuthorizeParams, ClientRegistration, CodeExchange, Decision,
     CLIENT_ID,
 };
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_walkthrough_fixture::sign_in;
 use serde_json::json;
 use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
@@ -15,9 +15,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("BILIBI_AGENT_PROOF").as_deref() != Ok("disposable") {
         return Err(Error::Invalid.into());
     }
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN")?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     let services = &app.services;
     let client = db.get().await?;
     let admin = client
@@ -44,11 +46,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .get(0);
     if std::env::args().nth(1).as_deref() == Some("policies") {
-        drop(client);
-        let scope = sign_in(&db, services, tenant, 10001).await?;
+        let scope = sign_in(db, services, tenant, 10001).await?;
         for target in [company, 10001] {
             bilibi_finance_walkthrough_fixture::initialize_journal_approvals(
-                &db, services, &scope, target,
+                db, services, &scope, target,
             )
             .await?;
         }
@@ -75,16 +76,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         client.execute("INSERT INTO users(id,tenant_id,name,identity_id,person_id,affiliation_id,organisation_id) SELECT $1,$2,$3,id,$1,$1,$4 FROM user_identities WHERE kind='staff' AND lower(email)=lower($5) ON CONFLICT DO NOTHING", &[&id,&tenant,&label,&company,&email]).await?;
         client.execute("INSERT INTO principal_roles(tenant_id,user_id,role_id) SELECT tenant_id,$1,role_id FROM principal_roles WHERE tenant_id=$2 AND user_id=$3 ON CONFLICT DO NOTHING", &[&id,&tenant,&admin_id]).await?;
     }
-    drop(client);
     let path = std::env::var("BILIBI_AGENT_CREDENTIALS")?;
     let access = services.get::<AgentAccess>("core/agent.grants")?;
     // MCP uses a public, dynamically registered PKCE client (Platform Agent Access).
     let callback = "https://example.test/ledger-proof/callback";
     let registration = access
-        .register_client(&serde_json::from_value::<ClientRegistration>(json!({
-            "client_name": "Ledger walkthrough", "redirect_uris": [callback],
-            "token_endpoint_auth_method": "none"
-        }))?)
+        .register_client(
+            db,
+            &serde_json::from_value::<ClientRegistration>(json!({
+                "client_name": "Ledger walkthrough", "redirect_uris": [callback],
+                "token_endpoint_auth_method": "none"
+            }))?,
+        )
         .await?;
     let client_id = registration["client_id"]
         .as_str()
@@ -92,14 +95,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let resource = format!("{}/mcp", origin.trim_end_matches('/'));
     let mut credentials = serde_json::Map::new();
     for (name, scope) in [
-        ("manager", sign_in(&db, services, tenant, 10001).await?),
-        ("approver", sign_in(&db, services, tenant, 10002).await?),
+        ("manager", sign_in(db, services, tenant, 10001).await?),
+        ("approver", sign_in(db, services, tenant, 10002).await?),
     ] {
-        let device = access.start_device(CLIENT_ID, "ledger-walkthrough").await?;
-        access
-            .decide(&scope, &device.user_code, Decision::Approve)
+        let device = access
+            .start_device(db, CLIENT_ID, "ledger-walkthrough")
             .await?;
-        let api = access.exchange(CLIENT_ID, &device.device_code).await?;
+        access
+            .decide(db, &scope, &device.user_code, Decision::Approve)
+            .await?;
+        let api = access.exchange(db, CLIENT_ID, &device.device_code).await?;
         let verifier = "ledger-walkthrough-verifier-with-at-least-forty-three-characters";
         let params = AuthorizeParams {
             client_id: client_id.into(),
@@ -111,9 +116,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             code_challenge_method: "S256".into(),
             state: Some("ledger-walkthrough".into()),
         };
-        let code = access.authorize(&scope, &params, &resource).await?;
+        let code = access.authorize(db, &scope, &params, &resource).await?;
         let mcp = access
             .exchange_code(
+                db,
                 &CodeExchange {
                     code,
                     client_id: params.client_id,

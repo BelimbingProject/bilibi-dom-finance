@@ -4,6 +4,7 @@ use crate::{
     settings::{account, optional, string},
     store::Table,
 };
+use bilibi_database::Db;
 use bilibi_finance_ledger::{
     AccountType, Approval, EntryOwner, MinorUnits, NewEntry, NewLine, PostOptions, Preparer,
 };
@@ -132,32 +133,36 @@ fn filters(kind: &Option<String>, status: &Option<String>) -> Result<()> {
 impl Payables {
     pub async fn create_bill(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         input: &NewDocument,
     ) -> Result<Document> {
-        self.create_document(s, company, None, input).await
+        self.create_document(db, s, company, None, input).await
     }
     pub async fn create_debit_note(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
         bill: i64,
         input: &NewDocument,
     ) -> Result<Document> {
-        self.create_document(s, company, Some(bill), input).await
+        self.create_document(db, s, company, Some(bill), input)
+            .await
     }
     async fn create_document(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         bill: Option<i64>,
         input: &NewDocument,
     ) -> Result<Document> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 CREATE_DOCUMENTS,
@@ -467,15 +472,16 @@ impl Payables {
     /// the supplier's invoice number stays free for the replacement.
     pub async fn replace_draft(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         input: &NewDocument,
     ) -> Result<Document> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write_all(
-                &mut c,
+                c,
                 s,
                 company,
                 &[CREATE_DOCUMENTS, APPROVE_DOCUMENTS],
@@ -509,11 +515,17 @@ impl Payables {
     /// bill in the books. It stays `approved`, as [`NotPosted`] says why, when
     /// the three-way match would hold it, the approver may not post, or
     /// posting refuses it; [`Payables::post_document`] is then the next step.
-    pub async fn approve_document(&self, s: &Scope, company: i64, id: i64) -> Result<Document> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+    pub async fn approve_document(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Document> {
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 APPROVE_DOCUMENTS,
@@ -587,15 +599,16 @@ impl Payables {
     }
     pub async fn void_document(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         reason: &str,
     ) -> Result<Document> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 APPROVE_DOCUMENTS,
@@ -627,11 +640,17 @@ impl Payables {
         let result = advance(tx, s, company, id, "voided", reason, None).await?;
         Ok(result)
     }
-    pub async fn post_document(&self, s: &Scope, company: i64, id: i64) -> Result<Document> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+    pub async fn post_document(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Document> {
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 POST_DOCUMENTS,
@@ -903,15 +922,16 @@ impl Payables {
     /// listed in its approval exceptions as an override.
     pub async fn approve_match_exception(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         approval: &MatchApproval,
     ) -> Result<Document> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 APPROVE_MATCH,
@@ -988,19 +1008,26 @@ impl Payables {
     /// record, the figure the match takes off what was received.
     pub async fn billed_quantities(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         order_line_ids: &[i64],
     ) -> Result<std::collections::BTreeMap<i64, Decimal>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         if order_line_ids.iter().any(|id| *id < 1) || order_line_ids.len() > 500 {
             return Err(PayablesError::InvalidOption);
         }
         matching::billed_quantities(&**c, s.tenant(), company, order_line_ids, None).await
     }
-    pub async fn get_document(&self, s: &Scope, company: i64, id: i64) -> Result<Document> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_document(
+        &self,
+        db: &Db,
+        s: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Document> {
+        let c = db.get().await.map_err(Error::from)?;
         self.get_document_on(&**c, s, company, id).await
     }
     /// Read and authorize on a sibling's transaction, without taking another
@@ -1019,11 +1046,12 @@ impl Payables {
     }
     pub async fn list_documents(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         q: &DocumentQuery,
     ) -> Result<Vec<Document>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         filters(&q.document_type, &q.status)?;
         if !(1..=500).contains(&q.limit)

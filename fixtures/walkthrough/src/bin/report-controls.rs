@@ -1,7 +1,7 @@
 //! NT3 running proof: the actual page service calls the actual ledger facade
 //! against a fresh disposable database. No mocks, unit tests or product seeds.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_ledger::{
     AccountType, ApprovalExceptionQuery, Ledger, MinorUnits, Money, NewAccount, NewBook, NewEntry,
     NewLine, PostOptions, MANAGE_CONTROLLED_BOOKKEEPING, REVIEW_EXCEPTIONS,
@@ -20,6 +20,7 @@ bilibi_finance_walkthrough_fixture::walkthrough_ledger_roles!();
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 async fn mount(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &Scope,
     operation: &'static str,
@@ -34,6 +35,7 @@ async fn mount(
     Ok(pages
         .0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &map,
@@ -45,12 +47,14 @@ async fn mount(
         .unwrap())
 }
 async fn update(
+    db: &mut bilibi_database::Db,
     state: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     input: LiveInput<'_>,
 ) -> Outcome<LiveBody> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input,
@@ -58,14 +62,21 @@ async fn update(
         .await?)
 }
 async fn event(
+    db: &mut bilibi_database::Db,
     state: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     value: Value,
 ) -> Outcome<String> {
-    Ok(update(state, scope, LiveInput::Event(&value)).await?.html)
+    Ok(update(db, state, scope, LiveInput::Event(&value))
+        .await?
+        .html)
 }
-async fn refresh(state: &mut dyn LiveState<Scope, Error>, scope: &Scope) -> Outcome<String> {
-    Ok(update(state, scope, LiveInput::Refresh).await?.html)
+async fn refresh(
+    db: &mut bilibi_database::Db,
+    state: &mut dyn LiveState<Scope, Error>,
+    scope: &Scope,
+) -> Outcome<String> {
+    Ok(update(db, state, scope, LiveInput::Refresh).await?.html)
 }
 fn contains(html: &str, text: &str) {
     assert!(html.contains(text), "page missing {text:?}");
@@ -77,26 +88,28 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    let services = bilibi_finance_walkthrough_fixture::services(&db, &modules)?;
-    bilibi_finance_walkthrough_fixture::install_platform(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    let services = bilibi_finance_walkthrough_fixture::services(&pool, &modules)?;
+    bilibi_finance_walkthrough_fixture::install_platform(db).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     if std::env::args().any(|arg| arg == "--empty") {
         println!("NT3: empty reference state installed for browser capture");
         return Ok(());
     }
     let today = Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
     let late_date = today.checked_sub(120.days())?;
-    let manager = sign_in(&db, &services, 1, 1).await?;
-    let authority = sign_in(&db, &services, 1, 4).await?;
+    let manager = sign_in(db, &services, 1, 1).await?;
+    let authority = sign_in(db, &services, 1, 4).await?;
     // A page needs the session's current company, not a user's organisation field.
     // The grant-all fixture administrator is intentionally unaffiliated.
-    let mut missing = mount(&services, &authority, "controls").await?;
+    let mut missing = mount(db, &services, &authority, "controls").await?;
     contains(
-        &refresh(missing.as_mut(), &authority).await?,
+        &refresh(db, missing.as_mut(), &authority).await?,
         "No current company",
     );
     for capability in [
@@ -105,6 +118,7 @@ async fn main() -> Outcome<()> {
     ] {
         grants
             .set_direct(
+                db,
                 &authority,
                 7,
                 capability,
@@ -119,6 +133,7 @@ async fn main() -> Outcome<()> {
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     let affiliation = affiliations
         .create(
+            db,
             &authority,
             &bilibi_affiliation::AffiliationInput {
                 person_id: bilibi_affiliation::PersonId::new(2)?,
@@ -131,10 +146,11 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     users
-        .link_person(&authority, 7, affiliation.affiliation.person_id)
+        .link_person(db, &authority, 7, affiliation.affiliation.person_id)
         .await?;
     users
         .set_desk(
+            db,
             &authority,
             affiliation.affiliation.organisation_id.get(),
             affiliation.affiliation.person_id.get(),
@@ -149,11 +165,12 @@ async fn main() -> Outcome<()> {
             &[],
         )
         .await?;
-    let reviewer_scope = sign_in(&db, &services, 1, 7).await?;
-    let viewer = sign_in(&db, &services, 1, 7).await?;
+    let reviewer_scope = sign_in(db, &services, 1, 7).await?;
+    let viewer = sign_in(db, &services, 1, 7).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     ledger
         .open_book(
+            db,
             &manager,
             1,
             &NewBook {
@@ -162,8 +179,8 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
-    let mut book = mount(&services, &manager, "controls").await?;
-    let page = refresh(book.as_mut(), &manager).await?;
+    let mut book = mount(db, &services, &manager, "controls").await?;
+    let page = refresh(db, book.as_mut(), &manager).await?;
     contains(
         &page,
         "No fiscal year is open, so no entry can be posted yet.",
@@ -171,6 +188,7 @@ async fn main() -> Outcome<()> {
     contains(&page, "/finance/ledger/fiscal-years");
     ledger
         .open_fiscal_year(
+            db,
             &manager,
             1,
             &bilibi_finance_ledger::NewFiscalYear {
@@ -182,12 +200,14 @@ async fn main() -> Outcome<()> {
     println!("NT3: controls link to the single Fiscal years home");
 
     event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"open_dialog","dialog":"controlled-off"}),
     )
     .await?;
     let invalid = event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"turn_off","dialog[text]":""}),
@@ -197,6 +217,7 @@ async fn main() -> Outcome<()> {
     contains(&invalid, "controlled-off-modal");
     let reason = "界".repeat(400);
     let changed = event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"turn_off","dialog[text]":reason}),
@@ -208,13 +229,13 @@ async fn main() -> Outcome<()> {
     );
     assert!(
         !ledger
-            .get_controlled_bookkeeping(&manager, 1)
+            .get_controlled_bookkeeping(db, &manager, 1)
             .await?
             .controlled
     );
     assert_eq!(
         ledger
-            .list_controlled_bookkeeping_changes(&manager, 1)
+            .list_controlled_bookkeeping_changes(db, &manager, 1)
             .await?
             .last()
             .unwrap()
@@ -223,14 +244,14 @@ async fn main() -> Outcome<()> {
         Some(reason.as_str())
     );
     let exceptions = ledger
-        .list_approval_exceptions(&manager, 1, &ApprovalExceptionQuery::default())
+        .list_approval_exceptions(db, &manager, 1, &ApprovalExceptionQuery::default())
         .await?;
     assert_eq!(exceptions.len(), 1);
     assert!(exceptions[0].overrides);
-    event(book.as_mut(), &manager, json!({"type":"turn_on"})).await?;
+    event(db, book.as_mut(), &manager, json!({"type":"turn_on"})).await?;
     assert!(
         ledger
-            .get_controlled_bookkeeping(&manager, 1)
+            .get_controlled_bookkeeping(db, &manager, 1)
             .await?
             .controlled
     );
@@ -238,6 +259,7 @@ async fn main() -> Outcome<()> {
 
     let cash = ledger
         .create_account(
+            db,
             &manager,
             1,
             &NewAccount::new("1000", "Cash", AccountType::Asset),
@@ -245,6 +267,7 @@ async fn main() -> Outcome<()> {
         .await?;
     let capital = ledger
         .create_account(
+            db,
             &manager,
             1,
             &NewAccount::new("3000", "Capital", AccountType::Equity),
@@ -253,6 +276,7 @@ async fn main() -> Outcome<()> {
     let amount = Money::parse("100.00", MinorUnits::new(2).unwrap())?;
     ledger
         .post_entry(
+            db,
             &manager,
             1,
             &NewEntry {
@@ -267,13 +291,14 @@ async fn main() -> Outcome<()> {
             &PostOptions::default(),
         )
         .await?;
-    let controls = refresh(book.as_mut(), &manager).await?;
+    let controls = refresh(db, book.as_mut(), &manager).await?;
     contains(&controls, "/finance/ledger/journals?entered_late=pending");
     contains(&controls, "Entries awaiting review (1)");
     let journal_pages = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
     let mut queue = journal_pages
         .0
         .mount(PageRequest {
+            db,
             operation: "journals",
             scope: Some(&manager),
             path: &HashMap::new(),
@@ -283,27 +308,29 @@ async fn main() -> Outcome<()> {
         })
         .await?
         .unwrap();
-    let queue = refresh(queue.as_mut(), &manager).await?;
+    let queue = refresh(db, queue.as_mut(), &manager).await?;
     contains(&queue, "Capital paid in, entered late");
     contains(&queue, " days late · Not reviewed");
     println!("NT3: Entries awaiting review counts the late entry and opens the Not reviewed queue");
 
-    let mut approvals = mount(&services, &manager, "approval-exceptions").await?;
-    let initial = refresh(approvals.as_mut(), &manager).await?;
+    let mut approvals = mount(db, &services, &manager, "approval-exceptions").await?;
+    let initial = refresh(db, approvals.as_mut(), &manager).await?;
     contains(&initial, "exceptions-period-period");
     contains(&initial, "Override");
     assert!(!initial.contains("id=\"duty-separation-toggle\""));
     contains(
-        &refresh(book.as_mut(), &manager).await?,
+        &refresh(db, book.as_mut(), &manager).await?,
         "duty-separation-toggle",
     );
     event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"open_dialog","dialog":"separation"}),
     )
     .await?;
     let invalid = event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"change_separation","dialog[text]":""}),
@@ -311,33 +338,38 @@ async fn main() -> Outcome<()> {
     .await?;
     contains(&invalid, "Give a reason of 1 to 500 characters.");
     event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"change_separation","dialog[text]":"Only one finance preparer this month"}),
     )
     .await?;
-    assert!(!ledger.get_duty_separation(&manager, 1).await?.required);
+    assert!(!ledger.get_duty_separation(db, &manager, 1).await?.required);
     event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"open_dialog","dialog":"separation"}),
     )
     .await?;
     event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"change_separation","dialog[text]":""}),
     )
     .await?;
-    assert!(ledger.get_duty_separation(&manager, 1).await?.required);
+    assert!(ledger.get_duty_separation(db, &manager, 1).await?.required);
     let exception_id = exceptions[0].id.to_string();
     event(
+        db,
         approvals.as_mut(),
         &manager,
         json!({"type":"open_dialog","exception":exception_id}),
     )
     .await?;
     let refused = event(
+        db,
         approvals.as_mut(),
         &manager,
         json!({"type":"review","dialog[text]":""}),
@@ -347,14 +379,16 @@ async fn main() -> Outcome<()> {
         &refused,
         "An exception is reviewed by someone who neither approved nor prepared what it records.",
     );
-    let mut reviewer = mount(&services, &reviewer_scope, "approval-exceptions").await?;
+    let mut reviewer = mount(db, &services, &reviewer_scope, "approval-exceptions").await?;
     event(
+        db,
         reviewer.as_mut(),
         &reviewer_scope,
         json!({"type":"open_dialog","exception":exception_id}),
     )
     .await?;
     let reviewed = event(
+        db,
         reviewer.as_mut(),
         &reviewer_scope,
         json!({"type":"review","dialog[text]":""}),
@@ -362,7 +396,7 @@ async fn main() -> Outcome<()> {
     .await?;
     contains(&reviewed, "Review of exception 1 recorded.");
     assert!(ledger
-        .get_approval_exception(&manager, 1, exceptions[0].id)
+        .get_approval_exception(db, &manager, 1, exceptions[0].id)
         .await?
         .review
         .is_some());
@@ -373,7 +407,7 @@ async fn main() -> Outcome<()> {
         ("to".into(), today.to_string()),
         ("review".into(), "reviewed".into()),
     ]);
-    let filtered = update(approvals.as_mut(), &manager, LiveInput::Params(&period)).await?;
+    let filtered = update(db, approvals.as_mut(), &manager, LiveInput::Params(&period)).await?;
     contains(&filtered.html, "exception-review-1");
     let unreadable = HashMap::from([
         ("area".into(), "other".into()),
@@ -381,21 +415,28 @@ async fn main() -> Outcome<()> {
         ("from".into(), "2026-10-20".into()),
         ("to".into(), "2026-10-01".into()),
     ]);
-    let refused_period =
-        update(approvals.as_mut(), &manager, LiveInput::Params(&unreadable)).await?;
+    let refused_period = update(
+        db,
+        approvals.as_mut(),
+        &manager,
+        LiveInput::Params(&unreadable),
+    )
+    .await?;
     contains(&refused_period.html, "The exceptions cannot be shown");
     contains(
         &refused_period.html,
         "Choose another period or reload the page.",
     );
-    update(approvals.as_mut(), &manager, LiveInput::Params(&period)).await?;
+    update(db, approvals.as_mut(), &manager, LiveInput::Params(&period)).await?;
     event(
+        db,
         approvals.as_mut(),
         &manager,
         json!({"type":"period_select:exceptions-period","period_filter[period]":"custom"}),
     )
     .await?;
     let backwards = event(
+        db,
         approvals.as_mut(),
         &manager,
         json!({"type":"period_apply:exceptions-period","range[from]":"2026-10-20","range[to]":"2026-10-01"}),
@@ -403,6 +444,7 @@ async fn main() -> Outcome<()> {
     .await?;
     contains(&backwards, "Start date must be on or before end date.");
     event(
+        db,
         approvals.as_mut(),
         &manager,
         json!({"type":"period_cancel:exceptions-period"}),
@@ -410,16 +452,17 @@ async fn main() -> Outcome<()> {
     .await?;
     println!("NT3: period/review filtering, separation reason, require again, approver refused, independent optional-note review committed");
 
-    let mut restricted = mount(&services, &viewer, "controls").await?;
-    let withheld = refresh(restricted.as_mut(), &viewer).await?;
+    let mut restricted = mount(db, &services, &viewer, "controls").await?;
+    let withheld = refresh(db, restricted.as_mut(), &viewer).await?;
     // As in Bilimbi, a control the viewer may not use is simply absent.
     assert!(
         !withheld.contains("id=\"controlled-bookkeeping-toggle\""),
         "restricted page shows the controlled bookkeeping toggle"
     );
-    let forged = event(restricted.as_mut(), &viewer, json!({"type":"turn_on"})).await?;
+    let forged = event(db, restricted.as_mut(), &viewer, json!({"type":"turn_on"})).await?;
     contains(&forged, "You do not have permission to do that.");
     event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"open_dialog","dialog":"controlled-off"}),
@@ -427,6 +470,7 @@ async fn main() -> Outcome<()> {
     .await?;
     grants
         .set_direct(
+            db,
             &authority,
             1,
             MANAGE_CONTROLLED_BOOKKEEPING,
@@ -434,6 +478,7 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     let revoked = event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"turn_off","dialog[text]":"Stale page"}),
@@ -442,15 +487,16 @@ async fn main() -> Outcome<()> {
     contains(&revoked, "You do not have permission to do that.");
     assert!(
         ledger
-            .get_controlled_bookkeeping(&manager, 1)
+            .get_controlled_bookkeeping(db, &manager, 1)
             .await?
             .controlled
     );
     grants
-        .set_direct(&authority, 1, MANAGE_CONTROLLED_BOOKKEEPING, None)
+        .set_direct(db, &authority, 1, MANAGE_CONTROLLED_BOOKKEEPING, None)
         .await?;
     grants
         .set_direct(
+            db,
             &authority,
             1,
             REVIEW_EXCEPTIONS,
@@ -458,6 +504,7 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     let forged = event(
+        db,
         approvals.as_mut(),
         &manager,
         json!({"type":"review","dialog[text]":"forged"}),
@@ -465,7 +512,7 @@ async fn main() -> Outcome<()> {
     .await?;
     contains(&forged, "You do not have permission to do that.");
     grants
-        .set_direct(&authority, 1, REVIEW_EXCEPTIONS, None)
+        .set_direct(db, &authority, 1, REVIEW_EXCEPTIONS, None)
         .await?;
     println!("NT3: withheld controls, forged writes and mid-page grant revocation refuse without losing the live page");
 
@@ -474,12 +521,14 @@ async fn main() -> Outcome<()> {
         .batch_execute("UPDATE companies SET status='archived' WHERE tenant_id=1 AND id=1")
         .await?;
     event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"open_dialog","dialog":"controlled-off"}),
     )
     .await?;
     let archived = event(
+        db,
         book.as_mut(),
         &manager,
         json!({"type":"turn_off","dialog[text]":"Archived"}),

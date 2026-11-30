@@ -4,6 +4,7 @@ use crate::{
     settings::{account, optional, string},
     store::Table,
 };
+use bilibi_database::Db;
 use bilibi_finance_ledger::{
     AccountType, Approval, EntryOwner, NewEntry, NewLine, PostOptions, Preparer, Reversal,
 };
@@ -151,14 +152,15 @@ impl Payables {
     }
     pub async fn submit_payment(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         input: &NewPayment,
     ) -> Result<PaymentRequest> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 SUBMIT_PAYMENTS,
@@ -197,21 +199,28 @@ impl Payables {
         let result = request(tx.sql(), tenant, company, id).await?;
         Ok(result)
     }
-    pub async fn approve_payment(&self, s: &Scope, company: i64, id: i64) -> Result<Payment> {
-        self.approve_payment_with_override(s, company, id, None)
+    pub async fn approve_payment(
+        &self,
+        db: &mut bilibi_database::Db,
+        s: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Payment> {
+        self.approve_payment_with_override(db, s, company, id, None)
             .await
     }
     pub async fn approve_payment_with_override(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         override_reason: Option<String>,
     ) -> Result<Payment> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 POST_PAYMENTS,
@@ -270,15 +279,16 @@ impl Payables {
     }
     pub async fn reject_payment(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         reason: &str,
     ) -> Result<PaymentRequest> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 POST_PAYMENTS,
@@ -311,16 +321,17 @@ impl Payables {
     }
     pub async fn reverse_payment(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         id: i64,
         date: Date,
         description: Option<String>,
     ) -> Result<Payment> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .write(
-                &mut c,
+                c,
                 s,
                 company,
                 POST_PAYMENTS,
@@ -532,11 +543,12 @@ impl Payables {
     }
     pub async fn get_payment_request(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         id: i64,
     ) -> Result<PaymentRequest> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         request(&**c, s.tenant(), company, id).await
     }
@@ -547,11 +559,12 @@ impl Payables {
     /// approval the ledger would take. False for a decided request.
     pub async fn payment_awaits_someone_else(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         id: i64,
     ) -> Result<bool> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         let r = request(&**c, s.tenant(), company, id).await?;
         if r.status != "submitted" {
@@ -569,8 +582,8 @@ impl Payables {
     }
     /// The account the company's latest payment request was paid from, for a
     /// new request to start on (`finance.payables.view`).
-    pub async fn last_paid_from(&self, s: &Scope, company: i64) -> Result<Option<i64>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn last_paid_from(&self, db: &Db, s: &Scope, company: i64) -> Result<Option<i64>> {
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         Ok(c
             .query_opt(
@@ -580,18 +593,19 @@ impl Payables {
             .await?
             .map(|row| row.get(0)))
     }
-    pub async fn get_payment(&self, s: &Scope, company: i64, id: i64) -> Result<Payment> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn get_payment(&self, db: &Db, s: &Scope, company: i64, id: i64) -> Result<Payment> {
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         payment(&**c, s.tenant(), company, id).await
     }
     pub async fn list_payment_requests(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         q: &PaymentRequestQuery,
     ) -> Result<Vec<PaymentRequest>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         let n = limit(q.limit)?;
         if q.after.is_some_and(|a| a < 0) || !valid_status(&q.status) {
@@ -611,11 +625,12 @@ impl Payables {
     }
     pub async fn page_payment_requests(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         q: &PaymentRequestPageQuery,
     ) -> Result<PaymentRequestPage> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         self.page_payment_requests_on(&**c, s, company, q).await
     }
 
@@ -653,11 +668,12 @@ impl Payables {
     }
     pub async fn list_payments(
         &self,
+        db: &Db,
         s: &Scope,
         company: i64,
         q: &PaymentQuery,
     ) -> Result<Vec<Payment>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         authorize(&**c, s, company, VIEW).await?;
         let n = limit(q.limit)?;
         if q.from.zip(q.to).is_some_and(|(f, t)| f > t) || q.after.is_some_and(|(_, id)| id <= 0) {

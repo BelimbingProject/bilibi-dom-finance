@@ -3,6 +3,7 @@
 use crate::*;
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Change;
+use bilibi_database::Db;
 use bilibi_finance_ledger::{Approval, OpeningContext, Preparer};
 use serde_json::{json, Value};
 
@@ -98,19 +99,14 @@ impl FixedAssets {
     /// Retain one immutable source batch. An identical retry is a no-op.
     pub async fn stage_opening_import(
         &self,
+        db: &mut Db,
         s: &Scope,
         company: i64,
         input: &Value,
     ) -> Result<Value> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write(
-                &mut c,
-                s,
-                company,
-                ACQUIRE,
-                "finance.fixed-assets.opening.stage",
-            )
+            .write(c, s, company, ACQUIRE, "finance.fixed-assets.opening.stage")
             .await?;
         let result = self.stage_opening_on(&mut tx, s, company, input).await?;
         tx.commit().await?;

@@ -29,7 +29,6 @@ pub(crate) const PAGES: &str = "finance/fixed_assets.pages";
 const DENIED: &str = "You do not have permission to do that.";
 #[derive(Clone)]
 pub(crate) struct Pages {
-    pub db: Db,
     pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
     pub plans: Arc<bilibi_agent_api::plans::Plans>,
     pub display: Arc<DisplayPolicy>,
@@ -363,12 +362,13 @@ pub(super) fn header_button(id: &str, event: &str, label: &str, primary: bool) -
     })
 }
 impl Pages {
-    async fn allowed(&self, scope: &Scope, capability: &str) -> Result<bool> {
-        let c = self.db.get().await?;
+    async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let c = db.get().await?;
         Ok(bilibi_authz::decide(&**c, scope, capability).await?.allowed)
     }
     pub(super) async fn people(
         &self,
+        db: &Db,
         scope: &Scope,
         users: impl IntoIterator<Item = i64>,
     ) -> Result<People> {
@@ -379,7 +379,7 @@ impl Pages {
         if wanted.is_empty() {
             return Ok(People(HashMap::new()));
         }
-        let c = self.db.get().await?;
+        let c = db.get().await?;
         // A directory that cannot answer leaves the durable "User 5".
         let named = match self
             .directory
@@ -395,8 +395,8 @@ impl Pages {
         };
         Ok(People(named))
     }
-    async fn display(&self, scope: &Scope) -> Result<DisplayContext> {
-        let c = self.db.get().await?;
+    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+        let c = db.get().await?;
         let locale = self.locales.resolve(&**c, scope, None).await?.locale;
         self.display.display(&**c, scope, None, locale).await
     }
@@ -435,6 +435,7 @@ impl Page<Scope, Error> for Pages {
             )?;
             let html = state
                 .update(LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: LiveInput::Refresh,
@@ -564,11 +565,13 @@ const FIELD_NAMES: &[&str] = &[
 impl Pages {
     async fn minor_units(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         company: i64,
     ) -> crate::Result<bilibi_finance_ledger::MinorUnits> {
         let book: Option<serde_json::Value> = self
             .read(
+                db,
                 s,
                 "finance.ledger.book.get",
                 serde_json::json!({"company_id":company}),
@@ -598,6 +601,7 @@ impl Pages {
     }
     async fn read<T: serde::de::DeserializeOwned>(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         key: &str,
         mut input: serde_json::Value,
@@ -606,7 +610,7 @@ impl Pages {
         omit_empty(&mut input);
         let result = self
             .contracts
-            .read(s, key, &input)
+            .read(db, s, key, &input)
             .await
             .map_err(contract_error)?;
         serde_json::from_value(result["result"][field].clone())
@@ -614,6 +618,7 @@ impl Pages {
     }
     async fn submit(
         &self,
+        db: &mut bilibi_database::Db,
         s: &Scope,
         credential: &str,
         event: &str,
@@ -624,7 +629,7 @@ impl Pages {
         omit_empty(&mut input);
         let result = self
             .contracts
-            .submit(&self.call(s, credential, event, contract), input)
+            .submit(db, &self.call(s, credential, event, contract), input)
             .await
             .map_err(contract_error)?;
         Ok(result["result"]["record"].clone())
@@ -634,6 +639,7 @@ impl Pages {
 impl Pages {
     async fn account_context(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
     ) -> Result<(
         Option<bilibi_finance_ledger::MinorUnits>,
@@ -645,7 +651,7 @@ impl Pages {
         let mut input = serde_json::json!({"company_id":company});
         let book = match self
             .contracts
-            .read(scope, "finance.ledger.book.get", &input)
+            .read(db, scope, "finance.ledger.book.get", &input)
             .await
         {
             Ok(book) => book,
@@ -663,7 +669,7 @@ impl Pages {
         loop {
             let page = self
                 .contracts
-                .read(scope, "finance.ledger.account.list", &input)
+                .read(db, scope, "finance.ledger.account.list", &input)
                 .await
                 .map_err(|_| Error::Internal)?;
             for a in page["result"]["records"].as_array().into_iter().flatten() {

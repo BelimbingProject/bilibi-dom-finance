@@ -4,7 +4,7 @@ use crate::{
     authorize, issued, json as encode, pack_owner, Reports, ReportsError, Result, ISSUE, MODULE,
     SIGN_OFF, VIEW,
 };
-use bilibi_database::{Change, Error, MutationTransaction};
+use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{Approval, Money, Preparer, TotalsQuery};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
@@ -40,12 +40,13 @@ impl Reports {
     /// reviewed write's transaction, then stores them rather than just pins.
     pub async fn conversion_report(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         as_of: Date,
         pins: &ConversionPins,
     ) -> Result<Value> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let tx = client
             .build_transaction()
             .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)

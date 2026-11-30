@@ -21,7 +21,7 @@
 //! drive the Fiscal years page instead: months by name, the year's one main
 //! button ("Close September", then "Close year" once November is closed) and
 //! the confirmations, closing the months through the page.
-use bilibi_database::{pool, Error};
+use bilibi_database::Error;
 use bilibi_finance_ledger::{
     AccountChange, AccountType, Ledger, Money, NewAccount, NewAccountGroup, NewBook, NewEntry,
     NewFiscalYear, NewLine, PostOptions,
@@ -49,13 +49,15 @@ async fn main() -> Outcome<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL")?)?;
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let origin = std::env::var("APP_ORIGIN")?;
-    bilibi_database::migrate(&db, &bilibi_module_registry::discover()?).await?;
-    let app = bilibi_web::App::new(db.clone(), &origin)?;
+    bilibi_database::migrate(db, &bilibi_module_registry::discover()?).await?;
+    let app = bilibi_web::App::new(&pool, &origin)?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     let services = &app.services;
-    install(&db, services).await?;
+    install(db, services).await?;
     db.get().await?.batch_execute(
         "INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES(4,1,'person_4','Alex Admin','human','admin@example.test'),(5,1,'person_5','Lee Viewer','human','viewer@example.test') ON CONFLICT DO NOTHING;
          INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title,work_email) VALUES(3,1,4,1,'Reviewer','admin@example.test'),(4,1,5,1,'Reader','viewer@example.test') ON CONFLICT DO NOTHING;
@@ -79,16 +81,16 @@ async fn main() -> Outcome<()> {
          SELECT setval(pg_get_serial_sequence('users','id'),(SELECT max(id) FROM users));
          SELECT setval(pg_get_serial_sequence('user_identities','id'),(SELECT max(id) FROM user_identities))"
     ).await?;
-    let manager = sign_in(&db, services, 2, 5).await?;
-    let reviewer = sign_in(&db, services, 2, 8).await?;
+    let manager = sign_in(db, services, 2, 5).await?;
+    let reviewer = sign_in(db, services, 2, 8).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     bilibi_finance_walkthrough_fixture::initialize_journal_approvals(
-        &db, services, &manager, COMPANY,
+        db, services, &manager, COMPANY,
     )
     .await?;
 
     let unopened = matches!(
-        ledger.get_book(&manager, COMPANY).await,
+        ledger.get_book(db, &manager, COMPANY).await,
         Err(bilibi_finance_ledger::LedgerError::BookNotOpen)
     );
     let book_proof = std::env::args().any(|arg| arg == "book-proof");
@@ -101,12 +103,13 @@ async fn main() -> Outcome<()> {
             .await?;
     }
     if unopened && book_proof {
-        book_page_proof(&db, services, &manager).await?;
+        book_page_proof(db, services, &manager).await?;
     } else if unopened && std::env::args().any(|arg| arg == "bare") {
         // An adopter who has opened the book and nothing else: the chart is
         // empty, so the starter charts are offered.
         ledger
             .open_book(
+                db,
                 &manager,
                 COMPANY,
                 &NewBook {
@@ -116,17 +119,17 @@ async fn main() -> Outcome<()> {
             )
             .await?;
     } else if unopened && !std::env::args().any(|arg| arg == "empty") {
-        let (account, pin) = seed(&ledger, &manager, &reviewer).await?;
+        let (account, pin) = seed(db, &ledger, &manager, &reviewer).await?;
         if std::env::args().any(|arg| arg == "opening-proof") {
             let first = date(jiff::Zoned::now().year() - 1, 1, 1);
             bilibi_finance_walkthrough_fixture::opening_page::proof(
-                services, &manager, &reviewer, COMPANY, first,
+                db, services, &manager, &reviewer, COMPANY, first,
             )
             .await?;
         } else if std::env::args().any(|arg| arg == "years-proof") {
-            years_proof(services, &manager).await?;
+            years_proof(db, services, &manager).await?;
         } else if !std::env::args().any(|arg| arg == "opening") {
-            period_proof(services, &manager, account, pin).await?;
+            period_proof(db, services, &manager, account, pin).await?;
         }
     }
     println!(
@@ -143,12 +146,14 @@ async fn main() -> Outcome<()> {
 /// A small company's two years: a chart, entries through the months, closed
 /// periods, a closed year, and manual journals in each state.
 async fn seed(
+    db: &mut bilibi_database::Db,
     ledger: &Ledger,
     manager: &bilibi_tenancy::Scope,
     reviewer: &bilibi_tenancy::Scope,
 ) -> Outcome<(i64, i64)> {
     let book = ledger
         .open_book(
+            db,
             manager,
             COMPANY,
             &NewBook {
@@ -180,12 +185,16 @@ async fn seed(
         account.retained_earnings = retained;
         ids.insert(
             code,
-            ledger.create_account(manager, COMPANY, &account).await?.id,
+            ledger
+                .create_account(db, manager, COMPANY, &account)
+                .await?
+                .id,
         );
     }
     // A group over the bank accounts, and the operating account inside it.
     let group = ledger
         .create_account_group(
+            db,
             manager,
             COMPANY,
             &NewAccountGroup::new("1900", "Cash and bank", AccountType::Asset),
@@ -193,6 +202,7 @@ async fn seed(
         .await?;
     ledger
         .update_account(
+            db,
             manager,
             COMPANY,
             ids["1000"],
@@ -207,7 +217,7 @@ async fn seed(
     ids.insert(
         "1010",
         ledger
-            .create_account(manager, COMPANY, &operating)
+            .create_account(db, manager, COMPANY, &operating)
             .await?
             .id,
     );
@@ -216,6 +226,7 @@ async fn seed(
     let first = date(this_year - 1, 1, 1);
     ledger
         .open_fiscal_year(
+            db,
             manager,
             COMPANY,
             &NewFiscalYear {
@@ -225,7 +236,7 @@ async fn seed(
         )
         .await?;
     ledger
-        .open_fiscal_year(manager, COMPANY, &NewFiscalYear::default())
+        .open_fiscal_year(db, manager, COMPANY, &NewFiscalYear::default())
         .await?;
 
     if std::env::args().any(|arg| arg.starts_with("opening")) {
@@ -233,12 +244,13 @@ async fn seed(
     }
 
     let money = |text: &str| Money::parse(text, units);
-    let post = |day: Date,
-                description: &str,
-                reference: Option<&str>,
-                debit: &str,
-                credit: &str,
-                amount: &str| {
+    let post = async |db: &mut bilibi_database::Db,
+                      day: Date,
+                      description: &str,
+                      reference: Option<&str>,
+                      debit: &str,
+                      credit: &str,
+                      amount: &str| {
         let entry = NewEntry {
             entry_date: day,
             description: description.into(),
@@ -248,14 +260,13 @@ async fn seed(
                 NewLine::credit(ids[credit], money(amount).expect("fixture amount")),
             ],
         };
-        async move {
-            ledger
-                .post_entry(manager, COMPANY, &entry, &PostOptions::default())
-                .await
-        }
+        ledger
+            .post_entry(db, manager, COMPANY, &entry, &PostOptions::default())
+            .await
     };
     let last = this_year - 1;
     post(
+        db,
         date(last, 1, 2),
         "Shareholders' capital paid in",
         Some("CAP-001"),
@@ -265,6 +276,7 @@ async fn seed(
     )
     .await?;
     post(
+        db,
         date(last, 2, 10),
         "Equipment bought",
         Some("INV-7781"),
@@ -275,6 +287,7 @@ async fn seed(
     .await?;
     for month in 3..=11 {
         post(
+            db,
             date(last, month, 15),
             "Sales for the month",
             None,
@@ -284,6 +297,7 @@ async fn seed(
         )
         .await?;
         post(
+            db,
             date(last, month, 20),
             "Rent for the month",
             Some("RENT"),
@@ -293,6 +307,7 @@ async fn seed(
         )
         .await?;
         post(
+            db,
             date(last, month, 28),
             "Salaries for the month",
             None,
@@ -303,6 +318,7 @@ async fn seed(
         .await?;
     }
     post(
+        db,
         date(last, 12, 5),
         "Service income, consulting",
         Some("SVC-12"),
@@ -312,6 +328,7 @@ async fn seed(
     )
     .await?;
     post(
+        db,
         date(last, 12, 31),
         "Bank charges for the year",
         None,
@@ -322,6 +339,7 @@ async fn seed(
     .await?;
     for month in 1..=9 {
         post(
+            db,
             date(this_year, month, 14),
             "Sales for the month",
             None,
@@ -331,6 +349,7 @@ async fn seed(
         )
         .await?;
         post(
+            db,
             date(this_year, month, 20),
             "Rent for the month",
             Some("RENT"),
@@ -340,6 +359,7 @@ async fn seed(
         )
         .await?;
         post(
+            db,
             date(this_year, month, 27),
             "Salaries for the month",
             None,
@@ -350,6 +370,7 @@ async fn seed(
         .await?;
     }
     let wrong = post(
+        db,
         date(this_year, 9, 30),
         "Office supplies, wrong account",
         Some("EXP-221"),
@@ -360,13 +381,13 @@ async fn seed(
     .await?;
 
     // Close last year, then the first eight periods of this one.
-    let years = ledger.list_fiscal_years(manager, COMPANY).await?;
+    let years = ledger.list_fiscal_years(db, manager, COMPANY).await?;
     ledger
-        .close_fiscal_year(manager, COMPANY, years[0].id, &Default::default())
+        .close_fiscal_year(db, manager, COMPANY, years[0].id, &Default::default())
         .await?;
     for period in years[1].periods.iter().take(8) {
         ledger
-            .close_period(manager, COMPANY, period.id, None)
+            .close_period(db, manager, COMPANY, period.id, None)
             .await?;
     }
 
@@ -384,6 +405,7 @@ async fn seed(
         };
     let approved = ledger
         .submit_journal(
+            db,
             manager,
             COMPANY,
             &adjustment(
@@ -396,10 +418,11 @@ async fn seed(
         )
         .await?;
     ledger
-        .approve_journal(reviewer, COMPANY, approved.id)
+        .approve_journal(db, reviewer, COMPANY, approved.id)
         .await?;
     let rejected = ledger
         .submit_journal(
+            db,
             manager,
             COMPANY,
             &adjustment(
@@ -413,6 +436,7 @@ async fn seed(
         .await?;
     ledger
         .reject_journal(
+            db,
             reviewer,
             COMPANY,
             rejected.id,
@@ -421,6 +445,7 @@ async fn seed(
         .await?;
     ledger
         .submit_journal(
+            db,
             manager,
             COMPANY,
             &adjustment(
@@ -444,7 +469,7 @@ async fn seed(
 /// it, every currency is offered, opening the book in MYR enables MYR in the
 /// same write, and the page hands the person to Chart of accounts.
 async fn book_page_proof(
-    db: &bilibi_database::Db,
+    db: &mut bilibi_database::Db,
     services: &Services,
     manager: &Scope,
 ) -> Outcome<()> {
@@ -452,6 +477,7 @@ async fn book_page_proof(
     let login = services
         .get::<bilibi_core::user::UserService>("core/user.accounts")?
         .login(
+            db,
             "manager@other.example.test",
             bilibi_finance_walkthrough_fixture::PASSWORD,
         )
@@ -459,11 +485,12 @@ async fn book_page_proof(
     assert!(!login.pending);
     let pages = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
     let path = HashMap::from([("id".to_owned(), COMPANY.to_string())]);
-    let mount = || async {
+    let mount = async |db: &mut bilibi_database::Db| {
         Ok::<State, Box<dyn std::error::Error>>(
             pages
                 .0
                 .mount(PageRequest {
+                    db,
                     operation: "book",
                     scope: Some(manager),
                     path: &path,
@@ -475,7 +502,7 @@ async fn book_page_proof(
                 .expect("the book page mounts"),
         )
     };
-    let used = || async {
+    let used = async |db: &bilibi_database::Db| {
         Ok::<i64, Box<dyn std::error::Error>>(
             db.get()
                 .await?
@@ -491,16 +518,14 @@ async fn book_page_proof(
     // The tenant has used no currency and the manager manages no currency:
     // the contract an agent calls still offers every current one.
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
-    let mut client = db.get().await?;
     let currencies = registry
-        .call(
-            &mut **client,
+        .read(
+            db,
             manager,
             "finance.ledger.book.currencies",
             &json!({"company_id":COMPANY}),
         )
         .await?;
-    drop(client);
     assert_eq!(currencies["result"]["reference"], "iso4217");
     assert!(
         currencies["result"]["currencies"]
@@ -511,8 +536,8 @@ async fn book_page_proof(
         "every current currency should be offered: {currencies}"
     );
 
-    let mut state = mount().await?;
-    let offered = update(&mut state, manager, LiveInput::Refresh).await?;
+    let mut state = mount(db).await?;
+    let offered = update(db, &mut state, manager, LiveInput::Refresh).await?;
     has(&offered, "ledger-book-back");
     has(&offered, "ledger-book-currency-code");
     has(&offered, "MYR Malaysian");
@@ -527,17 +552,17 @@ async fn book_page_proof(
     }
     // Choosing a currency brings its standard decimal places (MYR: 2).
     let cleared = json!({"type":"validate","book[currency_code]":"","book[minor_units]":"0","book[approver]":"someone_else"});
-    act(&mut state, manager, &login.token, &cleared).await?;
+    act(db, &mut state, manager, &login.token, &cleared).await?;
     let chosen = json!({"type":"validate","book[currency_code]":"MYR","book[minor_units]":"0","book[approver]":"someone_else"});
-    let chosen = act(&mut state, manager, &login.token, &chosen).await?;
+    let chosen = act(db, &mut state, manager, &login.token, &chosen).await?;
     lacks(&chosen, "also enables");
     let review = json!({"type":"review_open"});
-    let review = act(&mut state, manager, &login.token, &review).await?;
+    let review = act(db, &mut state, manager, &login.token, &review).await?;
     has(&review, "ledger-book-confirm");
     lacks(&review, "also enables");
-    assert_eq!(used().await?, 0, "the review marked MYR used");
+    assert_eq!(used(db).await?, 0, "the review marked MYR used");
     let open = json!({"type":"open_book"});
-    let opened = act(&mut state, manager, &login.token, &open).await?;
+    let opened = act(db, &mut state, manager, &login.token, &open).await?;
     assert_eq!(
         opened.redirect.as_deref(),
         Some(format!("/finance/ledger/accounts?company={COMPANY}").as_str()),
@@ -549,20 +574,21 @@ async fn book_page_proof(
     );
     let book = services
         .get::<Ledger>(bilibi_finance_ledger::SERVICE)?
-        .get_book(manager, COMPANY)
+        .get_book(db, manager, COMPANY)
         .await?;
     assert_eq!(
         (book.currency_code.as_str(), book.minor_units.get()),
         ("MYR", 2)
     );
-    assert_eq!(used().await?, 1, "opening the book should mark MYR used");
-    let mut opened_page = mount().await?;
-    let seen = update(&mut opened_page, manager, LiveInput::Refresh).await?;
+    assert_eq!(used(db).await?, 1, "opening the book should mark MYR used");
+    let mut opened_page = mount(db).await?;
+    let seen = update(db, &mut opened_page, manager, LiveInput::Refresh).await?;
     has(&seen, "ledger-book-controls-change");
     let viewer = bilibi_finance_walkthrough_fixture::sign_in(db, services, 2, 9).await?;
     let mut viewer_page = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "book",
             scope: Some(&viewer),
             path: &path,
@@ -572,7 +598,7 @@ async fn book_page_proof(
         })
         .await?
         .expect("the book page mounts for a reader");
-    let read = update(&mut viewer_page, &viewer, LiveInput::Refresh).await?;
+    let read = update(db, &mut viewer_page, &viewer, LiveInput::Refresh).await?;
     has(&read, "ledger-book-controls");
     lacks(&read, "ledger-book-controls-change");
     println!(
@@ -586,23 +612,29 @@ async fn book_page_proof(
 /// its name, the open year's one main button is its next month, the
 /// confirmation and the message name the month, and "Close year" appears only
 /// when the last month alone is open.
-async fn years_proof(services: &Services, manager: &Scope) -> Outcome<()> {
+async fn years_proof(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    manager: &Scope,
+) -> Outcome<()> {
     let login = services
         .get::<bilibi_core::user::UserService>("core/user.accounts")?
         .login(
+            db,
             "manager@other.example.test",
             bilibi_finance_walkthrough_fixture::PASSWORD,
         )
         .await?;
     assert!(!login.pending);
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-    let years = ledger.list_fiscal_years(manager, COMPANY).await?;
+    let years = ledger.list_fiscal_years(db, manager, COMPANY).await?;
     let (last, this) = (&years[0], &years[1]);
     let year = this.start_date.year();
     let pages = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
     let mut state = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "years",
             scope: Some(manager),
             path: &HashMap::new(),
@@ -612,7 +644,7 @@ async fn years_proof(services: &Services, manager: &Scope) -> Outcome<()> {
         })
         .await?
         .expect("the fiscal years page mounts");
-    let page = update(&mut state, manager, LiveInput::Refresh).await?;
+    let page = update(db, &mut state, manager, LiveInput::Refresh).await?;
     has(&page, &format!("January to December {year}"));
     has(&page, &format!("January to December {}", year - 1));
     has(&page, &format!("September {year}"));
@@ -627,7 +659,7 @@ async fn years_proof(services: &Services, manager: &Scope) -> Outcome<()> {
         let period = &this.periods[8 + index];
         let choose =
             json!({"type":"choose","action":format!("close_period:{COMPANY}:{}", period.id)});
-        let asked = act(&mut state, manager, &login.token, &choose).await?;
+        let asked = act(db, &mut state, manager, &login.token, &choose).await?;
         has(&asked, &format!("Close {month} {year}?"));
         has(
             &asked,
@@ -635,6 +667,7 @@ async fn years_proof(services: &Services, manager: &Scope) -> Outcome<()> {
         );
         lacks(&asked, "Private other-tenant company)");
         let done = act(
+            db,
             &mut state,
             manager,
             &login.token,
@@ -656,7 +689,7 @@ async fn years_proof(services: &Services, manager: &Scope) -> Outcome<()> {
     // A name the button did not carry: a month that is not there is refused
     // in plain words and nothing opens.
     let gone = json!({"type":"choose","action":format!("close_period:{COMPANY}:0")});
-    let refused = act(&mut state, manager, &login.token, &gone).await?;
+    let refused = act(db, &mut state, manager, &login.token, &gone).await?;
     has(
         &refused,
         "Nothing was changed. Reload the page and try again.",
@@ -664,11 +697,12 @@ async fn years_proof(services: &Services, manager: &Scope) -> Outcome<()> {
     lacks(&refused, "ledger-choice-confirm");
 
     let reopen = json!({"type":"choose","action":format!("reopen_period:{COMPANY}:{}", this.periods[10].id)});
-    let asked = act(&mut state, manager, &login.token, &reopen).await?;
+    let asked = act(db, &mut state, manager, &login.token, &reopen).await?;
     has(&asked, &format!("Reopen November {year}"));
     let reason = json!({"type":"validate","reopen[reason]":"An October bill arrived late."});
-    act(&mut state, manager, &login.token, &reason).await?;
+    act(db, &mut state, manager, &login.token, &reason).await?;
     let reopened = act(
+        db,
         &mut state,
         manager,
         &login.token,
@@ -686,6 +720,7 @@ async fn years_proof(services: &Services, manager: &Scope) -> Outcome<()> {
 
 /// A page event that writes, with the person's session credential.
 async fn act(
+    db: &mut bilibi_database::Db,
     state: &mut State,
     scope: &Scope,
     credential: &str,
@@ -693,6 +728,7 @@ async fn act(
 ) -> Outcome<LiveBody> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential,
             input: LiveInput::Event(event),
@@ -700,9 +736,15 @@ async fn act(
         .await?)
 }
 
-async fn update(state: &mut State, scope: &Scope, input: LiveInput<'_>) -> Outcome<LiveBody> {
+async fn update(
+    db: &mut bilibi_database::Db,
+    state: &mut State,
+    scope: &Scope,
+    input: LiveInput<'_>,
+) -> Outcome<LiveBody> {
     Ok(state
         .update(LiveRequest {
+            db,
             scope,
             credential: "",
             input,
@@ -711,6 +753,7 @@ async fn update(state: &mut State, scope: &Scope, input: LiveInput<'_>) -> Outco
 }
 
 async fn mount(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &Scope,
     query: &HashMap<String, String>,
@@ -719,6 +762,7 @@ async fn mount(
     Ok(pages
         .0
         .mount(PageRequest {
+            db,
             operation: "journals",
             scope: Some(scope),
             path: &HashMap::new(),
@@ -766,7 +810,13 @@ fn shows_all_dates(body: &LiveBody) {
 /// seeded entries: All dates by default, a preset, the custom range dialog
 /// (refused, cancelled, applied with both ends inclusive), the return to All
 /// dates, a `to`-only address, and the first-entry reset on every new period.
-async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64) -> Outcome<()> {
+async fn period_proof(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    scope: &Scope,
+    account: i64,
+    pin: i64,
+) -> Outcome<()> {
     const FILTER: &str = "ledger-journals-period";
     let last = jiff::Zoned::now().year() - 1;
     let none = HashMap::new();
@@ -782,8 +832,8 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
     let clear = json!({"type": format!("period_clear:{FILTER}")});
     let (march_15, march_20, march_28) = (date(last, 3, 15), date(last, 3, 20), date(last, 3, 28));
 
-    let mut state = mount(services, scope, &none).await?;
-    let every = update(&mut state, scope, LiveInput::Refresh).await?;
+    let mut state = mount(db, services, scope, &none).await?;
+    let every = update(db, &mut state, scope, LiveInput::Refresh).await?;
     assert!(every.rows > 3 && every.rows < 100, "{} entries", every.rows);
     shows_all_dates(&every);
     has(&every, "All dates");
@@ -796,14 +846,14 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
         "approved journal must appear only as its entry"
     );
     let waiting_filter = json!({"type":"filters", "filters[status]":"submitted"});
-    let waiting = update(&mut state, scope, LiveInput::Event(&waiting_filter)).await?;
+    let waiting = update(db, &mut state, scope, LiveInput::Event(&waiting_filter)).await?;
     has(&waiting, "Accrue October salaries");
     lacks(&waiting, "Accrue September audit fee");
     let rejected_filter = json!({"type":"filters", "filters[status]":"rejected"});
-    let rejected = update(&mut state, scope, LiveInput::Event(&rejected_filter)).await?;
+    let rejected = update(db, &mut state, scope, LiveInput::Event(&rejected_filter)).await?;
     has(&rejected, "Write off a receivable");
     lacks(&rejected, "Accrue October salaries");
-    update(&mut state, scope, LiveInput::Params(&none)).await?;
+    update(db, &mut state, scope, LiveInput::Params(&none)).await?;
     let first_id = every
         .html
         .split("id=\"ledger-entry-")
@@ -817,10 +867,10 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
         "after".to_owned(),
         format!("2000-01-02T00:00:00.000000|{first_id}|entry"),
     )]);
-    let mut paged = mount(services, scope, &after).await?;
-    let later = update(&mut paged, scope, LiveInput::Refresh).await?;
+    let mut paged = mount(db, services, scope, &after).await?;
+    let later = update(db, &mut paged, scope, LiveInput::Refresh).await?;
     assert!(later.query.contains_key("after"));
-    let today = update(&mut paged, scope, LiveInput::Event(&select("today"))).await?;
+    let today = update(db, &mut paged, scope, LiveInput::Event(&select("today"))).await?;
     assert!(!today.query.contains_key("after"));
     assert_eq!(today.query["period"], "today");
     assert_eq!(today.query["from"], today.query["to"]);
@@ -830,10 +880,11 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
     lacks(&today, "ledger-journals-period-all");
 
     // A refused range and Cancel leave the applied preset as it was.
-    let open = update(&mut paged, scope, LiveInput::Event(&select("custom"))).await?;
+    let open = update(db, &mut paged, scope, LiveInput::Event(&select("custom"))).await?;
     has(&open, "ledger-journals-period-range");
     address(&open);
     let refused = update(
+        db,
         &mut paged,
         scope,
         LiveInput::Event(&apply(march_28, march_15)),
@@ -842,19 +893,20 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
     has(&refused, "Start date must be on or before end date.");
     assert_eq!(refused.query["period"], "today");
     assert_eq!(refused.query["from"], today.query["from"]);
-    let cancelled = update(&mut paged, scope, LiveInput::Event(&cancel)).await?;
+    let cancelled = update(db, &mut paged, scope, LiveInput::Event(&cancel)).await?;
     lacks(&cancelled, "ledger-journals-period-range");
     assert_eq!(cancelled.query["period"], "today");
     assert_eq!(cancelled.query["from"], today.query["from"]);
 
     // From All dates the dialog opens on a recent range, not on the date
     // field's limits, and Cancel stays on All dates.
-    let open = update(&mut state, scope, LiveInput::Event(&select("custom"))).await?;
+    let open = update(db, &mut state, scope, LiveInput::Event(&select("custom"))).await?;
     has(&open, "ledger-journals-period-range");
     lacks(&open, "value=\"0001-01-01\"");
     lacks(&open, "value=\"9999-12-31\"");
     address(&open);
     let refused = update(
+        db,
         &mut state,
         scope,
         LiveInput::Event(&apply(march_28, march_15)),
@@ -862,12 +914,13 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
     .await?;
     has(&refused, "Start date must be on or before end date.");
     all_dates(&refused);
-    let cancelled = update(&mut state, scope, LiveInput::Event(&cancel)).await?;
+    let cancelled = update(db, &mut state, scope, LiveInput::Event(&cancel)).await?;
     lacks(&cancelled, "ledger-journals-period-range");
     shows_all_dates(&cancelled);
 
     // Both ends of a custom range are inclusive.
     let span = update(
+        db,
         &mut state,
         scope,
         LiveInput::Event(&apply(march_15, march_28)),
@@ -879,6 +932,7 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
     assert_eq!(span.rows, 3);
     address(&span);
     let one = update(
+        db,
         &mut state,
         scope,
         LiveInput::Event(&apply(march_28, march_28)),
@@ -887,21 +941,23 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
     assert_eq!(one.rows, 1);
 
     // Reload keeps the range; Back to the bare address is All dates.
-    let reloaded = update(&mut state, scope, LiveInput::Params(&span.query)).await?;
+    let reloaded = update(db, &mut state, scope, LiveInput::Params(&span.query)).await?;
     assert_eq!(reloaded.rows, 3);
     assert_eq!(reloaded.query, span.query);
-    let back = update(&mut state, scope, LiveInput::Params(&none)).await?;
+    let back = update(db, &mut state, scope, LiveInput::Params(&none)).await?;
     assert_eq!(back.rows, every.rows);
     shows_all_dates(&back);
 
     // The date field's own limits are no range: applying them is All dates.
     update(
+        db,
         &mut state,
         scope,
         LiveInput::Event(&apply(march_15, march_28)),
     )
     .await?;
     let widest = update(
+        db,
         &mut state,
         scope,
         LiveInput::Event(&apply(date(1, 1, 1), date(9999, 12, 31))),
@@ -915,11 +971,12 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
         ("account".to_owned(), account.to_string()),
         ("through".to_owned(), pin.to_string()),
     ]);
-    let mut kept = mount(services, scope, &keep).await?;
-    let base = update(&mut kept, scope, LiveInput::Refresh).await?;
+    let mut kept = mount(db, services, scope, &keep).await?;
+    let base = update(db, &mut kept, scope, LiveInput::Refresh).await?;
     assert!(base.rows > 0 && base.rows <= every.rows);
     shows_all_dates(&base);
     let ranged = update(
+        db,
         &mut kept,
         scope,
         LiveInput::Event(&apply(march_15, march_28)),
@@ -928,7 +985,7 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
     assert_eq!(ranged.rows, 3);
     assert_eq!(ranged.query["account"], account.to_string());
     assert_eq!(ranged.query["through"], pin.to_string());
-    let cleared = update(&mut kept, scope, LiveInput::Event(&clear)).await?;
+    let cleared = update(db, &mut kept, scope, LiveInput::Event(&clear)).await?;
     assert_eq!(cleared.rows, base.rows);
     assert_eq!(cleared.query["account"], account.to_string());
     assert_eq!(cleared.query["through"], pin.to_string());
@@ -937,16 +994,17 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
     // The trial balance opens the list with a `to` and no `from`: the start
     // stays open, in the address and in the list.
     let to_only = HashMap::from([("to".to_owned(), march_20.to_string())]);
-    let mut opened = mount(services, scope, &to_only).await?;
-    let until = update(&mut opened, scope, LiveInput::Refresh).await?;
+    let mut opened = mount(db, services, scope, &to_only).await?;
+    let until = update(db, &mut opened, scope, LiveInput::Refresh).await?;
     assert_eq!(until.query["to"], march_20.to_string());
     for key in ["period", "from"] {
         assert!(!until.query.contains_key(key), "{key} is in the address");
     }
     address(&until);
     has(&until, "ledger-journals-period-clear");
-    let mut bounded = mount(services, scope, &none).await?;
+    let mut bounded = mount(db, services, scope, &none).await?;
     let january = update(
+        db,
         &mut bounded,
         scope,
         LiveInput::Event(&apply(date(last, 1, 1), march_20)),
@@ -954,7 +1012,7 @@ async fn period_proof(services: &Services, scope: &Scope, account: i64, pin: i64
     .await?;
     assert!(until.rows > 0 && until.rows < every.rows);
     assert_eq!(until.rows, january.rows);
-    let everything = update(&mut opened, scope, LiveInput::Event(&clear)).await?;
+    let everything = update(db, &mut opened, scope, LiveInput::Event(&clear)).await?;
     assert_eq!(everything.rows, every.rows);
     shows_all_dates(&everything);
 

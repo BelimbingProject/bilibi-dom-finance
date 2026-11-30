@@ -88,31 +88,31 @@ impl Book {
         }
     }
 
-    async fn view(&mut self, scope: &Scope) -> Result<LiveBody> {
+    async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
         let mut body = Html::EMPTY;
         if !self
             .pages
-            .companies(scope)
+            .companies(db, scope)
             .await?
             .iter()
             .any(|c| c.id == self.company)
         {
             body.push(&no_company("ledger-book-no-company")?);
         } else {
-            match self.pages.book_in(scope, self.company).await? {
+            match self.pages.book_in(db, scope, self.company).await? {
                 Err(refused) => {
                     body.push(&unavailable("ledger-book-refused", "the book", &refused)?)
                 }
                 Ok(state) => match &state.book {
-                    Some(book) => body.push(&self.facts(scope, &state, book).await?),
+                    Some(book) => body.push(&self.facts(db, scope, &state, book).await?),
                     None => {
-                        self.load_options(scope).await?;
-                        body.push(&self.open_form(scope).await?)
+                        self.load_options(db, scope).await?;
+                        body.push(&self.open_form(db, scope).await?)
                     }
                 },
             }
         }
-        let company_name = self.pages.company_name_in(scope, self.company).await?;
+        let company_name = self.pages.company_name_in(db, scope, self.company).await?;
         let mut page = render(Header {
             title: Html::text("Book"),
             subtitle: &company_name,
@@ -141,10 +141,11 @@ impl Book {
 
     /// The currency list and the proposal, read through the same contract an
     /// agent calls; the first read fills the form with the proposal.
-    async fn load_options(&mut self, scope: &Scope) -> Result<()> {
+    async fn load_options(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.options = match self
             .pages
             .read_in(
+                db,
                 scope,
                 self.company,
                 "finance.ledger.book.currencies",
@@ -167,15 +168,19 @@ impl Book {
 
     async fn facts(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         state: &view::BookState,
         book: &view::BookRow,
     ) -> Result<Html> {
         let can_change = self
             .pages
-            .allowed(scope, MANAGE_CONTROLLED_BOOKKEEPING)
+            .allowed(db, scope, MANAGE_CONTROLLED_BOOKKEEPING)
             .await?
-            || self.pages.allowed(scope, MANAGE_DUTY_SEPARATION).await?;
+            || self
+                .pages
+                .allowed(db, scope, MANAGE_DUTY_SEPARATION)
+                .await?;
         let controlled = state
             .controlled_bookkeeping
             .as_ref()
@@ -285,8 +290,8 @@ impl Book {
         Ok(html)
     }
 
-    async fn open_form(&self, scope: &Scope) -> Result<Html> {
-        if !self.pages.allowed(scope, MANAGE_ACCOUNTS).await? {
+    async fn open_form(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Html> {
+        if !self.pages.allowed(db, scope, MANAGE_ACCOUNTS).await? {
             return render(
                 bilibi_ui::EmptyState::missing(
                     "The book is not open yet",
@@ -475,7 +480,7 @@ impl Book {
                 id: "ledger-book-confirm",
                 consequence: &format!(
                     "Open the book for {} in {label} with {units} decimal places?",
-                    self.pages.company_name_in(scope, self.company).await?
+                    self.pages.company_name_in(db, scope, self.company).await?
                 ),
                 detail: &detail,
                 confirm: "Open the book",
@@ -525,7 +530,7 @@ impl LiveState<Scope, Error> for Book {
                         let units: i64 = self.units.parse().unwrap_or(-1);
                         match self
                             .pages
-                            .review_in(
+                            .review_in(r.db,
                                 r.scope,
                                 self.company,
                                 r.credential,
@@ -543,15 +548,16 @@ impl LiveState<Scope, Error> for Book {
                     "cancel_open" => self.review = None,
                     "open_book" => {
                         let Some(review) = self.review.take() else {
-                            return self.view(r.scope).await;
+                            return self.view(r.db, r.scope).await;
                         };
                         if review.input["company_id"].as_i64() != Some(self.company) {
                             self.notice = "The company changed. Review the book again.".into();
-                            return self.view(r.scope).await;
+                            return self.view(r.db, r.scope).await;
                         }
                         match self
                             .pages
                             .commit(
+                                r.db,
                                 r.scope,
                                 r.credential,
                                 "open_book",
@@ -576,7 +582,7 @@ impl LiveState<Scope, Error> for Book {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.scope).await
+            self.view(r.db, r.scope).await
         })
     }
 }
