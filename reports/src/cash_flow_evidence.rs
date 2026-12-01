@@ -5,6 +5,7 @@
 use crate::cash_flow::{
     CashFlowAmbiguousEntry, CashFlowClassification, CashFlowDirection, CashFlowRow,
 };
+use crate::cash_flow_engine::{is_unambiguous_wc_entry, split_entry};
 use crate::statement::Column as Totals;
 use crate::{auditor_pack::Sources, Period, ReportsError, Result, VIEW};
 use bilibi_finance_fixed_assets::{DisposalEvidence, FixedAssetsError};
@@ -24,16 +25,26 @@ const AMBIGUOUS_REASON: &str = "Compound entry mixes or nets investing/financing
     cash flows can be established.";
 
 pub(crate) const PAYABLES_MODULE: &str = "finance/payables";
+pub(crate) const RECEIVABLES_MODULE: &str = "finance/receivables";
 pub(crate) const FIXED_ASSETS_MODULE: &str = "finance/fixed_assets";
+
+#[derive(Clone, Debug)]
+pub(crate) struct DisposalCollectionAllocation {
+    pub settled_account_id: i64,
+    pub cost_account_id: i64,
+    pub signed_amount: Money,
+}
 
 #[derive(Default)]
 pub(crate) struct SourceEvidence {
     pub payables_payments: HashMap<i64, PaymentSettlementEvidence>,
     pub fixed_asset_disposals: HashMap<i64, DisposalEvidence>,
+    pub disposal_collections: HashMap<i64, Vec<DisposalCollectionAllocation>>,
 }
 
 /// Paginated non-closing entries read through [`Ledger::list_entries_on`] at a
-/// single `through_entry_number`, bounded by `[from, to]`.
+/// single `through_entry_number`, bounded by `[from, to]` and optional account.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn list_non_closing_entries(
     ledger: &Ledger,
     client: &(impl GenericClient + Sync),
@@ -41,6 +52,7 @@ pub(crate) async fn list_non_closing_entries(
     company_id: i64,
     from: Option<Date>,
     to: Option<Date>,
+    account_id: Option<i64>,
     through_entry_number: i64,
 ) -> Result<Vec<Entry>> {
     let mut all = Vec::new();
@@ -56,7 +68,7 @@ pub(crate) async fn list_non_closing_entries(
                     to,
                     limit: Some(PAGE_LIMIT),
                     after,
-                    account_id: None,
+                    account_id,
                     through_entry_number: Some(through_entry_number),
                     exclude_closing: true,
                 },
@@ -345,24 +357,148 @@ fn map_assets_error(error: FixedAssetsError) -> ReportsError {
     }
 }
 
+struct OpenDisposal {
+    event_id: i64,
+    entry_id: i64,
+    cost_account_id: i64,
+    remaining: Money,
+}
+
+fn trace_disposal_collections_for_account(
+    s_acct: i64,
+    disposals: &[&DisposalEvidence],
+    entries: &[Entry],
+    by_id: &HashMap<i64, &Account>,
+    cash_membership: &BTreeMap<i64, usize>,
+    classifications: &HashMap<i64, CashFlowClassification>,
+    disposal_collections: &mut HashMap<i64, Vec<DisposalCollectionAllocation>>,
+) {
+    let by_disp_entry: HashMap<i64, &DisposalEvidence> =
+        disposals.iter().map(|d| (d.entry_id, *d)).collect();
+    let mut open: Vec<OpenDisposal> = Vec::new();
+    let mut settled_by_entry: HashMap<i64, Vec<(i64, i64, Money)>> = HashMap::new();
+
+    for entry in entries {
+        if let Some(disp) = by_disp_entry.get(&entry.id) {
+            open.push(OpenDisposal {
+                event_id: disp.event_id,
+                entry_id: disp.entry_id,
+                cost_account_id: disp.cost_account_id,
+                remaining: disp.proceeds,
+            });
+            continue;
+        }
+        if let Some(orig_id) = entry.reverses_entry_id {
+            if let Some(disp) = open.iter_mut().find(|o| o.entry_id == orig_id) {
+                disp.remaining = Money::ZERO;
+                continue;
+            }
+            if let Some(prev) = settled_by_entry.get(&orig_id) {
+                let mut allocs = Vec::with_capacity(prev.len());
+                for &(event_id, cost_account_id, amt) in prev {
+                    if let Some(slot) = open.iter_mut().find(|o| o.event_id == event_id) {
+                        slot.remaining = slot.remaining + amt;
+                    }
+                    allocs.push(DisposalCollectionAllocation {
+                        settled_account_id: s_acct,
+                        cost_account_id,
+                        signed_amount: -amt,
+                    });
+                }
+                disposal_collections
+                    .entry(entry.id)
+                    .or_default()
+                    .extend(allocs);
+                continue;
+            }
+        }
+        if entry.owner.as_ref().is_some_and(|o| {
+            matches!(
+                o.module.as_str(),
+                FIXED_ASSETS_MODULE | PAYABLES_MODULE | RECEIVABLES_MODULE
+            )
+        }) {
+            continue;
+        }
+        if !open.iter().any(|o| o.remaining.is_positive()) {
+            continue;
+        }
+        let split = split_entry(entry, by_id, cash_membership, classifications);
+        if !(split.cash_delta.is_positive()
+            && split.cash_in.is_positive()
+            && is_unambiguous_wc_entry(&split))
+        {
+            continue;
+        }
+        let credit_on_s: Money = split
+            .bs_wc
+            .iter()
+            .filter(|(id, amt)| *id == s_acct && amt.is_positive())
+            .map(|(_, amt)| *amt)
+            .sum();
+        if !credit_on_s.is_positive() {
+            continue;
+        }
+        let mut left = credit_on_s;
+        let mut settled = Vec::new();
+        if let Some(exact) = open.iter_mut().find(|o| o.remaining == left) {
+            exact.remaining = Money::ZERO;
+            settled.push((exact.event_id, exact.cost_account_id, left));
+        } else {
+            for o in &mut open {
+                if !left.is_positive() {
+                    break;
+                }
+                if !o.remaining.is_positive() {
+                    continue;
+                }
+                let take = if o.remaining <= left {
+                    o.remaining
+                } else {
+                    left
+                };
+                o.remaining = o.remaining - take;
+                left = left - take;
+                settled.push((o.event_id, o.cost_account_id, take));
+            }
+        }
+        if !settled.is_empty() {
+            let allocs: Vec<DisposalCollectionAllocation> = settled
+                .iter()
+                .map(|&(_, cost_account_id, take)| DisposalCollectionAllocation {
+                    settled_account_id: s_acct,
+                    cost_account_id,
+                    signed_amount: take,
+                })
+                .collect();
+            disposal_collections
+                .entry(entry.id)
+                .or_default()
+                .extend(allocs);
+            settled_by_entry.insert(entry.id, settled);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn load_source_evidence(
     sources: &Sources,
+    ledger: &Ledger,
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,
     periods: &[Period],
     period_entries: &[&[Entry]],
+    accounts: &[Account],
+    cash_membership: &BTreeMap<i64, usize>,
+    classifications: &HashMap<i64, CashFlowClassification>,
     through_entry_number: i64,
 ) -> Result<SourceEvidence> {
     let mut payment_ids = BTreeSet::new();
-    let mut event_ids = BTreeSet::new();
     for (period, entries) in periods.iter().zip(period_entries) {
         for entry in active_entries_for_period(entries, *period, through_entry_number) {
             if let Some(pid) = parse_owner_id(entry.owner.as_ref(), PAYABLES_MODULE, "payment:") {
                 payment_ids.insert(pid);
-            }
-            if let Some(eid) = parse_owner_id(entry.owner.as_ref(), FIXED_ASSETS_MODULE, "event:") {
-                event_ids.insert(eid);
             }
         }
     }
@@ -375,14 +511,65 @@ pub(crate) async fn load_source_evidence(
             .map_err(map_payables_error)?;
         out.payables_payments.insert(pid, evidence);
     }
-    for eid in event_ids {
-        if let Some(evidence) = sources
-            .fixed_assets
-            .disposal_evidence_on(client, scope, company_id, eid, VIEW)
-            .await
-            .map_err(map_assets_error)?
-        {
-            out.fixed_asset_disposals.insert(eid, evidence);
+    let disposals = sources
+        .fixed_assets
+        .list_disposal_evidence_on(client, scope, company_id, through_entry_number, VIEW)
+        .await
+        .map_err(map_assets_error)?;
+    let mut credit_disposals: BTreeMap<i64, Vec<DisposalEvidence>> = BTreeMap::new();
+    for disp in disposals {
+        if disp.proceeds.is_positive() {
+            if let Some(s_acct) = disp.settlement_account_id {
+                let cls = classifications
+                    .get(&s_acct)
+                    .copied()
+                    .unwrap_or(CashFlowClassification::Excluded);
+                if !cash_membership.contains_key(&s_acct)
+                    && cls == CashFlowClassification::OperatingWorkingCapital
+                {
+                    credit_disposals
+                        .entry(s_acct)
+                        .or_default()
+                        .push(disp.clone());
+                }
+            }
+        }
+        out.fixed_asset_disposals.insert(disp.event_id, disp);
+    }
+    if let Some(max_to) = periods.iter().map(|p| p.to).max() {
+        let by_id: HashMap<i64, &Account> = accounts
+            .iter()
+            .filter(|a| !a.is_group)
+            .map(|a| (a.id, a))
+            .collect();
+        for (s_acct, mut disps) in credit_disposals {
+            disps.sort_by_key(|d| (d.effective_date, d.entry_number));
+            let min_from = disps[0].effective_date;
+            if min_from > max_to {
+                continue;
+            }
+            let mut entries = list_non_closing_entries(
+                ledger,
+                client,
+                scope,
+                company_id,
+                Some(min_from),
+                Some(max_to),
+                Some(s_acct),
+                through_entry_number,
+            )
+            .await?;
+            entries.sort_by_key(|e| (e.entry_date, e.entry_number));
+            let disp_refs: Vec<&DisposalEvidence> = disps.iter().collect();
+            trace_disposal_collections_for_account(
+                s_acct,
+                &disp_refs,
+                &entries,
+                &by_id,
+                cash_membership,
+                classifications,
+                &mut out.disposal_collections,
+            );
         }
     }
     Ok(out)

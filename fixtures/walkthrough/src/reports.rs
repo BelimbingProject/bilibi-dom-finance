@@ -2538,6 +2538,191 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
             .await?;
         assert!(cf_year.ambiguous_entries.is_empty());
         assert_eq!(cf_year.unexplained_difference[0], Money::ZERO);
+
+        // Probe 5: Deferred collection of credit equipment-sale proceeds lands in investing,
+        // while ordinary customer receipts on 1100 remain in operating working capital.
+        let ar = accounts.iter().find(|a| a.code == "1100").unwrap().id;
+        let prev_month = m3.from.yesterday()?.first_of_month();
+        let d_acq = prev_month;
+        let d_credit_disp = m3.from.tomorrow()?;
+        let d_credit_collect = d_credit_disp.tomorrow()?;
+        let d_ord_collect = d_credit_collect.tomorrow()?;
+        assert!(d_ord_collect < m3.to);
+
+        let eq_entry = ledger
+            .post_entry(
+                db,
+                &manager,
+                COMPANY,
+                &NewEntry {
+                    entry_date: d_acq,
+                    description: "Probe 5 credit-disposal workstation acquisition".into(),
+                    reference: None,
+                    lines: vec![
+                        NewLine::debit(equip, money("1200.00")),
+                        NewLine::credit(cash, money("1200.00")),
+                    ],
+                },
+                &PostOptions::default(),
+            )
+            .await?;
+        let eq_cat = assets
+            .list_categories(db, &manager, COMPANY)
+            .await?
+            .into_iter()
+            .find(|c| c.name == "Statutory office equipment")
+            .ok_or("Statutory office equipment category")?;
+        let credit_asset = assets
+            .acquire_from_entry(
+                db,
+                &manager,
+                COMPANY,
+                eq_entry.id,
+                1,
+                &AcquisitionInput {
+                    category_revision_id: eq_cat.revision.id,
+                    description: "Credit-disposed workstation".into(),
+                    in_service_date: d_acq,
+                    residual_value: None,
+                    method: None,
+                    life_months: None,
+                    annual_rate: None,
+                },
+            )
+            .await?;
+        assets.depreciate(db, &manager, COMPANY, prev_month).await?;
+
+        assets
+            .dispose(
+                db,
+                &manager,
+                COMPANY,
+                credit_asset.id,
+                &DisposalInput {
+                    event: EventInput {
+                        effective_date: d_credit_disp,
+                        reason: "Probe 5 credit disposal".into(),
+                    },
+                    proceeds: money("1150.00"),
+                    settlement_account_id: Some(ar),
+                },
+            )
+            .await?;
+        ledger
+            .post_entry(
+                db,
+                &manager,
+                COMPANY,
+                &NewEntry {
+                    entry_date: d_credit_collect,
+                    description: "Probe 5 deferred equipment disposal collection".into(),
+                    reference: None,
+                    lines: vec![
+                        NewLine::debit(cash, money("1150.00")),
+                        NewLine::credit(ar, money("1150.00")),
+                    ],
+                },
+                &PostOptions::default(),
+            )
+            .await?;
+        ledger
+            .post_entry(
+                db,
+                &manager,
+                COMPANY,
+                &NewEntry {
+                    entry_date: d_ord_collect,
+                    description: "Probe 5 ordinary customer receipt".into(),
+                    reference: None,
+                    lines: vec![
+                        NewLine::debit(cash, money("100.00")),
+                        NewLine::credit(ar, money("100.00")),
+                    ],
+                },
+                &PostOptions::default(),
+            )
+            .await?;
+
+        let disp_only = Period {
+            from: d_credit_disp,
+            to: d_credit_disp,
+        };
+        let collect_only = Period {
+            from: d_credit_collect,
+            to: d_credit_collect,
+        };
+        let combined = Period {
+            from: d_credit_disp,
+            to: d_credit_collect,
+        };
+        let ord_only = Period {
+            from: d_ord_collect,
+            to: d_ord_collect,
+        };
+
+        let cf_disp = reports
+            .cash_flow(db, &manager, COMPANY, &[disp_only], None)
+            .await?;
+        assert_eq!(cf_disp.profit_or_loss[0], money("50.00"));
+        assert!(cf_disp
+            .non_cash_adjustments
+            .iter()
+            .any(|r| r.code == "4200" && r.amounts[0] == money("-50.00")));
+        assert!(cf_disp.working_capital_changes.is_empty());
+        assert_eq!(cf_disp.operating_totals[0], Money::ZERO);
+        assert_eq!(cf_disp.investing_totals[0], Money::ZERO);
+        assert_eq!(cf_disp.unexplained_difference[0], Money::ZERO);
+
+        let cf_collect = reports
+            .cash_flow(db, &manager, COMPANY, &[collect_only, combined], None)
+            .await?;
+        assert_eq!(cf_collect.profit_or_loss, vec![Money::ZERO, money("50.00")]);
+        assert!(cf_collect.working_capital_changes.is_empty());
+        assert_eq!(cf_collect.operating_totals, vec![Money::ZERO, Money::ZERO]);
+        assert!(cf_collect
+            .investing_activities
+            .iter()
+            .any(|r| r.code == "1500"
+                && r.direction == CashFlowDirection::Receipt
+                && r.amounts == vec![money("1150.00"), money("1150.00")]));
+        assert_eq!(
+            cf_collect.investing_totals,
+            vec![money("1150.00"), money("1150.00")]
+        );
+        assert_eq!(
+            cf_collect.net_change_in_cash,
+            vec![money("1150.00"), money("1150.00")]
+        );
+        assert_eq!(
+            cf_collect.unexplained_difference,
+            vec![Money::ZERO, Money::ZERO]
+        );
+
+        let cf_ord = reports
+            .cash_flow(db, &manager, COMPANY, &[ord_only], None)
+            .await?;
+        assert_eq!(cf_ord.operating_totals[0], money("100.00"));
+        assert!(cf_ord
+            .working_capital_changes
+            .iter()
+            .any(|r| r.code == "1100" && r.amounts[0] == money("100.00")));
+        assert_eq!(cf_ord.investing_totals[0], Money::ZERO);
+        assert_eq!(cf_ord.unexplained_difference[0], Money::ZERO);
+
+        let cf_year_after = reports
+            .cash_flow(
+                db,
+                &manager,
+                COMPANY,
+                &[Period {
+                    from: date(2026, 1, 1),
+                    to: date(2026, 12, 31),
+                }],
+                None,
+            )
+            .await?;
+        assert!(cf_year_after.ambiguous_entries.is_empty());
+        assert_eq!(cf_year_after.unexplained_difference[0], Money::ZERO);
     }
 
     println!("PASS statutory statements proof: cash flow, changes in equity, snapshots & agent contracts");

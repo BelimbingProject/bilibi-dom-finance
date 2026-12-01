@@ -17,18 +17,18 @@ use bilibi_finance_ledger::{Account, AccountType, Entry, MinorUnits, Money};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap};
 
-struct SplitEntry {
-    cash_in: Money,
-    cash_out: Money,
-    cash_delta: Money,
-    non_cash_credits: Money,
-    non_cash_debits: Money,
+pub(crate) struct SplitEntry {
+    pub(crate) cash_in: Money,
+    pub(crate) cash_out: Money,
+    pub(crate) cash_delta: Money,
+    pub(crate) non_cash_credits: Money,
+    pub(crate) non_cash_debits: Money,
     cash_accounts: Vec<i64>,
     cash_misclassified: Vec<(i64, Money, &'static str)>,
-    inv_lines: Vec<(i64, Money, bool)>,
-    fin_lines: Vec<(i64, Money, bool)>,
+    pub(crate) inv_lines: Vec<(i64, Money, bool)>,
+    pub(crate) fin_lines: Vec<(i64, Money, bool)>,
     bs_nc: Vec<(i64, Money)>,
-    bs_wc: Vec<(i64, Money)>,
+    pub(crate) bs_wc: Vec<(i64, Money)>,
     bs_excl: Vec<(i64, Money, &'static str)>,
     ie_default: Vec<(i64, Money)>,
     ie_nc: Vec<(i64, Money)>,
@@ -36,7 +36,15 @@ struct SplitEntry {
     ie_cash: Vec<(i64, Money)>,
 }
 
-fn split_entry(
+pub(crate) fn is_unambiguous_wc_entry(split: &SplitEntry) -> bool {
+    (split.inv_lines.is_empty() && split.fin_lines.is_empty())
+        || (split.cash_in == split.non_cash_credits && split.cash_out == split.non_cash_debits)
+        || (split.cash_in >= split.non_cash_credits
+            && split.cash_out >= split.non_cash_debits
+            && (split.non_cash_credits.is_zero() || split.non_cash_debits.is_zero()))
+}
+
+pub(crate) fn split_entry(
     entry: &Entry,
     by_id: &HashMap<i64, &Account>,
     cash_membership: &BTreeMap<i64, usize>,
@@ -215,6 +223,27 @@ fn process_entry(
         }
     };
 
+    let apply_disposal_collections = |acc: &mut PeriodAccumulators| {
+        if let Some(allocs) = evidence.disposal_collections.get(&entry.id) {
+            for alloc in allocs {
+                PeriodAccumulators::add_net(
+                    &mut acc.wc,
+                    width,
+                    col,
+                    alloc.settled_account_id,
+                    -alloc.signed_amount,
+                );
+                PeriodAccumulators::add_gross(
+                    &mut acc.investing,
+                    width,
+                    col,
+                    alloc.cost_account_id,
+                    alloc.signed_amount,
+                );
+            }
+        }
+    };
+
     // Priority 1: Confirmed FixedAssets disposal (original or cross-period reversal).
     if let Some(disp) = parse_owner_id(entry.owner.as_ref(), FIXED_ASSETS_MODULE, "event:")
         .and_then(|eid| evidence.fixed_asset_disposals.get(&eid))
@@ -355,6 +384,7 @@ fn process_entry(
         for (id, amt) in &split.bs_wc {
             PeriodAccumulators::add_net(&mut acc.wc, width, col, *id, *amt);
         }
+        apply_disposal_collections(acc);
         if !split.ie_nc.is_empty() && (!split.cash_delta.is_zero() || !split.ie_cash.is_empty()) {
             for (id, amt) in &split.ie_nc {
                 PeriodAccumulators::add_net(&mut acc.non_cash, width, col, *id, -*amt);
@@ -432,6 +462,7 @@ fn process_entry(
         for (id, amt) in &split.bs_wc {
             PeriodAccumulators::add_net(&mut acc.wc, width, col, *id, *amt);
         }
+        apply_disposal_collections(acc);
         for (id, amt, _) in &split.inv_lines {
             PeriodAccumulators::add_gross(&mut acc.investing, width, col, *id, *amt);
         }

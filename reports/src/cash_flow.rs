@@ -519,6 +519,7 @@ impl Reports {
                     company_id,
                     Some(p.from),
                     Some(p.to),
+                    None,
                     read.through_entry_number,
                 )
                 .await?;
@@ -529,16 +530,6 @@ impl Reports {
             .iter()
             .map(|p| entries_by_window[&(p.from, p.to)].as_slice())
             .collect();
-        let evidence = crate::cash_flow_evidence::load_source_evidence(
-            &self.sources,
-            client,
-            scope,
-            company_id,
-            periods,
-            &period_entries,
-            read.through_entry_number,
-        )
-        .await?;
         let fixed_asset_non_cash_ids: HashSet<i64> = self
             .ledger
             .owner_record_credited_accounts_on(
@@ -565,6 +556,20 @@ impl Reports {
             &bs.membership,
             &fixed_asset_non_cash_ids,
         );
+        let evidence = crate::cash_flow_evidence::load_source_evidence(
+            &self.sources,
+            &self.ledger,
+            client,
+            scope,
+            company_id,
+            periods,
+            &period_entries,
+            &read.accounts,
+            &cash.membership,
+            &resolved.effective,
+            read.through_entry_number,
+        )
+        .await?;
         let mut unmatched_codes = cash.unmatched.clone();
         for code in resolved.unmatched_codes {
             if !unmatched_codes.contains(&code) {
