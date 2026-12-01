@@ -355,7 +355,8 @@ impl WriteHandler for Submit {
             Ok(json!({"company_id":company,"authority":Einvoice::authority().id(),
                 "summary":"Send this e-invoice to the tax authority. Its answer arrives as a new status.",
                 "changes":{"document_id":d.id,"code_number":d.code_number,"environment":d.environment,
-                    "payable_amount":d.payable_amount,"currency_code":d.currency_code}})
+                    "payable_amount":d.payable_amount,"currency_code":d.currency_code,
+                    "exchange_rate":d.exchange_rate}})
             .into())
         })
     }

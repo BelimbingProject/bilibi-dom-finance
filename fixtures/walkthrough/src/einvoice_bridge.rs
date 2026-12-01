@@ -616,11 +616,146 @@ pub(crate) async fn run(
     }
     println!("QR code of a blank text: {:?}", qr_code_svg("", 160));
 
+    println!("\n-- Foreign-currency e-invoices post MYR equivalents with zero penny drift and reverse cleanly");
+    // 10.01 net + 0.61 tax = 10.62 USD @ 4.45: naive rounding would yield 44.54 + 2.71 = 47.25 != 47.26.
+    let mut usd_sale = draft("NE4-USD-1", None);
+    usd_sale.currency_code = text("USD");
+    usd_sale.exchange_rate = Some(d("4.45"));
+    usd_sale.buyer = Some(DraftParty {
+        name: text("Pacific Buyer Inc"),
+        tax_id: text("EI00000000020"),
+        registration_type: text("BRN"),
+        registration_number: text("NA"),
+        phone: text("NA"),
+        address: Some(bilibi_finance_einvoice::DraftAddress {
+            lines: vec!["500 Howard St".into()],
+            city: text("San Francisco"),
+            postcode: text("94105"),
+            state_code: text("14"),
+            country_code: text("USA"),
+        }),
+        ..buyer()
+    });
+    usd_sale.lines = vec![DraftLine {
+        description: text("Precision licensing"),
+        classification_code: text("022"),
+        quantity: Some(d("1")),
+        unit_price: Some(d("10.01")),
+        tax_type: text("01"),
+        tax_rate: Some(d("6.09")),
+        ..DraftLine::default()
+    }];
+    // Without a positive exchange rate, foreign-currency issuance is refused.
+    assert!(einvoice
+        .issue_document(
+            db,
+            manager,
+            LINKED_COMPANY,
+            &Draft {
+                exchange_rate: None,
+                ..usd_sale.clone()
+            },
+        )
+        .await
+        .is_err());
+    let usd_id = issue(db, &einvoice, manager, LINKED_COMPANY, &usd_sale).await?;
+    let usd_view = clear(&einvoice, db, manager, LINKED_COMPANY, usd_id).await?;
+    assert_eq!(usd_view.status, "valid");
+    assert_eq!(usd_view.document.currency_code, "USD");
+    assert_eq!(
+        usd_view.document.exchange_rate.map(|r| r.normalize()),
+        Some(d("4.45"))
+    );
+    let usd_entry_id = usd_view
+        .ledger_entry_id
+        .ok_or("foreign-currency USD e-invoice did not post to MYR ledger")?;
+    let usd_entry = ledger
+        .get_entry(db, manager, LINKED_COMPANY, usd_entry_id)
+        .await?;
+    assert_eq!(usd_entry.currency_code, "MYR");
+    let usd_debits: Decimal = usd_entry.lines.iter().map(|l| l.debit.amount()).sum();
+    let usd_credits: Decimal = usd_entry.lines.iter().map(|l| l.credit.amount()).sum();
+    assert_eq!(usd_debits, d("47.26"));
+    assert_eq!(usd_credits, d("47.26"));
+    assert!(usd_entry
+        .lines
+        .iter()
+        .any(|l| l.credit.amount() == d("44.55")));
+    assert!(usd_entry
+        .lines
+        .iter()
+        .any(|l| l.credit.amount() == d("2.71")));
+    println!(
+        "NE4-USD-1 MYR entry balanced exactly: {}",
+        entry_line(&usd_entry)
+    );
+    let usd_cancelled = einvoice
+        .cancel_document(
+            db,
+            manager,
+            LINKED_COMPANY,
+            usd_id,
+            "Foreign currency reversal proof",
+        )
+        .await?;
+    let usd_rev_id = usd_cancelled
+        .reversal_entry_id
+        .ok_or("foreign-currency USD cancellation did not reverse MYR ledger entry")?;
+    let usd_rev = ledger
+        .get_entry(db, manager, LINKED_COMPANY, usd_rev_id)
+        .await?;
+    let rev_debits: Decimal = usd_rev.lines.iter().map(|l| l.debit.amount()).sum();
+    let rev_credits: Decimal = usd_rev.lines.iter().map(|l| l.credit.amount()).sum();
+    assert_eq!(rev_debits, d("47.26"));
+    assert_eq!(rev_credits, d("47.26"));
+    println!(
+        "NE4-USD-1 reversal balanced exactly: {}",
+        entry_line(&usd_rev)
+    );
+
+    let mut sgd_purchase = self_billed(draft("NE4-SB-SGD-1", None));
+    sgd_purchase.currency_code = text("SGD");
+    sgd_purchase.exchange_rate = Some(d("3.35"));
+    if let Some(supplier) = sgd_purchase.supplier.as_mut() {
+        supplier.tax_id = text("EI00000000030");
+        supplier.phone = text("NA");
+        supplier.industry_code = text("00000");
+        supplier.business_activity = text("NOT APPLICABLE");
+        if let Some(address) = supplier.address.as_mut() {
+            address.city = text("Singapore");
+            address.country_code = text("SGP");
+        }
+    }
+    let sgd_id = issue(db, &einvoice, manager, LINKED_COMPANY, &sgd_purchase).await?;
+    let sgd_view = clear(&einvoice, db, manager, LINKED_COMPANY, sgd_id).await?;
+    assert_eq!(sgd_view.status, "valid");
+    let sgd_entry = ledger
+        .get_entry(
+            db,
+            manager,
+            LINKED_COMPANY,
+            sgd_view
+                .ledger_entry_id
+                .ok_or("self-billed SGD did not post")?,
+        )
+        .await?;
+    assert_eq!(sgd_entry.currency_code, "MYR");
+    let sgd_debits: Decimal = sgd_entry.lines.iter().map(|l| l.debit.amount()).sum();
+    let sgd_credits: Decimal = sgd_entry.lines.iter().map(|l| l.credit.amount()).sum();
+    assert_eq!(sgd_debits, sgd_credits);
+    println!(
+        "NE4-SB-SGD-1 self-billed MYR entry: {}",
+        entry_line(&sgd_entry)
+    );
+
     println!("\n-- A month's consolidated document (September 2026, judged at chosen instants)");
     let mut large = draft("NE4-SEP-LARGE", None);
     large.lines.truncate(1);
     large.lines[0].quantity = Some(d("100"));
     large.lines[0].unit_price = Some(d("200.00"));
+    let mut sep_usd = draft("NE4-SEP-USD", None);
+    sep_usd.currency_code = text("USD");
+    sep_usd.exchange_rate = Some(d("4.45"));
     for code_draft in [
         issued_on(draft("NE4-SEP-1", None), "2026-09-05T02:00:00Z"),
         issued_on(draft("NE4-SEP-2", None), "2026-09-18T09:30:00Z"),
@@ -633,6 +768,7 @@ pub(crate) async fn run(
             self_billed(draft("NE4-SEP-SB", None)),
             "2026-09-21T03:00:00Z",
         ),
+        issued_on(sep_usd, "2026-09-22T03:00:00Z"),
         issued_on(draft("NE4-OCT-1", None), "2026-09-30T16:00:00Z"),
     ] {
         issue(db, &einvoice, manager, LINKED_COMPANY, &code_draft).await?;
@@ -667,6 +803,13 @@ pub(crate) async fn run(
                     refused.document.code_number, refused.reason
                 );
             }
+            assert!(
+                candidates
+                    .refused
+                    .iter()
+                    .any(|r| r.document.code_number == "NE4-SEP-USD" && r.reason == "is not in MYR"),
+                "foreign-currency USD document must be refused from monthly consolidation"
+            );
         }
         Err(error) => show::<()>("candidates", Err(error)),
     }

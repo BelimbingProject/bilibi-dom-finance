@@ -31,6 +31,7 @@ mod code_lists;
 mod configuration;
 mod consolidation;
 mod contributions;
+mod currency;
 mod document;
 mod documents;
 mod draft;

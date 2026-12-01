@@ -1059,10 +1059,10 @@ fn document_row(d: &DocumentSummary, row_id: &str, framed: bool) -> Result<FlexR
         )
         .slot(
             "payable",
-            Html::text(&format!(
-                "{} {}",
-                bilibi_finance_ledger::Money::display_decimal(d.payable_amount, None),
-                d.currency_code
+            Html::text(&crate::currency::display_payable(
+                d.payable_amount,
+                &d.currency_code,
+                d.exchange_rate,
             )),
         ))
 }

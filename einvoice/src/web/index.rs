@@ -109,11 +109,28 @@ impl Index {
             // waits in the picker.
             columns: ListColumns::mount("einvoice-documents", columns)
                 .map_err(|_| Error::Internal)?
-                .with_record_fields([bilibi_ui::RecordField::new(
-                    "environment",
-                    "Environment",
-                    bilibi_ui::RecordFieldType::String,
-                )]),
+                .with_record_fields([
+                    bilibi_ui::RecordField::new(
+                        "environment",
+                        "Environment",
+                        bilibi_ui::RecordFieldType::String,
+                    ),
+                    bilibi_ui::RecordField::new(
+                        "currency_code",
+                        "Currency",
+                        bilibi_ui::RecordFieldType::String,
+                    ),
+                    bilibi_ui::RecordField::new(
+                        "exchange_rate",
+                        "Exchange rate",
+                        bilibi_ui::RecordFieldType::String,
+                    ),
+                    bilibi_ui::RecordField::new(
+                        "myr_equivalent",
+                        "MYR equivalent",
+                        bilibi_ui::RecordFieldType::String,
+                    ),
+                ]),
             documents: None,
             framed,
             requested: FiscalStart::read(query),
@@ -277,14 +294,43 @@ impl Index {
                     )
                     .cell(
                         "payable_amount",
-                        Cell::text(format!(
-                            "{} {}",
-                            bilibi_finance_ledger::Money::display_decimal(d.payable_amount, None),
-                            d.currency_code
+                        Cell::text(crate::currency::display_payable(
+                            d.payable_amount,
+                            &d.currency_code,
+                            d.exchange_rate,
                         )),
                     )
                     .slot("status", status_badge(&d.status)?)
-                    .cell("environment", Cell::text(sentence(&d.environment))),
+                    .cell("environment", Cell::text(sentence(&d.environment)))
+                    .cell("currency_code", Cell::text(&d.currency_code))
+                    .cell(
+                        "exchange_rate",
+                        Cell::text(
+                            crate::currency::format_rate(&d.currency_code, d.exchange_rate)
+                                .unwrap_or_else(|| "—".into()),
+                        ),
+                    )
+                    .cell(
+                        "myr_equivalent",
+                        Cell::text(
+                            crate::currency::foreign_rate(&d.currency_code, d.exchange_rate)
+                                .and_then(|rate| {
+                                    crate::currency::convert(d.payable_amount, rate, 2)
+                                })
+                                .map_or_else(
+                                    || "—".into(),
+                                    |amount| {
+                                        format!(
+                                            "{} {}",
+                                            bilibi_finance_ledger::Money::display_decimal(
+                                                amount, None
+                                            ),
+                                            crate::Einvoice::authority().tax_currency()
+                                        )
+                                    },
+                                ),
+                        ),
+                    ),
                 );
             }
         }

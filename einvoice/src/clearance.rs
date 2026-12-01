@@ -1479,6 +1479,12 @@ impl Einvoice {
         let recognised: rust_decimal::Decimal =
             entry.lines.iter().map(|line| line.debit.amount()).sum();
         let billed = draft.line_extension_amount + draft.tax_amount;
+        let tax_currency = Self::authority().tax_currency();
+        let converted = (entry.currency_code != draft.currency_code
+            && entry.currency_code == tax_currency)
+            .then_some(draft.exchange_rate)
+            .flatten()
+            .and_then(|rate| crate::currency::convert(billed, rate, 2));
         let owned = entry
             .owner
             .as_ref()
@@ -1495,11 +1501,25 @@ impl Einvoice {
                 "ledger entry {} was reversed by entry {by}",
                 entry.id
             ))
-        } else if entry.currency_code != draft.currency_code {
+        } else if entry.currency_code != draft.currency_code && converted.is_none() {
             Some(format!(
                 "ledger entry {} is in {}, the document in {}",
                 entry.id, entry.currency_code, draft.currency_code
             ))
+        } else if let Some(expected) = converted {
+            (recognised != expected).then(|| {
+                format!(
+                    "ledger entry {} recognises {} {}, not the document's {} {} ({} {} at {})",
+                    entry.id,
+                    bilibi_locale::money(recognised, 2),
+                    entry.currency_code,
+                    bilibi_locale::money(expected, 2),
+                    entry.currency_code,
+                    bilibi_locale::money(billed, 2),
+                    draft.currency_code,
+                    draft.exchange_rate.unwrap_or_default().normalize(),
+                )
+            })
         } else if recognised != billed {
             Some(format!(
                 "ledger entry {} recognises {}, not the document's {}",

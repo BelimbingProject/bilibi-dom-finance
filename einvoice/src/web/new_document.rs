@@ -70,6 +70,7 @@ pub(super) struct NewDocument {
     /// The prefill's `source`: what the invoice is, for the dialog's words.
     source: Value,
     number: String,
+    exchange_rate: String,
     buyer: BTreeMap<&'static str, String>,
     lines: Vec<Line>,
     codes: Value,
@@ -236,6 +237,7 @@ impl NewDocument {
         self.draft = answer["draft"].clone();
         self.source = answer["source"].clone();
         self.number = text(&self.draft["code_number"]);
+        self.exchange_rate = text(&self.draft["exchange_rate"]);
         let buyer = &self.draft["buyer"];
         self.buyer = BUYER
             .iter()
@@ -347,6 +349,9 @@ impl NewDocument {
         if let Some(number) = field("code_number") {
             self.number = number;
         }
+        if let Some(rate) = field("exchange_rate") {
+            self.exchange_rate = rate;
+        }
         for (key, _, _) in BUYER {
             if let Some(value) = field(key) {
                 self.buyer.insert(key, value);
@@ -370,6 +375,14 @@ impl NewDocument {
     fn input(&self) -> Value {
         let mut input = self.draft.clone();
         input["code_number"] = json!(self.number.trim());
+        if text(&self.draft["currency_code"]) != Einvoice::authority().tax_currency() {
+            let rate = self.exchange_rate.trim();
+            input["exchange_rate"] = if rate.is_empty() {
+                Value::Null
+            } else {
+                json!(rate)
+            };
+        }
         let now = jiff::Timestamp::now();
         input["issued_at"] = json!(jiff::Timestamp::from_second(now.as_second())
             .unwrap_or(now)
@@ -512,6 +525,7 @@ impl NewDocument {
             let message = messages.join(", ");
             let own = match path.as_str() {
                 "code_number" => Some("code_number".to_owned()),
+                "exchange_rate" => Some("exchange_rate".to_owned()),
                 p => p
                     .strip_prefix("buyer.")
                     .map(|rest| rest.rsplit('.').next().unwrap_or(rest))
@@ -655,6 +669,20 @@ impl NewDocument {
                     .attr("maxlength", "50")
                     .errors(self.errors("code_number", "E-invoice number")),
             )?);
+            let currency = text(&self.draft["currency_code"]);
+            let tax_currency = Einvoice::authority().tax_currency();
+            if !currency.is_empty() && currency != tax_currency {
+                body.push(&render(
+                    Field::in_form(FORM, "exchange_rate")
+                        .id(at("exchange_rate"))
+                        .label(format!("Exchange rate (1 {currency} to {tax_currency})"))
+                        .value(&self.exchange_rate)
+                        .required()
+                        .attr("inputmode", "decimal")
+                        .hint("Positive rate with up to 6 decimal places.")
+                        .errors(self.errors("exchange_rate", "Exchange rate")),
+                )?);
+            }
             let mut buyer = Html::EMPTY;
             for (key, _, label) in BUYER {
                 let value = self.buyer.get(key).map_or("", String::as_str);

@@ -352,10 +352,23 @@ pub async fn run() -> Outcome<()> {
         true,
     )
     .await?;
+    let mut eur_sale = draft("NE6-FOREIGN-EUR", None);
+    eur_sale.issued_at = Some(
+        window
+            .from
+            .checked_add(jiff::SignedDuration::from_hours(50))?,
+    );
+    eur_sale.currency_code = crate::clearance::text("EUR");
+    eur_sale.exchange_rate = Some(crate::clearance::d("4.95"));
+    einvoice
+        .issue_document(db, &manager, COMPANY, &eur_sale)
+        .await?;
     let mut consolidation = mount(db, services, &manager, "consolidation", month).await?;
     let loaded = update(db, &mut consolidation, &manager, LiveInput::Refresh).await?;
     has(&loaded, "NE6-SALE-A");
     has(&loaded, "NE6-INDIVIDUAL");
+    has(&loaded, "NE6-FOREIGN-EUR");
+    has(&loaded, "is not in MYR");
     has(&loaded, "Documents that need an individual e-invoice");
     if window.until <= now && now < window.closes_at {
         has(&loaded, "einvoice-consolidation-issue");

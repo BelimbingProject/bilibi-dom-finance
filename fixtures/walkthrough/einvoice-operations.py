@@ -212,7 +212,7 @@ for channel, fixture in zip(["api", "mcp"], FIXTURE, strict=True):
     for quantity, price in [("10000000000000000", "10000000000000000"), ("100000000000000", "0"), ("99999999999999", "99999999999999")]:
         bad = copy.deepcopy(inputs[0]); bad["lines"].append({**bad["lines"][0], "quantity": quantity, "unit_price": price, "discount_amount": "0", "charge_amount": "0"})
         refused(channel, bad, "quantity")
-    for rate in ["1.0000001", "100000000000000"]:
+    for rate in ["1.0000001", "100000000000000", "1.123456", "0", "-1"]:
         bad = copy.deepcopy(inputs[0]); bad["exchange_rate"] = rate
         refused(channel, bad, "exchange_rate")
 

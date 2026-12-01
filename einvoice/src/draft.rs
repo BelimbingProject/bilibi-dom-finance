@@ -398,6 +398,13 @@ impl Draft {
             self.exchange_rate,
             Decimal::ZERO,
         );
+        scale(&mut errors, "exchange_rate", self.exchange_rate, 6);
+        if self
+            .exchange_rate
+            .is_some_and(|v| v >= Decimal::from(100_000_000_000_000_i64))
+        {
+            errors.add("exchange_rate", "must be less than 100000000000000");
+        }
         if self.original_document_id.is_some_and(|id| id <= 0) {
             errors.add("original_document_id", "must be greater than 0");
         }
@@ -478,11 +485,23 @@ impl Draft {
         };
         let line_extension_amount = sum(|line| line.line_extension_amount);
         let tax_amount = sum(|line| line.tax_amount);
-        if line_extension_amount + tax_amount > max_amount() {
+        let total_amount = line_extension_amount + tax_amount;
+        if total_amount > max_amount() {
             return Err(vec![FieldError::new(
                 "lines",
                 "makes the document amount too large",
             )]);
+        }
+        if let Some(rate) = self.exchange_rate {
+            if total_amount
+                .checked_mul(rate)
+                .is_none_or(|converted| converted > max_amount())
+            {
+                return Err(vec![FieldError::new(
+                    "exchange_rate",
+                    "makes the converted document amount too large",
+                )]);
+            }
         }
         let (buyer, supplier) = if self_billed {
             (None, counterparty)

@@ -206,12 +206,9 @@ impl Einvoice {
             .get_book_on(tx.sql(), scope, company_id)
             .await
             .map_err(ledger_refusal)?;
-        if book.currency_code != document.currency_code {
-            return Err(Refused::Final(format!(
-                "the book is kept in {}, the document in {}",
-                book.currency_code, document.currency_code
-            )));
-        }
+        let amounts =
+            crate::currency::posting_amounts(document, &book.currency_code, book.minor_units.get())
+                .map_err(Refused::Final)?;
         let authority = Self::authority();
         let rule = authority
             .posting_rule(&document.document_type)
@@ -230,14 +227,14 @@ impl Einvoice {
         };
         let mut lines = Vec::new();
         for (account, side, amount, description) in [
-            (accounts[0], rule.side, document.payable_amount, None),
+            (accounts[0], rule.side, amounts.payable, None),
             (
                 accounts[1],
                 opposite,
-                document.tax_exclusive_amount,
+                amounts.net,
                 Some("Tax-exclusive amount"),
             ),
-            (accounts[2], opposite, document.tax_amount, Some("Tax")),
+            (accounts[2], opposite, amounts.tax, Some("Tax")),
         ] {
             if amount.is_zero() {
                 continue;
@@ -269,7 +266,7 @@ impl Einvoice {
                 company_id,
                 &NewEntry {
                     entry_date,
-                    description: description(current),
+                    description: posting_description(current, amounts.converted),
                     reference: Some(reference(current)),
                     lines,
                 },
@@ -600,6 +597,23 @@ fn description(current: &Recorded) -> String {
             .document_type_name(&document.document_type)
             .to_lowercase()
     )
+}
+
+fn posting_description(current: &Recorded, converted: bool) -> String {
+    let base = description(current);
+    let document = &current.document;
+    if !converted {
+        return base;
+    }
+    match document.exchange_rate {
+        Some(rate) => format!(
+            "{base} [{} {} @ {}]",
+            bilibi_finance_ledger::Money::display_decimal(document.payable_amount, None),
+            document.currency_code,
+            rate.normalize()
+        ),
+        None => base,
+    }
 }
 
 // Code number (at most 50 characters) and UUID (26) fit the reference's 100.

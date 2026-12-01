@@ -1206,6 +1206,149 @@ async fn drafts_and_payloads(
         ),
     );
 
+    println!("\n== Foreign-currency documents (USD, SGD, EUR) and foreign parties");
+    let foreign_buyer = DraftParty {
+        name: text("Overseas Buyer Corp"),
+        tax_id: text("EI00000000020"),
+        registration_type: text("BRN"),
+        registration_number: text("NA"),
+        phone: text("NA"),
+        address: Some(DraftAddress {
+            lines: vec!["100 Market Street".into()],
+            city: text("San Francisco"),
+            postcode: text("94105"),
+            state_code: text("14"),
+            country_code: text("USA"),
+        }),
+        ..buyer()
+    };
+    let usd_draft = |rate: Option<Decimal>| Draft {
+        currency_code: text("USD"),
+        exchange_rate: rate,
+        code_number: text("INV-USD-2026-0001"),
+        buyer: Some(foreign_buyer.clone()),
+        lines: vec![
+            draft_line("Cloud subscription", "1", "100.00", "01", "6"),
+            draft_line("Export advisory", "2", "25.00", "06", "0"),
+        ],
+        ..invoice()
+    };
+    assert!(validate(&usd_draft(None), &context)
+        .unwrap_err()
+        .iter()
+        .any(|e| e.field == "exchange_rate"));
+    assert!(validate(&usd_draft(Some(d("0"))), &context)
+        .unwrap_err()
+        .iter()
+        .any(|e| e.field == "exchange_rate"));
+    assert!(validate(&usd_draft(Some(d("-4.50"))), &context)
+        .unwrap_err()
+        .iter()
+        .any(|e| e.field == "exchange_rate"));
+    assert!(validate(
+        &Draft {
+            exchange_rate: Some(d("4.50")),
+            ..invoice()
+        },
+        &context,
+    )
+    .unwrap_err()
+    .iter()
+    .any(|e| e.field == "exchange_rate" && e.message.contains("must be 1")));
+    assert!(validate(
+        &Draft {
+            exchange_rate: Some(d("1")),
+            ..invoice()
+        },
+        &context,
+    )
+    .is_ok());
+    assert!(validate(
+        &Draft {
+            buyer: Some(DraftParty {
+                address: Some(DraftAddress {
+                    country_code: text("MYS"),
+                    ..foreign_buyer.address.clone().unwrap_or_default()
+                }),
+                ..foreign_buyer.clone()
+            }),
+            ..usd_draft(Some(d("4.72")))
+        },
+        &context,
+    )
+    .unwrap_err()
+    .iter()
+    .any(|e| e.field == "buyer.tax_id"));
+    assert!(validate(
+        &Draft {
+            buyer: Some(DraftParty {
+                tax_id: text("EI00000000030"),
+                ..foreign_buyer.clone()
+            }),
+            ..usd_draft(Some(d("4.72")))
+        },
+        &context,
+    )
+    .unwrap_err()
+    .iter()
+    .any(|e| e.field == "buyer.tax_id"));
+    assert!(validate(
+        &Draft {
+            currency_code: text("USD"),
+            exchange_rate: Some(d("4.72")),
+            ..consolidated.clone()
+        },
+        &consolidation,
+    )
+    .unwrap_err()
+    .iter()
+    .any(|e| e.field == "currency_code"));
+    let usd_valid = validate(&usd_draft(Some(d("4.72"))), &context)
+        .expect("USD invoice with positive exchange rate and foreign buyer");
+    outcome(
+        "a USD invoice to a foreign buyer (EI00000000020)",
+        &Ok(usd_valid.clone()),
+    );
+    let sgd_self_billed = Draft {
+        currency_code: text("SGD"),
+        exchange_rate: Some(d("3.35")),
+        ..self_billed(DraftParty {
+            phone: text("NA"),
+            address: Some(DraftAddress {
+                state_code: text("14"),
+                ..foreign_supplier.address.clone().unwrap_or_default()
+            }),
+            ..foreign_supplier.clone()
+        })
+    };
+    assert!(validate(
+        &Draft {
+            exchange_rate: None,
+            ..sgd_self_billed.clone()
+        },
+        &context
+    )
+    .unwrap_err()
+    .iter()
+    .any(|e| e.field == "exchange_rate"));
+    assert!(validate(&sgd_self_billed, &context).is_ok());
+    let eur_credit_note = Draft {
+        document_type: text("02"),
+        code_number: text("CN-EUR-2026-0001"),
+        currency_code: text("EUR"),
+        exchange_rate: Some(d("4.95")),
+        original_document_id: Some(7),
+        buyer: Some(foreign_buyer.clone()),
+        lines: vec![draft_line("Credit adjustment", "1", "10.00", "01", "6")],
+        ..invoice()
+    };
+    assert!(validate(
+        &eur_credit_note,
+        &with(&context, &original("01", "valid", Some("UUID-EUR"), "EUR")),
+    )
+    .is_ok());
+    println!("foreign-currency validation (USD, SGD, EUR, foreign buyer/supplier TINs, MYR-only consolidation) passed");
+
     println!("\n== The payload a recorded document becomes");
     // What the issue records for the accepted invoice (the facade's own
     // recording lands with the next version of the module).
@@ -1386,6 +1529,72 @@ async fn drafts_and_payloads(
         }
         Err(error) => println!("version 1.1 (signed): {error}"),
     }
+    // Foreign-currency UBL JSON (TaxExchangeRate + MYR tax equivalents) and XAdES v1.1 signature.
+    let usd_buyer = usd_valid
+        .buyer
+        .as_ref()
+        .map(|party| PartySnapshot::of_party(party, false))
+        .unwrap_or_default();
+    let usd_doc = Document {
+        id: 2,
+        environment: setup.environment.clone(),
+        document_type: usd_valid.document_type.clone(),
+        code_number: usd_valid.code_number.clone(),
+        issued_at: usd_valid.issued_at,
+        currency_code: usd_valid.currency_code.clone(),
+        exchange_rate: usd_valid.exchange_rate,
+        supplier: PartySnapshot::of_profile(&setup.supplier),
+        buyer: usd_buyer,
+        details: Details::default(),
+        original_document_id: None,
+        line_extension_amount: usd_valid.line_extension_amount,
+        tax_exclusive_amount: usd_valid.line_extension_amount,
+        tax_amount: usd_valid.tax_amount,
+        tax_inclusive_amount: usd_valid.line_extension_amount + usd_valid.tax_amount,
+        payable_amount: usd_valid.line_extension_amount + usd_valid.tax_amount,
+        lines: usd_valid
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| DocumentLine {
+                line_number: index as i32 + 1,
+                description: line.description.clone(),
+                classification_code: line.classification_code.clone(),
+                tariff_code: line.tariff_code.clone(),
+                origin_country_code: line.origin_country_code.clone(),
+                quantity: line.quantity,
+                unit_code: line.unit_code.clone(),
+                unit_price: line.unit_price,
+                subtotal: line.subtotal,
+                discount_amount: line.discount_amount,
+                charge_amount: line.charge_amount,
+                line_extension_amount: line.line_extension_amount,
+                tax_type: line.tax_type.clone(),
+                tax_rate: Some(line.tax_rate),
+                tax_amount: line.tax_amount,
+                tax_exemption_reason: line.tax_exemption_reason.clone(),
+            })
+            .collect(),
+    };
+    let usd_signed = authority
+        .payload(
+            &usd_doc,
+            &PayloadOptions {
+                version: "1.1",
+                signing_key: Some(&signing_key),
+            },
+            signing_time,
+        )
+        .expect("foreign-currency v1.1 signed payload");
+    assert!(signer::verify(&usd_signed.bytes).is_ok());
+    let usd_text = String::from_utf8_lossy(&usd_signed.bytes);
+    assert!(usd_text.contains(r#""DocumentCurrencyCode":[{"_":"USD"}]"#));
+    assert!(usd_text.contains(r#""TaxCurrencyCode":[{"_":"MYR"}]"#));
+    assert!(usd_text.contains(r#""TaxExchangeRate":[{"SourceCurrencyCode":[{"_":"USD"}],"TargetCurrencyCode":[{"_":"MYR"}],"CalculationRate":[{"_":4.72}]}]"#));
+    // 6.00 USD tax * 4.72 = 28.32 MYR; taxable/payable amounts stay in USD.
+    assert!(usd_text.contains(r#""TaxTotal":[{"TaxAmount":[{"_":28.32,"currencyID":"MYR"}]"#));
+    assert!(usd_text.contains(r#""PayableAmount":[{"_":156.00,"currencyID":"USD"}]"#));
+    println!("foreign-currency v1.1 UBL JSON (TaxExchangeRate, MYR tax 28.32, USD payable 156.00) signed and verified");
     Ok(())
 }
 

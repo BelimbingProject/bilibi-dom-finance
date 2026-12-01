@@ -1239,6 +1239,7 @@ pub(crate) async fn insert_document(
                         "authority": authority, "environment": environment,
                         "document_type": draft.document_type, "code_number": draft.code_number,
                         "issued_at": issued_at, "currency_code": draft.currency_code,
+                        "exchange_rate": draft.exchange_rate.map(|r| r.to_string()),
                         "original_document_id": draft.original_document_id,
                         "line_extension_amount": draft.line_extension_amount.to_string(),
                         "tax_amount": draft.tax_amount.to_string(),

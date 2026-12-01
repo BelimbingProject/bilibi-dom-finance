@@ -484,6 +484,32 @@ impl Einvoice {
             "lines": lines,
             "source": {"module": module, "record": record, "ledger_entry_id": source.ledger_entry_id},
         });
+        if source.currency_code != authority.tax_currency() {
+            let suggested = if let Ok(date) = source.issue_date.parse::<jiff::civil::Date>() {
+                self.ledger
+                    .lookup_exchange_rate_on(
+                        client,
+                        scope,
+                        company_id,
+                        &source.currency_code,
+                        authority.tax_currency(),
+                        "spot",
+                        date,
+                        None,
+                    )
+                    .await
+                    .ok()
+                    .filter(|found| found.rate > rust_decimal::Decimal::ZERO)
+                    .map(|found| {
+                        crate::currency::round_money(found.rate, 6)
+                            .normalize()
+                            .to_string()
+                    })
+            } else {
+                None
+            };
+            draft["exchange_rate"] = json!(suggested);
+        }
         if let Some((_, id, _, _)) = &original {
             draft["original_document_id"] = json!(id);
         }

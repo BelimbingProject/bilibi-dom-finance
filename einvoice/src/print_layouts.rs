@@ -137,11 +137,12 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
             "Pembeli",
             "Example Buyer\nTIN C456\n34 Orchard Lane"
         ),
+        text!("currency", "Currency", "Mata wang", "MYR"),
         optional(text!(
             "exchange",
             "Exchange rate",
             "Kadar pertukaran",
-            "4.5"
+            "1 USD = 4.5 MYR"
         )),
         optional(text!(
             "billing",
@@ -161,6 +162,12 @@ pub(crate) static CONTRACT: PrintContract = PrintContract {
         money!("tax", "Total tax", "Jumlah cukai"),
         money!("gross", "Total including tax", "Jumlah termasuk cukai"),
         money!("payable", "Payable", "Perlu dibayar"),
+        optional(money!("tax_myr", "Total tax (MYR)", "Jumlah cukai (MYR)")),
+        optional(money!(
+            "payable_myr",
+            "Payable (MYR equivalent)",
+            "Perlu dibayar (setara MYR)"
+        )),
         optional(PrintField {
             id: "validation",
             labels: &[("en", "Validate e-invoice"), ("ms", "Sahkan e-Invois")],

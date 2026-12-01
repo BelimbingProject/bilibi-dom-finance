@@ -1012,9 +1012,96 @@ pub async fn run(
         "NE5 covered sources {covered:?}; consolidated document {}",
         consolidated.document.id
     );
+    // Foreign-currency USD invoice: cleared, rendered in list/detail UI and printed in Malay PDF.
+    let mut usd_draft = draft("NE5-USD-001", None);
+    usd_draft.currency_code = clearance::text("USD");
+    usd_draft.exchange_rate = Some(clearance::d("4.72"));
+    usd_draft.buyer = Some(bilibi_finance_einvoice::DraftParty {
+        name: clearance::text("Pacific Cloud LLC"),
+        tax_id: clearance::text("EI00000000020"),
+        registration_type: clearance::text("BRN"),
+        registration_number: clearance::text("NA"),
+        phone: clearance::text("NA"),
+        address: Some(bilibi_finance_einvoice::DraftAddress {
+            lines: vec!["100 Market Street".into()],
+            city: clearance::text("San Francisco"),
+            postcode: clearance::text("94105"),
+            state_code: clearance::text("14"),
+            country_code: clearance::text("USA"),
+        }),
+        ..clearance::buyer()
+    });
+    usd_draft.lines = vec![bilibi_finance_einvoice::DraftLine {
+        description: clearance::text("Annual platform licence"),
+        classification_code: clearance::text("022"),
+        quantity: Some(clearance::d("1")),
+        unit_price: Some(clearance::d("1000.00")),
+        tax_type: clearance::text("01"),
+        tax_rate: Some(clearance::d("6")),
+        ..bilibi_finance_einvoice::DraftLine::default()
+    }];
+    let usd_doc = facade.issue_document(db, &manager, 1, &usd_draft).await?;
+    facade
+        .submit_document(db, &manager, 1, usd_doc.document.id)
+        .await?;
+    clearance::jobs_settle(&**db.get().await?).await?;
+    let usd_view = facade
+        .get_document(db, &manager, 1, usd_doc.document.id)
+        .await?;
+    assert_eq!(usd_view.status, "valid");
+    let usd_pdf = facade
+        .generate_pdf(db, &manager, 1, usd_doc.document.id)
+        .await?;
+    let usd_file = facade
+        .read_pdf(db, &manager, 1, &usd_pdf.artifact_id)
+        .await?;
+    let usd_pdf_text = pdf_text(&usd_file.bytes)?;
+    check_pdf(
+        &usd_file.bytes,
+        "Status dokumen",
+        "Disahkan",
+        usd_view.validation_url.as_deref(),
+    )?;
+    assert_eq!(printed_field(&usd_pdf_text, "Mata wang"), "USD");
+    assert_eq!(
+        printed_field(&usd_pdf_text, "Kadar pertukaran"),
+        "1 USD = 4.72 MYR"
+    );
+    assert!(
+        usd_pdf_text.contains("283.20") && usd_pdf_text.contains("5,003.20")
+            || (usd_pdf_text.contains("283.20") && usd_pdf_text.contains("5003.20")),
+        "missing MYR equivalents in foreign-currency PDF: {usd_pdf_text}"
+    );
+    let mut usd_detail = mount(db, services, &manager, Some(usd_doc.document.id)).await?;
+    let usd_page = usd_detail
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: "",
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    has(&usd_page, "einvoice-document-currency");
+    has(&usd_page, "1 USD = 4.72 MYR");
+    has(&usd_page, "283.20 MYR");
+    has(&usd_page, "5,003.20 MYR");
+    let mut usd_list = mount(db, services, &manager, None).await?;
+    let usd_list_page = usd_list
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: "",
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    has(&usd_list_page, "1,060.00 USD (5,003.20 MYR)");
     println!(
-        "NE5 browser records: validated={}, issued={}, escaped={}, self-billed={self_billed}",
-        ids[1], ids[2], ids[7]
+        "NE5 foreign-currency USD document {} (detail, list, Malay PDF + QR) passed",
+        usd_doc.document.id
+    );
+    println!(
+        "NE5 browser records: validated={}, issued={}, escaped={}, self-billed={self_billed}, foreign={}",
+        ids[1], ids[2], ids[7], usd_doc.document.id
     );
     Ok(stop)
 }
