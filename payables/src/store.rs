@@ -25,6 +25,9 @@ pub(crate) enum Table {
     MatchExceptions,
     OrderLines,
     OrderReceipts,
+    PaymentBatches,
+    PaymentBatchItems,
+    PaymentBatchConfirmations,
 }
 impl Table {
     pub(crate) fn name(self) -> &'static str {
@@ -37,6 +40,9 @@ impl Table {
             Self::MatchExceptions => "finance_payables_match_exceptions",
             Self::OrderLines => "finance_payables_order_lines",
             Self::OrderReceipts => "finance_payables_order_receipts",
+            Self::PaymentBatches => "finance_payables_payment_batches",
+            Self::PaymentBatchItems => "finance_payables_payment_batch_items",
+            Self::PaymentBatchConfirmations => "finance_payables_payment_batch_confirmations",
             Self::Settings => "finance_payables_settings",
             Self::TaxCodes => "finance_payables_tax_codes",
             Self::SettingsChanges => "finance_payables_settings_changes",
@@ -71,6 +77,9 @@ impl Table {
             Self::MatchExceptions => "finance.payables.match_exception",
             Self::OrderLines => "finance.payables.order_line",
             Self::OrderReceipts => "finance.payables.order_receipt",
+            Self::PaymentBatches => "finance.payables.payment_batch",
+            Self::PaymentBatchItems => "finance.payables.payment_batch_item",
+            Self::PaymentBatchConfirmations => "finance.payables.payment_batch_confirmation",
         }
     }
 }

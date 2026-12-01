@@ -460,6 +460,89 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "tax_amount",
         ],
     ),
+    (
+        "payment_batch",
+        "finance_payables_payment_batches",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "batch_number",
+            "payment_date",
+            "paid_from_account_id",
+            "currency_code",
+            "format_key",
+            "status",
+            "reference",
+            "description",
+            "item_count",
+            "total_amount",
+            "export_artifact_id",
+            "export_file_name",
+            "export_content_type",
+            "export_byte_size",
+            "export_sha256",
+            "exported_by_user_id",
+            "exported_by_impersonator_id",
+            "exported_at",
+            "confirmed_by_user_id",
+            "confirmed_by_impersonator_id",
+            "confirmed_at",
+            "accepted_count",
+            "rejected_count",
+            "cancelled_by_user_id",
+            "cancelled_by_impersonator_id",
+            "cancelled_at",
+            "cancel_reason",
+            "created_by_user_id",
+            "created_by_impersonator_id",
+            "created_at",
+        ],
+    ),
+    (
+        "payment_batch_item",
+        "finance_payables_payment_batch_items",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "batch_id",
+            "line_number",
+            "request_id",
+            "payment_id",
+            "party_key",
+            "party_code",
+            "party_name",
+            "amount",
+            "currency_code",
+            "payment_reference",
+            "status",
+            "bank_reference",
+            "confirmation_detail",
+            "confirmed_at",
+        ],
+    ),
+    (
+        "payment_batch_confirmation",
+        "finance_payables_payment_batch_confirmations",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "batch_id",
+            "format_key",
+            "artifact_id",
+            "file_name",
+            "content_type",
+            "byte_size",
+            "sha256",
+            "accepted_count",
+            "rejected_count",
+            "imported_by_user_id",
+            "imported_by_impersonator_id",
+            "imported_at",
+        ],
+    ),
 ];
 
 /// One page: the explicit fields, the rows and the cursor of the next page
@@ -477,15 +560,20 @@ pub(crate) fn datasets() -> Vec<&'static str> {
 }
 
 /// A field as the export writes it.
-fn column(field: &str) -> String {
+fn column(dataset: &str, field: &str) -> String {
     if field.ends_with("_at") {
-        format!("to_char(r.{field},'{ISO}') AS {field}")
+        if dataset.starts_with("payment_batch") {
+            format!("to_char(r.{field} AT TIME ZONE 'UTC','{ISO}') AS {field}")
+        } else {
+            format!("to_char(r.{field},'{ISO}') AS {field}")
+        }
     } else if field.ends_with("_date") {
         format!("to_char(r.{field},'YYYY-MM-DD') AS {field}")
     } else if matches!(
         field,
         "amount"
             | "total"
+            | "total_amount"
             | "total_net"
             | "total_tax"
             | "rate"
@@ -542,7 +630,7 @@ pub(crate) async fn page(
             {
                 format!("NULL::text AS {field}")
             } else {
-                column(field)
+                column(dataset, field)
             }
         })
         .collect();

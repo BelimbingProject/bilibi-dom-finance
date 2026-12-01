@@ -31,3 +31,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio-postgres.workspace = true
 url.workspace = true
+bilibi-artifacts.workspace = true
+data-encoding.workspace = true
+sha2.workspace = true

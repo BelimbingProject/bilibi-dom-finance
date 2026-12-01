@@ -5,6 +5,7 @@
 //! is matched against Payables' own copy of the order source, kept from domain
 //! events (`orders`). SQL and validation remain private.
 mod agent_operations;
+mod batch_operations;
 mod contributions;
 mod document_page;
 mod documents;
@@ -14,6 +15,23 @@ mod opening;
 mod opening_csv;
 mod opening_lifecycle;
 mod opening_operations;
+mod payment_batch_confirm;
+mod payment_batch_export;
+mod payment_batch_store;
+mod payment_batch_types;
+mod payment_batches;
+mod payment_formats;
+pub use payment_batches::{
+    BatchConfirmationInput, BatchConfirmationPreview, BatchConfirmationPreviewItem,
+    BatchExportPreview, BatchFile, NewPaymentBatch, PaymentBatch, PaymentBatchCandidate,
+    PaymentBatchConfirmation, PaymentBatchItem, PaymentBatchLink, PaymentBatchPage,
+    PaymentBatchPageQuery, PaymentBatchQuery, PaymentBatchSummary,
+};
+pub use payment_formats::{
+    BatchConfirmationOutcome, BatchConfirmationRow, BatchExportContext, BatchExportItem,
+    ExportedPaymentFile, PaymentFileFormat, PaymentFileFormatDefinition, PaymentFileFormatInfo,
+    PaymentFileRegistry, PaymentFormatError, GENERIC_CSV_FORMAT, PAYMENT_FILE_FORMATS,
+};
 mod settlements;
 mod vendors;
 pub use vendors::{Vendor, VendorInput};
@@ -59,7 +77,7 @@ pub const DOCUMENT_SOURCE: &str = "finance/payables/document";
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/records", "base/tenancy", "base/ui", "core/company", "finance/attachments", "finance/ledger"],
+    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/records", "base/tenancy", "base/ui", "core/company", "finance/attachments", "finance/ledger"],
     migrations: &[
         ("finance-payables-001-documents", include_str!("../migrations/001-documents.sql")),
         ("finance-payables-002-payments", include_str!("../migrations/002-payments.sql")),
@@ -72,13 +90,16 @@ inventory::submit! { Module {
             ("finance-payables-009-opening-credits", include_str!("../migrations/009-opening-credits.sql")),
             ("finance-payables-010-credit-settlements", include_str!("../migrations/010-credit-settlements.sql")),
             ("finance-payables-011-drop-vendor-keys", include_str!("../migrations/011-drop-vendor-keys.sql")),
+            ("finance-payables-012-payment-batches", include_str!("../migrations/012-payment-batches.sql")),
     ],
-    services: &[Service { id: SERVICE, factory: |s| { let payables = Arc::new(Payables {
+    services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
+        artifacts: s.get("base/artifacts.store")?,
         parties: s.get("base/tenancy.parties")?,
         records: s.get(bilibi_records::SERVICE)?,
+        formats: PaymentFileRegistry::from_catalog(&catalog)?,
         order_source: orders::available(&*s.get::<bilibi_events::Events>(bilibi_events::SERVICE)?),
-    }); opening_operations::bind(payables.clone())?; agent_operations::bind(payables.clone())?; Ok(payables) } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+    }); opening_operations::bind(payables.clone())?; agent_operations::bind(payables.clone())?; batch_operations::bind(payables.clone())?; Ok(payables) } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
         records: s.get(bilibi_records::SERVICE)?,
         parties: s.get("base/tenancy.parties")?,
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
@@ -88,6 +109,8 @@ inventory::submit! { Module {
         display: s.get("base/datetime.display")?,
         locales: s.get("base/locale.locales")?,
         directory: s.get(bilibi_finance_ledger::PEOPLE)?,
+    })))) }, Service { id: web::FILES, factory: |s| Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(web::Downloads {
+        payables: s.get(SERVICE)?,
     })))) }],
 } }
 
@@ -128,6 +151,28 @@ pub enum PayablesError {
     AlreadyReversed,
     #[error("A reversal cannot be reversed")]
     ReversalNotReversible,
+    #[error("Not found")]
+    PaymentBatchNotFound,
+    #[error("The payment already belongs to an active or confirmed payment batch")]
+    PaymentInBatch,
+    #[error("The payment batch is not a draft")]
+    PaymentBatchNotDraft,
+    #[error("The payment batch must be exported before importing confirmation")]
+    PaymentBatchNotExported,
+    #[error("The payment batch has not been exported yet")]
+    PaymentBatchNotExportedYet,
+    #[error("Not found")]
+    PaymentBatchConfirmationNotFound,
+    #[error("The payment batch is already confirmed")]
+    PaymentBatchConfirmed,
+    #[error("The payment batch is cancelled")]
+    PaymentBatchCancelled,
+    #[error("The payment file format is not installed")]
+    PaymentFormatUnavailable,
+    #[error("{0}")]
+    PaymentFormatFailed(String),
+    #[error("The payment batch file could not be stored or read ({0})")]
+    BatchStorage(&'static str),
     /// A debit note takes back more of an order line than its bill billed.
     #[error("The quantity exceeds what the bill billed on its order line")]
     ExceedsBilledQuantity,
@@ -469,8 +514,10 @@ pub struct DocumentPageRow {
 
 pub struct Payables {
     ledger: Arc<Ledger>,
+    artifacts: Arc<bilibi_artifacts::Artifacts>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
     records: Arc<bilibi_records::Records>,
+    formats: PaymentFileRegistry,
     /// Whether every order-source event the copy reads is mounted.
     order_source: bool,
 }

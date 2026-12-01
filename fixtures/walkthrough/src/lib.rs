@@ -30,6 +30,7 @@ pub mod charts;
 pub mod controls;
 pub mod matching;
 pub mod payables;
+pub mod payment_batches;
 pub mod payments;
 pub mod payroll;
 mod payroll_ui;

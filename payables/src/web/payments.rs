@@ -1,21 +1,30 @@
-//! Payment requests, newest first: the supplier payments waiting for a second
-//! person, the posted ones and the rejected ones. Bilimbi's payables had no
-//! page for them; the requests are read through the facade and a new one is
-//! made on the request form.
-use super::{company, format as f, render, Pages, NEW_PAYMENT, PAYMENTS};
-use crate::{Payment, PaymentRequest, PaymentRequestPageQuery, SUBMIT_PAYMENTS};
+//! Supplier payments (`/finance/payables/payments`): payment requests waiting
+//! for approval, paid or rejected, and multi-supplier payment batch runs
+//! (`?tab=batches`).
+mod batches;
+
+use super::{
+    batch_form::{BatchForm, Outcome},
+    company, format as f, render, Pages, NEW_PAYMENT, PAYMENTS,
+};
+use crate::{
+    Payment, PaymentBatchLink, PaymentBatchSummary, PaymentRequest, PaymentRequestPageQuery,
+    PaymentRequestQuery, POST_PAYMENTS, SUBMIT_PAYMENTS,
+};
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{Account, MinorUnits};
+use bilibi_finance_ledger::{dates, Account, AccountName, MinorUnits};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BadgeKind, BuiltinColumn, Cell, Choice, CreateButton, EmptyState, Filter,
-    FilterToolbar, FlexRow, FlexTable, Html, ListColumns, ListSpec, ListState, PageCounts,
-    Pagination, RecordLink, TableEmpty, ToolbarControl,
+    params, BadgeKind, BuiltinColumn, Button, ButtonVariant, Cell, Choice, CreateButton,
+    EmptyState, Filter, FilterToolbar, FlexRow, FlexTable, Html, ListColumns, ListSpec, ListState,
+    PageCounts, Pagination, RecordLink, Selection, StatusKind, Tab, TableEmpty, Tabs,
+    ToolbarControl,
 };
+use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
 
@@ -24,34 +33,59 @@ const SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
         page_sizes: SIZES.to_vec(),
-        filters: [(
-            "status".into(),
-            Filter::one_of(&["", "submitted", "posted", "rejected"], ""),
-        )]
+        filters: [
+            (
+                "tab".into(),
+                Filter::one_of(&["", "requests", "batches"], ""),
+            ),
+            (
+                "status".into(),
+                Filter::one_of(
+                    &[
+                        "",
+                        "submitted",
+                        "posted",
+                        "rejected",
+                        "draft",
+                        "exported",
+                        "confirmed",
+                        "cancelled",
+                    ],
+                    "",
+                ),
+            ),
+        ]
         .into(),
         ..ListSpec::default()
     }
     .shared()
-    .expect("payment requests list spec")
+    .expect("payments list spec")
 });
 
 pub(super) struct Payments {
     pages: Pages,
     list: ListState,
-    columns: ListColumns,
+    request_columns: ListColumns,
+    batch_columns: ListColumns,
     requests: Vec<PaymentRequest>,
     payments: HashMap<i64, Payment>,
+    batch_links: BTreeMap<i64, PaymentBatchLink>,
+    batches: Vec<PaymentBatchSummary>,
     accounts: Vec<Account>,
     units: Option<MinorUnits>,
     total: u64,
     can_submit: bool,
+    can_batch: bool,
     unavailable: bool,
     framed: bool,
+    selection: Selection,
+    batch_form: BatchForm,
+    open_new_batch_on_load: bool,
 }
 
 impl Payments {
     pub(super) fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
-        let columns = [
+        let request_columns = [
             ("number", "Request"),
             ("payment_date", "Date"),
             ("party", "Supplier"),
@@ -59,6 +93,7 @@ impl Payments {
             ("amount", "Amount"),
             ("status", "Status"),
             ("payment", "Payment"),
+            ("batch", "Batch"),
         ]
         .into_iter()
         .map(|(id, label)| {
@@ -70,33 +105,145 @@ impl Payments {
             }
         })
         .collect();
-        Ok(Self {
+        let batch_columns = [
+            ("number", "Batch"),
+            ("payment_date", "Date"),
+            ("paid_from", "Paid from"),
+            ("format", "Format"),
+            ("items", "Payments"),
+            ("amount", "Total"),
+            ("status", "Status"),
+        ]
+        .into_iter()
+        .map(|(id, label)| {
+            let c = BuiltinColumn::new(id, label);
+            if matches!(id, "amount" | "items") {
+                c.right()
+            } else {
+                c
+            }
+        })
+        .collect();
+        let mut state = Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            columns: ListColumns::mount("payables-payments-table", columns)
+            request_columns: ListColumns::mount("payables-payments-table", request_columns)
                 .map_err(|_| Error::Internal)?,
-            requests: vec![],
+            batch_columns: ListColumns::mount("payables-payment-batches-table", batch_columns)
+                .map_err(|_| Error::Internal)?,
+            requests: Vec::new(),
             payments: HashMap::new(),
-            accounts: vec![],
+            batch_links: BTreeMap::new(),
+            batches: Vec::new(),
+            accounts: Vec::new(),
             units: None,
             total: 0,
             can_submit: false,
+            can_batch: false,
             unavailable: false,
             framed,
-        })
+            selection: Selection {
+                event: "select_requests".into(),
+                noun: "payment requests".into(),
+                ..Selection::default()
+            },
+            batch_form: BatchForm::default(),
+            open_new_batch_on_load: query.get("new_batch").is_some_and(|v| v == "1"),
+        };
+        state.normalize_tab_status();
+        Ok(state)
     }
 
-    pub(super) async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    fn batches_tab(&self) -> bool {
+        self.list.filters.get("tab").map(String::as_str) == Some("batches")
+    }
+
+    fn normalize_tab_status(&mut self) {
+        let status = self
+            .list
+            .filters
+            .get("status")
+            .map(String::as_str)
+            .unwrap_or("");
+        let valid = if self.batches_tab() {
+            matches!(
+                status,
+                "" | "draft" | "exported" | "confirmed" | "cancelled"
+            )
+        } else {
+            matches!(status, "" | "submitted" | "posted" | "rejected")
+        };
+        if !valid {
+            self.list.filters.insert("status".into(), String::new());
+        }
+    }
+
+    pub(super) async fn open_requested(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
+        if self.open_new_batch_on_load {
+            self.open_new_batch_on_load = false;
+            self.batch_form.open_fresh(&self.pages, db, scope).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn reload(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
+        self.normalize_tab_status();
         self.can_submit = self.pages.allowed(db, scope, SUBMIT_PAYMENTS).await?;
+        self.can_batch = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         self.requests.clear();
         self.payments.clear();
+        self.batch_links.clear();
+        self.batches.clear();
         self.total = 0;
         let Some(company) = company(scope) else {
             self.unavailable = true;
             return Ok(());
         };
-        let status = params::blank_to_none(self.list.filters.get("status").map(String::as_str));
         self.unavailable = false;
+        self.units = self.pages.units(db, scope).await;
+        self.accounts = self
+            .pages
+            .ledger
+            .list_accounts(db, scope, company)
+            .await
+            .unwrap_or_default();
+
+        let status = params::blank_to_none(self.list.filters.get("status").map(String::as_str));
+        if self.batches_tab() {
+            let mut input = json!({
+                "company_id": company,
+                "search": self.list.search.trim(),
+                "page": self.list.page.max(1),
+                "page_size": self.list.page_size,
+            });
+            if let Some(status) = status {
+                input["status"] = json!(status);
+            }
+            let Ok(answer) = self
+                .pages
+                .contracts
+                .read(db, scope, "finance.payables.payment_batch.page", &input)
+                .await
+            else {
+                self.unavailable = true;
+                return Ok(());
+            };
+            let result = &answer["result"];
+            self.total = result["total"].as_i64().unwrap_or(0).max(0) as u64;
+            self.list.page = result["page"].as_i64().unwrap_or(1).max(1) as u64;
+            self.batches = serde_json::from_value(result["batches"].clone()).unwrap_or_default();
+            self.batch_columns.load(&self.batches, |b| b.id.to_string());
+            return Ok(());
+        }
+
         let page = self
             .pages
             .payables
@@ -117,19 +264,14 @@ impl Payments {
             return Ok(());
         };
         self.total = page.total.max(0) as u64;
+        self.selection.matching = self.total;
         self.list.page = page.page.max(1) as u64;
         self.requests = page.requests;
-        self.units = self
+        let request_ids: Vec<i64> = self.requests.iter().map(|r| r.id).collect();
+        self.batch_links = self
             .pages
-            .ledger
-            .get_book(db, scope, company)
-            .await
-            .ok()
-            .map(|b| b.minor_units);
-        self.accounts = self
-            .pages
-            .ledger
-            .list_accounts(db, scope, company)
+            .payables
+            .batch_links_for_requests(db, scope, company, &request_ids)
             .await
             .unwrap_or_default();
         let paid: Vec<i64> = self
@@ -147,12 +289,33 @@ impl Payments {
                 self.payments.insert(payment.id, payment);
             }
         }
-        self.columns.load(&self.requests, |r| r.id.to_string());
+        self.request_columns
+            .load(&self.requests, |r| r.id.to_string());
         Ok(())
     }
 
+    fn account_label(&self, id: i64) -> String {
+        self.accounts.iter().find(|a| a.id == id).map_or_else(
+            || "Account unavailable".into(),
+            |a| format!("{} · {}", a.name, a.code),
+        )
+    }
+
     pub(super) fn body(&self) -> Result<String> {
-        let actions = if self.can_submit {
+        let batches_tab = self.batches_tab();
+        let actions = if batches_tab {
+            if self.can_batch {
+                render(CreateButton {
+                    noun: "Payment batch",
+                    event: "open_batch_form",
+                    button_type: "button",
+                    id: "payables-payment-batches-new",
+                    ..CreateButton::default()
+                })?
+            } else {
+                Html::EMPTY
+            }
+        } else if self.can_submit {
             render(CreateButton {
                 noun: "Payment",
                 href: NEW_PAYMENT,
@@ -162,7 +325,40 @@ impl Payments {
         } else {
             Html::EMPTY
         };
+
         let mut content = Html::EMPTY;
+        let mut req_tab = Tab::patch(PAYMENTS, "Payment requests", !batches_tab);
+        req_tab.id = "payables-tab-requests";
+        let mut bat_tab = Tab::patch(
+            "/finance/payables/payments?tab=batches",
+            "Payment batches",
+            batches_tab,
+        );
+        bat_tab.id = "payables-tab-batches";
+        content.push(&render(Tabs {
+            id: "payables-payments-tabs",
+            label: "Payment views",
+            class: "mb-2",
+            tabs: vec![req_tab, bat_tab],
+        })?);
+
+        if batches_tab {
+            self.render_batches(&mut content)?;
+        } else {
+            self.render_requests(&mut content)?;
+        }
+
+        View {
+            title_actions: Html::EMPTY,
+            actions,
+            content,
+            modal: self.batch_form.render_modal()?,
+        }
+        .render()
+        .map_err(|_| Error::Internal)
+    }
+
+    fn render_requests(&self, content: &mut Html) -> Result<()> {
         let mut toolbar = FilterToolbar::new(
             "payables-payments-filters",
             vec![
@@ -191,6 +387,7 @@ impl Payments {
         );
         toolbar.event = "filter";
         content.push(&render(toolbar)?);
+
         if self.unavailable {
             let mut empty = EmptyState::missing(
                 "Payments unavailable",
@@ -198,54 +395,55 @@ impl Payments {
             );
             empty.id = "payables-payments-unavailable".into();
             content.push(&render(empty)?);
-        } else {
-            let mut rows = Vec::new();
-            for r in &self.requests {
-                let account = self
-                    .accounts
-                    .iter()
-                    .find(|a| a.id == r.paid_from_account_id)
-                    .map_or_else(
-                        || "Account unavailable".into(),
-                        |a| format!("{} · {}", a.name, a.code),
-                    );
-                let amount = r.amount.display(self.units);
-                let payment = r
-                    .decision
-                    .as_ref()
-                    .and_then(|d| d.payment_id)
-                    .and_then(|id| self.payments.get(&id));
-                let mut row = FlexRow::new(r.id.to_string());
-                row.dom_id = Some(format!("payables-payment-request-{}", r.id));
-                row = row
-                    .slot(
-                        "number",
-                        render(RecordLink {
-                            workspace: self.framed,
-                            kind: "finance/payables_payments",
-                            record_id: &r.id.to_string(),
-                            href: &format!("{PAYMENTS}/{}", r.id),
-                            class: "font-medium whitespace-nowrap text-ink-strong hover:underline",
-                            body: Html::text(&format!("#{}", r.request_number)),
-                        })?,
-                    )
-                    .cell(
-                        "payment_date",
-                        Cell::text(bilibi_finance_ledger::dates::display(r.payment_date)),
-                    )
-                    .cell("party", Cell::text(&r.party_name))
-                    .slot(
-                        "paid_from",
-                        bilibi_finance_ledger::AccountName::label(&account)?,
-                    )
-                    .slot(
-                        "amount",
-                        render(Tabular {
-                            text: format!("{amount} {}", r.currency_code),
-                        })?,
-                    )
-                    .slot("status", f::request_status(&r.status)?);
-                row = row.slot(
+            return Ok(());
+        }
+
+        let mut rows = Vec::with_capacity(self.requests.len());
+        for r in &self.requests {
+            let account = self.account_label(r.paid_from_account_id);
+            let amount = r.amount.display(self.units);
+            let payment = r
+                .decision
+                .as_ref()
+                .and_then(|d| d.payment_id)
+                .and_then(|id| self.payments.get(&id));
+            let batch_slot = match self.batch_links.get(&r.id) {
+                Some(link) => render(RecordLink {
+                    workspace: self.framed,
+                    kind: "finance/payables_payment_batches",
+                    record_id: &link.batch_id.to_string(),
+                    href: &format!("/finance/payables/payment-batches/{}", link.batch_id),
+                    class: "font-medium whitespace-nowrap text-action hover:underline",
+                    body: Html::text(&format!("#{}", link.batch_number)),
+                })?,
+                None => Html::text("—"),
+            };
+            let mut row = FlexRow::new(r.id.to_string());
+            row.dom_id = Some(format!("payables-payment-request-{}", r.id));
+            row.label = Some(format!("Request #{} to {}", r.request_number, r.party_name));
+            row = row
+                .slot(
+                    "number",
+                    render(RecordLink {
+                        workspace: self.framed,
+                        kind: "finance/payables_payments",
+                        record_id: &r.id.to_string(),
+                        href: &format!("{PAYMENTS}/{}", r.id),
+                        class: "font-medium whitespace-nowrap text-ink-strong hover:underline",
+                        body: Html::text(&format!("#{}", r.request_number)),
+                    })?,
+                )
+                .cell("payment_date", Cell::text(dates::display(r.payment_date)))
+                .cell("party", Cell::text(&r.party_name))
+                .slot("paid_from", AccountName::label(&account)?)
+                .slot(
+                    "amount",
+                    render(Tabular {
+                        text: format!("{amount} {}", r.currency_code),
+                    })?,
+                )
+                .slot("status", f::request_status(&r.status)?)
+                .slot(
                     "payment",
                     match payment {
                         Some(p) if p.reversed_by_payment_id.is_some() => f::badge(
@@ -256,69 +454,200 @@ impl Payments {
                         Some(p) => Html::text(&format!("#{}", p.payment_number)),
                         None => Html::text("—"),
                     },
-                );
-                rows.push(row);
-            }
-            let mut table =
-                FlexTable::new("payables-payments-table", self.columns.flex_columns(), rows)
-                    .phone_columns(&["party", "amount", "status"]);
-            table.event = "payments_grid";
-            table.caption = "Payments";
-            table.framed = false;
-            table.zoom = self.columns.zoom;
-            table.suggestions = self.columns.flex_suggestions();
-            table.add_query = &self.columns.add_query;
-            let filtered = !self.list.search.is_empty() || !self.list.filters["status"].is_empty();
-            let mut empty = if filtered {
-                EmptyState::missing(
-                    "No payments match",
-                    "Change the filters to see more payments.",
                 )
-            } else {
-                EmptyState::missing("No payments yet", "Pay a supplier's posted bills.")
+                .slot("batch", batch_slot);
+            rows.push(row);
+        }
+
+        let mut table = FlexTable::new(
+            "payables-payments-table",
+            self.request_columns.flex_columns(),
+            rows,
+        )
+        .phone_columns(&["party", "amount", "status"]);
+        table.event = "payments_grid";
+        table.caption = "Payments";
+        table.framed = false;
+        table.zoom = self.request_columns.zoom;
+        table.suggestions = self.request_columns.flex_suggestions();
+        table.add_query = &self.request_columns.add_query;
+        if self.can_batch {
+            let mut sel = self.selection.clone();
+            sel.matching = self.total;
+            sel.actions = render(Button {
+                id: "payables-payments-batch-selected",
+                button_type: "button",
+                event: "batch_selected",
+                variant: ButtonVariant::Primary,
+                body: Html::text("New payment batch"),
+                ..Button::default()
+            })?;
+            table.selection = Some(sel);
+        }
+        let filtered = !self.list.search.is_empty() || !self.list.filters["status"].is_empty();
+        let mut empty = if filtered {
+            EmptyState::missing(
+                "No payments match",
+                "Change the filters to see more payments.",
+            )
+        } else {
+            EmptyState::missing("No payments yet", "Pay a supplier's posted bills.")
+        };
+        if !filtered && self.can_submit {
+            empty.action = render(CreateButton {
+                noun: "Payment",
+                href: NEW_PAYMENT,
+                id: "payables-payments-empty-new",
+                ..CreateButton::default()
+            })?;
+        }
+        table.empty = Some(TableEmpty::Content(render(empty)?));
+        content.push(&render(table)?);
+        let mut pager = Pagination::new(
+            "payables-payments-pagination",
+            PageCounts::new(self.list.page, self.list.page_size, self.total),
+            &SIZES,
+        );
+        pager.filters_event = "filter";
+        content.push(&render(pager)?);
+        Ok(())
+    }
+
+    async fn selected_request_ids(&self, db: &bilibi_database::Db, scope: &Scope) -> Vec<i64> {
+        if self.selection.all_matching {
+            let Some(company) = company(scope) else {
+                return Vec::new();
             };
-            if !filtered && self.can_submit {
-                empty.action = render(CreateButton {
-                    noun: "Payment",
-                    href: NEW_PAYMENT,
-                    id: "payables-payments-empty-new",
-                    ..CreateButton::default()
-                })?;
+            let status = params::blank_to_none(self.list.filters.get("status").map(String::as_str));
+            let all = self
+                .pages
+                .payables
+                .list_payment_requests(
+                    db,
+                    scope,
+                    company,
+                    &PaymentRequestQuery {
+                        status,
+                        limit: Some(500),
+                        newest_first: true,
+                        ..PaymentRequestQuery::default()
+                    },
+                )
+                .await
+                .unwrap_or_default();
+            all.into_iter()
+                .filter(|r| !self.selection.excluded.contains(&r.id.to_string()))
+                .map(|r| r.id)
+                .collect()
+        } else {
+            self.selection
+                .selected
+                .iter()
+                .filter_map(|s| s.parse::<i64>().ok())
+                .collect()
+        }
+    }
+
+    async fn handle_event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        v: &Value,
+    ) -> Result<(bool, Option<String>)> {
+        let event = v["type"].as_str().ok_or(Error::Invalid)?;
+        match event {
+            "filter" => {
+                let current_tab = self.list.filters.get("tab").cloned().unwrap_or_default();
+                self.list.apply_filters(
+                    &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?,
+                );
+                if !current_tab.is_empty() {
+                    self.list.filters.insert("tab".into(), current_tab);
+                }
+                self.selection.clear();
+                Ok((true, None))
             }
-            table.empty = Some(TableEmpty::Content(render(empty)?));
-            content.push(&render(table)?);
-            let mut pager = Pagination::new(
-                "payables-payments-pagination",
-                PageCounts::new(self.list.page, self.list.page_size, self.total),
-                &SIZES,
-            );
-            pager.filters_event = "filter";
-            content.push(&render(pager)?);
+            "page" => {
+                self.list.put_page(v["page"].as_str());
+                Ok((true, None))
+            }
+            "payments_grid" => {
+                self.request_columns.handle(
+                    &params::string_values_checked(v, params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?,
+                );
+                Ok((false, None))
+            }
+            "batches_grid" => {
+                self.batch_columns.handle(
+                    &params::string_values_checked(v, params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?,
+                );
+                Ok((false, None))
+            }
+            "select_requests" => {
+                let page_keys: Vec<String> =
+                    self.requests.iter().map(|r| r.id.to_string()).collect();
+                self.selection.apply(
+                    v["op"].as_str().unwrap_or(""),
+                    v["key"].as_str(),
+                    &page_keys,
+                );
+                Ok((false, None))
+            }
+            "open_batch_form" => {
+                self.batch_form.open_fresh(&self.pages, db, scope).await?;
+                Ok((false, None))
+            }
+            "batch_selected" => {
+                let ids = self.selected_request_ids(db, scope).await;
+                self.batch_form
+                    .open_for_requests(&self.pages, db, scope, &ids)
+                    .await?;
+                Ok((false, None))
+            }
+            "close_batch_form"
+            | "batch_form_edit"
+            | "batch_pick_all"
+            | "batch_pick_none"
+            | "create_payment_batch" => {
+                match self
+                    .batch_form
+                    .event(&self.pages, db, scope, credential, event, v)
+                    .await?
+                {
+                    Outcome::Stay => Ok((false, None)),
+                    Outcome::Created(id) => {
+                        self.selection.clear();
+                        Ok((
+                            true,
+                            Some(format!("/finance/payables/payment-batches/{id}")),
+                        ))
+                    }
+                }
+            }
+            _ => Err(Error::Invalid),
         }
-        View {
-            title_actions: bilibi_ui::Html::EMPTY,
-            actions,
-            content,
-        }
-        .render()
-        .map_err(|_| Error::Internal)
     }
 }
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::page(id="payables-payments") %}{% call ui::header(subtitle="Supplier payments waiting for approval, paid or rejected.", title_actions=title_actions, actions=actions) %}Payments{% endcall %}{{ content|safe }}{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}{% call ui::page(id="payables-payments") %}{% call ui::header(subtitle="Supplier payment requests and bank payment batch runs.", title_actions=title_actions, actions=actions) %}Payments{% endcall %}{{ content|safe }}{{ modal|safe }}{% endcall %}"#,
     ext = "html"
 )]
 struct View {
     title_actions: Html,
     actions: Html,
     content: Html,
+    modal: Html,
 }
 
 #[derive(Template)]
 #[template(
-    source = r#"<span class="tabular-nums">{{ text }}</span>"#,
+    source = r#"<span class="whitespace-nowrap tabular-nums">{{ text }}</span>"#,
     ext = "html"
 )]
 struct Tabular {
@@ -328,41 +657,35 @@ struct Tabular {
 impl LiveState<Scope, Error> for Payments {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut redirect = None;
             let reload = match r.input {
                 LiveInput::Refresh => true,
                 LiveInput::Params(values) => {
+                    self.open_new_batch_on_load = values.get("new_batch").is_some_and(|v| v == "1");
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.normalize_tab_status();
+                    self.selection.clear();
                     true
                 }
-                LiveInput::Event(v) => match v["type"].as_str() {
-                    Some("filter") => {
-                        self.list.apply_filters(
-                            &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
-                                .map_err(bilibi_database::Error::refused)?,
-                        );
-                        true
-                    }
-                    Some("page") => {
-                        self.list.put_page(v["page"].as_str());
-                        true
-                    }
-                    Some("payments_grid") => {
-                        self.columns.handle(
-                            &params::string_values_checked(v, params::FIELD_LIMIT)
-                                .map_err(bilibi_database::Error::refused)?,
-                        );
-                        false
-                    }
-                    _ => return Err(Error::Invalid),
-                },
+                LiveInput::Event(v) => {
+                    let (rel, redir) = self.handle_event(r.db, r.scope, r.credential, v).await?;
+                    redirect = redir;
+                    rel
+                }
             };
             if reload {
                 self.reload(r.db, r.scope).await?;
             }
+            self.open_requested(r.db, r.scope).await?;
+            let flash = redirect
+                .as_ref()
+                .map(|_| (StatusKind::Success, "Payment batch created.".to_owned()));
             Ok(LiveBody {
                 html: self.body()?,
                 query: self.list.to_params(),
+                redirect,
+                flash,
                 ..LiveBody::default()
             })
         })

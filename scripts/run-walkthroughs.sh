@@ -60,6 +60,7 @@ WALKTHROUGHS=(
   'einvoice-ui|einvoice-ui|'
   'einvoice-pages|einvoice-pages|'
   'bills-ui|bills-ui|'
+  'payment-batches|payment-batches|'
   'ledger-ui|ledger-ui|'
   'ledger-ui-opening-proof|ledger-ui|opening-proof'
   'ledger-ui-book-proof|ledger-ui|book-proof|seed'
@@ -124,9 +125,10 @@ for entry in "${WALKTHROUGHS[@]}"; do
     export FINANCE_UI_STORAGE="$dir/storage" NC3_STORAGE_ROOT="$dir/nc3" NC4_STORAGE_ROOT="$dir/nc4"
     export AUDITOR_PACK_PROOF_DIR="$dir/pack" BAD_DEBT_STORAGE="$dir/bad-debt"
     export PARTY_CODE_STORAGE_ROOT="$dir/party" BILIBI_ATTACHMENTS_DEMO_ROOT="$dir/attachments"
+    export PAYMENT_BATCH_STORAGE="$dir/payment-batches"
     # Private storage roots refuse a folder others can read.
     # shellcheck disable=SC2174 # the mode is wanted on the leaf folders only
-    mkdir -p -m 700 "$dir"/{storage,nc3,nc4,pack,bad-debt,party,attachments}
+    mkdir -p -m 700 "$dir"/{storage,nc3,nc4,pack,bad-debt,party,attachments,payment-batches}
     # shellcheck disable=SC2086
     exec "$target/$profile/$binary" $args
   ) >"$log" 2>&1 &
