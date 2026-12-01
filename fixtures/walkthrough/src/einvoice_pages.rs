@@ -607,7 +607,13 @@ pub async fn run() -> Outcome<()> {
     );
     if year_closed {
         ledger
-            .reopen_fiscal_year(db, &manager, COMPANY, year.id, "NE6 restore writable period")
+            .reopen_fiscal_year(
+                db,
+                &manager,
+                COMPANY,
+                year.id,
+                "NE6 restore writable period",
+            )
             .await?;
     } else {
         ledger
