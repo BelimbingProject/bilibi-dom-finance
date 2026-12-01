@@ -436,6 +436,10 @@ pub trait Authority {
     /// The name people know the authority's system by.
     fn name(&self) -> &'static str;
 
+    /// The ISO 4217 currency code in which the authority requires tax amounts
+    /// and monthly consolidated invoices to be reported.
+    fn tax_currency(&self) -> &'static str;
+
     /// The document types a company may issue.
     fn issuable_document_types(&self) -> Vec<&'static str>;
 

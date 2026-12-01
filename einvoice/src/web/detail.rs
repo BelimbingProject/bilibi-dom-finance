@@ -174,12 +174,13 @@ struct CancelForm {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{{ status }}<span class="ml-2 text-ink-muted">{{ environment }}</span>{% if d.self_billed %}<span id="einvoice-document-self-billed" class="ml-2">{% call ui::badge(dot=false) %}Self-billed{% endcall %}</span>{% endif %}{% if let Some(month) = d.document.details.consolidation_month %}<span id="einvoice-document-consolidated" class="ml-2">{% call ui::badge(dot=false) %}Consolidated {{ month }}{% endcall %}</span>{% endif %}"#,
+    source = r#"{% import "components.html" as ui %}{{ status }}<span class="ml-2 text-ink-muted">{{ environment }}</span>{% if let Some(currency) = foreign_currency %}<span id="einvoice-document-currency" class="ml-2">{% call ui::badge(dot=false) %}{{ currency }}{% endcall %}</span>{% endif %}{% if d.self_billed %}<span id="einvoice-document-self-billed" class="ml-2">{% call ui::badge(dot=false) %}Self-billed{% endcall %}</span>{% endif %}{% if let Some(month) = d.document.details.consolidation_month %}<span id="einvoice-document-consolidated" class="ml-2">{% call ui::badge(dot=false) %}Consolidated {{ month }}{% endcall %}</span>{% endif %}"#,
     ext = "html"
 )]
 struct Subtitle<'a> {
     d: &'a DocumentView,
     environment: String,
+    foreign_currency: Option<&'a str>,
     status: Html,
 }
 
@@ -642,9 +643,12 @@ impl Detail {
             view.title_actions = bilibi_ui::Html::EMPTY;
             let can_submit = self.pages.allowed(db, scope, SUBMIT).await?;
             let can_cancel = self.pages.allowed(db, scope, CANCEL).await?;
+            let tax_currency = Einvoice::authority().tax_currency();
             view.header_subtitle = render(Subtitle {
                 d,
                 environment: sentence(&d.document.environment),
+                foreign_currency: (d.document.currency_code != tax_currency)
+                    .then_some(d.document.currency_code.as_str()),
                 // Queued for the authority: neither "Not sent" nor "Sent" yet.
                 status: status_badge(if d.submission_queued {
                     "sending"
@@ -816,25 +820,64 @@ impl Detail {
                 &self.lines,
                 rows,
             )?;
+            let mut total_items: Vec<Fact> = [
+                ("Tax exclusive", d.document.tax_exclusive_amount),
+                ("Tax", d.document.tax_amount),
+                ("Tax inclusive", d.document.tax_inclusive_amount),
+                ("Total", d.document.payable_amount),
+            ]
+            .iter()
+            .map(|(title, amount)| Fact {
+                title,
+                id: "",
+                value: Html::text(&format!(
+                    "{} {}",
+                    Money::display_decimal(*amount, None),
+                    d.document.currency_code
+                )),
+            })
+            .collect();
+            if let Some(rate) =
+                crate::currency::foreign_rate(&d.document.currency_code, d.document.exchange_rate)
+            {
+                if let Some(rate_text) = crate::currency::format_rate(
+                    &d.document.currency_code,
+                    d.document.exchange_rate,
+                ) {
+                    total_items.push(Fact {
+                        title: "Exchange rate",
+                        id: "einvoice-document-exchange-rate",
+                        value: Html::text(&rate_text),
+                    });
+                }
+                if let Some(tax_myr) =
+                    crate::currency::document_tax_in_tax_currency(&d.document, Some(rate))
+                {
+                    total_items.push(Fact {
+                        title: "Tax (MYR)",
+                        id: "einvoice-document-tax-myr",
+                        value: Html::text(&format!(
+                            "{} {tax_currency}",
+                            Money::display_decimal(tax_myr, None),
+                        )),
+                    });
+                }
+                if let Some(payable_myr) =
+                    crate::currency::convert(d.document.payable_amount, rate, 2)
+                {
+                    total_items.push(Fact {
+                        title: "Total (MYR)",
+                        id: "einvoice-document-payable-myr",
+                        value: Html::text(&format!(
+                            "{} {tax_currency}",
+                            Money::display_decimal(payable_myr, None),
+                        )),
+                    });
+                }
+            }
             view.totals = render(Facts {
                 id: "einvoice-document-totals",
-                items: [
-                    ("Tax exclusive", d.document.tax_exclusive_amount),
-                    ("Tax", d.document.tax_amount),
-                    ("Tax inclusive", d.document.tax_inclusive_amount),
-                    ("Total", d.document.payable_amount),
-                ]
-                .iter()
-                .map(|(title, amount)| Fact {
-                    title,
-                    id: "",
-                    value: Html::text(&format!(
-                        "{} {}",
-                        Money::display_decimal(*amount, None),
-                        d.document.currency_code
-                    )),
-                })
-                .collect(),
+                items: total_items,
             })?;
             let mut rows = Vec::new();
             for source in &d.sources {

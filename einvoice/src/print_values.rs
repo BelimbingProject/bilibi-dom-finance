@@ -215,12 +215,35 @@ pub(super) fn document(
         ("status", PrintValue::Text(status(&view.status, malay)?)),
         ("supplier", PrintValue::Text(&supplier)),
         ("buyer", PrintValue::Text(&buyer)),
+        ("currency", PrintValue::Text(currency)),
         ("lines", PrintValue::Rows(&rows)),
         ("net", money(document.tax_exclusive_amount)),
         ("tax", money(document.tax_amount)),
         ("gross", money(document.tax_inclusive_amount)),
         ("payable", money(document.payable_amount)),
     ];
+    let tax_currency = Einvoice::authority().tax_currency();
+    let foreign_rate = crate::currency::foreign_rate(currency, document.exchange_rate);
+    if let Some(rate) = foreign_rate {
+        if let Some(tax_myr) = crate::currency::document_tax_in_tax_currency(document, Some(rate)) {
+            facts.push((
+                "tax_myr",
+                PrintValue::Money {
+                    amount: tax_myr,
+                    currency: tax_currency,
+                },
+            ));
+        }
+        if let Some(payable_myr) = crate::currency::convert(document.payable_amount, rate, 2) {
+            facts.push((
+                "payable_myr",
+                PrintValue::Money {
+                    amount: payable_myr,
+                    currency: tax_currency,
+                },
+            ));
+        }
+    }
     let original = joined(
         [
             document.details.original_code_number.as_deref(),
@@ -249,7 +272,7 @@ pub(super) fn document(
         .flatten(),
     );
     let published = view.validated_at.map(dates::display_utc);
-    let exchange = document.exchange_rate.map(|rate| rate.to_string());
+    let exchange = crate::currency::format_rate(currency, document.exchange_rate);
     for (id, value) in [
         ("uuid", view.document_uuid.as_deref()),
         ("validated", published.as_deref()),

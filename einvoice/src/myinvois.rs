@@ -4,10 +4,10 @@
 //! 12 October 2026. Format version 1.1 turns on signature validation; version
 //! 1.0 is submitted unsigned, which is how a company tests the sandbox before
 //! its certificate arrives. Invoices (`01`) and the credit, debit and refund
-//! notes that reference a validated original (`02` to `04`), their
+//! notes that reference a validated original (`02` to `04`), and their
 //! self-billed counterparts (`11` to `14`), which the company issues as the
-//! buyer, and the monthly consolidated invoice, in ringgit, are issued in this
-//! release; foreign currencies come later. The builder (`ubl.rs`) already
+//! buyer, support ringgit and foreign currencies with a positive exchange rate;
+//! the monthly consolidated invoice remains ringgit-only. The builder (`ubl.rs`)
 //! writes every element the SDK's samples use, and the signer (`signer.rs`)
 //! the JSON XAdES signature a version 1.1 document carries.
 //!
@@ -63,10 +63,12 @@ fn invoice_of(note_type: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-// The authority's general TINs (Specific Guideline §3.7 and §8.3): the
-// general public buyer of a consolidated invoice, and a foreign supplier
-// without a Malaysian TIN on a self-billed document.
+// The authority's general TINs (Specific Guideline §3.7, §8.3 and §10): the
+// general public buyer of a consolidated invoice, a foreign buyer without a
+// Malaysian TIN, and a foreign supplier without a Malaysian TIN on a
+// self-billed document.
 const GENERAL_PUBLIC_TIN: &str = "EI00000000010";
+const FOREIGN_BUYER_TIN: &str = "EI00000000020";
 const FOREIGN_SUPPLIER_TIN: &str = "EI00000000030";
 const HOME_COUNTRY: &str = "MYS";
 const CONSOLIDATED_CLASSIFICATION: &str = "004";
@@ -181,6 +183,10 @@ impl Authority for MyInvois {
 
     fn name(&self) -> &'static str {
         "MyInvois"
+    }
+
+    fn tax_currency(&self) -> &'static str {
+        TAX_CURRENCY
     }
 
     fn issuable_document_types(&self) -> Vec<&'static str> {
@@ -542,7 +548,7 @@ impl Rules<'_> {
         self.original();
         self.profile(profile_field);
         if let Some(buyer) = &draft.buyer {
-            self.party("buyer", buyer);
+            self.buyer_party("buyer", buyer);
         }
         if let Some(supplier) = &draft.supplier {
             self.supplier_party("supplier", supplier);
@@ -583,14 +589,34 @@ impl Rules<'_> {
         }
     }
 
-    // The SDK's foreign-currency sample writes tax amounts in ringgit beside
-    // document-currency totals without saying how they convert; until the
-    // sandbox confirms the rule, only ringgit documents are issued.
+    // Individual documents (`01`–`04`, `11`–`14`) may use any known currency
+    // with a positive exchange rate to ringgit; ringgit documents omit the
+    // rate or set it to 1. Monthly consolidated invoices remain ringgit-only
+    // (Specific Guideline §3.6).
     fn tax_currency(&mut self) {
-        if text(&self.draft.currency_code).is_some_and(|c| c != TAX_CURRENCY) {
+        let Some(currency) = text(&self.draft.currency_code) else {
+            return;
+        };
+        if currency == TAX_CURRENCY {
+            if self
+                .draft
+                .exchange_rate
+                .is_some_and(|rate| rate > Decimal::ZERO && rate != Decimal::ONE)
+            {
+                self.add(
+                    "exchange_rate",
+                    &format!("must be 1 when currency is {TAX_CURRENCY}"),
+                );
+            }
+        } else if self.context.consolidated {
             self.add(
                 "currency_code",
-                &format!("must be {TAX_CURRENCY} in this release"),
+                &format!("must be {TAX_CURRENCY} on a consolidated document"),
+            );
+        } else if self.draft.exchange_rate.is_none() {
+            self.add(
+                "exchange_rate",
+                &format!("is required when currency is not {TAX_CURRENCY}"),
             );
         }
     }
@@ -676,9 +702,14 @@ impl Rules<'_> {
         }
     }
 
-    // The general public buyer's contact is "NA" (Specific Guideline §3.7).
+    // General TIN parties (consolidated public buyer, foreign buyer or foreign
+    // supplier) may write "NA" when no phone number is available (Specific
+    // Guideline §3.7, §8.3 and §10).
     fn party(&mut self, prefix: &str, party: &DraftParty) {
-        let general_public = text(&party.tax_id) == Some(GENERAL_PUBLIC_TIN);
+        let general_tin = matches!(
+            text(&party.tax_id),
+            Some(GENERAL_PUBLIC_TIN | FOREIGN_BUYER_TIN | FOREIGN_SUPPLIER_TIN)
+        );
         self.shape(
             &format!("{prefix}.tax_id"),
             FormatKind::TaxId,
@@ -689,7 +720,7 @@ impl Rules<'_> {
         }
         match text(&party.phone) {
             None => self.add(&format!("{prefix}.phone"), "can't be blank"),
-            Some("NA") if general_public => {}
+            Some("NA") if general_tin => {}
             phone => self.shape(&format!("{prefix}.phone"), FormatKind::Phone, phone),
         }
         if let Some(address) = &party.address {
@@ -703,6 +734,29 @@ impl Rules<'_> {
                 text(&address.country_code),
                 "country",
             );
+        }
+    }
+
+    // The foreign-buyer general TIN (`EI00000000020`) is for a buyer outside
+    // Malaysia; the foreign-supplier general TIN belongs on self-billed
+    // suppliers only.
+    fn buyer_party(&mut self, prefix: &str, party: &DraftParty) {
+        self.party(prefix, party);
+        let country = party.address.as_ref().and_then(|a| text(&a.country_code));
+        match text(&party.tax_id) {
+            Some(FOREIGN_BUYER_TIN) if country == Some(HOME_COUNTRY) => {
+                self.add(
+                    &format!("{prefix}.tax_id"),
+                    "is the general TIN for a buyer outside Malaysia",
+                );
+            }
+            Some(FOREIGN_SUPPLIER_TIN) => {
+                self.add(
+                    &format!("{prefix}.tax_id"),
+                    "is the general TIN for a foreign supplier, not a buyer",
+                );
+            }
+            _ => {}
         }
     }
 
@@ -725,11 +779,20 @@ impl Rules<'_> {
             "industry",
         );
         let country = party.address.as_ref().and_then(|a| text(&a.country_code));
-        if text(&party.tax_id) == Some(FOREIGN_SUPPLIER_TIN) && country == Some(HOME_COUNTRY) {
-            self.add(
-                &format!("{prefix}.tax_id"),
-                "is the general TIN for a supplier outside Malaysia",
-            );
+        match text(&party.tax_id) {
+            Some(FOREIGN_SUPPLIER_TIN) if country == Some(HOME_COUNTRY) => {
+                self.add(
+                    &format!("{prefix}.tax_id"),
+                    "is the general TIN for a supplier outside Malaysia",
+                );
+            }
+            Some(FOREIGN_BUYER_TIN) => {
+                self.add(
+                    &format!("{prefix}.tax_id"),
+                    "is the general TIN for a foreign buyer, not a supplier",
+                );
+            }
+            _ => {}
         }
     }
 
@@ -824,13 +887,19 @@ fn text(value: &Option<String>) -> Option<&str> {
 }
 
 /// The builder's input for a recorded document: parties from their
-/// snapshots, per-tax-type subtotals from the lines, and for a note the
-/// original's code number and UUID as the issue snapshotted them.
+/// snapshots, per-tax-type subtotals from the lines (tax amounts converted to
+/// MYR for foreign-currency documents), and for a note the original's code
+/// number and UUID as the issue snapshotted them.
 pub(crate) fn ubl(document: &Document, version: &str) -> ubl::Document {
     let issued_at =
         Timestamp::from_second(document.issued_at.as_second()).unwrap_or(document.issued_at);
     let details = &document.details;
     let foreign = document.currency_code != TAX_CURRENCY;
+    let tax_rate = foreign.then(|| document.exchange_rate.unwrap_or(Decimal::ONE));
+    let subtotals = tax_subtotals(&document.lines, tax_rate);
+    let total_tax = subtotals
+        .iter()
+        .fold(Decimal::new(0, 2), |total, sub| total + sub.tax_amount);
     ubl::Document {
         id: document.code_number.clone(),
         issue_date: issued_at.strftime("%Y-%m-%d").to_string(),
@@ -842,7 +911,7 @@ pub(crate) fn ubl(document: &Document, version: &str) -> ubl::Document {
         tax_exchange_rate: foreign.then(|| ubl::ExchangeRate {
             source: document.currency_code.clone(),
             target: TAX_CURRENCY.to_owned(),
-            rate: document.exchange_rate,
+            rate: document.exchange_rate.map(|r| r.normalize()),
         }),
         invoice_period: details
             .billing_period_start
@@ -877,8 +946,8 @@ pub(crate) fn ubl(document: &Document, version: &str) -> ubl::Document {
         prepaid_payment: None,
         allowance_charges: Vec::new(),
         tax_total: ubl::TaxTotal {
-            tax_amount: document.tax_amount,
-            subtotals: tax_subtotals(&document.lines),
+            tax_amount: total_tax,
+            subtotals,
         },
         totals: ubl::Totals {
             line_extension_amount: document.line_extension_amount,
@@ -889,7 +958,11 @@ pub(crate) fn ubl(document: &Document, version: &str) -> ubl::Document {
             payable_rounding_amount: None,
             payable_amount: document.payable_amount,
         },
-        lines: document.lines.iter().map(line).collect(),
+        lines: document
+            .lines
+            .iter()
+            .map(|item| line(item, tax_rate))
+            .collect(),
     }
 }
 
@@ -961,7 +1034,11 @@ fn address(party: &PartySnapshot) -> ubl::Address {
     }
 }
 
-fn tax_subtotals(lines: &[DocumentLine]) -> Vec<ubl::TaxSubtotal> {
+fn line_tax(line: &DocumentLine, tax_rate: Option<Decimal>) -> Decimal {
+    crate::currency::line_tax_in_tax_currency(line, tax_rate).unwrap_or(line.tax_amount)
+}
+
+fn tax_subtotals(lines: &[DocumentLine], tax_rate: Option<Decimal>) -> Vec<ubl::TaxSubtotal> {
     let mut by_type: BTreeMap<&str, Vec<&DocumentLine>> = BTreeMap::new();
     for line in lines {
         by_type
@@ -973,7 +1050,7 @@ fn tax_subtotals(lines: &[DocumentLine]) -> Vec<ubl::TaxSubtotal> {
         .into_iter()
         .map(|(tax_type, lines)| ubl::TaxSubtotal {
             taxable_amount: sum(&lines, |l| l.line_extension_amount),
-            tax_amount: sum(&lines, |l| l.tax_amount),
+            tax_amount: sum(&lines, |l| line_tax(l, tax_rate)),
             percent: None,
             per_unit: None,
             tax_type: tax_type.to_owned(),
@@ -984,7 +1061,7 @@ fn tax_subtotals(lines: &[DocumentLine]) -> Vec<ubl::TaxSubtotal> {
         .collect()
 }
 
-fn line(line: &DocumentLine) -> ubl::Line {
+fn line(line: &DocumentLine, tax_rate: Option<Decimal>) -> ubl::Line {
     let allowance = |charge: bool, reason: &str, amount: Decimal| {
         (amount > Decimal::ZERO).then(|| ubl::AllowanceCharge {
             charge,
@@ -993,6 +1070,7 @@ fn line(line: &DocumentLine) -> ubl::Line {
             amount,
         })
     };
+    let tax_amount = line_tax(line, tax_rate);
     ubl::Line {
         id: line.line_number.to_string(),
         quantity: line.quantity,
@@ -1006,10 +1084,10 @@ fn line(line: &DocumentLine) -> ubl::Line {
         .flatten()
         .collect(),
         tax_total: ubl::TaxTotal {
-            tax_amount: line.tax_amount,
+            tax_amount,
             subtotals: vec![ubl::TaxSubtotal {
                 taxable_amount: line.line_extension_amount,
-                tax_amount: line.tax_amount,
+                tax_amount,
                 percent: line.tax_rate,
                 per_unit: None,
                 tax_type: line.tax_type.clone(),

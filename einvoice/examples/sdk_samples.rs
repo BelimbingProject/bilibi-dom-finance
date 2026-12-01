@@ -266,6 +266,14 @@ fn main() {
                 signing_key.certificate.key_matches(&signing_key.key)
                     && !signing_key.certificate.key_matches(&wrong.key),
             );
+            let foreign = ubl::build(&input("ForeignCurrency"));
+            let signed_foreign =
+                signer::sign(&foreign, &signing_key, signing_time).expect("signs foreign");
+            let outcome = signer::verify(&signed_foreign);
+            checks.check(
+                &format!("a signed foreign-currency document verifies ({outcome:?})"),
+                outcome.is_ok(),
+            );
         }
         Err(error) => checks.check(
             &format!("openssl made a throwaway certificate ({error})"),

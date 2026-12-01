@@ -231,16 +231,7 @@ Encrypted values use Base Settings' envelope (`BILIBI_SETTINGS_KEY`), are masked
 
 Everything MyInvois defines sits in `src/myinvois.rs` and its submodules:
 
-- `myinvois.rs` validates a draft (invoices and notes in ringgit; a note
-  references the validated original it corrects, an invoice references
-  nothing; a self-billed supplier carries its industry and activity and the
-  foreign-supplier TIN only outside Malaysia; a consolidated invoice goes to
-  the general public buyer with classification `004`; types `01` to `05` need
-  a rate above zero, `06` and `E` zero, `E` an exemption reason) and maps a
-  recorded document to the builder's input, with per-tax-type subtotals and a
-  note's original as a `BillingReference`. It alone defines the authority's
-  field shapes, which the settings validators and the buyer's checks both
-  ask, so supplier and buyer follow one rule each.
+- `myinvois.rs` validates a draft (individual `01`–`04` and self-billed `11`–`14` documents in MYR or any known foreign currency with a required positive `exchange_rate` to MYR, while MYR documents omit the rate or pass `1` and monthly consolidated invoices remain MYR-only; a note references the validated original it corrects in the same currency, an invoice references nothing; a foreign buyer outside Malaysia may use `EI00000000020` and a self-billed foreign supplier outside Malaysia `EI00000000030`, with its industry and activity; a consolidated invoice goes to the general public buyer with classification `004`; types `01` to `05` need a rate above zero, `06` and `E` zero, `E` an exemption reason) and maps a recorded document to the builder's input, emitting `TaxExchangeRate` and MYR tax equivalents (`TaxTotal`/`TaxSubtotal` converted half-up to 2 decimal places per line) for foreign-currency documents and a note's original as a `BillingReference`. It alone defines the authority's field shapes, which the settings validators and the buyer's checks both ask, so supplier and buyer follow one rule each.
 - `myinvois::ubl` writes UBL 2.1 JSON in the element order of the SDK's
   samples from a plain `ubl::Document`. It maps and never computes, which is
   why `examples/sdk_samples.rs` rebuilds all four SDK version 1.1 samples
@@ -272,7 +263,7 @@ Everything MyInvois defines sits in `src/myinvois.rs` and its submodules:
   subject attributes (`organizationIdentifier`, `serialNumber`) that carry the
   company's tax and registration numbers.
 
-Foreign-currency documents are refused for now: the SDK's sample writes tax amounts in ringgit beside document-currency totals without saying how they convert, so the rule is confirmed against the sandbox first. The builder already writes `TaxExchangeRate`.
+Foreign-currency documents (`01`–`04` and self-billed `11`–`14`, such as USD, SGD, EUR) require a positive `exchange_rate` to MYR (up to 6 decimal places), emit `DocumentCurrencyCode`, `TaxCurrencyCode` (`MYR`), `TaxExchangeRate` (`SourceCurrencyCode`, `TargetCurrencyCode`, `CalculationRate`), and MYR `TaxTotal`/`TaxSubtotal` tax equivalents converted half-up per line while keeping `LegalMonetaryTotal`, `TaxableAmount` and line prices in the document currency. When posting a validated foreign-currency document into a MYR book, the ledger bridge converts `payable_amount` half-up to the book's minor units, posts the exact UBL MYR tax total, and sets the net line to `payable - tax` so functional-currency debits equal credits with zero penny drift; cancellation reverses that exact MYR entry. Monthly consolidated invoices remain MYR-only (Specific Guideline §3.6).
 
 ## Code lists
 

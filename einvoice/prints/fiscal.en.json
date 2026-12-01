@@ -50,6 +50,10 @@
     },
     {
       "type": "field",
+      "field": "currency"
+    },
+    {
+      "type": "field",
       "field": "exchange"
     },
     {
@@ -108,6 +112,14 @@
         {
           "type": "field",
           "field": "payable"
+        },
+        {
+          "type": "field",
+          "field": "tax_myr"
+        },
+        {
+          "type": "field",
+          "field": "payable_myr"
         }
       ]
     }
