@@ -7,7 +7,7 @@ use bilibi_database::{Db, Error};
 use bilibi_finance_einvoice::{
     Authority, ConsolidationRequest, Einvoice, SERVICE, SETTINGS, SUBMIT,
 };
-use bilibi_finance_ledger::{Ledger, PeriodStatus, POST_ENTRIES};
+use bilibi_finance_ledger::{Ledger, PeriodStatus, YearClose, POST_ENTRIES};
 use bilibi_module_registry::Services;
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
@@ -565,21 +565,38 @@ pub async fn run() -> Outcome<()> {
         .remove(0);
     let current = now.to_zoned(jiff::tz::TimeZone::UTC).date();
     let mut closed = None;
+    let mut closed_year = false;
     for period in year
         .periods
         .iter()
         .filter(|p| p.start_date <= current && p.status == PeriodStatus::Open)
     {
-        ledger
-            .close_period(
-                db,
-                &manager,
-                COMPANY,
-                period.id,
-                Some("NE6 closed-period reversal proof"),
-            )
-            .await?;
-        closed = Some(period.id);
+        if period.end_date == year.end_date {
+            ledger
+                .close_fiscal_year(
+                    db,
+                    &manager,
+                    COMPANY,
+                    year.id,
+                    &YearClose {
+                        description: Some("NE6 closed-period reversal proof".into()),
+                        reference: None,
+                    },
+                )
+                .await?;
+            closed_year = true;
+        } else {
+            ledger
+                .close_period(
+                    db,
+                    &manager,
+                    COMPANY,
+                    period.id,
+                    Some("NE6 closed-period reversal proof"),
+                )
+                .await?;
+            closed = Some(period.id);
+        }
     }
     let cancelled = einvoice
         .cancel_document(db, &manager, COMPANY, id, "NE6 reversal proof")
@@ -595,15 +612,27 @@ pub async fn run() -> Outcome<()> {
         .await?,
         "It failed again:",
     );
-    ledger
-        .reopen_period(
-            db,
-            &manager,
-            COMPANY,
-            closed.unwrap(),
-            "NE6 restore writable period",
-        )
-        .await?;
+    if closed_year {
+        ledger
+            .reopen_fiscal_year(
+                db,
+                &manager,
+                COMPANY,
+                year.id,
+                "NE6 restore writable period",
+            )
+            .await?;
+    } else {
+        ledger
+            .reopen_period(
+                db,
+                &manager,
+                COMPANY,
+                closed.unwrap(),
+                "NE6 restore writable period",
+            )
+            .await?;
+    }
     has(
         &event(
             db,
