@@ -22,9 +22,20 @@ pub(super) enum Report {
     Profit(ProfitAndLoss),
     Balance(BalanceSheet),
     Cash(CashPosition),
-    CashFlow(CashFlow),
+    CashFlow(Box<CashFlow>),
     Equity(ChangesInEquity),
     Activity(AccountActivity),
+}
+impl From<crate::issued::LiveStatement> for Report {
+    fn from(stmt: crate::issued::LiveStatement) -> Self {
+        match stmt {
+            crate::issued::LiveStatement::Profit(r) => Self::Profit(r),
+            crate::issued::LiveStatement::Balance(r) => Self::Balance(r),
+            crate::issued::LiveStatement::Cash(r) => Self::Cash(r),
+            crate::issued::LiveStatement::CashFlow(r) => Self::CashFlow(r),
+            crate::issued::LiveStatement::Equity(r) => Self::Equity(r),
+        }
+    }
 }
 impl Report {
     pub(super) fn header(&self) -> Option<&Header> {

@@ -2,17 +2,17 @@
 //! cash flow classification rules. Every figure comes from `Ledger` facade
 //! totals and entry evidence at one `through_entry_number`, reconciled to
 //! opening and closing `CashPosition` balances.
-use crate::cash_flow_engine;
 use crate::statement::add;
 use crate::{
-    authorize, balance, flow, json, layout, periods_checked, Header, Period, Read, Reports,
-    ReportsError, Result, CASH_FLOW_CLASSIFICATIONS, VIEW,
+    authorize, balance, cash_flow_engine, cash_flow_evidence, flow, json, layout, periods_checked,
+    Header, Period, Read, Reports, ReportsError, Result, CASH_FLOW_CLASSIFICATIONS, VIEW,
 };
 use bilibi_database::{Db, Error};
-use bilibi_finance_ledger::{Account, AccountType, Money, TotalsQuery};
+use bilibi_finance_ledger::{Account, AccountType, Entry, Money, TotalsQuery};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -109,6 +109,19 @@ pub struct CashFlowDifference {
     pub amounts: Vec<Money>,
 }
 
+/// A compound entry in the report window whose postings do not establish gross
+/// cash allocation across investing, financing, and non-cash offsets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CashFlowAmbiguousEntry {
+    pub entry_id: i64,
+    pub entry_number: i64,
+    #[serde(serialize_with = "crate::as_text")]
+    pub entry_date: Date,
+    pub description: String,
+    pub reason: String,
+    pub amounts: Vec<Money>,
+}
+
 /// Effective cash flow classification for one row of the company's chart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AccountCashFlowClassification {
@@ -146,6 +159,7 @@ pub struct CashFlow {
     pub actual_change_in_cash: Vec<Money>,
     pub unexplained_difference: Vec<Money>,
     pub unexplained_accounts: Vec<CashFlowDifference>,
+    pub ambiguous_entries: Vec<CashFlowAmbiguousEntry>,
 }
 
 /// Validator for `finance.reports.cash_flow_classifications`.
@@ -421,18 +435,19 @@ impl Reports {
             }
             Err(error) => return Err(error),
         };
-        let entries = cash_flow_engine::list_non_closing_entries(
-            &self.ledger,
-            client,
-            scope,
-            company_id,
-            None,
-            None,
-            read.through_entry_number,
-        )
-        .await?;
-        let fixed_asset_non_cash_ids =
-            cash_flow_engine::fixed_asset_depreciation_accounts(&entries, &read.accounts);
+        let fixed_asset_non_cash_ids: HashSet<i64> = self
+            .ledger
+            .owner_record_credited_accounts_on(
+                client,
+                scope,
+                company_id,
+                crate::cash_flow_evidence::FIXED_ASSETS_MODULE,
+                "run:",
+                Some(read.through_entry_number),
+            )
+            .await?
+            .into_iter()
+            .collect();
         let cash = read.arrange("cash_position");
         let bs = read.arrange("balance_sheet");
         let resolved = resolve_classifications(
@@ -493,19 +508,50 @@ impl Reports {
         let read = self
             .read(client, scope, company_id, windows, through)
             .await?;
-        let max_to = periods.iter().map(|p| p.to).max();
-        let entries = cash_flow_engine::list_non_closing_entries(
-            &self.ledger,
+        let mut entries_by_window: HashMap<(Date, Date), Vec<Entry>> = HashMap::new();
+        for p in periods {
+            let key = (p.from, p.to);
+            if let std::collections::hash_map::Entry::Vacant(slot) = entries_by_window.entry(key) {
+                let bounded = cash_flow_evidence::list_non_closing_entries(
+                    &self.ledger,
+                    client,
+                    scope,
+                    company_id,
+                    Some(p.from),
+                    Some(p.to),
+                    read.through_entry_number,
+                )
+                .await?;
+                slot.insert(bounded);
+            }
+        }
+        let period_entries: Vec<&[Entry]> = periods
+            .iter()
+            .map(|p| entries_by_window[&(p.from, p.to)].as_slice())
+            .collect();
+        let evidence = crate::cash_flow_evidence::load_source_evidence(
+            &self.sources,
             client,
             scope,
             company_id,
-            None,
-            max_to,
+            periods,
+            &period_entries,
             read.through_entry_number,
         )
         .await?;
-        let fixed_asset_non_cash_ids =
-            cash_flow_engine::fixed_asset_depreciation_accounts(&entries, &read.accounts);
+        let fixed_asset_non_cash_ids: HashSet<i64> = self
+            .ledger
+            .owner_record_credited_accounts_on(
+                client,
+                scope,
+                company_id,
+                crate::cash_flow_evidence::FIXED_ASSETS_MODULE,
+                "run:",
+                Some(read.through_entry_number),
+            )
+            .await?
+            .into_iter()
+            .collect();
         let configured = self
             .classifications_setting(client, scope, company_id)
             .await?;
@@ -540,7 +586,8 @@ impl Reports {
         let report = cash_flow_engine::build_cash_flow(
             &read.accounts,
             periods,
-            &entries,
+            &period_entries,
+            &evidence,
             flow_non_closing,
             opening_balances,
             closing_balances,

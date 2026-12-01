@@ -33,6 +33,7 @@ mod agent_operations;
 mod auditor_pack;
 mod cash_flow;
 mod cash_flow_engine;
+mod cash_flow_evidence;
 mod configuration;
 mod contributions;
 mod controls;
@@ -56,8 +57,8 @@ mod web;
 pub use auditor_pack::AuditorPack;
 pub use bilibi_finance_ledger::{PostingEvent, PostingSubscription};
 pub use cash_flow::{
-    AccountCashFlowClassification, CashFlow, CashFlowClassification, CashFlowDifference,
-    CashFlowDirection, CashFlowRow,
+    AccountCashFlowClassification, CashFlow, CashFlowAmbiguousEntry, CashFlowClassification,
+    CashFlowDifference, CashFlowDirection, CashFlowRow,
 };
 pub use configuration::{CASH_FLOW_CLASSIFICATIONS, SECTIONS};
 pub use contributions::{CAPABILITIES, EXPORT, ISSUE, SIGN_OFF};

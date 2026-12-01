@@ -131,6 +131,27 @@ pub(super) fn render_cash_flow(
     framed: bool,
 ) -> Result<Vec<Html>> {
     let mut parts = Vec::new();
+    if !r.ambiguous_entries.is_empty() {
+        let entries: Vec<String> = r
+            .ambiguous_entries
+            .iter()
+            .map(|e| {
+                format!(
+                    "Entry #{} ({}): {}",
+                    e.entry_number, e.description, e.reason
+                )
+            })
+            .collect();
+        parts.push(render(Alert {
+            id: "cash-flow-ambiguous-alert",
+            kind: StatusKind::Warning,
+            class: "mb-3",
+            body: Html::text(&format!(
+                "Statement of cash flows contains compound entries with ambiguous cash allocation: {}",
+                entries.join("; ")
+            )),
+        })?);
+    }
     let has_diff = r.unexplained_difference.iter().any(|m| !m.is_zero());
     if has_diff {
         let names: Vec<String> = r
@@ -606,31 +627,12 @@ pub(super) fn issue_target(
     })
 }
 
-pub(super) async fn displayed_fingerprint(
-    reports: &crate::Reports,
-    db: &Db,
-    scope: &bilibi_tenancy::Scope,
-    company_id: i64,
-    view: &str,
-    query: &HashMap<String, String>,
-    current: crate::Period,
-    through: i64,
-) -> Option<String> {
-    let issue = issue_target(view, query, current)?;
-    let client = db.get().await.ok()?;
-    reports
-        .build_issued_payload(&**client, scope, company_id, &issue, Some(through))
-        .await
-        .ok()
-        .map(|payload| payload.fingerprint)
-}
-
 pub(super) fn issue_input(
     view: &str,
     query: &HashMap<String, String>,
     current: crate::Period,
     through: Option<i64>,
-    expected_fingerprint: Option<&str>,
+    expected_fingerprint: &str,
     company_id: i64,
 ) -> Option<serde_json::Value> {
     let issue = issue_target(view, query, current)?;
@@ -667,12 +669,11 @@ pub(super) fn issue_input(
     if let Some(pin) = through {
         input["through_entry_number"] = serde_json::json!(pin);
     }
-    if let Some(fp) = expected_fingerprint {
-        input["expected_fingerprint"] = serde_json::json!(fp);
-    }
+    input["expected_fingerprint"] = serde_json::json!(expected_fingerprint);
     Some(input)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn submit_issue_snapshot(
     pages: &super::Pages,
     db: &mut Db,
@@ -682,7 +683,7 @@ pub(super) async fn submit_issue_snapshot(
     query: &HashMap<String, String>,
     current: crate::Period,
     through: Option<i64>,
-    expected_fingerprint: Option<&str>,
+    expected_fingerprint: &str,
     company_id: i64,
 ) -> (Option<(bilibi_ui::StatusKind, String)>, bool) {
     let Some(input) = issue_input(
@@ -740,8 +741,12 @@ pub(super) async fn submit_issue_snapshot(
     }
 }
 
-pub(super) fn issue_snapshot_dialog(view_label: &str, through: Option<i64>) -> Result<Html> {
-    let detail = match through {
+pub(super) fn issue_snapshot_dialog(
+    view_label: &str,
+    through: Option<i64>,
+    warning: Option<&str>,
+) -> Result<Html> {
+    let mut detail = match through {
         Some(pin) => format!(
             "Freeze {view_label} through entry #{pin}, including the chart, report sections and cash flow classifications. Issued snapshots cannot be edited or deleted."
         ),
@@ -749,6 +754,9 @@ pub(super) fn issue_snapshot_dialog(view_label: &str, through: Option<i64>) -> R
             "Freeze {view_label}, including the chart, report sections and cash flow classifications. Issued snapshots cannot be edited or deleted."
         ),
     };
+    if let Some(warning) = warning {
+        detail = format!("{warning} {detail}");
+    }
     render(ConfirmDialog {
         id: "issue-snapshot-modal",
         consequence: "Issue an immutable report snapshot?",

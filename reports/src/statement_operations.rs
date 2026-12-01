@@ -537,12 +537,22 @@ async fn build_checked_issue_payload(
             ));
         }
     }
-    let review = json!({
+    let mut review = json!({
         "company_id": company,
         "kind": payload.kind,
         "through_entry_number": payload.through_entry_number,
         "fingerprint": payload.fingerprint,
     });
+    if payload.kind == "cash_flow" {
+        if let Some(ambiguous) = payload
+            .content
+            .get("ambiguous_entries")
+            .and_then(Value::as_array)
+            .filter(|entries| !entries.is_empty())
+        {
+            review["ambiguous_entries"] = json!(ambiguous);
+        }
+    }
     Ok((company, payload, review))
 }
 

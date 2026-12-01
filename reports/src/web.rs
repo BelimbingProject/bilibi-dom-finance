@@ -155,9 +155,6 @@ impl State {
     fn pinned(&self) -> Option<i64> {
         params::positive_id(self.query.get("through").map(String::as_str))
     }
-    fn compare(&self) -> bool {
-        self.query.get("compare").is_none_or(|s| s != "none")
-    }
 
     fn loaded_through(&self) -> Option<i64> {
         self.loaded
@@ -205,6 +202,7 @@ impl State {
         self.dirty.store(false, Ordering::SeqCst);
         self.can_issue = self.may(db, scope, crate::ISSUE).await?;
         self.displayed_fingerprint = None;
+        let mut loaded_fingerprint = None;
         let company = company(scope)?;
         let through = self.pinned();
         let reports = &self.pages.reports;
@@ -264,66 +262,22 @@ impl State {
                     Err(error) => Err(error),
                 }
             } else {
-                let periods = if self.compare() {
-                    (if self.query.get("compare").is_some_and(|v| v == "previous") {
-                        crate::previous_period(current)
-                    } else {
-                        crate::previous_year(current)
-                    })
-                    .map(|previous| vec![current, previous])
-                } else {
-                    Ok(vec![current])
-                };
-                match periods {
-                    Err(e) => Err(e),
-                    Ok(periods) => {
-                        let dates = periods.iter().map(|p| p.to).collect::<Vec<_>>();
-                        match self.view() {
-                            "profit-and-loss" => reports
-                                .profit_and_loss(db, scope, company, &periods, through)
-                                .await
-                                .map(figures::Report::Profit),
-                            "balance-sheet" => reports
-                                .balance_sheet(db, scope, company, &dates, through)
-                                .await
-                                .map(figures::Report::Balance),
-                            "cash-flow" => reports
-                                .cash_flow(db, scope, company, &periods, through)
-                                .await
-                                .map(figures::Report::CashFlow),
-                            "changes-in-equity" => reports
-                                .changes_in_equity(db, scope, company, &periods, through)
-                                .await
-                                .map(figures::Report::Equity),
-                            _ => reports
-                                .cash_position(db, scope, company, &dates, through)
-                                .await
-                                .map(figures::Report::Cash),
+                match statements::issue_target(self.view(), &self.query, current) {
+                    Some(issue) => match reports
+                        .load_live_statement(db, scope, company, &issue, through, self.can_issue)
+                        .await
+                    {
+                        Ok((stmt, fp)) => {
+                            loaded_fingerprint = fp;
+                            Ok(figures::Report::from(stmt))
                         }
-                    }
+                        Err(error) => Err(error),
+                    },
+                    None => Err(ReportsError::InvalidOption),
                 }
             }
         });
-        self.displayed_fingerprint = None;
-        if !self.activity && self.can_issue {
-            if let Some(loaded_through) = self.loaded_through() {
-                let current = crate::Period {
-                    from: self.filter.period.from,
-                    to: self.filter.period.to,
-                };
-                self.displayed_fingerprint = statements::displayed_fingerprint(
-                    reports,
-                    db,
-                    scope,
-                    company,
-                    self.view(),
-                    &self.query,
-                    current,
-                    loaded_through,
-                )
-                .await;
-            }
-        }
+        self.displayed_fingerprint = loaded_fingerprint;
         Ok(())
     }
 
@@ -389,9 +343,17 @@ impl State {
                 .map(|(pin, _)| *pin)
                 .or_else(|| self.pinned())
                 .or_else(|| self.loaded_through());
-            let fp = confirm
+            let Some(fp) = confirm
                 .map(|(_, fp)| fp)
-                .or_else(|| self.displayed_fingerprint.clone());
+                .or_else(|| self.displayed_fingerprint.clone())
+            else {
+                self.flash = Some((
+                    StatusKind::Error,
+                    "The report could not be verified. Reload the page and try again.".into(),
+                ));
+                self.load(db, scope).await?;
+                return Ok(());
+            };
             let (flash, needs_reload) = statements::submit_issue_snapshot(
                 &self.pages,
                 db,
@@ -401,7 +363,7 @@ impl State {
                 &self.query,
                 current,
                 through,
-                fp.as_deref(),
+                &fp,
                 company(scope)?,
             )
             .await;
@@ -587,9 +549,24 @@ impl State {
             )?);
         }
         if let Some((through, _)) = &self.issue_confirm {
+            let warning = match &self.loaded {
+                Some(Ok(figures::Report::CashFlow(cf))) if !cf.ambiguous_entries.is_empty() => {
+                    let nums: Vec<String> = cf
+                        .ambiguous_entries
+                        .iter()
+                        .map(|e| format!("#{}", e.entry_number))
+                        .collect();
+                    Some(format!(
+                        "Warning: compound entries {} have ambiguous cash allocation and leave an unexplained difference.",
+                        nums.join(", ")
+                    ))
+                }
+                _ => None,
+            };
             after.push(statements::issue_snapshot_dialog(
                 statements::view_label(self.view()),
                 Some(*through),
+                warning.as_deref(),
             )?);
         }
         let mut flash = NO_FLASH;

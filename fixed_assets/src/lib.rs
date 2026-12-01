@@ -5,6 +5,7 @@ mod acquisitions;
 mod activity;
 mod categories;
 mod contributions;
+mod disposal_evidence;
 mod opening;
 mod opening_csv;
 mod opening_evidence;
@@ -27,6 +28,7 @@ use bilibi_tenancy::Scope;
 pub use contributions::{
     ACQUIRE, CAPABILITIES, CONFIGURE, DEPRECIATE, DISPOSE, REVERSE, VIEW, VOID,
 };
+pub use disposal_evidence::DisposalEvidence;
 use jiff::civil::Date;
 pub use reports::{Reconciliation, ReconciliationKind, RegisterReport, RegisterRow, ReportPins};
 use rust_decimal::Decimal;

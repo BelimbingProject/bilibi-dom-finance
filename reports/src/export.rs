@@ -391,6 +391,19 @@ impl Downloads {
                         );
                     }
                 }
+                if !r.ambiguous_entries.is_empty() {
+                    s.heading("Ambiguous compound entries", &r.header);
+                    for entry in &r.ambiguous_entries {
+                        s.line(
+                            &format!(
+                                "Entry #{} — {}: {}",
+                                entry.entry_number, entry.description, entry.reason
+                            ),
+                            &entry.amounts,
+                            &r.header,
+                        );
+                    }
+                }
                 Ok(s)
             }
             "changes-in-equity" => {

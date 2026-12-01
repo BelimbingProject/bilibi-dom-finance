@@ -4,10 +4,10 @@
 //! refuses update, delete and truncate. The evidence page exports the table
 //! for the auditor's pack, as the pack's `issued-reports.csv`.
 use crate::{
-    authorize, refusal, Issue, Reports, ReportsError, Result, IMPLEMENTATION_VERSION, ISSUE,
+    authorize, refusal, Issue, Reports, ReportsError, Result, IMPLEMENTATION_VERSION, ISSUE, VIEW,
 };
 use bilibi_company::WriteError;
-use bilibi_database::{Change, Error, MutationTransaction};
+use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -346,6 +346,47 @@ pub(crate) struct IssuedPayload {
     pub fingerprint: String,
 }
 
+pub(crate) enum LiveStatement {
+    Profit(crate::ProfitAndLoss),
+    Balance(crate::BalanceSheet),
+    Cash(crate::CashPosition),
+    CashFlow(Box<crate::CashFlow>),
+    Equity(crate::ChangesInEquity),
+}
+
+fn assemble_issued_payload(
+    kind: &'static str,
+    through: i64,
+    content: Value,
+    accounts: &[bilibi_finance_ledger::Account],
+    layout: Value,
+    classifications: Value,
+    membership: Value,
+) -> Result<IssuedPayload> {
+    let chart_json = crate::json(&accounts)?;
+    let layout_json = json!({
+        "configured_sections": layout,
+        "cash_flow_classifications": classifications,
+    });
+    let fingerprint = snapshot_fingerprint(
+        kind,
+        through,
+        &content,
+        &chart_json,
+        &layout_json,
+        &membership,
+    );
+    Ok(IssuedPayload {
+        kind,
+        through_entry_number: through,
+        content,
+        chart: chart_json,
+        layout: layout_json,
+        membership,
+        fingerprint,
+    })
+}
+
 fn snapshot_fingerprint(
     kind: &str,
     through: i64,
@@ -370,6 +411,137 @@ fn snapshot_fingerprint(
 }
 
 impl Reports {
+    pub(crate) async fn load_live_statement(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        issue: &Issue,
+        through_entry_number: Option<i64>,
+        include_fingerprint: bool,
+    ) -> Result<(LiveStatement, Option<String>)> {
+        let client = db.get().await.map_err(Error::from)?;
+        authorize(&**client, scope, company_id, VIEW).await?;
+        let sql = &**client;
+        match issue {
+            Issue::ProfitAndLoss(periods) => {
+                let (report, read, arranged) = self
+                    .profit_and_loss_read(sql, scope, company_id, periods, through_entry_number)
+                    .await?;
+                let fp = if include_fingerprint {
+                    let cls = self.classifications_setting(sql, scope, company_id).await?;
+                    Some(
+                        assemble_issued_payload(
+                            issue.kind(),
+                            read.through_entry_number,
+                            crate::json(&report)?,
+                            &read.accounts,
+                            read.layout,
+                            cls,
+                            arranged.to_json(),
+                        )?
+                        .fingerprint,
+                    )
+                } else {
+                    None
+                };
+                Ok((LiveStatement::Profit(report), fp))
+            }
+            Issue::BalanceSheet(dates) => {
+                let (report, read, arranged) = self
+                    .balance_sheet_read(sql, scope, company_id, dates, through_entry_number)
+                    .await?;
+                let fp = if include_fingerprint {
+                    let cls = self.classifications_setting(sql, scope, company_id).await?;
+                    Some(
+                        assemble_issued_payload(
+                            issue.kind(),
+                            read.through_entry_number,
+                            crate::json(&report)?,
+                            &read.accounts,
+                            read.layout,
+                            cls,
+                            arranged.to_json(),
+                        )?
+                        .fingerprint,
+                    )
+                } else {
+                    None
+                };
+                Ok((LiveStatement::Balance(report), fp))
+            }
+            Issue::CashPosition(dates) => {
+                let (report, read, arranged) = self
+                    .cash_position_read(sql, scope, company_id, dates, through_entry_number)
+                    .await?;
+                let fp = if include_fingerprint {
+                    let cls = self.classifications_setting(sql, scope, company_id).await?;
+                    Some(
+                        assemble_issued_payload(
+                            issue.kind(),
+                            read.through_entry_number,
+                            crate::json(&report)?,
+                            &read.accounts,
+                            read.layout,
+                            cls,
+                            arranged.to_json(),
+                        )?
+                        .fingerprint,
+                    )
+                } else {
+                    None
+                };
+                Ok((LiveStatement::Cash(report), fp))
+            }
+            Issue::CashFlow(periods) => {
+                let (report, read, cls, membership) = self
+                    .cash_flow_read(sql, scope, company_id, periods, through_entry_number)
+                    .await?;
+                let fp = if include_fingerprint {
+                    Some(
+                        assemble_issued_payload(
+                            issue.kind(),
+                            read.through_entry_number,
+                            crate::json(&report)?,
+                            &read.accounts,
+                            read.layout,
+                            cls,
+                            membership,
+                        )?
+                        .fingerprint,
+                    )
+                } else {
+                    None
+                };
+                Ok((LiveStatement::CashFlow(Box::new(report)), fp))
+            }
+            Issue::ChangesInEquity(periods) => {
+                let (report, read, membership) = self
+                    .changes_in_equity_read(sql, scope, company_id, periods, through_entry_number)
+                    .await?;
+                let fp = if include_fingerprint {
+                    let cls = self.classifications_setting(sql, scope, company_id).await?;
+                    Some(
+                        assemble_issued_payload(
+                            issue.kind(),
+                            read.through_entry_number,
+                            crate::json(&report)?,
+                            &read.accounts,
+                            read.layout,
+                            cls,
+                            membership,
+                        )?
+                        .fingerprint,
+                    )
+                } else {
+                    None
+                };
+                Ok((LiveStatement::Equity(report), fp))
+            }
+            Issue::TrialBalance(_) => Err(ReportsError::InvalidOption),
+        }
+    }
+
     pub(crate) async fn build_issued_payload(
         &self,
         sql: &(impl GenericClient + Sync),
@@ -468,29 +640,15 @@ impl Reports {
                 )
             }
         };
-        let chart_json = crate::json(&chart)?;
-        let layout_json = json!({
-            "configured_sections": layout,
-            "cash_flow_classifications": classifications,
-        });
-        let kind = issue.kind();
-        let fingerprint = snapshot_fingerprint(
-            kind,
+        assemble_issued_payload(
+            issue.kind(),
             through,
-            &content,
-            &chart_json,
-            &layout_json,
-            &membership,
-        );
-        Ok(IssuedPayload {
-            kind,
-            through_entry_number: through,
             content,
-            chart: chart_json,
-            layout: layout_json,
+            &chart,
+            layout,
+            classifications,
             membership,
-            fingerprint,
-        })
+        )
     }
 
     pub(crate) async fn insert_issued_payload_on(

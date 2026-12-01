@@ -13,7 +13,10 @@ use bilibi_finance_fixed_assets::{
 };
 use bilibi_finance_ledger::{
     AccountChange, AccountType, EntryQuery, Ledger, MinorUnits, Money, NewAccount, NewEntry,
-    NewLine, PeriodStatus, PostOptions, YearClose, SERVICE as LEDGER,
+    NewLine, PeriodStatus, PostOptions, Reversal, YearClose, SERVICE as LEDGER,
+};
+use bilibi_finance_payables::{
+    AllocationInput, DocumentLineInput, NewDocument, NewPayment, Payables, SERVICE as PAYABLES,
 };
 use bilibi_finance_reports::{
     previous_period, ActivityQuery, BalanceSheet, CashFlowDirection, CashPosition, Group, Issue,
@@ -1885,7 +1888,7 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
         }
     }
     assert_eq!(clean_months.len(), 3, "expected 3 empty open 2026 months");
-    let (m1, _m2, m3) = (clean_months[2], clean_months[1], clean_months[0]);
+    let (m1, m2, m3) = (clean_months[2], clean_months[1], clean_months[0]);
 
     // Finding 1a: unpaid equipment (Dr Equipment 100 / Cr AP 100) has zero cash impact.
     ledger
@@ -2188,6 +2191,353 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
         )
         .await;
         assert!(archived_write.is_err());
+    }
+
+    // Re-review probes 1, 2, 3a, 3b on isolated empty open month m2.
+    {
+        let payables = services.get::<Payables>(PAYABLES)?;
+        let costs = accounts.iter().find(|a| a.code == "5000").unwrap().id;
+        let vendor = payables
+            .list_vendors(db, &manager, COMPANY, 0, 10)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or("company 1 vendor for equipment bill probe")?;
+
+        let bill_date = m2.from;
+        let pay_date = bill_date.tomorrow()?;
+        let ord_bill_date = pay_date.tomorrow()?;
+        let ord_pay_date = ord_bill_date.tomorrow()?;
+        let d_mixed = ord_pay_date.tomorrow()?;
+        let d_compound = d_mixed.tomorrow()?;
+        let d_ambig = d_compound.tomorrow()?;
+        let d_ambig_rev = d_ambig.tomorrow()?;
+        assert!(d_ambig_rev <= m2.to, "expected m2 to fit all probe dates");
+
+        // Probe 1a: Payables equipment bill (100.00) + allocated payment (100.00).
+        let eq_bill = payables
+            .create_bill(
+                db,
+                &manager,
+                COMPANY,
+                &NewDocument {
+                    vendor_id: Some(vendor.id),
+                    party_document_number: Some("EQ-731".into()),
+                    document_date: bill_date,
+                    due_date: Some(pay_date),
+                    description: Some("Probe 1 equipment bill".into()),
+                    lines: vec![DocumentLineInput {
+                        description: "Office workstation".into(),
+                        account_id: equip,
+                        amount: money("100.00"),
+                        tax_code_id: None,
+                        external_order_line_id: None,
+                        order_line_id: None,
+                        quantity: None,
+                    }],
+                    tax_lines: None,
+                },
+            )
+            .await?;
+        let eq_posted =
+            crate::payables::approve_then_post(db, &payables, &admin, &admin, COMPANY, eq_bill.id)
+                .await?;
+        let eq_bill_pin = eq_posted
+            .entry_number
+            .ok_or("equipment bill entry_number")?;
+        let eq_req = payables
+            .submit_payment(
+                db,
+                &manager,
+                COMPANY,
+                &NewPayment {
+                    payment_date: pay_date,
+                    vendor_id: Some(vendor.id),
+                    supplier_key: None,
+                    paid_from_account_id: cash,
+                    reference: None,
+                    description: Some("Probe 1 equipment payment".into()),
+                    allocations: vec![AllocationInput {
+                        document_id: eq_bill.id,
+                        amount: money("100.00"),
+                    }],
+                },
+            )
+            .await?;
+        let _eq_pay = payables
+            .approve_payment(db, &admin, COMPANY, eq_req.id)
+            .await?;
+
+        let bill_only_window = Period {
+            from: bill_date,
+            to: bill_date,
+        };
+        let cf_bill_only = reports
+            .cash_flow(
+                db,
+                &manager,
+                COMPANY,
+                &[bill_only_window],
+                Some(eq_bill_pin),
+            )
+            .await?;
+        assert_eq!(cf_bill_only.operating_totals[0], Money::ZERO);
+        assert_eq!(cf_bill_only.investing_totals[0], Money::ZERO);
+        assert_eq!(cf_bill_only.unexplained_difference[0], Money::ZERO);
+
+        let pay_only_window = Period {
+            from: pay_date,
+            to: pay_date,
+        };
+        let cf_pay_only = reports
+            .cash_flow(db, &manager, COMPANY, &[pay_only_window], None)
+            .await?;
+        assert_eq!(cf_pay_only.operating_totals[0], Money::ZERO);
+        assert_eq!(cf_pay_only.investing_totals[0], money("-100.00"));
+        assert!(cf_pay_only.investing_activities.iter().any(|r| {
+            r.code == "1500"
+                && r.direction == CashFlowDirection::Payment
+                && r.amounts[0] == money("-100.00")
+        }));
+        assert_eq!(cf_pay_only.unexplained_difference[0], Money::ZERO);
+
+        let combined_window = Period {
+            from: bill_date,
+            to: pay_date,
+        };
+        let cf_combined = reports
+            .cash_flow(db, &manager, COMPANY, &[combined_window], None)
+            .await?;
+        assert_eq!(cf_combined.operating_totals[0], Money::ZERO);
+        assert_eq!(cf_combined.investing_totals[0], money("-100.00"));
+        assert_eq!(cf_combined.unexplained_difference[0], Money::ZERO);
+
+        // Probe 1b: Ordinary supplier bill (60.00) + payment stays operating.
+        let ord_bill = payables
+            .create_bill(
+                db,
+                &manager,
+                COMPANY,
+                &NewDocument {
+                    vendor_id: Some(vendor.id),
+                    party_document_number: Some("SUP-732".into()),
+                    document_date: ord_bill_date,
+                    due_date: Some(ord_pay_date),
+                    description: Some("Probe 1 ordinary supplier bill".into()),
+                    lines: vec![DocumentLineInput {
+                        description: "Supplier goods".into(),
+                        account_id: costs,
+                        amount: money("60.00"),
+                        tax_code_id: None,
+                        external_order_line_id: None,
+                        order_line_id: None,
+                        quantity: None,
+                    }],
+                    tax_lines: None,
+                },
+            )
+            .await?;
+        let _ =
+            crate::payables::approve_then_post(db, &payables, &admin, &admin, COMPANY, ord_bill.id)
+                .await?;
+        let ord_req = payables
+            .submit_payment(
+                db,
+                &manager,
+                COMPANY,
+                &NewPayment {
+                    payment_date: ord_pay_date,
+                    vendor_id: Some(vendor.id),
+                    supplier_key: None,
+                    paid_from_account_id: cash,
+                    reference: None,
+                    description: Some("Probe 1 ordinary payment".into()),
+                    allocations: vec![AllocationInput {
+                        document_id: ord_bill.id,
+                        amount: money("60.00"),
+                    }],
+                },
+            )
+            .await?;
+        let _ = payables
+            .approve_payment(db, &admin, COMPANY, ord_req.id)
+            .await?;
+        let ord_window = Period {
+            from: ord_bill_date,
+            to: ord_pay_date,
+        };
+        let cf_ord = reports
+            .cash_flow(db, &manager, COMPANY, &[ord_window], None)
+            .await?;
+        assert_eq!(cf_ord.operating_totals[0], money("-60.00"));
+        assert_eq!(cf_ord.investing_totals[0], Money::ZERO);
+        assert_eq!(cf_ord.unexplained_difference[0], Money::ZERO);
+
+        // Probe 2: 900.00 equipment and 100.00 operating expense paid together in one journal.
+        ledger
+            .post_entry(
+                db,
+                &manager,
+                COMPANY,
+                &NewEntry {
+                    entry_date: d_mixed,
+                    description: "Probe 2 equipment plus expense paid together".into(),
+                    reference: None,
+                    lines: vec![
+                        NewLine::debit(equip, money("900.00")),
+                        NewLine::debit(charges, money("100.00")),
+                        NewLine::credit(cash, money("1000.00")),
+                    ],
+                },
+                &PostOptions::default(),
+            )
+            .await?;
+        let mixed_window = Period {
+            from: d_mixed,
+            to: d_mixed,
+        };
+        let cf_mixed = reports
+            .cash_flow(db, &manager, COMPANY, &[mixed_window], None)
+            .await?;
+        assert_eq!(cf_mixed.operating_totals[0], money("-100.00"));
+        assert_eq!(cf_mixed.investing_totals[0], money("-900.00"));
+        assert!(cf_mixed.investing_activities.iter().any(|r| {
+            r.code == "1500"
+                && r.direction == CashFlowDirection::Payment
+                && r.amounts[0] == money("-900.00")
+        }));
+        assert!(cf_mixed.ambiguous_entries.is_empty());
+        assert_eq!(cf_mixed.unexplained_difference[0], Money::ZERO);
+
+        // Probe 3a: compound bank journal with separate cash receipts (1,000.00) and loan repayments (400.00).
+        ledger
+            .post_entry(
+                db,
+                &manager,
+                COMPANY,
+                &NewEntry {
+                    entry_date: d_compound,
+                    description: "Probe 3a compound draw and repayment with separate cash lines"
+                        .into(),
+                    reference: None,
+                    lines: vec![
+                        NewLine::debit(cash, money("1000.00")),
+                        NewLine::credit(loan, money("1000.00")),
+                        NewLine::debit(loan, money("400.00")),
+                        NewLine::credit(cash, money("400.00")),
+                    ],
+                },
+                &PostOptions::default(),
+            )
+            .await?;
+        let compound_window = Period {
+            from: d_compound,
+            to: d_compound,
+        };
+        let cf_compound = reports
+            .cash_flow(db, &manager, COMPANY, &[compound_window], None)
+            .await?;
+        assert_eq!(cf_compound.operating_totals[0], Money::ZERO);
+        assert!(cf_compound.financing_activities.iter().any(|r| {
+            r.code == "2300"
+                && r.direction == CashFlowDirection::Receipt
+                && r.amounts[0] == money("1000.00")
+        }));
+        assert!(cf_compound.financing_activities.iter().any(|r| {
+            r.code == "2300"
+                && r.direction == CashFlowDirection::Payment
+                && r.amounts[0] == money("-400.00")
+        }));
+        assert_eq!(cf_compound.financing_totals[0], money("600.00"));
+        assert!(cf_compound.ambiguous_entries.is_empty());
+        assert_eq!(cf_compound.unexplained_difference[0], Money::ZERO);
+
+        // Probe 3b: ambiguous compound entry with netted cash line surfaced before issuance.
+        let ambig = ledger
+            .post_entry(
+                db,
+                &manager,
+                COMPANY,
+                &NewEntry {
+                    entry_date: d_ambig,
+                    description: "Probe 3b ambiguous netted loan draw and repayment".into(),
+                    reference: None,
+                    lines: vec![
+                        NewLine::debit(cash, money("600.00")),
+                        NewLine::credit(loan, money("1000.00")),
+                        NewLine::debit(loan, money("400.00")),
+                    ],
+                },
+                &PostOptions::default(),
+            )
+            .await?;
+        let ambig_window = Period {
+            from: d_ambig,
+            to: d_ambig,
+        };
+        let cf_ambig = reports
+            .cash_flow(db, &manager, COMPANY, &[ambig_window], None)
+            .await?;
+        assert_eq!(cf_ambig.ambiguous_entries.len(), 1);
+        assert_eq!(
+            cf_ambig.ambiguous_entries[0].entry_number,
+            ambig.entry_number
+        );
+        assert_eq!(cf_ambig.unexplained_difference[0], money("600.00"));
+        {
+            let bilibi_agent_api::Handler::SafeWrite(handler) = registry.operations
+                ["finance.reports.issue"]
+                .definition
+                .handler
+            else {
+                return Err("expected SafeWrite for finance.reports.issue".into());
+            };
+            let client = db.get().await?;
+            let review = handler
+                .preview(
+                    &**client,
+                    &manager,
+                    &json!({
+                        "company_id": COMPANY,
+                        "kind": "cash_flow",
+                        "periods": [{"from": d_ambig.to_string(), "to": d_ambig.to_string()}],
+                    }),
+                )
+                .await?;
+            let env = review.envelope("finance.reports.issue");
+            let surfaced = env["result"]["ambiguous_entries"]
+                .as_array()
+                .ok_or("ambiguous_entries in issue preview")?;
+            assert_eq!(surfaced.len(), 1);
+            assert_eq!(surfaced[0]["entry_number"], ambig.entry_number);
+        }
+        ledger
+            .reverse_entry(
+                db,
+                &manager,
+                COMPANY,
+                ambig.id,
+                &Reversal {
+                    entry_date: d_ambig_rev,
+                    description: "Reverse ambiguous probe entry".into(),
+                    reference: None,
+                },
+            )
+            .await?;
+        let cf_year = reports
+            .cash_flow(
+                db,
+                &manager,
+                COMPANY,
+                &[Period {
+                    from: date(2026, 1, 1),
+                    to: date(2026, 12, 31),
+                }],
+                None,
+            )
+            .await?;
+        assert!(cf_year.ambiguous_entries.is_empty());
+        assert_eq!(cf_year.unexplained_difference[0], Money::ZERO);
     }
 
     println!("PASS statutory statements proof: cash flow, changes in equity, snapshots & agent contracts");
