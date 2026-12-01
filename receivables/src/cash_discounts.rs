@@ -271,7 +271,13 @@ pub(crate) async fn resolve_allocation_discount(
             max_discount
         }
     } else {
-        explicit_discount.unwrap_or(Money::ZERO)
+        if explicit_discount.is_some_and(|d| d.is_positive()) {
+            return Err(invalid(
+                "discount_amount",
+                "needs an early-payment cash discount term; choose one or apply the invoice's term",
+            ));
+        }
+        Money::ZERO
     };
 
     if !discount_amount.is_positive() {

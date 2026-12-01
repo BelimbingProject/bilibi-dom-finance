@@ -578,7 +578,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await,
         "discount_amount",
-        "must be less than the settled amount",
+        "needs an early-payment cash discount term",
     );
     expect_field(
         ar.record_payment(
@@ -762,7 +762,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(contra_rev.id)
     );
 
-    // Also prove explicit ad-hoc cash discount (no term, uses company default discount account).
+    // Also prove an explicit discount needs a term, stays inside its window and uses the company default account.
     let draft2 = ar
         .create_draft(
             db,
@@ -780,6 +780,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     assert_eq!(draft2.cash_discount_term_id, None);
     let inv2 = ar.issue_document(db, &manager, 1, draft2.id).await?;
+    expect_field(
+        ar.record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-10",
+                "amount": "195.00",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv2.id, "amount": "200.00", "discount_amount": "5.00"}]
+            }),
+        )
+        .await,
+        "discount_amount",
+        "needs an early-payment cash discount term",
+    );
+    expect_field(
+        ar.record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-15",
+                "amount": "196.00",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv2.id, "amount": "200.00", "cash_discount_term_id": term_2_10.id, "discount_amount": "4.00"}]
+            }),
+        )
+        .await,
+        "cash_discount_term_id",
+        "the early-payment discount window ended",
+    );
     let paid_adhoc = ar
         .record_payment(
             db,
@@ -788,17 +824,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &json!({
                 "series_id": rct_series.id,
                 "customer_id": customer.id,
-                "payment_date": "2026-10-15",
-                "amount": "195.00",
+                "payment_date": "2026-10-10",
+                "amount": "196.00",
                 "deposit_account_id": bank,
                 "reference": "FPX-003",
-                "allocations": [{"document_id": inv2.id, "amount": "200.00", "discount_amount": "5.00"}]
+                "allocations": [{"document_id": inv2.id, "amount": "200.00", "cash_discount_term_id": term_2_10.id, "discount_amount": "4.00"}]
             }),
         )
         .await?;
-    assert_eq!(paid_adhoc.amount.amount(), dec("195.00"));
-    assert_eq!(paid_adhoc.discount_total.amount(), dec("5.00"));
-    assert_eq!(paid_adhoc.allocations[0].cash_discount_term_id, None);
+    assert_eq!(paid_adhoc.amount.amount(), dec("196.00"));
+    assert_eq!(paid_adhoc.discount_total.amount(), dec("4.00"));
+    assert_eq!(
+        paid_adhoc.allocations[0].cash_discount_term_id,
+        Some(term_2_10.id)
+    );
     assert_eq!(
         paid_adhoc.allocations[0].discount_account_id,
         Some(disc_exp.id)
