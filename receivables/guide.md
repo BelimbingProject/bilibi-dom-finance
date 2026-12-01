@@ -21,9 +21,9 @@ Amounts, rates and quantities are decimal strings; dates are ISO `YYYY-MM-DD`. U
 
 ## Early-payment cash discounts
 
-Manage company discount terms with `cash_discount.list`, `cash_discount.create` (`code`, `name`, `discount_days`, decimal `rate` in `(0, 100)`, optional income/expense `account_id`) and `cash_discount.update` (`name`, `account_id` or `clear_account: true`, `active`). Code, window days and rate are immutable. Configure a default `cash_discount_account_id` in `setup.configure` when terms omit their own account or for explicit rebates without a term.
+Manage company discount terms with `cash_discount.list`, `cash_discount.create` (`code`, `name`, `discount_days`, decimal `rate` in `(0, 100)`, optional income/expense `account_id`) and `cash_discount.update` (`name`, `account_id` or `clear_account: true`, `active`). Code, window days and rate are immutable. Configure a default `cash_discount_account_id` in `setup.configure` when terms omit their own account or for an explicit rebate under a term.
 
-On `payment.record`, `apply_cash_discount: true` applies the invoice or customer's active term within `issue_date + discount_days`; `cash_discount_term_id` applies a specific active term within its window; `discount_amount` sets an explicit rebate (`0 < discount < settled`, and within the term's half-up rate when paired with a term). Balanced ledger lines debit the deposit account (net cash) and cash discount account (discount) and credit each invoice's receivables control (gross settled). `payment.reverse` reverses both atomically. Follow discounted settlements in posting order with `cash_discount.settlements`.
+On `payment.record`, `apply_cash_discount: true` applies the invoice or customer's active term within `issue_date + discount_days`; `cash_discount_term_id` applies a specific active term within its window; `discount_amount` sets an explicit rebate (positive, within the term's half-up maximum; refused without a term). Balanced ledger lines debit the deposit account (net cash) and cash discount account (discount) and credit each invoice's receivables control (gross settled). `payment.reverse` reverses both atomically. Follow discounted settlements in posting order with `cash_discount.settlements`.
 
 ## Opening customer credits
 
