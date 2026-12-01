@@ -76,6 +76,8 @@ pub mod dates;
 mod duties;
 mod entries;
 mod evidence;
+mod exchange_rate_operations;
+mod exchange_rates;
 mod fiscal;
 mod groups;
 mod journal_approvals;
@@ -95,11 +97,16 @@ mod web;
 pub use bank_links::{money_first, BankLinks, BankLinksDefinition, BankLinksFuture, BANK_LINKS};
 pub use contributions::{
     APPROVE_JOURNALS, CAPABILITIES, LOCK_PERIODS, MANAGE_ACCOUNTS, MANAGE_CONTROLLED_BOOKKEEPING,
-    MANAGE_DUTY_SEPARATION, MANAGE_PERIODS, MANAGE_TEMPLATES, POST_ENTRIES, REOPEN_PERIODS,
-    REVIEW_EXCEPTIONS, REVIEW_LATE_RECORDINGS, SUBMIT_JOURNALS, VIEW,
+    MANAGE_DUTY_SEPARATION, MANAGE_EXCHANGE_RATES, MANAGE_PERIODS, MANAGE_TEMPLATES, POST_ENTRIES,
+    REOPEN_PERIODS, REVIEW_EXCEPTIONS, REVIEW_LATE_RECORDINGS, SUBMIT_JOURNALS, VIEW,
 };
 pub use conversion::OpeningContext;
 pub use evidence::EvidencePage;
+pub use exchange_rates::{
+    EffectiveExchangeRate, ExchangeRate, ExchangeRateQuery, ExchangeRateType,
+    ExchangeRateTypeChange, NewExchangeRate, NewExchangeRateType, SupersedeExchangeRate,
+    EXCHANGE_RATE_PLACES,
+};
 pub use fiscal::{
     sst_numbers_on, FiscalChoice, FiscalDocuments, FiscalDocumentsDefinition, FiscalFuture,
     FiscalLine, FiscalParty, FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources,
@@ -145,6 +152,7 @@ inventory::submit! {
             ("finance-ledger-013-journal-list", include_str!("../migrations/013-journal-list.sql")),
             ("finance-ledger-014-zero-opening-recognition", include_str!("../migrations/014-zero-opening-recognition.sql")),
             ("finance-ledger-015-entry-boundary", include_str!("../migrations/015-entry-boundary.sql")),
+            ("finance-ledger-016-exchange-rates", include_str!("../migrations/016-exchange-rates.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
@@ -277,6 +285,16 @@ pub enum LedgerError {
     ExceptionNotFound,
     #[error("Not found")]
     JournalNotFound,
+    #[error("Not found")]
+    ExchangeRateTypeNotFound,
+    #[error("Not found")]
+    ExchangeRateRecordNotFound,
+    #[error(
+        "No exchange rate is recorded for that currency pair and rate type on or before that date"
+    )]
+    ExchangeRateNotFound,
+    #[error("This exchange rate has already been superseded")]
+    ExchangeRateSuperseded,
     /// Anything but a submitted journal: approved, rejected or withdrawn.
     #[error("The journal is no longer waiting for approval")]
     JournalDecided,

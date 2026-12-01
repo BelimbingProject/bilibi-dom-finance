@@ -43,6 +43,7 @@ WALKTHROUGHS=(
   'auditor-pack|auditor-pack|'
   'bad-debt|bad-debt|'
   'chart-templates|chart-templates|'
+  'exchange-rates|exchange-rates||seed'
   'conversion|conversion|||slow'
   'engagement-access|engagement-access|'
   'fixed-assets|fixed-assets|'
