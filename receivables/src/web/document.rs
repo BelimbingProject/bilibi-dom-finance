@@ -6,10 +6,13 @@
 //! `document.get`; writes call `draft.update`, `draft.discard` and
 //! `document.issue`. The page is drawn in `document/view.rs`; an address with
 //! `?do=discard` or `?do=write_off` (its local icon buttons) opens that dialog.
+mod dialogs;
+mod summary;
 mod view;
 
 use super::{
     format::{self as f, Errors},
+    fx,
     issue::{self, Asked, Issue},
     lines::Lines,
     render, Account, Flash, Pages, Written, INVOICES,
@@ -22,21 +25,19 @@ use bilibi_finance_ledger::RecordActions;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
-    params, Button, ButtonVariant, CommitStates, CommitStatus, Field, Form, Html, InputKind,
-    ListColumns, ModalWidth, StatusKind,
+    params, CommitStates, CommitStatus, Html, ListColumns, StatusKind,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-/// The draft's lines being edited, and what the last save was refused for.
-struct Mailing {
-    values: HashMap<String, String>,
-    errors: Errors,
+pub(super) struct Mailing {
+    pub values: HashMap<String, String>,
+    pub errors: Errors,
 }
 
-struct Editing {
-    lines: Lines,
-    errors: Errors,
+pub(super) struct Editing {
+    pub lines: Lines,
+    pub errors: Errors,
 }
 
 pub(super) struct Document {
@@ -51,6 +52,7 @@ pub(super) struct Document {
     accounts: Vec<Account>,
     tax_codes: Vec<TaxCode>,
     cash_discount_terms: Vec<crate::CashDiscountTerm>,
+    fx_catalog: fx::FxCatalog,
     /// Receipts that settle this invoice, and credit notes that credit it.
     receipts: Vec<Payment>,
     credits: Vec<Record>,
@@ -99,6 +101,7 @@ impl Document {
             accounts: vec![],
             tax_codes: vec![],
             cash_discount_terms: vec![],
+            fx_catalog: fx::FxCatalog::default(),
             receipts: vec![],
             credits: vec![],
             figures: f::Figures::default(),
@@ -286,7 +289,12 @@ impl Document {
         let series_id = d.series_id;
         let credited = d.credited_document_id;
         let issued = d.status == "issued";
+        let is_draft = d.status == "draft";
         self.figures = self.pages.figures(db, scope).await;
+        if is_draft {
+            self.fx_catalog =
+                fx::FxCatalog::load(db, &self.pages, scope, &self.figures.currency).await;
+        }
         self.customer = self
             .pages
             .read(
@@ -403,120 +411,6 @@ impl Document {
         )
     }
 
-    fn lines_dialog(&self, editing: &Editing) -> Result<Html> {
-        let mut body = render(
-            editing
-                .errors
-                .summary("receivables-lines-errors", &editing.lines.labels()),
-        )?;
-        body.push(&editing.lines.body(
-            &editing.errors,
-            &self.accounts,
-            &self.tax_codes,
-            &self.figures,
-        )?);
-        let mut actions = render(Button {
-            id: "receivables-lines-cancel",
-            button_type: "button",
-            event: "cancel_lines",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?;
-        actions.push(&render(Button {
-            id: "receivables-lines-save",
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            working: "Saving…",
-            body: Html::text("Save lines"),
-            ..Button::default()
-        })?);
-        let form = Form {
-            id: "receivables-lines-form",
-            event: "lines_change",
-            change: true,
-            class: "mt-4",
-            body,
-            actions: f::actions(actions)?,
-        }
-        .submit_event("save_lines")
-        .map_err(|_| Error::Internal)?;
-        f::modal(
-            "receivables-lines",
-            "Edit lines",
-            "",
-            "cancel_lines",
-            ModalWidth::Wide,
-            &self.flash,
-            form,
-        )
-    }
-
-    fn mail_dialog(&self, d: &Mailing) -> Result<Html> {
-        let labels = [
-            ("recipient", "Email address"),
-            ("subject", "Subject"),
-            ("body", "Message"),
-        ]
-        .into_iter()
-        .map(|(key, label)| {
-            (
-                key.to_owned(),
-                format!("invoice-mail-{key}"),
-                label.to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-        let mut body = render(d.errors.summary("invoice-mail-errors", &labels))?;
-        for (key, label) in [
-            ("recipient", "Email address"),
-            ("subject", "Subject"),
-            ("body", "Message"),
-        ] {
-            let mut field = Field::in_form("mail", key)
-                .id(format!("invoice-mail-{key}"))
-                .label(label)
-                .value(d.values.get(key).cloned().unwrap_or_default())
-                .errors(d.errors.under(key, label))
-                .required();
-            if key == "body" {
-                field = field.kind(InputKind::Textarea);
-            }
-            body.push(&render(field)?);
-        }
-        let mut actions = render(Button {
-            id: "invoice-mail-cancel",
-            button_type: "button",
-            event: "cancel_dialog",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?;
-        actions.push(&render(Button {
-            id: "invoice-mail-send",
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            working: "Sending…",
-            body: Html::text("Send invoice"),
-            ..Button::default()
-        })?);
-        let form = render(Form {
-            id: "invoice-mail-form",
-            event: "send_invoice",
-            change: false,
-            class: "mt-4",
-            body,
-            actions: f::actions(actions)?,
-        })?;
-        f::modal(
-            "invoice-mail-modal",
-            "Send invoice",
-            "The invoice PDF will be attached.",
-            "cancel_dialog",
-            ModalWidth::Narrow,
-            &self.flash,
-            form,
-        )
-    }
-
     async fn save_field(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -529,6 +423,8 @@ impl Document {
             "issue_date" => "Issue date",
             "due_date" => "Due date",
             "description" => "Description",
+            "currency_code" => "Currency",
+            "exchange_rate" => "Exchange rate",
             "cash_discount_term_id" => "Early-payment cash discount",
             _ => return Err(Error::Invalid),
         };
@@ -558,6 +454,28 @@ impl Document {
                     CommitStatus::refusal(label, &submitted, &["must be a cash discount term"]),
                 );
                 return Ok(());
+            }
+        } else if key == "currency_code" {
+            let code = submitted.to_ascii_uppercase();
+            payload["currency_code"] = json!(code);
+            if fx::is_foreign_code(&code, &self.figures.currency) {
+                let default_rt = self.fx_catalog.default_rate_type();
+                if !default_rt.is_empty() {
+                    payload["rate_type"] = json!(default_rt);
+                }
+            }
+            shown = code;
+        } else if key == "exchange_rate" {
+            if submitted.is_empty() {
+                let default_rt = self.fx_catalog.default_rate_type();
+                payload["rate_type"] = json!(if default_rt.is_empty() {
+                    crate::fx::DEFAULT_RATE_TYPE
+                } else {
+                    &default_rt
+                });
+                shown = "Looked up on issue".into();
+            } else {
+                payload["exchange_rate"] = json!(submitted);
             }
         } else {
             payload[key] = json!(submitted);

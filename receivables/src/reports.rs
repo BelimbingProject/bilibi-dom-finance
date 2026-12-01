@@ -87,8 +87,13 @@ pub struct AgedDocument {
     pub party_name: String,
     pub issue_date: String,
     pub due_date: String,
+    pub currency_code: String,
+    pub currency_minor_units: i16,
+    pub exchange_rate: Decimal,
     pub total: Decimal,
     pub outstanding: Decimal,
+    pub functional_total: Decimal,
+    pub functional_outstanding: Decimal,
     pub days_overdue: i64,
     pub bucket: usize,
 }
@@ -184,7 +189,9 @@ fn window(from: Option<Date>, to: Option<Date>, through: Option<i64>) -> Result<
 // $1 tenant, $2 company, $3 inclusive event date, $4 inclusive posting pin.
 const BALANCES: &str = "SELECT d.*, d.issue_date::text issue_day, d.due_date::text due_day,
  ($3::text::date-CASE WHEN d.kind='opening_credit' THEN d.issue_date ELSE d.due_date END)::bigint days_overdue,
- finance_receivables_residual($1,$2,d.id,$3::text::date,$4,$6) AS outstanding, 0::numeric AS written_off
+ finance_receivables_residual($1,$2,d.id,$3::text::date,$4,$6) AS outstanding,
+ finance_receivables_functional_residual($1,$2,d.id,$3::text::date,$4,$6) AS functional_outstanding,
+ 0::numeric AS written_off
  FROM finance_receivables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2
  AND d.kind IN ('invoice','opening_credit') AND d.status='issued' AND d.issue_date<=$3::text::date AND d.ledger_entry_number<=$4
  AND NOT EXISTS(SELECT 1 FROM finance_receivables_opening_items i JOIN finance_receivables_opening_batches b ON b.id=i.batch_id AND b.tenant_id=$1 AND b.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR ($5::bigint IS NOT NULL AND b.id>$5) OR EXISTS(SELECT 1 FROM finance_receivables_opening_decisions own WHERE own.tenant_id=$1 AND own.company_id=$2 AND own.batch_id=b.id AND own.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_receivables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=b.id AND x.effective_date<=$3::text::date AND ($5::bigint IS NULL OR x.batch_id<=$5))))";
@@ -305,7 +312,8 @@ impl Receivables {
         {
             let outstanding: Decimal =
                 row.get::<_, Decimal>("outstanding") - row.get::<_, Decimal>("written_off");
-            if outstanding.is_zero() {
+            let functional_outstanding: Decimal = row.get("functional_outstanding");
+            if outstanding.is_zero() && functional_outstanding.is_zero() {
                 continue;
             }
             // Date columns are read as text without requiring a PostgreSQL date codec.
@@ -334,6 +342,7 @@ impl Receivables {
                     bucket_totals: vec![Decimal::ZERO; buckets.len()],
                     total: Decimal::ZERO,
                 });
+            let exchange_rate: Option<Decimal> = row.get("exchange_rate");
             let document = AgedDocument {
                 control_account_id: row.get("receivable_account_id"),
                 kind: row.get("kind"),
@@ -342,21 +351,26 @@ impl Receivables {
                 party_name: row.get("party_name"),
                 issue_date: row.get("issue_day"),
                 due_date: row.get("due_day"),
+                currency_code: row.get("currency_code"),
+                currency_minor_units: row.get("currency_minor_units"),
+                exchange_rate: exchange_rate.unwrap_or(Decimal::ONE),
                 total: row.get("total"),
                 outstanding,
+                functional_total: row.get("functional_total"),
+                functional_outstanding,
                 days_overdue: days.max(0),
                 bucket,
             };
             if document.kind == "opening_credit" {
-                customer.credit_total += outstanding;
-                customer.total -= outstanding;
+                customer.credit_total += functional_outstanding;
+                customer.total -= functional_outstanding;
                 customer.credits.push(document);
                 continue;
             }
             customer.documents.push(document);
-            customer.total += outstanding;
-            customer.bucket_totals[bucket] += outstanding;
-            totals[bucket] += outstanding;
+            customer.total += functional_outstanding;
+            customer.bucket_totals[bucket] += functional_outstanding;
+            totals[bucket] += functional_outstanding;
         }
         let mut customers: Vec<_> = customers.into_values().collect();
         for c in &mut customers {
@@ -391,7 +405,7 @@ impl Receivables {
         let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         window(options.from, options.to, options.through_entry_number)?;
-        let rows=client.query("SELECT d.kind,COALESCE(i.issue_date<$3::text::date,false) prior,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,count(DISTINCT d.id),sum(l.taxable_amount),sum(l.tax_amount)
+        let rows=client.query("SELECT d.kind,COALESCE(i.issue_date<$3::text::date,false) prior,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,count(DISTINCT d.id),sum(l.functional_taxable_amount),sum(l.functional_tax_amount)
  FROM finance_receivables_document_tax_lines l JOIN finance_receivables_documents d ON d.id=l.document_id AND d.tenant_id=$1 AND d.company_id=$2
  LEFT JOIN finance_receivables_documents i ON i.id=d.credited_document_id AND i.tenant_id=$1 AND i.company_id=$2
  WHERE l.tenant_id=$1 AND l.company_id=$2 AND d.status='issued' AND ($3::text IS NULL OR d.issue_date>=$3::text::date) AND ($4::text IS NULL OR d.issue_date<=$4::text::date) AND d.ledger_entry_number<=$5
@@ -439,7 +453,7 @@ impl Receivables {
  SELECT 'received',d.id,-a.amount,d.total FROM docs d JOIN finance_receivables_allocations a ON a.document_id=d.id AND a.tenant_id=$1 AND a.company_id=$2 JOIN finance_receivables_payments p ON p.id=a.payment_id AND p.tenant_id=$1 AND p.company_id=$2 JOIN finance_receivables_payment_reversals r ON r.payment_id=p.id AND r.tenant_id=$1 AND r.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND p.ledger_entry_number<=$5 AND r.ledger_entry_number<=$5 AND p.payment_date<d.due AND r.reversal_date<d.due AND r.reversal_date BETWEEN $3::text::date AND $4::text::date
  UNION ALL
  SELECT 'credited_after_due',c.id,c.total,c.total FROM docs c JOIN docs d ON d.id=c.credited_document_id WHERE c.kind='credit_note' AND c.status='issued' AND c.ledger_entry_number<=$5 AND c.issue_date>=d.due AND c.issue_date BETWEEN $3::text::date AND $4::text::date)
- SELECT s.measure,s.id,s.amount,s.total,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,l.taxable_amount,l.tax_amount FROM shares s JOIN finance_receivables_document_tax_lines l ON l.document_id=s.id AND l.tenant_id=$1 AND l.company_id=$2";
+ SELECT s.measure,s.id,s.amount,s.total,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,l.functional_taxable_amount,l.functional_tax_amount FROM shares s JOIN finance_receivables_document_tax_lines l ON l.document_id=s.id AND l.tenant_id=$1 AND l.company_id=$2";
         let rows = client
             .query(
                 sql,
@@ -486,7 +500,7 @@ impl Receivables {
                 if !ids.contains(&id) || amount <= Decimal::ZERO {
                     continue;
                 }
-                for l in client.query("SELECT tax_code_id,tax_code,tax_rate,account_id,taxable_amount,tax_amount FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3",&[&scope.tenant(),&company,&id]).await.map_err(Error::from)? {
+                for l in client.query("SELECT tax_code_id,tax_code,tax_rate,account_id,functional_taxable_amount,functional_tax_amount FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3",&[&scope.tenant(),&company,&id]).await.map_err(Error::from)? {
                     shares.push(("unpaid".into(),id,amount,d.get("total"),l.get(0),l.get(1),l.get(2),l.get(3),l.get(4),l.get(5)));
                 }
             }
@@ -629,7 +643,7 @@ impl Receivables {
                 Decimal::ONE
             };
             *subledger.entry(d.get("receivable_account_id")).or_default() +=
-                sign * (d.get::<_, Decimal>("outstanding") - d.get::<_, Decimal>("written_off"));
+                sign * d.get::<_, Decimal>("functional_outstanding");
         }
         let controls=client.query("SELECT receivable_account_id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND status='issued' AND receivable_account_id IS NOT NULL UNION SELECT receivable_account_id FROM finance_receivables_setups WHERE tenant_id=$1 AND company_id=$2",&[&scope.tenant(),&company]).await.map_err(Error::from)?;
         let mut ids: BTreeSet<i64> = controls.iter().map(|r| r.get(0)).collect();

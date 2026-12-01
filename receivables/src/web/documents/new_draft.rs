@@ -62,6 +62,12 @@ impl Documents {
             .await?
             .0;
         self.can_issue = self.pages.allowed(db, scope, ISSUE).await?;
+        if self.figures.currency.is_empty() {
+            self.figures = self.pages.figures(db, scope).await;
+        }
+        self.fx_catalog =
+            crate::web::fx::FxCatalog::load(db, &self.pages, scope, &self.figures.currency).await;
+        let default_rate_type = self.fx_catalog.default_rate_type();
         let mut open = self.series.iter().filter(|s| s.kind == kind && s.active);
         let only = match (open.next(), open.next()) {
             (Some(only), None) => Some(only.id),
@@ -72,6 +78,8 @@ impl Documents {
             kind,
             self.pages.today(db, scope).await,
             only,
+            &self.figures.currency,
+            default_rate_type,
         ));
         Ok(true)
     }
@@ -97,14 +105,28 @@ impl Documents {
     ) -> Result<()> {
         if let Some(invoice) = self.credit.take() {
             if self.start_draft(db, scope, "credit_note").await? {
-                let customer = self
+                let matched = self
                     .credit_invoices
                     .iter()
                     .find(|d| d.id == invoice)
-                    .map(|d| d.customer_id);
-                if let (Some(form), Some(customer)) = (self.create.as_mut(), customer) {
+                    .map(|d| (d.customer_id, d.currency_code.clone()));
+                if let (Some(form), Some((customer, inv_currency))) =
+                    (self.create.as_mut(), matched)
+                {
                     form.credited = invoice.to_string();
                     form.customer = customer.to_string();
+                    form.fx.currency_code = inv_currency;
+                    let issue_date = form.issue_date().to_owned();
+                    form.fx
+                        .lookup(
+                            db,
+                            &self.pages,
+                            scope,
+                            &self.fx_catalog,
+                            &self.figures.currency,
+                            &issue_date,
+                        )
+                        .await;
                 }
             }
         }

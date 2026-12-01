@@ -387,12 +387,14 @@ impl Lines {
 
     /// The line fields, the add and paste controls and the totals, to place
     /// inside the owner's form.
-    pub(super) fn body(
+    pub(super) fn body_with_fx(
         &self,
         errors: &Errors,
         accounts: &[Account],
         taxes: &[TaxCode],
         figures: &f::Figures,
+        exchange_rate: Option<Decimal>,
+        book_figures: &f::Figures,
     ) -> Result<Html> {
         let places = figures.units().map(|units| u32::from(units.get()));
         let account_choices: Vec<Choice> = accounts
@@ -560,12 +562,29 @@ impl Lines {
                 })
                 .collect();
             let total = subtotal + tax_totals.iter().map(|(_, total)| *total).sum::<Decimal>();
+            let book_total = exchange_rate
+                .filter(|_| {
+                    !figures.currency.is_empty()
+                        && !book_figures.currency.is_empty()
+                        && !figures
+                            .currency
+                            .eq_ignore_ascii_case(&book_figures.currency)
+                })
+                .and_then(|rate| {
+                    let units = book_figures.units()?;
+                    let converted = Money::convert(total, rate, units).ok()?;
+                    Some((
+                        book_figures.currency.as_str(),
+                        book_figures.money(converted),
+                    ))
+                });
             body.push(&render(Totals {
                 subtotal: figures.decimal(subtotal),
                 tax,
                 label: if complete { "Total" } else { "Total so far" },
                 currency: &figures.currency,
                 total: figures.decimal(total),
+                book_total,
             })?);
         }
         Ok(body)
@@ -601,7 +620,7 @@ struct Controls<'a> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<dl id="receivables-lines-totals" class="mt-3 ml-auto w-64 max-w-full text-sm"><div class="flex justify-between gap-2 py-1"><dt class="text-ink-muted">Subtotal</dt><dd id="receivables-lines-subtotal" class="tabular-nums">{{ subtotal }}</dd></div>{% for (name, amount) in tax %}<div class="flex justify-between gap-2 py-1"><dt class="text-ink-muted">{{ name }}</dt><dd class="tabular-nums">{{ amount }}</dd></div>{% endfor %}<div class="flex justify-between gap-2 border-t border-line py-1 font-semibold"><dt>{{ label }}{% if !currency.is_empty() %} ({{ currency }}){% endif %}</dt><dd id="receivables-lines-total" class="tabular-nums">{{ total }}</dd></div></dl>"#,
+    source = r#"<dl id="receivables-lines-totals" class="mt-3 ml-auto w-64 max-w-full text-sm"><div class="flex justify-between gap-2 py-1"><dt class="text-ink-muted">Subtotal</dt><dd id="receivables-lines-subtotal" class="tabular-nums">{{ subtotal }}</dd></div>{% for (name, amount) in tax %}<div class="flex justify-between gap-2 py-1"><dt class="text-ink-muted">{{ name }}</dt><dd class="tabular-nums">{{ amount }}</dd></div>{% endfor %}<div class="flex justify-between gap-2 border-t border-line py-1 font-semibold"><dt>{{ label }}{% if !currency.is_empty() %} ({{ currency }}){% endif %}</dt><dd id="receivables-lines-total" class="tabular-nums">{{ total }}</dd></div>{% if let Some((book_currency, book_amount)) = book_total %}<div class="flex justify-between gap-2 py-1 text-xs text-ink-muted"><dt>Book total ({{ book_currency }})</dt><dd id="receivables-lines-book-total" class="tabular-nums">{{ book_amount }}</dd></div>{% endif %}</dl>"#,
     ext = "html"
 )]
 struct Totals<'a> {
@@ -610,4 +629,5 @@ struct Totals<'a> {
     label: &'static str,
     currency: &'a str,
     total: String,
+    book_total: Option<(&'a str, String)>,
 }

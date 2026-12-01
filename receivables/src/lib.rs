@@ -10,6 +10,7 @@ mod document_page;
 mod documents;
 mod evidence;
 mod fiscal;
+mod fx;
 mod mail;
 mod opening;
 mod opening_csv;
@@ -79,7 +80,8 @@ inventory::submit! {
             ("finance-receivables-012-mail", include_str!("../migrations/012-mail.sql")),
             ("finance-receivables-013-statement-mail", include_str!("../migrations/013-statement-mail.sql")),
             ("finance-receivables-014-print-facts", include_str!("../migrations/014-print-facts.sql")),
-            ("finance-receivables-015-cash-discounts", include_str!("../migrations/015-cash-discounts.sql"))],
+            ("finance-receivables-015-cash-discounts", include_str!("../migrations/015-cash-discounts.sql")),
+            ("finance-receivables-016-multi-currency", include_str!("../migrations/016-multi-currency.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,

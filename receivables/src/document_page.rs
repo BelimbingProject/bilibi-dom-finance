@@ -101,12 +101,16 @@ pub(crate) async fn page(
         ("issue_date", _) => "d.issue_date DESC NULLS LAST,d.id DESC",
         ("due_date", "asc") => "d.due_date ASC NULLS FIRST,d.id ASC",
         ("due_date", _) => "d.due_date DESC NULLS LAST,d.id DESC",
-        ("total", "asc") => "d.total ASC,d.id ASC",
-        ("total", _) => "d.total DESC,d.id DESC",
+        ("total", "asc") => {
+            "CASE WHEN d.status='draft' AND d.exchange_rate IS NULL THEN d.total ELSE d.functional_total END ASC,d.id ASC"
+        }
+        ("total", _) => {
+            "CASE WHEN d.status='draft' AND d.exchange_rate IS NULL THEN d.total ELSE d.functional_total END DESC,d.id DESC"
+        }
         ("number", "asc") => "d.id ASC",
         _ => "d.id DESC",
     };
-    let rows_sql = format!("SELECT jsonb_build_object('sales_order',(SELECT to_jsonb(o) FROM finance_receivables_sales_orders o WHERE o.tenant_id=$1 AND o.company_id=$2 AND o.document_id=d.id),'opening',EXISTS (SELECT 1 FROM finance_receivables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id),'id',d.id,'kind',d.kind,'status',d.status,'customer_id',d.customer_id,'issue_date',d.issue_date,'due_date',d.due_date,'description',d.description,'total',d.total,'outstanding',CASE WHEN {REPLACED} THEN 0 WHEN d.kind IN ('invoice','opening_credit') AND d.status='issued' THEN finance_receivables_outstanding(d.id) ELSE NULL END,'replaced',{REPLACED},'document_reference',d.document_reference,'party_code',d.party_code,'party_name',d.party_name){where_sql} ORDER BY {order} LIMIT $10 OFFSET $11");
+    let rows_sql = format!("SELECT jsonb_build_object('sales_order',(SELECT to_jsonb(o) FROM finance_receivables_sales_orders o WHERE o.tenant_id=$1 AND o.company_id=$2 AND o.document_id=d.id),'opening',EXISTS (SELECT 1 FROM finance_receivables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id),'id',d.id,'kind',d.kind,'status',d.status,'customer_id',d.customer_id,'currency_code',d.currency_code,'currency_minor_units',d.currency_minor_units,'functional_currency_code',d.functional_currency_code,'exchange_rate',d.exchange_rate,'issue_date',d.issue_date,'due_date',d.due_date,'description',d.description,'total',d.total,'functional_total',d.functional_total,'outstanding',CASE WHEN {REPLACED} THEN 0 WHEN d.kind IN ('invoice','opening_credit') AND d.status='issued' THEN finance_receivables_outstanding(d.id) ELSE NULL END,'functional_outstanding',CASE WHEN {REPLACED} THEN 0 WHEN d.kind IN ('invoice','opening_credit') AND d.status='issued' THEN finance_receivables_functional_outstanding(d.id) ELSE NULL END,'replaced',{REPLACED},'document_reference',d.document_reference,'party_code',d.party_code,'party_name',d.party_name){where_sql} ORDER BY {order} LIMIT $10 OFFSET $11");
     let mut row_params = params.to_vec();
     row_params.push(&page_size);
     row_params.push(&offset);
@@ -144,7 +148,7 @@ pub(crate) async fn summary(
     let day = as_of.to_string();
     let row = client
         .query_opt(
-            &format!("SELECT count(*) FILTER (WHERE t.status='draft'),COALESCE(sum(t.total) FILTER (WHERE t.status='draft'),0),count(*) FILTER (WHERE t.owed>0),COALESCE(sum(t.owed) FILTER (WHERE t.owed>0),0),count(*) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date),COALESCE(sum(t.owed) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date),0),max($3::text::date-t.due_date) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date) FROM (SELECT d.status,d.total,d.due_date,CASE WHEN d.status='issued' AND NOT {REPLACED} THEN finance_receivables_outstanding(d.id) ELSE 0 END AS owed FROM finance_receivables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.kind='invoice' AND d.status IN ('draft','issued')) t"),
+            &format!("SELECT count(*) FILTER (WHERE t.status='draft'),COALESCE(sum(t.functional_total) FILTER (WHERE t.status='draft'),0),count(*) FILTER (WHERE t.owed_txn>0),COALESCE(sum(t.owed_func) FILTER (WHERE t.owed_txn>0),0),count(*) FILTER (WHERE t.owed_txn>0 AND t.due_date<$3::text::date),COALESCE(sum(t.owed_func) FILTER (WHERE t.owed_txn>0 AND t.due_date<$3::text::date),0),max($3::text::date-t.due_date) FILTER (WHERE t.owed_txn>0 AND t.due_date<$3::text::date) FROM (SELECT d.status,d.functional_total,d.due_date,CASE WHEN d.status='issued' AND NOT {REPLACED} THEN finance_receivables_outstanding(d.id) ELSE 0 END AS owed_txn,CASE WHEN d.status='issued' AND NOT {REPLACED} THEN finance_receivables_functional_outstanding(d.id) ELSE 0 END AS owed_func FROM finance_receivables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.kind='invoice' AND d.status IN ('draft','issued')) t"),
             &[&tenant, &company, &day],
         )
         .await?

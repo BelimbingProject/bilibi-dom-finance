@@ -6,19 +6,17 @@
 //! still raises the same event or opens the same page as before.
 use super::{
     super::{
-        account_html, documents::reference, format as f, render, CUSTOMERS, INVOICES, RECEIPTS,
+        account_html, documents::reference, format as f, fx, render, CUSTOMERS, INVOICES, RECEIPTS,
     },
     Document,
 };
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
-use bilibi_finance_ledger::{
-    DocumentLayout, DocumentTotals, EntryLink, Money, Owed, People, RecordAction, RecordActions,
-};
+use bilibi_finance_ledger::{DocumentLayout, DocumentTotals, Money, RecordAction, RecordActions};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    BackLink, Button, ButtonVariant, Card, Cell, Combobox, ConfirmDialog, EmptyState, Facts,
-    FlexRow, Header, Html, InlineChoice, InlineEdit, InlineLongText, PageVariant, SectionHeading,
+    BackLink, Button, ButtonVariant, Card, Cell, Combobox, EmptyState, Facts, FlexRow, Header,
+    Html, InlineChoice, InlineEdit, InlineLongText, PageVariant, SectionHeading,
 };
 use serde_json::Value;
 
@@ -116,8 +114,10 @@ impl Document {
                     &self.pages,
                     d.id,
                     &d.kind,
+                    &d.currency_code,
+                    d.currency_minor_units,
                     &d.settlements,
-                    self.figures.units(),
+                    &self.figures,
                 )
                 .await?,
         );
@@ -304,6 +304,81 @@ impl Document {
             },
             "From the customer's payment terms",
         )?);
+        if d.kind == "invoice"
+            && self.draft()
+            && d.sales_order.is_none()
+            && self.fx_catalog.listed()
+        {
+            let mut field = f::inline(
+                "currency_code",
+                "Currency",
+                &d.currency_code,
+                d.id,
+                "save_draft",
+                editable,
+                &self.statuses,
+            );
+            field.allow_empty = false;
+            let editor = Combobox::new("receivables-invoice-currency_code-input", "currency_code")
+                .aria_label("Currency")
+                .placeholder(&self.figures.currency)
+                .wrapper_class("mb-0")
+                .value(&d.currency_code)
+                .options(self.fx_catalog.choices());
+            items.push(f::fact_html(
+                "Currency",
+                render(InlineChoice {
+                    field,
+                    display: Html::text(&d.currency_code),
+                    editor: render(editor)?,
+                })?,
+            ));
+        } else if fx::is_foreign_code(&d.currency_code, &self.figures.currency) {
+            items.push(f::fact("Currency", &d.currency_code));
+        }
+        if fx::is_foreign_code(&d.currency_code, &self.figures.currency) {
+            if self.draft() {
+                let current_rate = d.exchange_rate.map(f::decimal).unwrap_or_default();
+                let mut field = f::inline(
+                    "exchange_rate",
+                    "Exchange rate",
+                    &current_rate,
+                    d.id,
+                    "save_draft",
+                    editable,
+                    &self.statuses,
+                );
+                let display_text = match d.exchange_rate {
+                    Some(rate) => fx::format_rate(
+                        &d.currency_code,
+                        &self.figures.currency,
+                        rate,
+                        d.rate_type.as_deref(),
+                    ),
+                    None => format!(
+                        "Looked up on issue ({})",
+                        d.rate_type
+                            .as_deref()
+                            .unwrap_or(crate::fx::DEFAULT_RATE_TYPE)
+                    ),
+                };
+                field = field.display_value(display_text).hint(format!(
+                    "1 {} in {}. Leave empty to use the recorded spot rate on issue.",
+                    d.currency_code, self.figures.currency
+                ));
+                items.push(f::fact_html("Exchange rate", render(InlineEdit { field })?));
+            } else if let Some(rate) = d.exchange_rate {
+                items.push(f::fact(
+                    "Exchange rate",
+                    &fx::format_rate(
+                        &d.currency_code,
+                        &self.figures.currency,
+                        rate,
+                        d.rate_type.as_deref(),
+                    ),
+                ));
+            }
+        }
         if d.kind == "invoice" {
             if self.draft()
                 && (!self.cash_discount_terms.is_empty() || d.cash_discount_term_id.is_some())
@@ -386,7 +461,7 @@ impl Document {
             items.push(f::fact("Description", f::optional(&d.description)));
         }
         if let Some(opening) = &d.opening {
-            items.extend(self.opening_facts(opening));
+            items.extend(self.opening_facts(d, opening));
         }
         let mut b = render(SectionHeading {
             id: "receivables-invoice-document-heading",
@@ -431,8 +506,9 @@ impl Document {
         })
     }
 
-    fn opening_facts(&self, opening: &Value) -> Vec<bilibi_ui::Fact<'static>> {
+    fn opening_facts(&self, d: &crate::Document, opening: &Value) -> Vec<bilibi_ui::Fact<'static>> {
         let text = |key: &str| opening[key].as_str().unwrap_or("").to_owned();
+        let doc_figures = f::Figures::for_currency(&d.currency_code, d.currency_minor_units);
         let mut items = vec![
             f::fact(
                 "Opening item",
@@ -450,7 +526,24 @@ impl Document {
             .as_str()
             .and_then(|v| v.parse::<rust_decimal::Decimal>().ok())
         {
-            items.push(f::fact("Original total", &self.figures.decimal(value)));
+            let orig_text = if fx::is_foreign_code(&d.currency_code, &self.figures.currency) {
+                match opening["functional_original_total"]
+                    .as_str()
+                    .and_then(|v| v.parse::<rust_decimal::Decimal>().ok())
+                {
+                    Some(func) => format!(
+                        "{} {} ({} {})",
+                        doc_figures.decimal(value),
+                        d.currency_code,
+                        self.figures.decimal(func),
+                        self.figures.currency
+                    ),
+                    None => format!("{} {}", doc_figures.decimal(value), d.currency_code),
+                }
+            } else {
+                doc_figures.decimal(value)
+            };
+            items.push(f::fact("Original total", &orig_text));
         }
         if let Some(batch) = opening["replaced_by_batch_id"].as_i64() {
             items.push(f::fact(
@@ -463,6 +556,8 @@ impl Document {
 
     /// The lines, the tax summary and the totals, as one part of the document.
     fn lines_card(&mut self, d: &crate::Document) -> Result<Html> {
+        let doc_figures = f::Figures::for_currency(&d.currency_code, d.currency_minor_units);
+        let is_foreign = fx::is_foreign_code(&d.currency_code, &self.figures.currency);
         self.lines_cols
             .load(&d.lines, |l| l.line_number.to_string());
         self.tax_cols
@@ -477,7 +572,7 @@ impl Document {
                     .slot("quantity", f::tabular(&f::decimal(l.quantity))?)
                     .slot(
                         "unit_price",
-                        f::tabular(&Money::display_decimal(l.unit_price, None))?,
+                        f::tabular(&Money::display_decimal(l.unit_price, doc_figures.units()))?,
                     )
                     .slot("account", account_html(&self.accounts, l.account_id)?)
                     .cell(
@@ -490,8 +585,8 @@ impl Document {
                             _ => "—".into(),
                         }),
                     )
-                    .slot("tax_amount", f::tabular(&self.figures.money(l.tax_amount))?)
-                    .slot("amount", f::tabular(&self.figures.money(l.amount))?),
+                    .slot("tax_amount", f::tabular(&doc_figures.money(l.tax_amount))?)
+                    .slot("amount", f::tabular(&doc_figures.money(l.amount))?),
             );
         }
         let mut tax_rows = Vec::new();
@@ -503,9 +598,24 @@ impl Document {
                     .slot("rate", f::tabular(&format!("{}%", f::decimal(t.tax_rate)))?)
                     .slot(
                         "taxable",
-                        f::tabular(&self.figures.money(t.taxable_amount))?,
+                        fx::dual_money_cell(
+                            t.taxable_amount,
+                            &d.currency_code,
+                            d.currency_minor_units,
+                            d.exchange_rate.map(|_| t.functional_taxable_amount),
+                            &self.figures,
+                        )?,
                     )
-                    .slot("tax", f::tabular(&self.figures.money(t.tax_amount))?),
+                    .slot(
+                        "tax",
+                        fx::dual_money_cell(
+                            t.tax_amount,
+                            &d.currency_code,
+                            d.currency_minor_units,
+                            d.exchange_rate.map(|_| t.functional_tax_amount),
+                            &self.figures,
+                        )?,
+                    ),
             );
         }
         let edit = if self.editable() {
@@ -555,16 +665,27 @@ impl Document {
                 "",
             )?);
         }
+        let mut totals_rows = vec![
+            ("Subtotal", doc_figures.money(d.subtotal)),
+            ("Tax", doc_figures.money(d.tax_total)),
+            (
+                "Total",
+                format!("{} {}", doc_figures.money(d.total), d.currency_code),
+            ),
+        ];
+        if is_foreign && d.exchange_rate.is_some() {
+            totals_rows.push((
+                "Book total",
+                format!(
+                    "{} {}",
+                    self.figures.money(d.functional_total),
+                    self.figures.currency
+                ),
+            ));
+        }
         b.push(&DocumentTotals::render(
             "receivables-invoice-totals",
-            vec![
-                ("Subtotal", self.figures.money(d.subtotal)),
-                ("Tax", self.figures.money(d.tax_total)),
-                (
-                    "Total",
-                    self.figures.with_currency(d.total, &d.currency_code),
-                ),
-            ],
+            totals_rows,
         )?);
         render(Card {
             id: "receivables-invoice-lines",
@@ -574,252 +695,6 @@ impl Document {
             body: b,
             ..Card::default()
         })
-    }
-
-    /// Where the document stands: status, what is still owed, its journal and
-    /// who issued it.
-    fn summary_card(
-        &self,
-        d: &crate::Document,
-        status: Html,
-        owed: Option<Owed>,
-        display: &DisplayContext,
-        people: &People,
-    ) -> Result<Html> {
-        let mut items = vec![f::fact_html("Status", status)];
-        if let Some(pins) = self.balance_pins.as_object() {
-            items.push(f::fact(
-                "Balance as of",
-                &bilibi_finance_ledger::dates::display_text(
-                    pins.get("as_of").and_then(Value::as_str).unwrap_or(""),
-                ),
-            ));
-        }
-        let issued = d.status == "issued";
-        if issued && matches!(d.kind.as_str(), "invoice" | "opening_credit") {
-            let mut due = self
-                .figures
-                .with_currency_opt(d.outstanding, &d.currency_code);
-            if let Some(late) = owed.and_then(|o| o.overdue_by()) {
-                due = format!("{due} · {late}");
-            }
-            items.push(f::fact(
-                if d.kind == "opening_credit" {
-                    "Available credit"
-                } else {
-                    "Amount due"
-                },
-                &due,
-            ));
-        }
-        items.push(f::fact(
-            "Total",
-            &self.figures.with_currency(d.total, &d.currency_code),
-        ));
-        match d.status.as_str() {
-            "issued" => {
-                items.push(f::fact_html(
-                    "Journal",
-                    EntryLink::html(d.ledger_entry_id, d.ledger_entry_number)?,
-                ));
-                if let Some(id) = d.receivable_account_id {
-                    items.push(f::fact_html(
-                        "Receivable account",
-                        account_html(&self.accounts, id)?,
-                    ));
-                }
-                if let Some(einvoice) = self.einvoice(d)? {
-                    items.push(f::fact_html("E-invoice", einvoice));
-                }
-                items.push(f::fact_html(
-                    "Issued",
-                    actor_at(
-                        display,
-                        people,
-                        d.issued_by_user_id,
-                        d.issued_by_impersonator_id,
-                        d.issued_at.as_deref(),
-                        "receivables-invoice-issued-at",
-                    )?,
-                ));
-            }
-            "discarded" => items.push(f::fact_html(
-                "Discarded",
-                actor_at(
-                    display,
-                    people,
-                    d.discarded_by_user_id,
-                    None,
-                    d.discarded_at.as_deref(),
-                    "receivables-invoice-discarded-at",
-                )?,
-            )),
-            _ => items.push(f::fact(
-                "Posting",
-                "Draft: no ref no and no posting until issued.",
-            )),
-        }
-        let mut b = render(SectionHeading {
-            id: "receivables-invoice-summary-heading",
-            title: "Summary",
-            ..SectionHeading::default()
-        })?;
-        b.push(&render(Facts {
-            id: "receivables-invoice-summary",
-            items,
-        })?);
-        render(Card {
-            id: "receivables-invoice-summary-card",
-            role: "region",
-            labelledby: "receivables-invoice-summary-heading",
-            body: b,
-            ..Card::default()
-        })
-    }
-
-    /// Where the e-invoice stands, as a link to it, or the button that
-    /// submits one while there is none; nothing when this person can do
-    /// neither.
-    fn einvoice(&self, d: &crate::Document) -> Result<Option<Html>> {
-        let start = d
-            .fiscal
-            .start
-            .as_ref()
-            .filter(|_| !self.balance_pins.is_object());
-        let mut html = match &d.fiscal.document {
-            Some(document) => document.badge(),
-            None if start.is_some() => Html::text("No e-invoice"),
-            None => return Ok(None),
-        };
-        if let Some(start) = start {
-            html.push(&Html::text(" "));
-            html.push(&render(Button {
-                id: "receivables-invoice-einvoice",
-                href: start,
-                body: Html::text("Submit e-invoice"),
-                ..Button::default()
-            })?);
-        }
-        Ok(Some(html))
-    }
-
-    /// What has been received or credited against an issued invoice.
-    fn applied_card(&mut self, d: &crate::Document) -> Result<Option<Html>> {
-        if d.status != "issued" || d.kind != "invoice" {
-            return Ok(None);
-        }
-        let mut applied = Vec::new();
-        for p in &self.receipts {
-            let allocated = p
-                .allocations
-                .iter()
-                .filter(|a| a.document_id == d.id)
-                .map(|a| a.settled_amount.amount())
-                .sum::<rust_decimal::Decimal>();
-            let discount = p
-                .allocations
-                .iter()
-                .filter(|a| a.document_id == d.id)
-                .map(|a| a.discount_amount.amount())
-                .sum::<rust_decimal::Decimal>();
-            let shown_amount = if discount > rust_decimal::Decimal::ZERO {
-                format!(
-                    "{} ({} discount)",
-                    self.figures.decimal(allocated),
-                    self.figures.decimal(discount)
-                )
-            } else {
-                self.figures.decimal(allocated)
-            };
-            let mut row = FlexRow::new(format!("p{}", p.id));
-            row.dom_id = Some(format!("receivables-invoice-receipt-{}", p.id));
-            applied.push(
-                row.slot(
-                    "document",
-                    f::link(&format!("{RECEIPTS}/{}", p.id), &p.payment_reference)?,
-                )
-                .cell(
-                    "date",
-                    Cell::text(bilibi_finance_ledger::dates::display_text(&p.payment_date)),
-                )
-                .slot("amount", f::tabular(&shown_amount)?)
-                .slot("status", super::super::payments::status_badge(p)?),
-            );
-        }
-        for c in &self.credits {
-            let mut row = FlexRow::new(format!("c{}", c.id));
-            row.dom_id = Some(format!("receivables-invoice-credit-{}", c.id));
-            applied.push(
-                row.slot(
-                    "document",
-                    f::link(&format!("{INVOICES}/{}", c.id), &reference(c))?,
-                )
-                .cell(
-                    "date",
-                    Cell::text(bilibi_finance_ledger::dates::display_text(f::optional(
-                        &c.issue_date,
-                    ))),
-                )
-                .slot("amount", f::tabular(&self.figures.money(c.total))?)
-                .slot("status", f::status_badge(&c.status)?),
-            );
-        }
-        let mut b = render(SectionHeading {
-            id: "receivables-invoice-applied-heading",
-            title: "Receipts and credits",
-            class: "p-5 pb-0",
-            ..SectionHeading::default()
-        })?;
-        b.push(&f::table(
-            &self.applied_cols,
-            "applied_grid",
-            "Receipts and credits",
-            applied,
-            "Nothing received or credited yet.",
-        )?);
-        Ok(Some(render(Card {
-            id: "receivables-invoice-applied",
-            role: "region",
-            labelledby: "receivables-invoice-applied-heading",
-            inner_class: "p-0",
-            body: b,
-            ..Card::default()
-        })?))
-    }
-
-    fn modal(&self, display: &DisplayContext) -> Result<Option<Html>> {
-        if let Some(dialog) = self
-            .write_offs
-            .dialog(&self.accounts, &self.flash, &self.figures)?
-        {
-            return Ok(Some(dialog));
-        }
-        if let Some(mailing) = &self.mailing {
-            return Ok(Some(self.mail_dialog(mailing)?));
-        }
-        if let Some(editing) = &self.editing {
-            return Ok(Some(self.lines_dialog(editing)?));
-        }
-        if let Some(issuing) = &self.issuing {
-            return Ok(Some(issuing.dialog(
-                &self.figures,
-                display,
-                "issue",
-                "cancel_dialog",
-            )?));
-        }
-        if !self.discarding {
-            return Ok(None);
-        }
-        Ok(Some(render(ConfirmDialog {
-            id: "receivables-invoice-discard-confirm",
-            consequence: "Discard this draft?",
-            detail: "The draft and its lines are kept on record as discarded. It takes no number and posts nothing. This cannot be undone.",
-            confirm: "Discard",
-            working: "Discarding…",
-            confirm_event: "discard",
-            cancel_event: "cancel_dialog",
-        })?))
     }
 }
 
@@ -849,21 +724,4 @@ fn billed_address(d: &crate::Document) -> String {
     } else {
         lines.join(", ")
     }
-}
-
-/// Who did it and when: "Ana Lim · 6 Nov 2026, 09:13".
-pub(super) fn actor_at(
-    display: &DisplayContext,
-    people: &People,
-    user: Option<i64>,
-    impersonator: Option<i64>,
-    at: Option<&str>,
-    element: &str,
-) -> Result<Html> {
-    let mut value = Html::text(&people.who(user, impersonator));
-    if let Some(at) = at {
-        value.push(&Html::text(" · "));
-        value.push(&f::time(display, element, at)?);
-    }
-    Ok(value)
 }

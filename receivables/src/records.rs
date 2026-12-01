@@ -12,6 +12,10 @@ pub struct Setup {
     pub income_account_id: i64,
     #[serde(default)]
     pub cash_discount_account_id: Option<i64>,
+    #[serde(default)]
+    pub realized_fx_gain_account_id: Option<i64>,
+    #[serde(default)]
+    pub realized_fx_loss_account_id: Option<i64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupChange {
@@ -80,6 +84,10 @@ pub struct TaxLine {
     pub taxable_amount: Money,
     #[serde(deserialize_with = "money")]
     pub tax_amount: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub functional_taxable_amount: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub functional_tax_amount: Money,
     pub account_id: i64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +108,14 @@ pub struct Document {
     pub credited_document_id: Option<i64>,
     pub receivable_account_id: Option<i64>,
     pub currency_code: String,
+    #[serde(default = "default_minor_units")]
+    pub currency_minor_units: i16,
+    #[serde(default)]
+    pub functional_currency_code: String,
+    #[serde(default)]
+    pub exchange_rate: Option<Decimal>,
+    #[serde(default)]
+    pub rate_type: Option<String>,
     pub issue_date: Option<String>,
     pub due_date: Option<String>,
     pub description: Option<String>,
@@ -109,8 +125,20 @@ pub struct Document {
     pub tax_total: Money,
     #[serde(deserialize_with = "money")]
     pub total: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub functional_subtotal: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub functional_tax_total: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub functional_total: Money,
+    #[serde(default, deserialize_with = "optional_money")]
+    pub functional_settled_amount: Option<Money>,
+    #[serde(default, deserialize_with = "money")]
+    pub realized_fx_gain_loss: Money,
     #[serde(deserialize_with = "optional_money")]
     pub outstanding: Option<Money>,
+    #[serde(default, deserialize_with = "optional_money")]
+    pub functional_outstanding: Option<Money>,
     pub document_number: Option<i64>,
     pub document_reference: Option<String>,
     pub party_code: Option<String>,
@@ -149,6 +177,10 @@ pub struct Document {
     pub fiscal: crate::Fiscal,
 }
 
+fn default_minor_units() -> i16 {
+    2
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DocumentPageRow {
     #[serde(default)]
@@ -158,13 +190,24 @@ pub(crate) struct DocumentPageRow {
     pub kind: String,
     pub status: String,
     pub customer_id: i64,
+    pub currency_code: String,
+    #[serde(default = "default_minor_units")]
+    pub currency_minor_units: i16,
+    #[serde(default)]
+    pub functional_currency_code: String,
+    #[serde(default)]
+    pub exchange_rate: Option<Decimal>,
     pub issue_date: Option<String>,
     pub due_date: Option<String>,
     pub description: Option<String>,
     #[serde(deserialize_with = "money")]
     pub total: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub functional_total: Money,
     #[serde(deserialize_with = "optional_money")]
     pub outstanding: Option<Money>,
+    #[serde(default, deserialize_with = "optional_money")]
+    pub functional_outstanding: Option<Money>,
     pub document_reference: Option<String>,
     pub party_code: Option<String>,
     pub party_name: Option<String>,
@@ -225,6 +268,12 @@ pub(crate) fn owed(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Allocation {
     pub document_id: i64,
+    #[serde(default)]
+    pub currency_code: String,
+    #[serde(default = "default_one")]
+    pub invoice_exchange_rate: Decimal,
+    #[serde(default = "default_one")]
+    pub exchange_rate: Decimal,
     #[serde(deserialize_with = "money")]
     pub amount: Money,
     #[serde(deserialize_with = "money")]
@@ -233,10 +282,21 @@ pub struct Allocation {
     pub cash_received: Money,
     #[serde(deserialize_with = "money")]
     pub discount_amount: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub functional_settled_amount: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub functional_cash_received: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub functional_discount_amount: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub realized_fx_gain_loss: Money,
     #[serde(default)]
     pub cash_discount_term_id: Option<i64>,
     #[serde(default)]
     pub discount_account_id: Option<i64>,
+}
+fn default_one() -> Decimal {
+    Decimal::ONE
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaymentReversal {
@@ -260,7 +320,21 @@ pub struct Payment {
     pub amount: Money,
     #[serde(deserialize_with = "money")]
     pub discount_total: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub functional_amount: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub functional_discount_total: Money,
+    #[serde(default, deserialize_with = "money")]
+    pub realized_fx_gain_loss: Money,
     pub currency_code: String,
+    #[serde(default = "default_minor_units")]
+    pub currency_minor_units: i16,
+    #[serde(default)]
+    pub functional_currency_code: String,
+    #[serde(default = "default_one")]
+    pub exchange_rate: Decimal,
+    #[serde(default)]
+    pub rate_type: Option<String>,
     pub deposit_account_id: i64,
     pub reference: Option<String>,
     pub description: Option<String>,
@@ -282,7 +356,7 @@ pub(crate) fn money<'de, D: Deserializer<'de>>(
     Money::new(amount, MinorUnits::new(4).expect("storage scale")).map_err(serde::de::Error::custom)
 }
 
-fn optional_money<'de, D: Deserializer<'de>>(
+pub(crate) fn optional_money<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<Money>, D::Error> {
     let amount = <Option<Decimal> as Deserialize>::deserialize(deserializer)?;

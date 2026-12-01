@@ -7,6 +7,7 @@
 use super::{Documents, Errors};
 use crate::web::{
     format as f,
+    fx::{self, FxFormState},
     issue::{self, Asked, Issue},
     lines::Lines,
     render, Written, INVOICES, SETTINGS,
@@ -28,6 +29,7 @@ pub(in crate::web) struct InvoiceForm {
     pub credited: String,
     pub cash_discount_term_id: String,
     term_touched: bool,
+    pub fx: FxFormState,
     series: String,
     issue_date: String,
     due_date: String,
@@ -41,13 +43,20 @@ pub(in crate::web) struct InvoiceForm {
 impl InvoiceForm {
     /// A new document dated today; `series` is the one series that numbers
     /// this kind, when there is exactly one.
-    pub(super) fn new(kind: &'static str, today: String, series: Option<i64>) -> Self {
+    pub(super) fn new(
+        kind: &'static str,
+        today: String,
+        series: Option<i64>,
+        book_currency: &str,
+        default_rate_type: String,
+    ) -> Self {
         Self {
             kind,
             customer: String::new(),
             credited: String::new(),
             cash_discount_term_id: String::new(),
             term_touched: false,
+            fx: FxFormState::new(book_currency, default_rate_type),
             series: series.map(|id| id.to_string()).unwrap_or_default(),
             issue_date: today,
             due_date: String::new(),
@@ -58,12 +67,23 @@ impl InvoiceForm {
         }
     }
 
+    pub(super) fn issue_date(&self) -> &str {
+        &self.issue_date
+    }
+
     fn credit(&self) -> bool {
         self.kind == "credit_note"
     }
 
-    fn read(&mut self, v: &Value) {
+    fn read(
+        &mut self,
+        v: &Value,
+        book_currency: &str,
+        default_rate_type: &str,
+        forced_currency: Option<&str>,
+    ) -> bool {
         let prev_term = self.cash_discount_term_id.clone();
+        let prev_date = self.issue_date.clone();
         for (key, into) in [
             ("customer_id", &mut self.customer),
             ("credited_document_id", &mut self.credited),
@@ -80,7 +100,21 @@ impl InvoiceForm {
         if self.cash_discount_term_id != prev_term {
             self.term_touched = true;
         }
+        let date_changed = self.issue_date != prev_date;
+        let next_currency =
+            forced_currency.or_else(|| v[format!("{FORM}[currency_code]")].as_str());
+        let next_rate_type = v[format!("{FORM}[rate_type]")].as_str();
+        let next_rate = v[format!("{FORM}[exchange_rate]")].as_str();
+        let (_, needs_lookup) = self.fx.apply_change(
+            next_currency,
+            next_rate_type,
+            next_rate,
+            book_currency,
+            default_rate_type,
+            date_changed,
+        );
         self.lines.read(v);
+        needs_lookup
     }
 
     fn refuse(&mut self, path: &str, message: &str) {
@@ -93,7 +127,7 @@ impl InvoiceForm {
 
     /// The `draft.create` input, or nothing while a required choice is
     /// missing (each is then marked on its own field).
-    fn input(&mut self, issue: bool) -> Option<Value> {
+    fn input(&mut self, issue: bool, book_currency: &str) -> Option<Value> {
         self.errors = Errors::default();
         self.notice = None;
         let mut input = json!({"kind": self.kind});
@@ -116,6 +150,7 @@ impl InvoiceForm {
         ] {
             f::put(&mut input, key, text.trim());
         }
+        self.fx.put_contract_input(&mut input, book_currency);
         if !self.credit() {
             let term = self.cash_discount_term_id.trim();
             if term.is_empty() {
@@ -153,7 +188,38 @@ impl Documents {
             "draft_change" => {
                 if let Some(form) = &mut self.create {
                     let prev_customer = form.customer.clone();
-                    form.read(v);
+                    let default_rate_type = self.fx_catalog.default_rate_type();
+                    let next_credited = v[format!("{FORM}[credited_document_id]")]
+                        .as_str()
+                        .unwrap_or(&form.credited);
+                    let credited_currency = if form.credit() {
+                        next_credited
+                            .trim()
+                            .parse::<i64>()
+                            .ok()
+                            .and_then(|id| self.credit_invoices.iter().find(|d| d.id == id))
+                            .map(|d| d.currency_code.clone())
+                    } else {
+                        None
+                    };
+                    let needs_lookup = form.read(
+                        v,
+                        &self.figures.currency,
+                        &default_rate_type,
+                        credited_currency.as_deref(),
+                    );
+                    if form.credit() && form.customer.is_empty() {
+                        if let Some(cid) = form
+                            .credited
+                            .trim()
+                            .parse::<i64>()
+                            .ok()
+                            .and_then(|id| self.credit_invoices.iter().find(|d| d.id == id))
+                            .map(|d| d.customer_id)
+                        {
+                            form.customer = cid.to_string();
+                        }
+                    }
                     if !form.credit() && form.customer != prev_customer && !form.term_touched {
                         let default_term = self
                             .customers
@@ -167,6 +233,19 @@ impl Documents {
                             });
                         form.cash_discount_term_id =
                             default_term.map(|id| id.to_string()).unwrap_or_default();
+                    }
+                    if needs_lookup {
+                        let issue_date = form.issue_date.clone();
+                        form.fx
+                            .lookup(
+                                db,
+                                &self.pages,
+                                scope,
+                                &self.fx_catalog,
+                                &self.figures.currency,
+                                &issue_date,
+                            )
+                            .await;
                     }
                 }
             }
@@ -225,9 +304,28 @@ impl Documents {
         let Some(form) = &mut self.create else {
             return Ok(None);
         };
-        form.read(v);
+        let default_rate_type = self.fx_catalog.default_rate_type();
+        let next_credited = v[format!("{FORM}[credited_document_id]")]
+            .as_str()
+            .unwrap_or(&form.credited);
+        let credited_currency = if form.credit() {
+            next_credited
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .and_then(|id| self.credit_invoices.iter().find(|d| d.id == id))
+                .map(|d| d.currency_code.clone())
+        } else {
+            None
+        };
+        let _ = form.read(
+            v,
+            &self.figures.currency,
+            &default_rate_type,
+            credited_currency.as_deref(),
+        );
         let issue = v["then"].as_str() == Some("issue") && self.can_issue;
-        let Some(input) = form.input(issue) else {
+        let Some(input) = form.input(issue, &self.figures.currency) else {
             return Ok(None);
         };
         let written = self
@@ -285,6 +383,9 @@ impl Documents {
         let mut labels: Vec<(String, String, String)> = [
             ("customer_id", "Customer"),
             ("credited_document_id", "Credited invoice"),
+            ("currency_code", "Currency"),
+            ("rate_type", "Rate type"),
+            ("exchange_rate", "Exchange rate"),
             ("series_id", "Numbering series"),
             ("issue_date", "Issue date"),
             ("due_date", "Due date"),
@@ -419,6 +520,56 @@ impl Documents {
             )?);
         }
         body.push(&f::two(head)?);
+        if credit {
+            if let Some(inv) = form
+                .credited
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .and_then(|id| self.credit_invoices.iter().find(|d| d.id == id))
+            {
+                if fx::is_foreign_code(&inv.currency_code, &self.figures.currency) {
+                    let booked = inv
+                        .exchange_rate
+                        .map(|r| {
+                            fx::format_rate(
+                                &inv.currency_code,
+                                &self.figures.currency,
+                                r,
+                                inv.rate_type.as_deref(),
+                            )
+                        })
+                        .unwrap_or_else(|| inv.currency_code.clone());
+                    body.push(&render(Alert {
+                        kind: StatusKind::Info,
+                        id: "receivables-draft-credit-currency",
+                        class: "mb-3",
+                        body: Html::text(&format!(
+                            "Credited invoice currency: {} (issued at {}).",
+                            inv.currency_code, booked
+                        )),
+                    })?);
+                }
+            }
+        } else {
+            body.push(&form.fx.render_currency_picker(
+                FORM,
+                &at("currency_code"),
+                "Currency",
+                &self.fx_catalog,
+                &self.figures.currency,
+                form.errors.under("currency_code", "Currency"),
+                None,
+            )?);
+        }
+        body.push(&form.fx.render_rate_fields(
+            FORM,
+            "receivables-draft",
+            &self.fx_catalog,
+            &self.figures.currency,
+            &form.errors,
+            false,
+        )?);
         if !credit && self.cash_discount_terms.iter().any(|t| t.active) {
             body.push(&render(
                 Combobox::new(
@@ -441,10 +592,16 @@ impl Documents {
             title: "Lines",
             ..SectionHeading::default()
         })?);
-        body.push(&form.lines.body(
+        let txn_figures = self.fx_catalog.figures(
+            form.fx.effective_currency(&self.figures.currency),
+            &self.figures,
+        );
+        body.push(&form.lines.body_with_fx(
             &form.errors,
             &self.accounts,
             &self.tax_codes,
+            &txn_figures,
+            form.fx.parsed_rate(&self.figures.currency),
             &self.figures,
         )?);
         let mut foot = render(

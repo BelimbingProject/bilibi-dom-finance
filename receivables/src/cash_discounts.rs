@@ -60,14 +60,28 @@ pub struct CashDiscountTerm {
 pub struct CashDiscountAllocationFact {
     pub document_id: i64,
     pub document_reference: Option<String>,
+    #[serde(default = "default_one")]
+    pub invoice_exchange_rate: Decimal,
     #[serde(deserialize_with = "crate::records::money")]
     pub settled_amount: Money,
     #[serde(deserialize_with = "crate::records::money")]
     pub cash_received: Money,
     #[serde(deserialize_with = "crate::records::money")]
     pub discount_amount: Money,
+    #[serde(default, deserialize_with = "crate::records::money")]
+    pub functional_settled_amount: Money,
+    #[serde(default, deserialize_with = "crate::records::money")]
+    pub functional_cash_received: Money,
+    #[serde(default, deserialize_with = "crate::records::money")]
+    pub functional_discount_amount: Money,
+    #[serde(default, deserialize_with = "crate::records::money")]
+    pub realized_fx_gain_loss: Money,
     pub cash_discount_term_id: Option<i64>,
     pub discount_account_id: i64,
+}
+
+fn default_one() -> Decimal {
+    Decimal::ONE
 }
 
 /// Immutable settlement fact for a receipt that granted an early-payment cash
@@ -79,10 +93,20 @@ pub struct CashDiscountSettlement {
     pub payment_date: String,
     pub customer_id: i64,
     pub currency_code: String,
+    #[serde(default)]
+    pub functional_currency_code: String,
+    #[serde(default = "default_one")]
+    pub exchange_rate: Decimal,
     #[serde(deserialize_with = "crate::records::money")]
     pub cash_received: Money,
     #[serde(deserialize_with = "crate::records::money")]
     pub discount_total: Money,
+    #[serde(default, deserialize_with = "crate::records::money")]
+    pub functional_cash_received: Money,
+    #[serde(default, deserialize_with = "crate::records::money")]
+    pub functional_discount_total: Money,
+    #[serde(default, deserialize_with = "crate::records::money")]
+    pub realized_fx_gain_loss: Money,
     pub ledger_entry_id: i64,
     pub ledger_entry_number: i64,
     pub reversed: bool,
@@ -319,14 +343,23 @@ pub(crate) async fn resolve_allocation_discount(
 const SETTLEMENT_FACT_SQL: &str = "SELECT jsonb_build_object(
  'payment_id',p.id,'payment_reference',p.payment_reference,'payment_date',p.payment_date::text,
  'customer_id',p.customer_id,'currency_code',p.currency_code,
+ 'functional_currency_code',p.functional_currency_code,'exchange_rate',p.exchange_rate,
  'cash_received',p.amount,'discount_total',p.discount_total,
+ 'functional_cash_received',p.functional_amount,'functional_discount_total',p.functional_discount_total,
+ 'realized_fx_gain_loss',p.realized_fx_gain_loss,
  'ledger_entry_id',p.ledger_entry_id,'ledger_entry_number',p.ledger_entry_number,
  'reversed',r.id IS NOT NULL,'reversal_date',r.reversal_date::text,
  'reversal_ledger_entry_id',r.ledger_entry_id,'reversal_ledger_entry_number',r.ledger_entry_number,
  'allocations',COALESCE((SELECT jsonb_agg(jsonb_build_object(
    'document_id',a.document_id,'document_reference',d.document_reference,
+   'invoice_exchange_rate',a.invoice_exchange_rate,
    'settled_amount',a.settled_amount,'cash_received',a.cash_received,
-   'discount_amount',a.discount_amount,'cash_discount_term_id',a.cash_discount_term_id,
+   'discount_amount',a.discount_amount,
+   'functional_settled_amount',a.functional_settled_amount,
+   'functional_cash_received',a.functional_cash_received,
+   'functional_discount_amount',a.functional_discount_amount,
+   'realized_fx_gain_loss',a.realized_fx_gain_loss,
+   'cash_discount_term_id',a.cash_discount_term_id,
    'discount_account_id',a.discount_account_id) ORDER BY a.id)
   FROM finance_receivables_allocations a
   JOIN finance_receivables_documents d ON d.id=a.document_id AND d.tenant_id=$1 AND d.company_id=$2
@@ -469,8 +502,13 @@ impl Receivables {
             "payment_date": fact.payment_date,
             "customer_id": fact.customer_id,
             "currency_code": fact.currency_code,
+            "functional_currency_code": fact.functional_currency_code,
+            "exchange_rate": fact.exchange_rate,
             "cash_received": fact.cash_received,
             "discount_total": fact.discount_total,
+            "functional_cash_received": fact.functional_cash_received,
+            "functional_discount_total": fact.functional_discount_total,
+            "realized_fx_gain_loss": fact.realized_fx_gain_loss,
             "ledger_entry_id": fact.ledger_entry_id,
             "ledger_entry_number": fact.ledger_entry_number,
             "allocations": fact.allocations,

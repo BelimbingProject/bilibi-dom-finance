@@ -169,7 +169,16 @@ impl Journals {
                         "date",
                         Cell::text(bilibi_finance_ledger::dates::display_text(&w.entry_date)),
                     )
-                    .slot("amount", f::tabular(&figures.money(w.amount))?)
+                    .slot(
+                        "amount",
+                        super::fx::dual_money_cell(
+                            w.amount,
+                            &d.currency_code,
+                            d.currency_minor_units,
+                            Some(w.functional_amount),
+                            figures,
+                        )?,
+                    )
                     .slot(
                         "account",
                         super::account_html(accounts, w.offset_account_id)?,
@@ -211,6 +220,7 @@ impl Journals {
     }
     pub(super) fn dialog(
         &self,
+        doc: Option<&Document>,
         accounts: &[Account],
         flash: &Flash,
         figures: &f::Figures,
@@ -264,6 +274,16 @@ impl Journals {
             })?);
         }
         if let Some(journal) = &d.journal {
+            let amount_text = match doc {
+                Some(inv) => super::fx::dual_fact_text(
+                    journal.amount,
+                    &inv.currency_code,
+                    inv.currency_minor_units,
+                    Some(journal.functional_amount),
+                    figures,
+                ),
+                None => figures.money(journal.amount),
+            };
             body.push(&render(Facts {
                 id: "write-off-review-details",
                 items: vec![
@@ -271,7 +291,7 @@ impl Journals {
                         "Journal date",
                         &bilibi_finance_ledger::dates::display_text(&journal.entry_date),
                     ),
-                    f::fact("Amount", &figures.money(journal.amount)),
+                    f::fact("Amount", &amount_text),
                     f::fact_html(
                         "Allowance or expense",
                         super::account_html(accounts, journal.offset_account_id)?,
@@ -389,7 +409,8 @@ impl Journals {
                 return Ok(());
             }
             let Some(record) = record else { return Ok(()) };
-            let figures = pages.figures(db, scope).await;
+            let doc_figures =
+                f::Figures::for_currency(&record.currency_code, record.currency_minor_units);
             let mut values = BTreeMap::new();
             values.insert("entry_date".into(), pages.today(db, scope).await);
             values.insert("reversal_date".into(), pages.today(db, scope).await);
@@ -397,7 +418,7 @@ impl Journals {
                 "amount".into(),
                 record
                     .outstanding
-                    .map(|m| figures.shown(m))
+                    .map(|m| doc_figures.shown(m))
                     .unwrap_or_default(),
             );
             let selected = v["write_off_id"]

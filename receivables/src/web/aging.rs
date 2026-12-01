@@ -1,16 +1,17 @@
 //! Who owes what, by how late. Reads `finance.receivables.aging.get`, which
 //! prices every issued invoice at one posting number so the columns agree.
+mod statement;
+
 use super::{
     format::{self as f},
-    render, Flash, Pages, Written, AGING, CUSTOMERS, INVOICES,
+    fx, render, Flash, Pages, Written, AGING, CUSTOMERS, INVOICES,
 };
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Button, ButtonVariant, Card, Cell, EmptyState, Field, FilterToolbar, FlexRow,
-    FlexTable, Form, Header, Html, InputKind, ListColumns, ModalWidth, PageVariant, SectionHeading,
-    StatusKind, ToolbarControl,
+    params, Button, Card, Cell, EmptyState, FilterToolbar, FlexRow, FlexTable, Header, Html,
+    ListColumns, PageVariant, SectionHeading, StatusKind, ToolbarControl,
 };
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -53,9 +54,20 @@ struct Invoice {
     party_name: String,
     due_date: String,
     issue_date: String,
+    currency_code: String,
+    currency_minor_units: i16,
     outstanding: Decimal,
+    functional_outstanding: Decimal,
     days_overdue: i64,
     bucket: usize,
+}
+
+pub(super) struct StatementDraft {
+    pub customer_id: i64,
+    pub name: String,
+    pub as_of: String,
+    pub values: HashMap<String, String>,
+    pub errors: f::Errors,
 }
 
 fn bucket_label(b: &Bucket) -> String {
@@ -65,14 +77,6 @@ fn bucket_label(b: &Bucket) -> String {
         (Some(from), None) => format!("Over {} days late", from - 1),
         (None, None) => "All".into(),
     }
-}
-
-struct StatementDraft {
-    customer_id: i64,
-    name: String,
-    as_of: String,
-    values: HashMap<String, String>,
-    errors: f::Errors,
 }
 
 pub(super) struct Aging {
@@ -340,6 +344,20 @@ impl Aging {
                     ),
             );
         }
+        let has_foreign = r.customers.iter().any(|c| {
+            c.documents
+                .iter()
+                .chain(c.credits.iter())
+                .any(|d| fx::is_foreign_code(&d.currency_code, &r.currency_code))
+        });
+        let by_customer_desc = if has_foreign {
+            format!(
+                "Customer aging buckets and net totals are expressed in {}.",
+                r.currency_code
+            )
+        } else {
+            String::new()
+        };
         cards.push(render(Card {
             id: "receivables-aging-customers",
             role: "region",
@@ -349,6 +367,7 @@ impl Aging {
                 let mut b = render(SectionHeading {
                     id: "receivables-aging-customers-heading",
                     title: "By customer",
+                    description: &by_customer_desc,
                     class: "p-5 pb-0",
                     ..SectionHeading::default()
                 })?;
@@ -417,7 +436,13 @@ impl Aging {
                     )
                     .slot(
                         "outstanding",
-                        f::tabular(&self.figures.decimal(d.outstanding))?,
+                        fx::dual_decimal_cell(
+                            d.outstanding,
+                            &d.currency_code,
+                            d.currency_minor_units,
+                            d.functional_outstanding,
+                            &self.figures,
+                        )?,
                     ),
                 );
             }
@@ -491,7 +516,13 @@ impl Aging {
                         )
                         .slot(
                             "outstanding",
-                            f::tabular(&self.figures.decimal(credit.outstanding))?,
+                            fx::dual_decimal_cell(
+                                credit.outstanding,
+                                &credit.currency_code,
+                                credit.currency_minor_units,
+                                credit.functional_outstanding,
+                                &self.figures,
+                            )?,
                         ),
                 );
             }
@@ -535,76 +566,6 @@ impl Aging {
                 .as_ref()
                 .map(|draft| self.statement_dialog(draft))
                 .transpose()?,
-        )
-    }
-
-    fn statement_dialog(&self, d: &StatementDraft) -> Result<Html> {
-        let labels = [
-            ("recipient", "Email address"),
-            ("subject", "Subject"),
-            ("body", "Message"),
-        ]
-        .into_iter()
-        .map(|(key, label)| {
-            (
-                key.to_owned(),
-                format!("statement-mail-{key}"),
-                label.to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-        let mut body = render(d.errors.summary("statement-mail-errors", &labels))?;
-        for (key, label) in [
-            ("recipient", "Email address"),
-            ("subject", "Subject"),
-            ("body", "Message"),
-        ] {
-            let mut field = Field::in_form("statement", key)
-                .id(format!("statement-mail-{key}"))
-                .label(label)
-                .value(d.values.get(key).cloned().unwrap_or_default())
-                .errors(d.errors.under(key, label))
-                .required();
-            if key == "body" {
-                field = field.kind(InputKind::Textarea);
-            }
-            body.push(&render(field)?);
-        }
-        let mut actions = render(Button {
-            id: "statement-mail-cancel",
-            button_type: "button",
-            event: "cancel_statement",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?;
-        actions.push(&render(Button {
-            id: "statement-mail-send",
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            working: "Sending…",
-            body: Html::text("Send statement"),
-            ..Button::default()
-        })?);
-        let form = render(Form {
-            id: "statement-mail-form",
-            event: "send_statement",
-            change: false,
-            class: "mt-4",
-            body,
-            actions: f::actions(actions)?,
-        })?;
-        f::modal(
-            "statement-mail-modal",
-            "Send statement",
-            &format!(
-                "{} · {}. A statement will be attached.",
-                d.name,
-                bilibi_finance_ledger::dates::display_text(&d.as_of)
-            ),
-            "cancel_statement",
-            ModalWidth::Narrow,
-            &self.flash,
-            form,
         )
     }
 }
