@@ -162,6 +162,60 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "dimension",
+        "finance_ledger_dimensions",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "code",
+            "name",
+            "description",
+            "is_active",
+            "created_by_user_id",
+            "created_by_impersonator_id",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        "dimension_rule",
+        "finance_ledger_dimension_rules",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "dimension_id",
+            "account_kind",
+            "account_code_from",
+            "account_code_to",
+            "requirement",
+            "priority",
+            "created_by_user_id",
+            "created_by_impersonator_id",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        "dimension_value",
+        "finance_ledger_dimension_values",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "dimension_id",
+            "code",
+            "name",
+            "description",
+            "is_active",
+            "created_by_user_id",
+            "created_by_impersonator_id",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
         "duty_separation_change",
         "finance_ledger_duty_separation_changes",
         &[
@@ -389,7 +443,11 @@ pub(crate) fn datasets() -> Vec<&'static str> {
 fn column(table: &str, field: &str) -> String {
     let utc_tz = matches!(
         table,
-        "finance_ledger_exchange_rate_types" | "finance_ledger_exchange_rates"
+        "finance_ledger_exchange_rate_types"
+            | "finance_ledger_exchange_rates"
+            | "finance_ledger_dimensions"
+            | "finance_ledger_dimension_values"
+            | "finance_ledger_dimension_rules"
     );
     if field.ends_with("_at") {
         if utc_tz {

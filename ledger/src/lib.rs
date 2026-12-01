@@ -73,6 +73,7 @@ mod contributions;
 mod conversion;
 mod currency;
 pub mod dates;
+mod dimensions;
 mod duties;
 mod entries;
 mod evidence;
@@ -98,10 +99,17 @@ mod web;
 pub use bank_links::{money_first, BankLinks, BankLinksDefinition, BankLinksFuture, BANK_LINKS};
 pub use contributions::{
     APPROVE_JOURNALS, CAPABILITIES, LOCK_PERIODS, MANAGE_ACCOUNTS, MANAGE_CONTROLLED_BOOKKEEPING,
-    MANAGE_DUTY_SEPARATION, MANAGE_EXCHANGE_RATES, MANAGE_PERIODS, MANAGE_TEMPLATES, POST_ENTRIES,
-    REOPEN_PERIODS, REVIEW_EXCEPTIONS, REVIEW_LATE_RECORDINGS, SUBMIT_JOURNALS, VIEW,
+    MANAGE_DIMENSIONS, MANAGE_DUTY_SEPARATION, MANAGE_EXCHANGE_RATES, MANAGE_PERIODS,
+    MANAGE_TEMPLATES, POST_ENTRIES, REOPEN_PERIODS, REVIEW_EXCEPTIONS, REVIEW_LATE_RECORDINGS,
+    SUBMIT_JOURNALS, VIEW,
 };
 pub use conversion::OpeningContext;
+pub use dimensions::{
+    evaluate_account_rules, validate_line_dimensions_pure, AccountDimensionRequirement, Dimension,
+    DimensionChange, DimensionRequirement, DimensionRule, DimensionRuleChange, DimensionRuleTarget,
+    DimensionSummary, DimensionValue, DimensionValueChange, LineDimensionTag, NewDimension,
+    NewDimensionRule, NewDimensionValue, DEFAULT_RULE_PRIORITY,
+};
 pub use evidence::EvidencePage;
 pub use exchange_rates::{
     EffectiveExchangeRate, ExchangeRate, ExchangeRateQuery, ExchangeRateType,
@@ -155,6 +163,7 @@ inventory::submit! {
             ("finance-ledger-015-entry-boundary", include_str!("../migrations/015-entry-boundary.sql")),
             ("finance-ledger-016-exchange-rates", include_str!("../migrations/016-exchange-rates.sql")),
             ("finance-ledger-017-line-transaction-currency", include_str!("../migrations/017-line-transaction-currency.sql")),
+            ("finance-ledger-018-analytical-dimensions", include_str!("../migrations/018-analytical-dimensions.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
@@ -297,6 +306,12 @@ pub enum LedgerError {
     ExchangeRateNotFound,
     #[error("This exchange rate has already been superseded")]
     ExchangeRateSuperseded,
+    #[error("Not found")]
+    DimensionNotFound,
+    #[error("Not found")]
+    DimensionValueNotFound,
+    #[error("Not found")]
+    DimensionRuleNotFound,
     /// Anything but a submitted journal: approved, rejected or withdrawn.
     #[error("The journal is no longer waiting for approval")]
     JournalDecided,

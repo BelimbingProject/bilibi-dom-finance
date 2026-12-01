@@ -7,6 +7,7 @@ mod account;
 mod accounts;
 mod book;
 mod books;
+mod dimensions;
 mod entry;
 mod exchange_rates;
 mod group;
@@ -149,6 +150,16 @@ route!(
     "/finance/ledger/exchange-rates",
     "exchange_rates"
 );
+route!(
+    "finance/ledger.dimensions",
+    "/finance/ledger/dimensions",
+    "dimensions"
+);
+route!(
+    "finance/ledger.dimension",
+    "/finance/ledger/dimensions/{id}",
+    "dimension"
+);
 
 macro_rules! menu {
     ($id:literal, $label:literal, $path:literal, $order:literal) => {
@@ -220,6 +231,12 @@ menu!(
     "/finance/ledger/exchange-rates",
     14
 );
+menu!(
+    "finance.ledger.dimensions",
+    "Analytical dimensions",
+    "/finance/ledger/dimensions",
+    15
+);
 
 // Every write these pages make is a ledger contract (ADR 01).
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: MODULE, source: file!(), line: line!() }, &PageWrites {
@@ -270,6 +287,15 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("toggle_type", "finance.ledger.exchange_rate.type.update"),
         ("record_rate", "finance.ledger.exchange_rate.record"),
         ("supersede_rate", "finance.ledger.exchange_rate.supersede"),
+        ("create_dimension", "finance.ledger.dimension.create"),
+        ("save_dimension_field", "finance.ledger.dimension.update"),
+        ("toggle_dimension", "finance.ledger.dimension.update"),
+        ("create_dimension_value", "finance.ledger.dimension.value.create"),
+        ("save_dimension_value_field", "finance.ledger.dimension.value.update"),
+        ("toggle_dimension_value", "finance.ledger.dimension.value.update"),
+        ("create_dimension_rule", "finance.ledger.dimension.rule.create"),
+        ("update_dimension_rule", "finance.ledger.dimension.rule.update"),
+        ("delete_dimension_rule", "finance.ledger.dimension.rule.delete"),
     ],
     pending: Pending::None,
 }) }
@@ -808,6 +834,9 @@ fn field_label(path: &str) -> String {
         "minor_units" => "Decimal places".into(),
         "start_date" => "Start date".into(),
         "end_date" => "End date".into(),
+        "account_kind" => "Account type".into(),
+        "account_code_from" => "From account code".into(),
+        "account_code_to" => "To account code".into(),
         other => {
             let text = other.replace('_', " ");
             let mut chars = text.chars();
@@ -1187,6 +1216,8 @@ impl Page<Scope, Error> for Pages {
             "trial" => "Trial balance",
             "opening" => "Opening balances",
             "exchange_rates" => "Exchange rates",
+            "dimensions" => "Analytical dimensions",
+            "dimension" => "Analytical dimension",
             _ => return None,
         })
     }
@@ -1250,6 +1281,11 @@ impl Pages {
             "trial" => Box::new(trial::Trial::new(pages, r.query)),
             "opening" => Box::new(opening::Opening::new(pages, r.query)?),
             "exchange_rates" => Box::new(exchange_rates::ExchangeRates::new(pages, r.query)?),
+            "dimensions" => Box::new(dimensions::Dimensions::new(pages, r.query)?),
+            "dimension" => Box::new(dimensions::detail::DimensionDetail::new(
+                pages,
+                id_param(r.path)?,
+            )?),
             _ => return Err(Error::NotFound),
         })
     }

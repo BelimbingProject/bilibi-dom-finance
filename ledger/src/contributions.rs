@@ -18,6 +18,8 @@ pub const MANAGE_TEMPLATES: &str = "finance.ledger.templates.manage";
 pub const MANAGE_ACCOUNTS: &str = "finance.ledger.accounts.manage";
 /// Maintains company exchange rate types and dated exchange rates.
 pub const MANAGE_EXCHANGE_RATES: &str = "finance.ledger.exchange-rates.manage";
+/// Maintains company analytical dimensions, dimension values, and account rules.
+pub const MANAGE_DIMENSIONS: &str = "finance.ledger.dimensions.manage";
 /// Posts and reverses journal entries.
 pub const POST_ENTRIES: &str = "finance.ledger.entries.post";
 /// Opens fiscal years and closes periods and years.
@@ -44,10 +46,11 @@ pub const REVIEW_EXCEPTIONS: &str = "finance.ledger.approval-exceptions.review";
 /// export capabilities only, so it can never post, approve or change a setting.
 pub const APPOINTED_AUDITOR: &str = "appointed_auditor";
 
-pub const CAPABILITIES: [&str; 14] = [
+pub const CAPABILITIES: [&str; 15] = [
     VIEW,
     MANAGE_ACCOUNTS,
     MANAGE_EXCHANGE_RATES,
+    MANAGE_DIMENSIONS,
     MANAGE_TEMPLATES,
     POST_ENTRIES,
     MANAGE_PERIODS,
@@ -79,7 +82,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
     domains: &["finance"],
     verbs: &["post", "reopen", "lock", "submit", "review"],
     capabilities: &[
-        C::tenant(MANAGE_TEMPLATES), C::company(VIEW), C::tenant(MANAGE_ACCOUNTS), C::tenant(MANAGE_EXCHANGE_RATES), C::tenant(POST_ENTRIES), C::tenant(MANAGE_PERIODS),
+        C::tenant(MANAGE_TEMPLATES), C::company(VIEW), C::tenant(MANAGE_ACCOUNTS), C::tenant(MANAGE_EXCHANGE_RATES), C::tenant(MANAGE_DIMENSIONS), C::tenant(POST_ENTRIES), C::tenant(MANAGE_PERIODS),
         C::tenant(REOPEN_PERIODS), C::tenant(LOCK_PERIODS), C::tenant(MANAGE_DUTY_SEPARATION),
         C::tenant(MANAGE_CONTROLLED_BOOKKEEPING), C::tenant(REVIEW_LATE_RECORDINGS), C::tenant(SUBMIT_JOURNALS),
         C::tenant(APPROVE_JOURNALS), C::tenant(REVIEW_EXCEPTIONS),
