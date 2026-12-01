@@ -420,15 +420,17 @@ impl Einvoice {
         company_id: i64,
         artifact_id: &str,
     ) -> Result<PdfFile> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        authorize(&**client, scope, company_id, VIEW).await?;
+        {
+            let client = db.get().await.map_err(Error::from)?;
+            authorize(&**client, scope, company_id, VIEW).await?;
+        }
         let company =
             OrganisationId::new(company_id).map_err(|_| EinvoiceError::CompanyNotFound)?;
         let owner = ArtifactOwner;
         let document = self
             .artifacts
             .for_owner(scope, company, &owner)
-            .read(client, artifact_id)
+            .read(db, artifact_id)
             .await
             .map_err(artifacts)?;
         let document_id = document
@@ -438,44 +440,54 @@ impl Einvoice {
             .strip_prefix("document-")
             .and_then(|id| id.parse().ok())
             .ok_or(EinvoiceError::Unauthorized)?;
-        let events = documents::events(&**client, scope.tenant(), company_id, document_id).await?;
-        let response = events
-            .iter()
-            .rev()
-            .filter(|event| event.event == "pdf_generated")
-            .filter_map(|event| event.response.as_ref())
-            .find(|response| response["artifact_id"].as_str() == Some(artifact_id))
-            .ok_or(EinvoiceError::Unauthorized)?;
-        let source_indices: Vec<usize> = serde_json::from_value(response["source_indices"].clone())
-            .map_err(|_| EinvoiceError::Unauthorized)?;
-        if !source_indices.is_empty() {
-            let links =
-                documents::source_links_of(&**client, scope.tenant(), company_id, &[document_id])
-                    .await?;
-            let named = source_indices
-                .into_iter()
-                .map(|index| links.get(index).map(|(_, link)| link.clone()))
-                .collect::<Option<Vec<_>>>()
+        let (view, current, selected) = {
+            let client = db.get().await.map_err(Error::from)?;
+            let events =
+                documents::events(&**client, scope.tenant(), company_id, document_id).await?;
+            let response = events
+                .iter()
+                .rev()
+                .filter(|event| event.event == "pdf_generated")
+                .filter_map(|event| event.response.as_ref())
+                .find(|response| response["artifact_id"].as_str() == Some(artifact_id))
                 .ok_or(EinvoiceError::Unauthorized)?;
-            let records = self
-                .source_records_on(&**client, scope, company_id, &named)
+            let source_indices: Vec<usize> =
+                serde_json::from_value(response["source_indices"].clone())
+                    .map_err(|_| EinvoiceError::Unauthorized)?;
+            if !source_indices.is_empty() {
+                let links = documents::source_links_of(
+                    &**client,
+                    scope.tenant(),
+                    company_id,
+                    &[document_id],
+                )
                 .await?;
-            if records.iter().any(Option::is_none) {
-                return Err(EinvoiceError::Unauthorized);
+                let named = source_indices
+                    .into_iter()
+                    .map(|index| links.get(index).map(|(_, link)| link.clone()))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(EinvoiceError::Unauthorized)?;
+                let records = self
+                    .source_records_on(&**client, scope, company_id, &named)
+                    .await?;
+                if records.iter().any(Option::is_none) {
+                    return Err(EinvoiceError::Unauthorized);
+                }
             }
-        }
-        let (view, current) = self
-            .prepare_document_pdf_on(&**client, scope, company_id, document_id)
-            .await?;
-        let selected = self
-            .available_pdf_on(&**client, scope, company_id, &view, &current.identity)
-            .await?;
+            let (view, current) = self
+                .prepare_document_pdf_on(&**client, scope, company_id, document_id)
+                .await?;
+            let selected = self
+                .available_pdf_on(&**client, scope, company_id, &view, &current.identity)
+                .await?;
+            (view, current, selected)
+        };
         let stored_bytes = match selected {
             Some(pdf) if pdf.artifact_id == artifact_id => Some(document.bytes),
             Some(pdf) => match self
                 .artifacts
                 .for_owner(scope, company, &owner)
-                .read(client, &pdf.artifact_id)
+                .read(db, &pdf.artifact_id)
                 .await
             {
                 Ok(copy) => Some(copy.bytes),

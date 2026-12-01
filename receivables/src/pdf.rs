@@ -245,10 +245,7 @@ impl Receivables {
             .await
             .map_err(|error| ReceivableError::Pdf(error.code()))?;
         let file = owned
-            .read(
-                db.get_mut().await.map_err(Error::from)?,
-                &artifact.document.id,
-            )
+            .read(db, &artifact.document.id)
             .await
             .map_err(|error| ReceivableError::Pdf(error.code()))?;
         let number = document
