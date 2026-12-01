@@ -101,7 +101,7 @@ impl Reports {
                 &pack_owner::ArtifactOwner,
             )
             .put(
-                client,
+                db,
                 Reference {
                     subject: uuid::Uuid::new_v4().to_string(),
                     kind: coverage.kind().into(),
@@ -122,8 +122,10 @@ impl Reports {
         company: i64,
         artifact_id: &str,
     ) -> Result<AuditorPack> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        authorize(&**client, scope, company, EXPORT).await?;
+        {
+            let client = db.get().await.map_err(Error::from)?;
+            authorize(&**client, scope, company, EXPORT).await?;
+        }
         let document = self
             .artifacts
             .for_owner(
@@ -131,7 +133,7 @@ impl Reports {
                 OrganisationId::new(company).map_err(|_| ReportsError::CompanyNotFound)?,
                 &pack_owner::ArtifactOwner,
             )
-            .read(client, artifact_id)
+            .read(db, artifact_id)
             .await
             .map_err(artifact_error)?;
         Ok(AuditorPack {

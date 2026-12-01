@@ -319,12 +319,11 @@ impl Payables {
         bytes: &[u8],
     ) -> Result<StagedArtifact> {
         let org = OrganisationId::new(company).map_err(|_| PayablesError::CompanyNotFound)?;
-        let client = db.get_mut().await.map_err(Error::from)?;
         let metadata = self
             .artifacts
             .for_owner(s, org, &BatchArtifactOwner)
             .put(
-                client,
+                db,
                 Reference {
                     subject: batch_id.to_string(),
                     kind: kind.to_owned(),
@@ -502,11 +501,10 @@ impl Payables {
             .export_sha256
             .ok_or(PayablesError::PaymentBatchNotExportedYet)?;
         let org = OrganisationId::new(company).map_err(|_| PayablesError::CompanyNotFound)?;
-        let client = db.get_mut().await.map_err(Error::from)?;
         let document = self
             .artifacts
             .for_owner(s, org, &BatchArtifactOwner)
-            .read(client, &artifact_id)
+            .read(db, &artifact_id)
             .await
             .map_err(artifact_error)?;
         if document.metadata.sha256 != expected_sha
@@ -540,11 +538,10 @@ impl Payables {
             .artifact_id
             .ok_or(PayablesError::PaymentBatchConfirmationNotFound)?;
         let org = OrganisationId::new(company).map_err(|_| PayablesError::CompanyNotFound)?;
-        let client = db.get_mut().await.map_err(Error::from)?;
         let document = self
             .artifacts
             .for_owner(s, org, &BatchArtifactOwner)
-            .read(client, &artifact_id)
+            .read(db, &artifact_id)
             .await
             .map_err(artifact_error)?;
         if document.metadata.sha256 != conf.sha256

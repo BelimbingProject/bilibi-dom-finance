@@ -415,7 +415,7 @@ impl Receivables {
         ))
         .await
         .map_err(|e| ReceivableError::Pdf(e.code()))?;
-        let file = Box::pin(owned.read(db.get_mut().await.map_err(Error::from)?, &artifact.id))
+        let file = Box::pin(owned.read(db, &artifact.id))
             .await
             .map_err(|e| ReceivableError::Pdf(e.code()))?;
         Ok(PdfFile {

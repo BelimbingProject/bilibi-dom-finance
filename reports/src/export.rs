@@ -345,8 +345,7 @@ impl Download<Scope, Error> for Downloads {
                     ))
                     .await
                     .map_err(|_| Error::Internal)?;
-                    let client = request.db.get_mut().await?;
-                    let file = Box::pin(owned.read(client, &artifact.id))
+                    let file = Box::pin(owned.read(request.db, &artifact.id))
                         .await
                         .map_err(|_| Error::Internal)?;
                     if request

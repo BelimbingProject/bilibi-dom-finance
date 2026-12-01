@@ -426,7 +426,7 @@ impl Attachments {
             .artifacts
             .for_owner(scope, company, &owner)
             .put_retained(
-                client,
+                db,
                 owner::reference(source.id),
                 &file.content,
                 &valid.content_type,
@@ -903,7 +903,7 @@ impl Attachments {
         let document = self
             .artifacts
             .for_owner(scope, company, &owner)
-            .read(client, &attachment.artifact_id)
+            .read(db, &attachment.artifact_id)
             .await?;
         self.catch_up(
             db,
