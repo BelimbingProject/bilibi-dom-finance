@@ -268,7 +268,7 @@ pub(super) fn record_rate_modal(
     let active_types: Vec<Choice> = types
         .iter()
         .filter(|rt| rt.active)
-        .map(|rt| Choice::new(format!("{} ({})", rt.name, rt.code), rt.code.clone()))
+        .map(|rt| Choice::new(rt.name.clone(), rt.code.clone()))
         .collect();
     let mut body = dialog_alert(
         "exchange-rate-modal-alert",

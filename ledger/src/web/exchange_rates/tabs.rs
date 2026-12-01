@@ -27,7 +27,7 @@ struct FilterRegion {
 
 #[derive(askama::Template)]
 #[template(
-    source = r#"<div class="grid grid-cols-1 items-start gap-2 sm:grid-cols-4">{{ fields|safe }}</div>"#,
+    source = r#"<div class="grid grid-cols-1 items-start gap-2 sm:grid-cols-2 lg:grid-cols-4">{{ fields|safe }}</div>"#,
     ext = "html"
 )]
 struct LookupGrid {
@@ -45,7 +45,7 @@ struct LookupLine {
 
 #[derive(askama::Template)]
 #[template(
-    source = r#"<div><span class="font-medium text-ink">{{ main }}</span>{% if !sub.is_empty() %}<div class="text-xs text-ink-muted">{{ sub }}</div>{% endif %}</div>"#,
+    source = r#"<div><span class="text-ink">{{ main }}</span>{% if !sub.is_empty() %}<div class="text-xs text-ink-muted">{{ sub }}</div>{% endif %}</div>"#,
     ext = "html"
 )]
 struct TwoLine<'a> {
@@ -55,7 +55,7 @@ struct TwoLine<'a> {
 
 #[derive(askama::Template)]
 #[template(
-    source = r#"<div class="flex flex-wrap items-center gap-2"><span class="font-medium tabular-nums">{{ pair }}</span>{{ badge|safe }}</div>"#,
+    source = r#"<div class="flex flex-wrap items-center gap-2"><span class="whitespace-nowrap font-medium tabular-nums">{{ pair }}</span>{{ badge|safe }}</div>"#,
     ext = "html"
 )]
 struct PairCell<'a> {
@@ -224,14 +224,14 @@ impl ExchangeRates {
         for rate in &self.rates {
             keys.push(RowKey(rate.id.to_string()));
             let pair_text = format!("{} → {}", rate.from_currency, rate.to_currency);
-            let pair_html = if rate.is_current() {
-                Html::text(&pair_text)
-            } else {
-                render(PairCell {
-                    pair: &pair_text,
-                    badge: render(Badge::status(BadgeKind::Neutral, "Superseded"))?,
-                })?
-            };
+            let pair_html = render(PairCell {
+                pair: &pair_text,
+                badge: if rate.is_current() {
+                    Html::EMPTY
+                } else {
+                    render(Badge::status(BadgeKind::Neutral, "Superseded"))?
+                },
+            })?;
             let source_main = rate.source.as_deref().unwrap_or("—");
             let source_sub = if compact {
                 ""

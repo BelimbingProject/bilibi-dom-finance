@@ -377,7 +377,12 @@ impl ExchangeRates {
                 draft.effective_date = self.lookup.as_of_date.trim().to_owned();
             }
         } else {
-            if let Some(rt) = self.types.iter().find(|t| t.active) {
+            if let Some(rt) = self
+                .types
+                .iter()
+                .find(|t| t.active && t.code == "spot")
+                .or_else(|| self.types.iter().find(|t| t.active))
+            {
                 draft.rate_type = rt.code.clone();
             }
             if let Some(book) = &self.book_currency {
