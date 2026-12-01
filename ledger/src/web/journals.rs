@@ -1,9 +1,12 @@
 //! Journals: postings from every source and unposted manual journals.
 //! Approved manual journals appear as their posting; waiting journals post nothing.
+mod draft;
+mod form;
+
+use self::draft::{Draft, LineDraft, RateTypeOption, MAX_LINES};
 use super::{
-    dialog_actions, error_text, event_type, figure, filter_combobox, journal_period::Window,
-    no_company, render, shell, source_label, unavailable, view, Failure, Flash, Pages, Read,
-    Refusal,
+    event_type, figure, filter_combobox, journal_period::Window, no_company, render, shell,
+    source_label, unavailable, view, Failure, Flash, Pages, Read, Refusal,
 };
 use crate::SUBMIT_JOURNALS;
 use askama::Template;
@@ -13,15 +16,14 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Alert, Attrs, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell,
-    Choice, ColumnsOutcome, Combobox, CreateButton, EmptyState, Field, Filter, FilterToolbar,
-    FlexRow, FlexTable, Form, Header, Html, IconButton, InputKind, ListColumns, ListSpec,
-    ListState, Modal, ModalWidth, PageVariant, RecordLink, StatusKind, TableEmpty, ToolbarControl,
+    params, Alert, Badge, BadgeKind, BuiltinColumn, Button, Card, Cell, Choice, ColumnsOutcome,
+    CreateButton, EmptyState, Field, Filter, FilterToolbar, FlexRow, FlexTable, Header, Html,
+    IconButton, InputKind, ListColumns, ListSpec, ListState, Modal, ModalWidth, PageVariant,
+    RecordLink, StatusKind, TableEmpty, ToolbarControl,
 };
 use jiff::Timestamp;
-use rust_decimal::Decimal;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
@@ -34,8 +36,6 @@ const ALL_DATES: &str = "all";
 fn clear_event() -> String {
     format!("period_clear:{FILTER_ID}")
 }
-/// Fields a posted form keeps are bounded (64), so a journal has at most this many lines.
-const MAX_LINES: usize = 12;
 
 const BOOK_UNREADABLE: &str =
     "The company's book could not be read. Reload the page and try again.";
@@ -76,424 +76,6 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     .expect("manual journals list spec")
 });
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Debit,
-    Credit,
-}
-
-impl Side {
-    fn other(self) -> Self {
-        match self {
-            Self::Debit => Self::Credit,
-            Self::Credit => Self::Debit,
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-struct LineDraft {
-    account: String,
-    debit: String,
-    credit: String,
-    description: String,
-}
-
-impl LineDraft {
-    fn amount(&self, side: Side) -> &str {
-        match side {
-            Side::Debit => self.debit.trim(),
-            Side::Credit => self.credit.trim(),
-        }
-    }
-    fn set(&mut self, side: Side, text: &str) {
-        match side {
-            Side::Debit => self.debit = text.to_owned(),
-            Side::Credit => self.credit = text.to_owned(),
-        }
-    }
-    fn no_amount(&self) -> bool {
-        self.debit.trim().is_empty() && self.credit.trim().is_empty()
-    }
-    /// The one positive amount on this line, when it carries exactly one and
-    /// the book accepts it; a line with both sides, a negative or an amount
-    /// finer than the book's minor units is nothing to balance against.
-    fn single(&self, units: crate::MinorUnits) -> Option<(Side, crate::Money)> {
-        let side = match (
-            self.amount(Side::Debit).is_empty(),
-            self.amount(Side::Credit).is_empty(),
-        ) {
-            (false, true) => Side::Debit,
-            (true, false) => Side::Credit,
-            _ => return None,
-        };
-        crate::Money::parse(self.amount(side), units)
-            .ok()
-            .filter(|money| money.is_positive())
-            .map(|money| (side, money))
-    }
-}
-
-/// The opposite amount the dialog filled in to balance a two-line journal.
-#[derive(Clone)]
-struct Fill {
-    line: usize,
-    side: Side,
-    /// The amount written in, with the book's decimal places; while the field
-    /// still holds exactly this, it is the dialog's suggestion, not the person's.
-    amount: String,
-}
-
-/// The journal a correction dialog withdraws when it is submitted.
-struct Replaces {
-    id: i64,
-    number: i64,
-}
-
-/// The new-journal dialog's values and what the ledger said about them.
-struct Draft {
-    date: String,
-    description: String,
-    reference: String,
-    /// Why the journal is being replaced (optional), when the dialog corrects one.
-    reason: String,
-    replaces: Option<Replaces>,
-    /// What the dialog filled in from an earlier journal that the person should check.
-    note: String,
-    units: crate::MinorUnits,
-    lines: Vec<LineDraft>,
-    refusal: Refusal,
-    /// For each line sent, which dialog line it was (blank lines are not sent).
-    sent: Vec<usize>,
-    notice: String,
-    /// The balancing amount the dialog filled in, if it is still showing.
-    fill: Option<Fill>,
-    /// The amount whose suggestion the person cleared: it is not offered
-    /// again until the amount it balanced changes.
-    declined: Option<String>,
-    /// The line whose typed amount "Fill difference" would replace, waiting
-    /// for the person to ask a second time.
-    replacing: Option<usize>,
-}
-
-/// What "Fill difference" would put on a line: the side and amount that
-/// balance the other lines.
-struct Balancing {
-    side: Side,
-    money: crate::Money,
-}
-
-impl Draft {
-    fn new(today: String, units: crate::MinorUnits) -> Self {
-        Self {
-            date: today,
-            description: String::new(),
-            reference: String::new(),
-            reason: String::new(),
-            replaces: None,
-            note: String::new(),
-            units,
-            lines: vec![LineDraft::default(), LineDraft::default()],
-            refusal: Refusal::default(),
-            sent: Vec::new(),
-            notice: String::new(),
-            fill: None,
-            declined: None,
-            replacing: None,
-        }
-    }
-
-    /// A dialog holding an earlier journal's date, description, reference and
-    /// lines: its correction (`replaces` set, so submitting withdraws it) or a
-    /// fresh journal prefilled from a rejected one. An account the chart no
-    /// longer offers is left to choose again.
-    fn from_journal(
-        journal: &view::Journal,
-        units: crate::MinorUnits,
-        accounts: &[view::Account],
-        replaces: bool,
-    ) -> Self {
-        let places = usize::from(units.get());
-        let shown = |text: &str| {
-            let amount = view::decimal(text);
-            if amount.is_zero() {
-                String::new()
-            } else {
-                format!("{amount:.places$}")
-            }
-        };
-        let mut gone = false;
-        let mut lines: Vec<LineDraft> = journal
-            .lines
-            .iter()
-            .map(|line| {
-                let active = accounts
-                    .iter()
-                    .any(|a| a.id == line.account_id && a.postable());
-                gone |= !active;
-                LineDraft {
-                    account: if active {
-                        line.account_id.to_string()
-                    } else {
-                        String::new()
-                    },
-                    debit: shown(&line.debit),
-                    credit: shown(&line.credit),
-                    description: line.description.clone().unwrap_or_default(),
-                }
-            })
-            .collect();
-        while lines.len() < 2 {
-            lines.push(LineDraft::default());
-        }
-        let mut draft = Self::new(journal.entry_date.clone(), units);
-        draft.description = journal.description.clone();
-        draft.reference = journal.reference.clone().unwrap_or_default();
-        draft.lines = lines;
-        if replaces {
-            draft.replaces = Some(Replaces {
-                id: journal.id,
-                number: journal.journal_number,
-            });
-        }
-        if !replaces {
-            draft.note = format!(
-                "Started from journal {}, which is {}. It needs its own approval.",
-                journal.journal_number, journal.status
-            );
-        }
-        if gone {
-            if !draft.note.is_empty() {
-                draft.note.push(' ');
-            }
-            draft.note.push_str(
-                "A line uses an account that is no longer active. Choose another account for it.",
-            );
-        }
-        draft
-    }
-
-    /// Fills the empty opposite amount of a two-line journal with the amount
-    /// that balances it, once the other line has its one amount and this
-    /// line has its account. `before` holds the lines as the person last saw
-    /// them. The value stays visible and editable: an amount the person typed
-    /// is never touched, an edited suggestion becomes theirs, an amount the
-    /// person clears, suggested or their own, stays clear until the amount it
-    /// balanced changes, and a suggestion whose basis is gone (the amount
-    /// changed, cleared, made invalid, both sides filled, the account unset, a
-    /// third line added) is withdrawn or refilled from the new amount.
-    fn suggest(&mut self, before: &[LineDraft]) {
-        if self.lines.len() != 2 {
-            self.fill = None;
-            return;
-        }
-        let mut withdrawn = None;
-        if let Some(fill) = self.fill.take() {
-            let shown = self.lines[fill.line].amount(fill.side).to_owned();
-            if shown == fill.amount {
-                // Still the dialog's own figure: withdrawn, and offered again
-                // below while it still balances.
-                self.lines[fill.line].set(fill.side, "");
-                withdrawn = Some(fill.line);
-            }
-            // Otherwise the person made the amount their own.
-        }
-        for source in 0..2 {
-            let target = 1 - source;
-            let Some((side, money)) = self.lines[source].single(self.units) else {
-                continue;
-            };
-            let amount = money.shown(self.units);
-            let was_empty = withdrawn == Some(target)
-                || match before.get(target) {
-                    Some(line) => line.no_amount(),
-                    None => true,
-                };
-            if !was_empty && self.lines[target].no_amount() {
-                self.declined = Some(amount);
-                continue;
-            }
-            if !was_empty
-                || !self.lines[target].no_amount()
-                || self.lines[target].account.is_empty()
-                || self.declined.as_deref() == Some(amount.as_str())
-            {
-                continue;
-            }
-            self.lines[target].set(side.other(), &amount);
-            self.fill = Some(Fill {
-                line: target,
-                side: side.other(),
-                amount,
-            });
-            self.declined = None;
-            return;
-        }
-    }
-
-    /// The amount that balances the journal when it goes on `line`, from every
-    /// other line. The error is the sentence to show when there is none.
-    fn balancing(&self, line: usize) -> std::result::Result<Balancing, String> {
-        let mut difference = Decimal::ZERO;
-        for (i, other) in self.lines.iter().enumerate().filter(|(i, _)| *i != line) {
-            for (side, sign) in [(Side::Debit, Decimal::ONE), (Side::Credit, -Decimal::ONE)] {
-                let text = other.amount(side);
-                if text.is_empty() {
-                    continue;
-                }
-                match crate::Money::parse(text, self.units) {
-                    Ok(money) => difference += sign * money.amount(),
-                    Err(_) => {
-                        return Err(format!(
-                            "Line {} has an amount the book cannot hold. Correct it first.",
-                            i + 1
-                        ));
-                    }
-                }
-            }
-        }
-        let side = if difference.is_sign_negative() {
-            Side::Debit
-        } else {
-            Side::Credit
-        };
-        match crate::Money::new(difference.abs(), self.units) {
-            Ok(money) if money.is_positive() => Ok(Balancing { side, money }),
-            Ok(_) => Err("The other lines already balance. There is no difference to fill.".into()),
-            Err(_) => Err("The difference cannot be held by the book.".into()),
-        }
-    }
-
-    /// Puts the balancing amount on `line`. A typed amount there that differs
-    /// is replaced only when asked for a second time in a row.
-    fn fill_difference(&mut self, line: usize) {
-        self.refusal = Refusal::default();
-        self.notice.clear();
-        let asked = self.replacing.take() == Some(line);
-        if self.lines.len() < 3 || line >= self.lines.len() {
-            return;
-        }
-        let balancing = match self.balancing(line) {
-            Ok(balancing) => balancing,
-            Err(text) => {
-                self.notice = text;
-                return;
-            }
-        };
-        let amount = balancing.money.shown(self.units);
-        let current = &self.lines[line];
-        if current.amount(balancing.side) == amount
-            && current.amount(balancing.side.other()).is_empty()
-        {
-            return;
-        }
-        if !current.no_amount() && !asked {
-            self.replacing = Some(line);
-            return;
-        }
-        self.lines[line].set(balancing.side, &amount);
-        self.lines[line].set(balancing.side.other(), "");
-    }
-
-    /// Whether the amount at `line` and `side` is the dialog's own suggestion.
-    fn suggested(&self, line: usize, side: Side) -> bool {
-        self.fill
-            .as_ref()
-            .is_some_and(|fill| fill.line == line && fill.side == side)
-    }
-
-    fn read(&mut self, value: &Value) -> bilibi_database::Result<()> {
-        let fields = params::form_values_checked(value, "journal", params::FIELD_LIMIT)
-            .map_err(bilibi_database::Error::refused)?;
-        let get = |key: &str| fields.get(key).cloned().unwrap_or_default();
-        self.date = get("entry_date");
-        self.description = get("description");
-        self.reference = get("reference");
-        self.reason = get("reason");
-        for (i, line) in self.lines.iter_mut().enumerate() {
-            line.account = get(&format!("line{i}_account"));
-            line.debit = get(&format!("line{i}_debit"));
-            line.credit = get(&format!("line{i}_credit"));
-            line.description = get(&format!("line{i}_description"));
-        }
-        self.refusal = Refusal::default();
-        self.notice.clear();
-        self.replacing = None;
-        Ok(())
-    }
-
-    fn input(&mut self) -> Value {
-        self.sent.clear();
-        let mut lines = Vec::new();
-        for (i, line) in self.lines.iter().enumerate() {
-            if line.account.is_empty()
-                && line.debit.trim().is_empty()
-                && line.credit.trim().is_empty()
-                && line.description.trim().is_empty()
-            {
-                continue;
-            }
-            let mut out = json!({});
-            if let Ok(account) = line.account.parse::<i64>() {
-                out["account_id"] = json!(account);
-            } else {
-                // The contract needs an account id; zero is refused with its own words.
-                out["account_id"] = json!(0);
-            }
-            if !line.debit.trim().is_empty() {
-                out["debit"] = json!(line.debit.trim());
-            }
-            if !line.credit.trim().is_empty() {
-                out["credit"] = json!(line.credit.trim());
-            }
-            if !line.description.trim().is_empty() {
-                out["description"] = json!(line.description.trim());
-            }
-            lines.push(out);
-            self.sent.push(i);
-        }
-        let mut input = json!({
-            "entry_date": self.date,
-            "description": self.description.trim(),
-            "lines": lines,
-        });
-        if !self.reference.trim().is_empty() {
-            input["reference"] = json!(self.reference.trim());
-        }
-        if let Some(replaces) = &self.replaces {
-            input["journal_id"] = json!(replaces.id);
-            if !self.reason.trim().is_empty() {
-                input["reason"] = json!(self.reason.trim());
-            }
-        }
-        input
-    }
-
-    /// The messages that belong to one dialog line and one of its fields.
-    fn line_errors(&self, line: usize, field: &str) -> Vec<String> {
-        let Some(sent) = self.sent.iter().position(|&i| i == line) else {
-            return Vec::new();
-        };
-        self.refusal
-            .fields
-            .get(&format!("lines.{sent}.{field}"))
-            .into_iter()
-            .flatten()
-            .map(|m| error_text(field, m))
-            .collect()
-    }
-
-    fn totals(&self) -> (Decimal, Decimal) {
-        let sum = |pick: fn(&LineDraft) -> &str| {
-            self.lines
-                .iter()
-                .map(|l| view::decimal(pick(l).trim()))
-                .sum::<Decimal>()
-        };
-        (sum(|l| &l.debit), sum(|l| &l.credit))
-    }
-}
-
 pub(super) struct Journals {
     pages: Pages,
     list: ListState,
@@ -501,6 +83,8 @@ pub(super) struct Journals {
     loaded_keys: Option<Vec<String>>,
     flash: Flash,
     draft: Option<Draft>,
+    currencies: view::CurrencyOptions,
+    rate_types: Vec<RateTypeOption>,
     destination: Option<String>,
     /// A journal named in the address (`correct` or `copy`) whose dialog is
     /// still to open: it is read through the contract on the first update.
@@ -580,6 +164,8 @@ impl Journals {
             flash: Flash::default(),
             loaded_keys: None,
             draft: None,
+            currencies: view::CurrencyOptions::default(),
+            rate_types: Vec::new(),
             destination: None,
             opening: Opening::parse(query),
             framed,
@@ -648,30 +234,31 @@ impl Journals {
             actions,
         })?;
         page.push(&body);
-        if self.draft.is_some() && can_submit {
-            let accounts = self.pages.chart(db, scope).await?.unwrap_or_default();
-            let form = self.form(&accounts)?;
-            // The line rule.
-            let lines = "Total debits must equal total credits.";
-            let (title, description) = match self.draft.as_ref().and_then(|d| d.replaces.as_ref()) {
-                Some(replaces) => (
-                    format!("Correct journal {}", replaces.number),
-                    format!(
-                        "Submitting withdraws journal {} and submits this journal in its place. Nothing posts until the corrected journal is approved. {lines}",
-                        replaces.number
+        if let Some(draft) = &self.draft {
+            if can_submit {
+                let accounts = self.pages.chart(db, scope).await?.unwrap_or_default();
+                let form = draft.render_form(&accounts, &self.currencies, &self.rate_types)?;
+                let lines = "Total debits must equal total credits in the book currency.";
+                let (title, description) = match draft.replaces.as_ref() {
+                    Some(replaces) => (
+                        format!("Correct journal {}", replaces.number),
+                        format!(
+                            "Submitting withdraws journal {} and submits this journal in its place. Nothing posts until the corrected journal is approved. {lines}",
+                            replaces.number
+                        ),
                     ),
-                ),
-                None => ("New manual journal".into(), lines.to_owned()),
-            };
-            page.push(&render(Modal {
-                id: "ledger-journal-modal",
-                title: &title,
-                cancel_event: "close_modal",
-                width: ModalWidth::Wide,
-                description: &description,
-                body: form,
-                ..Modal::default()
-            })?);
+                    None => ("New manual journal".into(), lines.to_owned()),
+                };
+                page.push(&render(Modal {
+                    id: "ledger-journal-modal",
+                    title: &title,
+                    cancel_event: "close_modal",
+                    width: ModalWidth::Wide,
+                    description: &description,
+                    body: form,
+                    ..Modal::default()
+                })?);
+            }
         }
         let mut query = self.list.to_params();
         query.extend(self.window.params());
@@ -1056,240 +643,31 @@ impl Journals {
         Ok(records.len())
     }
 
-    fn form(&self, accounts: &[view::Account]) -> Result<Html> {
-        let draft = self.draft.as_ref().ok_or(Error::Internal)?;
-        let errors = |name: &str| -> Vec<String> {
-            draft
-                .refusal
-                .field(name)
-                .iter()
-                .map(|m| error_text(name, m))
-                .collect()
-        };
-        let choices: Vec<Choice> = view::by_name(accounts.iter().filter(|a| a.postable()))
-            .iter()
-            .map(|a| view::account_choice(a))
-            .collect();
-        let mut body = Html::EMPTY;
-        let mut messages = draft.refusal.alert(&[
-            "entry_date",
-            "description",
-            "reference",
-            "account_id",
-            "debit",
-            "credit",
-        ]);
-        if !draft.notice.is_empty() {
-            messages.push(draft.notice.clone());
+    async fn load_dialog_reference(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
+        if let Read::Found(v) = self
+            .pages
+            .read(db, scope, "finance.ledger.book.currencies", json!({}))
+            .await?
+        {
+            self.currencies = view::parse(v).unwrap_or_default();
         }
-        if !messages.is_empty() {
-            body.push(&render(Alert {
-                id: "ledger-journal-notice",
-                kind: StatusKind::Error,
-                class: "mb-3",
-                body: Html::text(&messages.join(" ")),
-            })?);
+        if let Read::Found(v) = self
+            .pages
+            .read(
+                db,
+                scope,
+                "finance.ledger.exchange_rate.type.list",
+                json!({}),
+            )
+            .await?
+        {
+            self.rate_types = view::parse(v["records"].clone()).unwrap_or_default();
         }
-        if !draft.note.is_empty() {
-            body.push(&render(Alert {
-                id: "ledger-journal-prefill-note",
-                kind: StatusKind::Info,
-                class: "mb-3",
-                body: Html::text(&draft.note),
-            })?);
-        }
-        for field in [
-            Field::in_form("journal", "entry_date")
-                .id("ledger-journal-date")
-                .label("Date")
-                .kind(InputKind::Date)
-                .value(&draft.date)
-                .required()
-                .errors(errors("entry_date")),
-            Field::in_form("journal", "description")
-                .id("ledger-journal-description")
-                .label("Description")
-                .value(&draft.description)
-                .required()
-                .errors(errors("description"))
-                .attr("data-debounce", "300"),
-            Field::in_form("journal", "reference")
-                .id("ledger-journal-reference")
-                .label("Reference")
-                .value(&draft.reference)
-                .errors(errors("reference"))
-                .attr("data-debounce", "300"),
-        ] {
-            body.push(&render(field)?);
-        }
-        if draft.replaces.is_some() {
-            body.push(&render(
-                Field::in_form("journal", "reason")
-                    .id("ledger-journal-reason")
-                    .label("Reason for the correction")
-                    .hint("Optional. Kept with the withdrawn journal. Up to 500 characters.")
-                    .value(&draft.reason)
-                    .errors(errors("reason"))
-                    .attr("data-debounce", "300"),
-            )?);
-        }
-        for (i, line) in draft.lines.iter().enumerate() {
-            let mut remove = Html::EMPTY;
-            if draft.lines.len() > 2 {
-                remove = render(Button {
-                    id: &format!("ledger-journal-remove-{i}"),
-                    button_type: "button",
-                    event: "remove_line",
-                    name: "index",
-                    value: &i.to_string(),
-                    body: Html::text("Remove"),
-                    ..Button::default()
-                })?;
-            }
-            let cell = |key: &str, label: &str| {
-                Field::in_form("journal", &format!("line{i}_{key}"))
-                    .id(format!("ledger-journal-line{i}-{key}"))
-                    .label(label)
-                    .wrapper_class("mb-0")
-                    .errors(draft.line_errors(i, if key == "account" { "account_id" } else { key }))
-            };
-            // Every line that is sent needs its account; the two amounts are
-            // one choice between them, so neither is marked on its own.
-            let account_field = cell("account", "Account");
-            let account = render(
-                Combobox::new(account_field.id.clone(), account_field.name.clone())
-                    .label("Account *")
-                    .aria_label("Account")
-                    .placeholder("Choose an account")
-                    .wrapper_class("mb-0")
-                    .options(choices.clone())
-                    .value(&line.account)
-                    .errors(account_field.errors.clone())
-                    .attrs(Attrs {
-                        required: true,
-                        ..Attrs::default()
-                    }),
-            )?;
-            let replacing = draft
-                .replacing
-                .filter(|line| *line == i)
-                .and_then(|line| draft.balancing(line).ok());
-            let amount = |side: Side, key: &str, label: &str, value: &str| {
-                let mut field = cell(key, label)
-                    .value(value)
-                    .attr("inputmode", "decimal")
-                    .attr("data-debounce", "300");
-                if draft.suggested(i, side) {
-                    field = field.hint("Filled to balance the journal. Change it if needed.");
-                }
-                field
-            };
-            let debit = render(amount(Side::Debit, "debit", "Debit", &line.debit))?;
-            let credit = render(amount(Side::Credit, "credit", "Credit", &line.credit))?;
-            let note = render(
-                cell("description", "Line description")
-                    .value(&line.description)
-                    .attr("data-debounce", "300"),
-            )?;
-            // With three or more lines the balancing amount is a deliberate
-            // choice of line, not a suggestion.
-            let mut fill = Html::EMPTY;
-            if draft.lines.len() > 2 {
-                fill = render(Button {
-                    id: &format!("ledger-journal-fill-{i}"),
-                    button_type: "button",
-                    event: "fill_difference",
-                    name: "index",
-                    value: &i.to_string(),
-                    body: render(FillLabel {
-                        n: i + 1,
-                        replace: replacing.as_ref().map(|b| {
-                            format!(
-                                "{} {}",
-                                match b.side {
-                                    Side::Debit => "debit",
-                                    Side::Credit => "credit",
-                                },
-                                b.money.display(draft.units)
-                            )
-                        }),
-                    })?,
-                    ..Button::default()
-                })?;
-            }
-            // The ledger names a line problem on the account field when the
-            // account is missing, and on the amount fields otherwise.
-            body.push(&render(LineRow {
-                n: i,
-                account,
-                debit,
-                credit,
-                note,
-                fill,
-                remove,
-            })?);
-        }
-        let (debits, credits) = draft.totals();
-        let difference = debits - credits;
-        let units = draft.units.get();
-        if draft.lines.iter().any(|line| !line.no_amount()) {
-            body.push(&render(Totals {
-                text: format!(
-                    "Debits {}. Credits {}. {}",
-                    view::amount(&debits.to_string(), units),
-                    view::amount(&credits.to_string(), units),
-                    if difference.is_zero() {
-                        "They match.".to_owned()
-                    } else {
-                        format!(
-                            "The difference is {}.",
-                            view::amount(&difference.abs().to_string(), units)
-                        )
-                    }
-                ),
-            })?);
-        }
-        let mut actions = render(Button {
-            id: "ledger-journal-add-line",
-            button_type: "button",
-            event: "add_line",
-            disabled: draft.lines.len() >= MAX_LINES,
-            body: Html::text("Add line"),
-            ..Button::default()
-        })?;
-        actions.push(&render(Button {
-            id: "ledger-journal-cancel",
-            button_type: "button",
-            event: "close_modal",
-            class: "ml-auto",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?);
-        actions.push(&render(Button {
-            id: "ledger-journal-submit",
-            button_type: "button",
-            event: if draft.replaces.is_some() {
-                "replace_journal"
-            } else {
-                "submit_journal"
-            },
-            variant: ButtonVariant::Primary,
-            working: "Submitting…",
-            body: Html::text(if draft.replaces.is_some() {
-                "Submit correction"
-            } else {
-                "Submit for approval"
-            }),
-            ..Button::default()
-        })?);
-        render(Form {
-            id: "ledger-journal-form",
-            event: "validate",
-            change: true,
-            class: "mt-4",
-            body,
-            actions: dialog_actions(actions)?,
-        })
+        Ok(())
     }
 
     async fn submit(&mut self, r: &mut LiveRequest<'_, Scope>) -> Result<()> {
@@ -1335,10 +713,11 @@ impl Journals {
         if !self.pages.allowed(db, scope, SUBMIT_JOURNALS).await? {
             return Ok(());
         }
-        match self.units(db, scope).await? {
-            Ok(units) => {
+        match self.book_info(db, scope).await? {
+            Ok((currency, units)) => {
+                self.load_dialog_reference(db, scope).await?;
                 let today = self.pages.today(db, scope).await?.to_string();
-                self.draft = Some(Draft::new(today, units));
+                self.draft = Some(Draft::new(today, currency, units));
             }
             Err(text) => self.flash.error(text),
         }
@@ -1358,8 +737,8 @@ impl Journals {
         if !self.pages.allowed(db, scope, SUBMIT_JOURNALS).await? {
             return Ok(());
         }
-        let units = match self.units(db, scope).await? {
-            Ok(units) => units,
+        let (currency, units) = match self.book_info(db, scope).await? {
+            Ok(info) => info,
             Err(text) => {
                 self.flash.error(text);
                 return Ok(());
@@ -1421,27 +800,33 @@ impl Journals {
             ));
             return Ok(());
         }
+        self.load_dialog_reference(db, scope).await?;
         let accounts = self.pages.chart(db, scope).await?.unwrap_or_default();
         self.draft = Some(Draft::from_journal(
             &journal,
+            currency,
             units,
             &accounts,
+            &self.currencies,
             opening.replaces,
         ));
         Ok(())
     }
 
-    /// The book's minor units, which decide the amounts the dialog can
-    /// balance against; no book, no dialog.
-    async fn units(
+    /// The book's currency and minor units, which decide the amounts the dialog
+    /// can balance against; no book, no dialog.
+    async fn book_info(
         &self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
-    ) -> Result<std::result::Result<crate::MinorUnits, String>> {
+    ) -> Result<std::result::Result<(String, crate::MinorUnits), String>> {
         Ok(match self.pages.book(db, scope).await? {
             Ok(state) => state
                 .book
-                .and_then(|book| crate::MinorUnits::new(i64::from(book.minor_units)))
+                .and_then(|book| {
+                    crate::MinorUnits::new(i64::from(book.minor_units))
+                        .map(|units| (book.currency_code, units))
+                })
                 .ok_or_else(|| BOOK_UNREADABLE.to_owned()),
             Err(Read::Denied) => Err(super::DENIED.to_owned()),
             Err(Read::Refused(text)) => Err(text),
@@ -1500,40 +885,6 @@ struct AllDates {
     id: String,
     event: String,
     field: Html,
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"<div id="ledger-journal-line-{{ n }}" class="mt-3 grid grid-cols-1 items-start gap-2 sm:grid-cols-4"><div class="sm:col-span-2">{{ account|safe }}</div>{{ debit|safe }}{{ credit|safe }}<div class="sm:col-span-2">{{ note|safe }}</div><div class="flex flex-wrap items-center gap-2">{{ fill|safe }}{{ remove|safe }}</div></div>"#,
-    ext = "html"
-)]
-struct LineRow {
-    n: usize,
-    account: Html,
-    debit: Html,
-    credit: Html,
-    note: Html,
-    fill: Html,
-    remove: Html,
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"{% match replace %}{% when Some with (amount) %}Replace with {{ amount }}<span class="sr-only"> on line {{ n }}</span>{% when None %}Fill difference<span class="sr-only"> on line {{ n }}</span>{% endmatch %}"#,
-    ext = "html"
-)]
-struct FillLabel {
-    n: usize,
-    replace: Option<String>,
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"<p id="ledger-journal-totals" class="mt-3 text-sm text-ink-muted">{{ text }}</p>"#,
-    ext = "html"
-)]
-struct Totals {
-    text: String,
 }
 
 #[derive(Template)]
@@ -1606,8 +957,18 @@ impl LiveState<Scope, Error> for Journals {
                             "validate" => {
                                 if let Some(draft) = &mut self.draft {
                                     let before = draft.lines.clone();
-                                    draft.read(value)?;
-                                    draft.suggest(&before);
+                                    let date_changed = draft.read(value)?;
+                                    draft
+                                        .refresh_rates(
+                                            &self.pages,
+                                            r.db,
+                                            r.scope,
+                                            &self.rate_types,
+                                            date_changed,
+                                            &before,
+                                        )
+                                        .await?;
+                                    draft.suggest(&before, &self.currencies);
                                 }
                             }
                             "fill_difference" => {
@@ -1616,7 +977,7 @@ impl LiveState<Scope, Error> for Journals {
                                         .as_str()
                                         .and_then(|i| i.parse::<usize>().ok());
                                     if let Some(index) = index {
-                                        draft.fill_difference(index);
+                                        draft.fill_difference(index, &self.currencies);
                                     }
                                 }
                             }
@@ -1624,8 +985,9 @@ impl LiveState<Scope, Error> for Journals {
                                 if let Some(draft) = &mut self.draft {
                                     draft.replacing = None;
                                     if draft.lines.len() < MAX_LINES {
-                                        draft.lines.push(LineDraft::default());
-                                        draft.suggest(&[]);
+                                        let currency = draft.book_currency.clone();
+                                        draft.lines.push(LineDraft::for_book(&currency));
+                                        draft.suggest(&[], &self.currencies);
                                     }
                                 }
                             }
@@ -1640,7 +1002,7 @@ impl LiveState<Scope, Error> for Journals {
                                         draft.lines.remove(index);
                                         draft.replacing = None;
                                         draft.refusal = Refusal::default();
-                                        draft.suggest(&[]);
+                                        draft.suggest(&[], &self.currencies);
                                     }
                                 }
                             }

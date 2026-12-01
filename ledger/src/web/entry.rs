@@ -1,17 +1,20 @@
 //! One journal entry, read-only. A manual entry can be reversed from here: the
 //! ledger posts a mirror entry and keeps the original.
 use super::{
-    dialog_actions, error_text, event_type, figure, instant, journals::INDEX, no_company, render,
-    shell, source_label, unavailable, view, Announce, Failure, Flash, Pages, Read, Refusal,
+    dialog_actions, error_text, event_type, instant,
+    journals::INDEX,
+    line_table::{render_lines_card, LineTableConfig},
+    no_company, render, shell, source_label, unavailable, view, Announce, Failure, Flash, Pages,
+    Read, Refusal,
 };
 use crate::POST_ENTRIES;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell,
-    EmptyState, Fact, Facts, Field, FlexRow, FlexTable, Form, Header, Html, InputKind, ListColumns,
-    Modal, PageVariant, SectionHeading, StatusKind, TableEmpty,
+    params, Alert, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, EmptyState, Fact,
+    Facts, Field, Form, Header, Html, InputKind, ListColumns, Modal, PageVariant, SectionHeading,
+    StatusKind,
 };
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -269,85 +272,37 @@ impl Entry {
         })?);
 
         // The lines.
-        if self.lines.is_none() {
-            self.lines = Some(
-                ListColumns::mount(
-                    "ledger-entry-lines",
-                    vec![
-                        BuiltinColumn::new("line", "Line"),
-                        BuiltinColumn::new("account", "Account"),
-                        BuiltinColumn::new("description", "Description"),
-                        BuiltinColumn::new("debit", "Debit").right(),
-                        BuiltinColumn::new("credit", "Credit").right(),
-                    ],
-                )
-                .map_err(|_| Error::Internal)?,
-            );
-        }
-        let columns = self.lines.as_mut().ok_or(Error::Internal)?;
-        columns.load(&entry.lines, |l| l.line_number.to_string());
-        let mut rows = Vec::new();
-        for line in &entry.lines {
-            let account = match chart.iter().find(|a| a.id == line.account_id) {
-                Some(account) => super::account_name(account)?,
-                None => Html::text(&format!("Account #{}", line.account_id)),
-            };
-            rows.push(
-                FlexRow::new(line.line_number.to_string())
-                    .cell("line", Cell::text(line.line_number.to_string()))
-                    .slot(
-                        "account",
-                        render(bilibi_ui::ActionLink {
-                            href: &format!("/finance/ledger/accounts/{}", line.account_id),
-                            body: account,
-                            ..bilibi_ui::ActionLink::default()
-                        })?,
-                    )
-                    .cell(
-                        "description",
-                        Cell::text(line.description.as_deref().unwrap_or("—")),
-                    )
-                    .slot("debit", figure(&view::amount_or_dash(&line.debit, units))?)
-                    .slot(
-                        "credit",
-                        figure(&view::amount_or_dash(&line.credit, units))?,
-                    ),
-            );
-        }
-        let credit_total: Decimal = entry.lines.iter().map(|l| view::decimal(&l.credit)).sum();
-        rows.push(
-            FlexRow::new("total")
-                .cell("line", Cell::text("Total"))
-                .slot(
-                    "debit",
-                    figure(&view::amount(&debit_total.to_string(), units))?,
-                )
-                .slot(
-                    "credit",
-                    figure(&view::amount(&credit_total.to_string(), units))?,
-                ),
-        );
-        let mut table = FlexTable::new("ledger-entry-lines", columns.flex_columns(), rows);
-        table.caption = "Lines of the entry";
-        table.framed = false;
-        table.zoom = columns.zoom;
-        table.empty = Some(TableEmpty::Content(Html::text("This entry has no lines.")));
-        let mut lines = render(SectionHeading {
-            id: "ledger-entry-lines-heading",
-            title: "Lines",
-            class: "p-5 pb-0",
-            ..SectionHeading::default()
-        })?;
-        lines.push(&render(table)?);
-        content.push(&render(Card {
-            id: "ledger-entry-lines-card",
-            inner_class: "p-0",
-            class: "mt-4",
-            role: "region",
-            labelledby: "ledger-entry-lines-heading",
-            body: lines,
-            ..Card::default()
-        })?);
+        let has_foreign = entry.lines.iter().any(|l| {
+            !l.transaction_currency_code.is_empty()
+                && l.transaction_currency_code != entry.currency_code
+        });
+        let currencies = if has_foreign {
+            match self
+                .pages
+                .read(db, scope, "finance.ledger.book.currencies", json!({}))
+                .await?
+            {
+                Read::Found(v) => view::parse(v).unwrap_or_default(),
+                _ => view::CurrencyOptions::default(),
+            }
+        } else {
+            view::CurrencyOptions::default()
+        };
+        content.push(&render_lines_card(
+            &mut self.lines,
+            &LineTableConfig {
+                table_id: "ledger-entry-lines",
+                card_id: "ledger-entry-lines-card",
+                heading_id: "ledger-entry-lines-heading",
+                caption: "Lines of the entry",
+                empty_text: "This entry has no lines.",
+                book_currency: &entry.currency_code,
+                book_units: units,
+            },
+            &entry.lines,
+            &chart,
+            &currencies,
+        )?);
 
         let mut actions = Html::EMPTY;
         if let Some(recording) = &entry.late_recording {

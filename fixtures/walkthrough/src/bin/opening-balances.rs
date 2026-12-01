@@ -229,18 +229,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         description: "Opening correction typed as a manual journal".into(),
         reference: None,
         lines: vec![
-            bilibi_finance_ledger::NewLine {
-                account_id: account("1000").ok_or("bank")?,
-                debit: Money::parse("10000", units)?,
-                credit: Money::ZERO,
-                description: None,
-            },
-            bilibi_finance_ledger::NewLine {
-                account_id: account("3000").ok_or("capital")?,
-                debit: Money::ZERO,
-                credit: Money::parse("10000", units)?,
-                description: None,
-            },
+            bilibi_finance_ledger::NewLine::debit(
+                account("1000").ok_or("bank")?,
+                Money::parse("10000", units)?,
+            ),
+            bilibi_finance_ledger::NewLine::credit(
+                account("3000").ok_or("capital")?,
+                Money::parse("10000", units)?,
+            ),
         ],
     };
     assert!(matches!(
@@ -419,6 +415,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             debit: line.debit,
             credit: line.credit,
             description: line.description.clone(),
+            transaction_currency_code: None,
+            exchange_rate: None,
+            transaction_debit: None,
+            transaction_credit: None,
         })
         .collect();
     for line in &mut lines {

@@ -111,7 +111,7 @@ fn valid_type_code(raw: &str) -> std::result::Result<String, FieldError> {
     Ok(code)
 }
 
-pub(super) fn valid_currency_shape(
+pub(crate) fn valid_currency_shape(
     raw: &str,
     field: &'static str,
 ) -> std::result::Result<String, FieldError> {

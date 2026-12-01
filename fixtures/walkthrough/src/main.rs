@@ -1108,8 +1108,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         (
             "INSERT a posting line on an account group",
-            "INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit) \
-             SELECT 1,1,e.id,99,g.id,1,0 FROM finance_ledger_entries e, finance_ledger_accounts g \
+            "INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit) \
+             SELECT 1,1,e.id,99,g.id,1,0,'MYR',1,1,0 FROM finance_ledger_entries e, finance_ledger_accounts g \
              WHERE e.company_id=1 AND e.entry_number=1 AND g.company_id=1 AND g.code='1900'",
         ),
         (
@@ -1152,8 +1152,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         (
             "INSERT a line into a posted entry",
-            "INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit) \
-             SELECT 1,1,e.id,9,a.id,5,0 FROM finance_ledger_entries e, finance_ledger_accounts a \
+            "INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit) \
+             SELECT 1,1,e.id,9,a.id,5,0,'MYR',1,5,0 FROM finance_ledger_entries e, finance_ledger_accounts a \
              WHERE e.company_id=1 AND e.entry_number=1 AND a.company_id=1 AND a.code='1000'",
         ),
         (
@@ -1165,15 +1165,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "INSERT an unbalanced entry",
             "BEGIN; INSERT INTO finance_ledger_entries(tenant_id,company_id,entry_number,entry_date,description,currency_code,posted_by_user_id,posted_at) \
              VALUES(1,1,0,'2026-10-01','Unbalanced','MYR',1,now()); \
-             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit) \
-             SELECT 1,1,(SELECT max(id) FROM finance_ledger_entries),1,id,5,0 FROM finance_ledger_accounts WHERE company_id=1 AND code='1000'; COMMIT",
+             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit) \
+             SELECT 1,1,(SELECT max(id) FROM finance_ledger_entries),1,id,5,0,'MYR',1,5,0 FROM finance_ledger_accounts WHERE company_id=1 AND code='1000'; COMMIT",
         ),
         (
             "INSERT a line with both sides",
             "BEGIN; INSERT INTO finance_ledger_entries(tenant_id,company_id,entry_number,entry_date,description,currency_code,posted_by_user_id,posted_at) \
              VALUES(1,1,0,'2026-10-01','Both','MYR',1,now()); \
-             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit) \
-             SELECT 1,1,(SELECT max(id) FROM finance_ledger_entries),1,id,5,5 FROM finance_ledger_accounts WHERE company_id=1 AND code='1000'; COMMIT",
+             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit) \
+             SELECT 1,1,(SELECT max(id) FROM finance_ledger_entries),1,id,5,5,'MYR',1,5,5 FROM finance_ledger_accounts WHERE company_id=1 AND code='1000'; COMMIT",
         ),
         (
             "INSERT an entry in a currency other than its company's book",
@@ -1184,8 +1184,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "INSERT a line on another company's account",
             "BEGIN; INSERT INTO finance_ledger_entries(tenant_id,company_id,entry_number,entry_date,description,currency_code,posted_by_user_id,posted_at) \
              VALUES(1,1,0,'2026-10-01','Foreign account','MYR',1,now()); \
-             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit) \
-             SELECT 1,1,(SELECT max(id) FROM finance_ledger_entries),1,id,5,0 FROM finance_ledger_accounts WHERE company_id=2 LIMIT 1; COMMIT",
+             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit) \
+             SELECT 1,1,(SELECT max(id) FROM finance_ledger_entries),1,id,5,0,'MYR',1,5,0 FROM finance_ledger_accounts WHERE company_id=2 LIMIT 1; COMMIT",
         ),
         (
             "INSERT a reversal of an owned entry without its owner",
@@ -1227,9 +1227,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!(
             "INSERT INTO finance_ledger_entries(tenant_id,company_id,entry_number,entry_date,description,currency_code,posted_by_user_id,posted_at) \
              VALUES(1,1,0,'2026-10-01','Raw {note}','MYR',1,now()); \
-             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit) \
+             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit) \
              SELECT 1,1,(SELECT max(id) FROM finance_ledger_entries),v.n, \
-               (SELECT id FROM finance_ledger_accounts WHERE company_id=1 AND code=v.code),v.debit,v.credit \
+               (SELECT id FROM finance_ledger_accounts WHERE company_id=1 AND code=v.code),v.debit,v.credit,'MYR',1,v.debit,v.credit \
              FROM (VALUES (1,'1000',3,0),(2,'4000',0,3)) v(n,code,debit,credit)"
         )
     };

@@ -1554,8 +1554,9 @@ pub async fn run(
         client,
         "add a line to a submitted journal",
         &format!(
-            "INSERT INTO finance_ledger_journal_lines(tenant_id,company_id,journal_id,line_number,account_id,debit,credit) \
-             VALUES(1,1,{approved_id},9,{rent},1,0)"
+            "INSERT INTO finance_ledger_journal_lines(tenant_id,company_id,journal_id,line_number,account_id,debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit) \
+             VALUES(1,1,{approved_id},9,{rent},1,0,'{currency}',1,1,0)",
+            currency = book.currency_code
         ),
     )
     .await;
@@ -1566,8 +1567,8 @@ pub async fn run(
             "BEGIN; \
              WITH j AS (INSERT INTO finance_ledger_journals(tenant_id,company_id,journal_number,entry_date,description,currency_code,submitted_by_user_id,submitted_at) \
                VALUES(1,1,NULL,'2026-06-01','Unbalanced','{currency}',1,NULL) RETURNING id) \
-             INSERT INTO finance_ledger_journal_lines(tenant_id,company_id,journal_id,line_number,account_id,debit,credit) \
-               SELECT 1,1,id,1,{rent},5,0 FROM j; \
+             INSERT INTO finance_ledger_journal_lines(tenant_id,company_id,journal_id,line_number,account_id,debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit) \
+               SELECT 1,1,id,1,{rent},5,0,'{currency}',1,5,0 FROM j; \
              COMMIT",
             currency = book.currency_code
         ),
@@ -1580,8 +1581,8 @@ pub async fn run(
             "BEGIN; \
              WITH j AS (INSERT INTO finance_ledger_journals(tenant_id,company_id,journal_number,entry_date,description,currency_code,submitted_by_user_id,submitted_at) \
                VALUES(1,1,NULL,'2026-06-01','Self-approved','{currency}',1,NULL) RETURNING id), \
-             l AS (INSERT INTO finance_ledger_journal_lines(tenant_id,company_id,journal_id,line_number,account_id,debit,credit) \
-               SELECT 1,1,id,n,a,d,c FROM j, (VALUES (1,{rent},5,0),(2,{bank},0,5)) v(n,a,d,c)) \
+             l AS (INSERT INTO finance_ledger_journal_lines(tenant_id,company_id,journal_id,line_number,account_id,debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit) \
+               SELECT 1,1,id,n,a,d,c,'{currency}',1,d,c FROM j, (VALUES (1,{rent},5,0),(2,{bank},0,5)) v(n,a,d,c)) \
              INSERT INTO finance_ledger_journal_events(tenant_id,company_id,journal_id,event,entry_id,actor_user_id,occurred_at) \
                SELECT 1,1,id,'approved',{entry},1,NULL FROM j; \
              COMMIT",
@@ -1645,8 +1646,8 @@ pub async fn run(
             "BEGIN; \
              WITH e AS (INSERT INTO finance_ledger_entries(tenant_id,company_id,entry_number,entry_date,description,currency_code,posted_by_user_id,posted_at,reverses_entry_id) \
                VALUES(1,1,0,'2026-06-25','Second reversal','{currency}',1,now(),{id}) RETURNING id) \
-             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit) \
-               SELECT 1,1,id,n,a,d,c FROM e, (VALUES (1,{fees},100,0),(2,{bank},0,100)) v(n,a,d,c); \
+             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit) \
+               SELECT 1,1,id,n,a,d,c,'{currency}',1,d,c FROM e, (VALUES (1,{fees},100,0),(2,{bank},0,100)) v(n,a,d,c); \
              COMMIT",
             currency = book.currency_code,
             id = original.id
@@ -1662,8 +1663,8 @@ pub async fn run(
                SELECT 1,1,0,'2026-06-25','Ownerless reversal','{currency}',1,now(),id FROM finance_ledger_entries \
                WHERE company_id=1 AND owner_module IS NOT NULL AND reverses_entry_id IS NULL \
                AND id NOT IN (SELECT reverses_entry_id FROM finance_ledger_entries WHERE reverses_entry_id IS NOT NULL) LIMIT 1 RETURNING id) \
-             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit) \
-               SELECT 1,1,id,n,a,d,c FROM e, (VALUES (1,{fees},1,0),(2,{bank},0,1)) v(n,a,d,c); \
+             INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit) \
+               SELECT 1,1,id,n,a,d,c,'{currency}',1,d,c FROM e, (VALUES (1,{fees},1,0),(2,{bank},0,1)) v(n,a,d,c); \
              COMMIT",
             currency = book.currency_code
         ),

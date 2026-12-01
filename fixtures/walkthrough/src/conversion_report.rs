@@ -483,18 +483,8 @@ pub async fn after(db: &mut Db, services: &Services, kept: Kept) -> Outcome<()> 
                 description: "Unrelated backdated control posting after conversion issuance".into(),
                 reference: None,
                 lines: vec![
-                    NewLine {
-                        account_id: account("1100"),
-                        debit: Money::parse("1", units)?,
-                        credit: Money::ZERO,
-                        description: None,
-                    },
-                    NewLine {
-                        account_id: account("3000"),
-                        debit: Money::ZERO,
-                        credit: Money::parse("1", units)?,
-                        description: None,
-                    },
+                    NewLine::debit(account("1100"), Money::parse("1", units)?),
+                    NewLine::credit(account("3000"), Money::parse("1", units)?),
                 ],
             },
             &Default::default(),
@@ -517,18 +507,8 @@ pub async fn after(db: &mut Db, services: &Services, kept: Kept) -> Outcome<()> 
                 description: "Late bank deposit".into(),
                 reference: Some("LATE-DEPOSIT".into()),
                 lines: vec![
-                    NewLine {
-                        account_id: account("1000"),
-                        debit: Money::parse("1", units)?,
-                        credit: Money::ZERO,
-                        description: None,
-                    },
-                    NewLine {
-                        account_id: account("3000"),
-                        debit: Money::ZERO,
-                        credit: Money::parse("1", units)?,
-                        description: None,
-                    },
+                    NewLine::debit(account("1000"), Money::parse("1", units)?),
+                    NewLine::credit(account("3000"), Money::parse("1", units)?),
                 ],
             },
             &Default::default(),
@@ -544,18 +524,8 @@ pub async fn after(db: &mut Db, services: &Services, kept: Kept) -> Outcome<()> 
                 description: "Late bank withdrawal".into(),
                 reference: Some("LATE-WITHDRAWAL".into()),
                 lines: vec![
-                    NewLine {
-                        account_id: account("3000"),
-                        debit: Money::parse("1", units)?,
-                        credit: Money::ZERO,
-                        description: None,
-                    },
-                    NewLine {
-                        account_id: account("1000"),
-                        debit: Money::ZERO,
-                        credit: Money::parse("1", units)?,
-                        description: None,
-                    },
+                    NewLine::debit(account("3000"), Money::parse("1", units)?),
+                    NewLine::credit(account("1000"), Money::parse("1", units)?),
                 ],
             },
             &Default::default(),

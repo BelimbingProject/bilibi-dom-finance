@@ -167,78 +167,6 @@ fn reversal(input: &Value) -> Result<Reversal> {
         reference: opt_text(input, "reference"),
     })
 }
-fn new_entry(input: &Value, units: MinorUnits) -> Result<NewEntry> {
-    let mut lines = Vec::new();
-    let mut balancing = None;
-    for (index, line) in input["lines"]
-        .as_array()
-        .ok_or(LedgerError::InvalidOption)?
-        .iter()
-        .enumerate()
-    {
-        let amount = |field: &'static str| -> Result<Money> {
-            line.get(field)
-                .map(|v| {
-                    Money::parse(v.as_str().ok_or(LedgerError::InvalidOption)?, units).map_err(
-                        |e| {
-                            LedgerError::Invalid(vec![
-                                FieldError::new(field, e.to_string()).on_line(index + 1)
-                            ])
-                        },
-                    )
-                })
-                .unwrap_or(Ok(Money::ZERO))
-        };
-        let (debit, credit) = (amount("debit")?, amount("credit")?);
-        if line.get("balance").and_then(Value::as_bool) == Some(true) {
-            if line.get("debit").is_some() || line.get("credit").is_some() {
-                return Err(balance_refusal(
-                    index,
-                    "cannot be combined with a debit or credit; the line takes the amount that balances the journal",
-                ));
-            }
-            if balancing.replace(index).is_some() {
-                return Err(balance_refusal(index, "can be set on only one line"));
-            }
-        }
-        lines.push(NewLine {
-            account_id: id(line, "account_id")?,
-            debit,
-            credit,
-            description: opt_text(line, "description"),
-        });
-    }
-    if let Some(index) = balancing {
-        // The other lines' difference goes on the opposite side, so the
-        // journal balances exactly at the book's minor units.
-        let (debits, credits) = lines.iter().fold((Money::ZERO, Money::ZERO), |(d, c), l| {
-            (d + l.debit, c + l.credit)
-        });
-        if debits == credits {
-            return Err(balance_refusal(
-                index,
-                "has nothing to balance; the other lines already match",
-            ));
-        }
-        let difference = Money::new((debits - credits).amount().abs(), units)
-            .map_err(|e| balance_refusal(index, &e.to_string()))?;
-        if debits.amount() > credits.amount() {
-            lines[index].credit = difference;
-        } else {
-            lines[index].debit = difference;
-        }
-    }
-    Ok(NewEntry {
-        entry_date: date(input, "entry_date")?,
-        description: text(input, "description")?.into(),
-        reference: opt_text(input, "reference"),
-        lines,
-    })
-}
-
-fn balance_refusal(index: usize, message: &str) -> LedgerError {
-    LedgerError::Invalid(vec![FieldError::new("balance", message).on_line(index + 1)])
-}
 
 #[derive(Clone, Copy)]
 enum Write {
@@ -560,18 +488,28 @@ impl Write {
                     json!({"before":current,"status":"withdrawn","reason":opt_text(input, "reason"),"posts":false})
                 } else {
                     let book = book.as_ref().ok_or(LedgerError::BookNotOpen)?;
-                    let new = match &current {
-                        Some(journal) if matches!(self, Self::Approve) => journals::entry(journal),
-                        _ => new_entry(input, book.minor_units)?,
+                    let (new, policy) = match &current {
+                        Some(journal) if matches!(self, Self::Approve) => (
+                            journals::entry(journal),
+                            line_currency::CurrencyPolicy::AllowWithdrawn,
+                        ),
+                        _ => (
+                            line_currency::resolve_contract_entry(
+                                client, scope, company, book, input,
+                            )
+                            .await?,
+                            line_currency::CurrencyPolicy::CurrentOnly,
+                        ),
                     };
                     let valid = entries::validate(
                         client,
-                        tenant,
+                        scope,
                         company,
-                        book.minor_units,
+                        book,
                         &new,
                         None,
                         entries::Inactive::Listed(&[]),
+                        policy,
                     )
                     .await?
                     .map_err(LedgerError::Invalid)?;
@@ -596,7 +534,7 @@ impl Write {
             Self::Reverse => {
                 let (_, original, valid) = prepare_reverse(
                     client,
-                    tenant,
+                    scope,
                     company,
                     id(input, "entry_id")?,
                     None,
@@ -753,12 +691,13 @@ impl Write {
                     Some(
                         entries::validate(
                             client,
-                            tenant,
+                            scope,
                             company,
-                            book.minor_units,
+                            &book,
                             &new,
                             None,
                             entries::Inactive::Any,
+                            line_currency::CurrencyPolicy::AllowWithdrawn,
                         )
                         .await?
                         .map_err(LedgerError::Invalid)?,
@@ -796,17 +735,10 @@ impl Write {
                         ),
                     );
                     Some(
-                        entries::validate_reopening(
-                            client,
-                            tenant,
-                            company,
-                            book.minor_units,
-                            &new,
-                            year,
-                        )
-                        .await?
-                        .map_err(LedgerError::Invalid)?
-                        .reversing(&original),
+                        entries::validate_reopening(client, scope, company, &book, &new, year)
+                            .await?
+                            .map_err(LedgerError::Invalid)?
+                            .reversing(&original),
                     )
                 } else {
                     None
@@ -1019,14 +951,18 @@ impl WriteHandler for Write {
                     let book = books::find(tx.sql(), scope.tenant(), company)
                         .await?
                         .ok_or(Error::Internal)?;
-                    json!(Ledger::submit_journal_on(
-                        tx,
+                    let entry = line_currency::resolve_contract_entry(
+                        tx.sql(),
                         scope,
                         company,
-                        &new_entry(input, book.minor_units).map_err(invalid)?
+                        &book,
+                        input,
                     )
                     .await
-                    .map_err(invalid)?)
+                    .map_err(invalid)?;
+                    json!(Ledger::submit_journal_on(tx, scope, company, &entry)
+                        .await
+                        .map_err(invalid)?)
                 }
                 Self::Approve => json!(Ledger::approve_journal_on(
                     tx,
@@ -1049,12 +985,21 @@ impl WriteHandler for Write {
                     let book = books::find(tx.sql(), scope.tenant(), company)
                         .await?
                         .ok_or(Error::Internal)?;
+                    let entry = line_currency::resolve_contract_entry(
+                        tx.sql(),
+                        scope,
+                        company,
+                        &book,
+                        input,
+                    )
+                    .await
+                    .map_err(invalid)?;
                     json!(Ledger::replace_journal_on(
                         tx,
                         scope,
                         company,
                         id(input, "journal_id").map_err(invalid)?,
-                        &new_entry(input, book.minor_units).map_err(invalid)?,
+                        &entry,
                         opt_text(input, "reason").as_deref()
                     )
                     .await
@@ -1531,10 +1476,31 @@ fn change_schema() -> Value {
         json!({"account_id":identifier(),"name":string(200),"parent_id":identifier(),"clear_parent":boolean(),"active":boolean(),"retained_earnings":boolean()}),
     )
 }
+fn line_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "required": ["account_id"],
+            "properties": {
+                "account_id": identifier(),
+                "debit": string(25),
+                "credit": string(25),
+                "transaction_currency_code": string(3),
+                "exchange_rate": string(32),
+                "rate_type": string(32),
+                "transaction_debit": string(25),
+                "transaction_credit": string(25),
+                "balance": balance(),
+                "description": string(500)
+            }
+        }
+    })
+}
 fn submit_schema() -> Value {
     schema(
         &["entry_date", "description", "lines"],
-        json!({"entry_date":day(),"description":string(500),"reference":string(100),"lines":{"type":"array","items":{"type":"object","required":["account_id"],"properties":{"account_id":identifier(),"debit":string(25),"credit":string(25),"balance":balance(),"description":string(500)}}}}),
+        json!({"entry_date":day(),"description":string(500),"reference":string(100),"lines":line_schema()}),
     )
 }
 fn withdraw_schema() -> Value {
@@ -1546,7 +1512,7 @@ fn withdraw_schema() -> Value {
 fn replace_schema() -> Value {
     schema(
         &["journal_id", "entry_date", "description", "lines"],
-        json!({"journal_id":identifier(),"reason":string(500),"entry_date":day(),"description":string(500),"reference":string(100),"lines":{"type":"array","items":{"type":"object","required":["account_id"],"properties":{"account_id":identifier(),"debit":string(25),"credit":string(25),"balance":balance(),"description":string(500)}}}}),
+        json!({"journal_id":identifier(),"reason":string(500),"entry_date":day(),"description":string(500),"reference":string(100),"lines":line_schema()}),
     )
 }
 fn opening_input(input: &Value) -> Result<OpeningBalances> {

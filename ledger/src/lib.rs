@@ -84,6 +84,7 @@ mod journal_approvals;
 mod journal_list;
 mod journals;
 mod late_recordings;
+mod line_currency;
 mod money;
 mod opening;
 mod opening_csv;
@@ -153,6 +154,7 @@ inventory::submit! {
             ("finance-ledger-014-zero-opening-recognition", include_str!("../migrations/014-zero-opening-recognition.sql")),
             ("finance-ledger-015-entry-boundary", include_str!("../migrations/015-entry-boundary.sql")),
             ("finance-ledger-016-exchange-rates", include_str!("../migrations/016-exchange-rates.sql")),
+            ("finance-ledger-017-line-transaction-currency", include_str!("../migrations/017-line-transaction-currency.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
@@ -570,12 +572,23 @@ pub struct EntryOwner {
 }
 
 /// One line of a new entry: an account and exactly one positive side.
+///
+/// Single-currency callers use [`NewLine::debit`] or [`NewLine::credit`],
+/// leaving the transaction-currency fields as `None` (defaulting to the book's
+/// currency, exchange rate `1`, and identical transaction amounts).
+/// Multi-currency callers use [`NewLine::foreign_debit`] or
+/// [`NewLine::foreign_credit`] (or set the fields directly) to record original
+/// currency provenance alongside balanced functional-currency amounts.
 #[derive(Clone, Debug)]
 pub struct NewLine {
     pub account_id: i64,
     pub debit: Money,
     pub credit: Money,
     pub description: Option<String>,
+    pub transaction_currency_code: Option<String>,
+    pub exchange_rate: Option<rust_decimal::Decimal>,
+    pub transaction_debit: Option<rust_decimal::Decimal>,
+    pub transaction_credit: Option<rust_decimal::Decimal>,
 }
 impl NewLine {
     pub fn debit(account_id: i64, amount: Money) -> Self {
@@ -584,6 +597,10 @@ impl NewLine {
             debit: amount,
             credit: Money::ZERO,
             description: None,
+            transaction_currency_code: None,
+            exchange_rate: None,
+            transaction_debit: None,
+            transaction_credit: None,
         }
     }
     pub fn credit(account_id: i64, amount: Money) -> Self {
@@ -592,6 +609,46 @@ impl NewLine {
             debit: Money::ZERO,
             credit: amount,
             description: None,
+            transaction_currency_code: None,
+            exchange_rate: None,
+            transaction_debit: None,
+            transaction_credit: None,
+        }
+    }
+    pub fn foreign_debit(
+        account_id: i64,
+        currency_code: impl Into<String>,
+        exchange_rate: rust_decimal::Decimal,
+        transaction_amount: rust_decimal::Decimal,
+        functional_amount: Money,
+    ) -> Self {
+        Self {
+            account_id,
+            debit: functional_amount,
+            credit: Money::ZERO,
+            description: None,
+            transaction_currency_code: Some(currency_code.into()),
+            exchange_rate: Some(exchange_rate),
+            transaction_debit: Some(transaction_amount),
+            transaction_credit: None,
+        }
+    }
+    pub fn foreign_credit(
+        account_id: i64,
+        currency_code: impl Into<String>,
+        exchange_rate: rust_decimal::Decimal,
+        transaction_amount: rust_decimal::Decimal,
+        functional_amount: Money,
+    ) -> Self {
+        Self {
+            account_id,
+            debit: Money::ZERO,
+            credit: functional_amount,
+            description: None,
+            transaction_currency_code: Some(currency_code.into()),
+            exchange_rate: Some(exchange_rate),
+            transaction_debit: None,
+            transaction_credit: Some(transaction_amount),
         }
     }
     pub fn described(mut self, description: impl Into<String>) -> Self {
@@ -621,13 +678,18 @@ pub struct PostOptions {
     pub owner: Option<EntryOwner>,
 }
 
-/// One line of a posted entry.
+/// One line of a posted entry or manual journal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct EntryLine {
     pub line_number: i32,
     pub account_id: i64,
     pub debit: Money,
     pub credit: Money,
+    pub transaction_currency_code: String,
+    #[serde(serialize_with = "as_decimal_text")]
+    pub exchange_rate: rust_decimal::Decimal,
+    pub transaction_debit: Money,
+    pub transaction_credit: Money,
     pub description: Option<String>,
 }
 /// A posted entry with its lines, as the database stored it. The number and
@@ -658,6 +720,13 @@ fn as_text<T: std::fmt::Display, S: serde::Serializer>(
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     serializer.collect_str(value)
+}
+
+pub(crate) fn as_decimal_text<S: serde::Serializer>(
+    value: &rust_decimal::Decimal,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_str(&value.normalize())
 }
 /// Bounds of [`Ledger::list_entries`]; `Default` lists the first 100.
 #[derive(Clone, Debug, Default)]
@@ -1946,7 +2015,7 @@ impl Ledger {
     ) -> Result<serde_json::Value> {
         preview_lock(client, scope, company_id).await?;
         let tenant = scope.tenant();
-        let (book, valid) = prepare_post(client, tenant, company_id, new, options).await?;
+        let (book, valid) = prepare_post(client, scope, company_id, new, options).await?;
         let calendar = periods::state(client, tenant, company_id).await?;
         let period = calendar
             .periods()
@@ -1979,7 +2048,7 @@ impl Ledger {
         }
         let tenant = scope.tenant();
         let (book, original, valid) =
-            prepare_reverse(client, tenant, company_id, entry_id, Some(owner), reversal).await?;
+            prepare_reverse(client, scope, company_id, entry_id, Some(owner), reversal).await?;
         let calendar = periods::state(client, tenant, company_id).await?;
         let period = calendar
             .periods()
@@ -2007,7 +2076,8 @@ impl Ledger {
     ) -> Result<Entry> {
         join(tx, scope, company_id, POST_ENTRIES).await?;
         let tenant = scope.tenant();
-        let (book, valid) = prepare_post(tx.sql(), tenant, company_id, new, options).await?;
+        let (book, valid) = prepare_post(tx.sql(), scope, company_id, new, options).await?;
+        line_currency::mark_used_on(tx, scope, &book.currency_code, &valid).await?;
         let actor = scope.user();
         let impersonator = scope.impersonator().map(|operator| operator.user());
         let entry = tx
@@ -2706,16 +2776,18 @@ impl Ledger {
             .ok_or(LedgerError::BookNotOpen)?;
         let valid = entries::validate(
             tx.sql(),
-            tenant,
+            scope,
             company_id,
-            book.minor_units,
+            &book,
             new,
             None,
             entries::Inactive::Listed(&[]),
+            line_currency::CurrencyPolicy::CurrentOnly,
         )
         .await?
         .map_err(LedgerError::Invalid)?;
         journal_approvals::submission_policy(tx.sql(), scope, company_id).await?;
+        line_currency::mark_used_on(tx, scope, &book.currency_code, &valid).await?;
         let submitter = people(scope);
         let journal = tx
             .mutate(move |sql| {
@@ -2792,12 +2864,13 @@ impl Ledger {
         let approver = people(scope);
         let valid = entries::validate(
             tx.sql(),
-            tenant,
+            scope,
             company_id,
-            book.minor_units,
+            &book,
             &journals::entry(&journal),
             None,
             entries::Inactive::Listed(&[]),
+            line_currency::CurrencyPolicy::AllowWithdrawn,
         )
         .await?
         .map_err(LedgerError::Invalid)?;
@@ -3740,12 +3813,13 @@ impl Ledger {
             Some(
                 entries::validate(
                     tx.sql(),
-                    tenant,
+                    scope,
                     company_id,
-                    book.minor_units,
+                    &book,
                     &new,
                     None,
                     entries::Inactive::Any,
+                    line_currency::CurrencyPolicy::AllowWithdrawn,
                 )
                 .await?
                 .map_err(LedgerError::Invalid)?,
@@ -3883,17 +3957,10 @@ impl Ledger {
                 );
                 let closed = fiscal_year(tx.sql(), tenant, company_id, fiscal_year_id).await?;
                 Some(
-                    entries::validate_reopening(
-                        tx.sql(),
-                        tenant,
-                        company_id,
-                        book.minor_units,
-                        &new,
-                        &closed,
-                    )
-                    .await?
-                    .map_err(LedgerError::Invalid)?
-                    .reversing(&original),
+                    entries::validate_reopening(tx.sql(), scope, company_id, &book, &new, &closed)
+                        .await?
+                        .map_err(LedgerError::Invalid)?
+                        .reversing(&original),
                 )
             }
             None => None,
@@ -4117,7 +4184,7 @@ async fn reverse(
 ) -> Result<Entry> {
     let tenant = scope.tenant();
     let (book, _, valid) =
-        prepare_reverse(tx.sql(), tenant, company_id, entry_id, owner, reversal).await?;
+        prepare_reverse(tx.sql(), scope, company_id, entry_id, owner, reversal).await?;
     let (actor, impersonator) = people(scope);
     let entry = tx
         .mutate(move |sql| {
@@ -4143,11 +4210,12 @@ async fn reverse(
 /// Shared posting preparation for execution and owner previews; never inserts.
 async fn prepare_post(
     client: &dyn bilibi_agent_api::OperationClient,
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     new: &NewEntry,
     options: &PostOptions,
 ) -> Result<(Book, entries::ValidEntry)> {
+    let tenant = scope.tenant();
     if options
         .owner
         .as_ref()
@@ -4161,12 +4229,13 @@ async fn prepare_post(
         .ok_or(LedgerError::BookNotOpen)?;
     let valid = entries::validate(
         client,
-        tenant,
+        scope,
         company_id,
-        book.minor_units,
+        &book,
         new,
         options.owner.as_ref(),
         entries::Inactive::Listed(&options.settlement_account_ids),
+        line_currency::CurrencyPolicy::CurrentOnly,
     )
     .await?
     .map_err(LedgerError::Invalid)?;
@@ -4175,12 +4244,13 @@ async fn prepare_post(
 
 async fn prepare_reverse(
     client: &dyn bilibi_agent_api::OperationClient,
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
     entry_id: i64,
     owner: Option<&EntryOwner>,
     reversal: &Reversal,
 ) -> Result<(Book, Entry, entries::ValidEntry)> {
+    let tenant = scope.tenant();
     let book = books::find(client, tenant, company_id)
         .await?
         .ok_or(LedgerError::BookNotOpen)?;
@@ -4209,12 +4279,13 @@ async fn prepare_reverse(
     };
     let validated = entries::validate(
         client,
-        tenant,
+        scope,
         company_id,
-        book.minor_units,
+        &book,
         &new,
         None,
         entries::Inactive::Any,
+        line_currency::CurrencyPolicy::AllowWithdrawn,
     )
     .await?;
     let valid = if reversal.entry_date < original.entry_date {
