@@ -233,12 +233,12 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "code",
             "name",
             "payment_terms_days",
+            "cash_discount_term_id",
             "active",
             "inserted_at",
             "updated_at",
             "record_kind",
             "record_id",
-            "cash_discount_term_id",
         ],
     ),
     (
