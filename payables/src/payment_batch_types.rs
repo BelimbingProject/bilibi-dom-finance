@@ -1,6 +1,7 @@
 //! Record and query types for multi-supplier payment batch runs.
 use crate::{payment_formats::BatchConfirmationOutcome, Money};
 use jiff::civil::Date;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -23,6 +24,8 @@ pub struct PaymentBatch {
     pub item_count: i32,
     #[serde(deserialize_with = "crate::read_money")]
     pub total_amount: Money,
+    #[serde(deserialize_with = "crate::read_money")]
+    pub functional_total_amount: Money,
     pub export_artifact_id: Option<String>,
     pub export_file_name: Option<String>,
     pub export_content_type: Option<String>,
@@ -65,6 +68,8 @@ pub struct PaymentBatchSummary {
     pub item_count: i32,
     #[serde(deserialize_with = "crate::read_money")]
     pub total_amount: Money,
+    #[serde(deserialize_with = "crate::read_money")]
+    pub functional_total_amount: Money,
     pub accepted_count: Option<i32>,
     pub rejected_count: Option<i32>,
     pub has_export: bool,
@@ -85,6 +90,10 @@ pub struct PaymentBatchItem {
     #[serde(deserialize_with = "crate::read_money")]
     pub amount: Money,
     pub currency_code: String,
+    #[serde(serialize_with = "crate::currency::as_decimal_text")]
+    pub exchange_rate: Decimal,
+    #[serde(deserialize_with = "crate::read_money")]
+    pub functional_amount: Money,
     pub payment_reference: Option<String>,
     pub status: String,
     pub bank_reference: Option<String>,
@@ -127,6 +136,10 @@ pub struct PaymentBatchCandidate {
     #[serde(deserialize_with = "crate::read_money")]
     pub amount: Money,
     pub currency_code: String,
+    #[serde(serialize_with = "crate::currency::as_decimal_text")]
+    pub exchange_rate: Decimal,
+    #[serde(deserialize_with = "crate::read_money")]
+    pub functional_amount: Money,
     pub reference: Option<String>,
     pub document_numbers: Vec<String>,
 }

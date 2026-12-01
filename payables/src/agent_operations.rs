@@ -112,6 +112,23 @@ fn tolerance(
         Decimal::from_str_exact(text(t, "value")?).map_err(|_| invalid(name, "is invalid"))?;
     Ok(Some(Tolerance { kind, value }))
 }
+fn optional_account(
+    v: &Value,
+    name: &'static str,
+    clear: &str,
+    previous: Option<i64>,
+) -> Result<Option<i64>> {
+    if v[clear].as_bool() == Some(true) {
+        if v.get(name).is_some_and(|val| !val.is_null()) {
+            return Err(invalid(name, "cannot be set and cleared together"));
+        }
+        return Ok(None);
+    }
+    match v.get(name) {
+        None | Some(Value::Null) => Ok(previous),
+        Some(_) => Ok(Some(id(v, name)?)),
+    }
+}
 async fn settings_input(
     c: &dyn OperationClient,
     s: &Scope,
@@ -139,7 +156,21 @@ async fn settings_input(
                 v,
                 "price_tolerance",
                 "clear_price_tolerance",
-                previous.and_then(|p| p.price_tolerance),
+                previous.as_ref().and_then(|p| p.price_tolerance.clone()),
+            )?,
+            realized_fx_gain_account_id: optional_account(
+                v,
+                "realized_fx_gain_account_id",
+                "clear_realized_fx_gain_account",
+                previous
+                    .as_ref()
+                    .and_then(|p| p.realized_fx_gain_account_id),
+            )?,
+            realized_fx_loss_account_id: optional_account(
+                v,
+                "realized_fx_loss_account_id",
+                "clear_realized_fx_loss_account",
+                previous.and_then(|p| p.realized_fx_loss_account_id),
             )?,
         },
         reason: opt(v, "reason"),
@@ -244,7 +275,48 @@ fn vendor_schema(update: bool) -> Value {
     }
     schema(&required, props)
 }
-fn document_input(v: &Value, units: MinorUnits) -> Result<NewDocument> {
+async fn resolve_document_input(
+    p: &Payables,
+    c: &dyn OperationClient,
+    s: &Scope,
+    company: i64,
+    bill_id: Option<i64>,
+    v: &Value,
+) -> Result<NewDocument> {
+    let book = p.ledger.get_book_on(c, s, company).await?;
+    let requested_currency = opt(v, "currency_code").filter(|c| !c.trim().is_empty());
+    let units = if let Some(ref cur) = requested_currency {
+        crate::currency::resolve_currency_on(c, &book, Some(cur), "currency_code")
+            .await?
+            .minor_units
+    } else if let Some(bid) = bill_id {
+        if let Some(row) = c
+            .query_opt(
+                "SELECT currency_code FROM finance_payables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                &[&s.tenant(), &company, &bid],
+            )
+            .await?
+        {
+            let cur: String = row.get(0);
+            crate::currency::minor_units_for(c, &book, &cur).await?
+        } else {
+            book.minor_units
+        }
+    } else {
+        book.minor_units
+    };
+    let exchange_rate = opt(v, "exchange_rate")
+        .filter(|r| !r.trim().is_empty())
+        .map(|r| crate::currency::parse_rate_text(&r, "exchange_rate"))
+        .transpose()?;
+    document_input(v, units, requested_currency, exchange_rate)
+}
+fn document_input(
+    v: &Value,
+    units: MinorUnits,
+    currency_code: Option<String>,
+    exchange_rate: Option<Decimal>,
+) -> Result<NewDocument> {
     let mut lines = Vec::new();
     for (i, l) in v["lines"]
         .as_array()
@@ -298,12 +370,53 @@ fn document_input(v: &Value, units: MinorUnits) -> Result<NewDocument> {
         party_document_number: opt(v, "party_document_number"),
         document_date: date(v, "document_date")?,
         due_date: v.get("due_date").map(|_| date(v, "due_date")).transpose()?,
+        currency_code,
+        exchange_rate,
         description: opt(v, "description"),
         lines,
         tax_lines: taxes,
     })
 }
-fn payment_input(v: &Value, units: MinorUnits) -> Result<NewPayment> {
+async fn resolve_payment_input(
+    p: &Payables,
+    c: &dyn OperationClient,
+    s: &Scope,
+    company: i64,
+    v: &Value,
+) -> Result<NewPayment> {
+    let book = p.ledger.get_book_on(c, s, company).await?;
+    let first_doc = v["allocations"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .and_then(|a| a["document_id"].as_i64())
+        .filter(|n| *n > 0);
+    let units = if let Some(doc_id) = first_doc {
+        if let Some(row) = c
+            .query_opt(
+                "SELECT currency_code FROM finance_payables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                &[&s.tenant(), &company, &doc_id],
+            )
+            .await?
+        {
+            let cur: String = row.get(0);
+            crate::currency::minor_units_for(c, &book, &cur).await?
+        } else {
+            book.minor_units
+        }
+    } else {
+        book.minor_units
+    };
+    let exchange_rate = opt(v, "exchange_rate")
+        .filter(|r| !r.trim().is_empty())
+        .map(|r| crate::currency::parse_rate_text(&r, "exchange_rate"))
+        .transpose()?;
+    payment_input(v, units, exchange_rate)
+}
+fn payment_input(
+    v: &Value,
+    units: MinorUnits,
+    exchange_rate: Option<Decimal>,
+) -> Result<NewPayment> {
     let allocations = v["allocations"]
         .as_array()
         .ok_or(PayablesError::InvalidOption)?
@@ -329,6 +442,7 @@ fn payment_input(v: &Value, units: MinorUnits) -> Result<NewPayment> {
         vendor_id: v["vendor_id"].as_i64(),
         supplier_key: opt(v, "supplier_key"),
         paid_from_account_id: id(v, "paid_from_account_id")?,
+        exchange_rate,
         reference: opt(v, "reference"),
         description: opt(v, "description"),
         allocations,
@@ -422,7 +536,8 @@ impl Write {
             }
             Self::Bill | Self::Replace | Self::Note => {
                 let book = p.ledger.get_book_on(c, s, company).await?;
-                let input = document_input(v, book.minor_units)?;
+                let input =
+                    resolve_document_input(p, c, s, company, v["bill_id"].as_i64(), v).await?;
                 let replaced = if matches!(self, Self::Replace) {
                     Some(
                         documents::replaceable(c, s.tenant(), company, id(v, "document_id")?)
@@ -527,9 +642,9 @@ impl Write {
                 let input = if let Some(r) = &request {
                     payments::requested(r)
                 } else {
-                    payment_input(v, p.ledger.get_book_on(c, s, company).await?.minor_units)?
+                    resolve_payment_input(p, c, s, company, v).await?
                 };
-                let (value, groups) = p
+                let (value, plan) = p
                     .validate_payment(c, s, company, &input, request.is_some())
                     .await?;
                 let mut capacity = Vec::new();
@@ -548,7 +663,7 @@ impl Write {
                         .await?;
                     // A future payment ID is allocated ONLY during commit. The
                     // entry is owned by that payment, not this request's ID.
-                    let (new, options) = payments::posting(&input, &value, &groups)?;
+                    let (new, options) = payments::posting(&input, &value, &plan)?;
                     let entry = p
                         .ledger
                         .preview_post_entry_on(c, s, company, &new, &options)
@@ -557,7 +672,19 @@ impl Write {
                 } else {
                     Value::Null
                 };
-                json!({"request":request,"payment":value,"allocations":input.allocations,"capacity":capacity,"posting":posting,"accounts":p.ledger.list_accounts_on(c,s,company).await?})
+                json!({
+                    "request": request,
+                    "payment": value,
+                    "allocations": input.allocations,
+                    "currency_code": plan.currency_code,
+                    "book_currency_code": plan.book_currency_code,
+                    "exchange_rate": plan.exchange_rate.to_string(),
+                    "functional_amount": plan.total_functional,
+                    "realized_fx_gain_loss": plan.total_realized_fx,
+                    "capacity": capacity,
+                    "posting": posting,
+                    "accounts": p.ledger.list_accounts_on(c, s, company).await?,
+                })
             }
             Self::Reject => {
                 let r = payments::request(c, s.tenant(), company, id(v, "request_id")?).await?;
@@ -708,37 +835,26 @@ impl WriteHandler for Write {
                         )
                     }
                     Self::Bill | Self::Note => {
-                        let units = p
-                            .ledger
-                            .get_book_on(tx.sql(), s, company)
-                            .await?
-                            .minor_units;
+                        let input = resolve_document_input(
+                            p,
+                            tx.sql(),
+                            s,
+                            company,
+                            v["bill_id"].as_i64(),
+                            v,
+                        )
+                        .await?;
                         json!(
-                            p.create_document_on(
-                                tx,
-                                s,
-                                company,
-                                v["bill_id"].as_i64(),
-                                &document_input(v, units)?
-                            )
-                            .await?
+                            p.create_document_on(tx, s, company, v["bill_id"].as_i64(), &input)
+                                .await?
                         )
                     }
                     Self::Replace => {
-                        let units = p
-                            .ledger
-                            .get_book_on(tx.sql(), s, company)
-                            .await?
-                            .minor_units;
+                        let input =
+                            resolve_document_input(p, tx.sql(), s, company, None, v).await?;
                         json!(
-                            p.replace_draft_on(
-                                tx,
-                                s,
-                                company,
-                                id(v, "document_id")?,
-                                &document_input(v, units)?
-                            )
-                            .await?
+                            p.replace_draft_on(tx, s, company, id(v, "document_id")?, &input)
+                                .await?
                         )
                     }
                     Self::Approve => {
@@ -763,15 +879,8 @@ impl WriteHandler for Write {
                         .await?
                     ),
                     Self::Submit => {
-                        let units = p
-                            .ledger
-                            .get_book_on(tx.sql(), s, company)
-                            .await?
-                            .minor_units;
-                        json!(
-                            p.submit_payment_on(tx, s, company, &payment_input(v, units)?)
-                                .await?
-                        )
+                        let input = resolve_payment_input(p, tx.sql(), s, company, v).await?;
+                        json!(p.submit_payment_on(tx, s, company, &input).await?)
                     }
                     Self::Pay => json!(
                         p.approve_payment_on(
@@ -1007,7 +1116,18 @@ fn settings_schema() -> Value {
     );
     schema(
         &[],
-        json!({"payable_account_id":identifier(),"quantity_tolerance":t,"price_tolerance":t,"clear_quantity_tolerance":boolean(),"clear_price_tolerance":boolean(),"reason":string(500)}),
+        json!({
+            "payable_account_id": identifier(),
+            "quantity_tolerance": t,
+            "price_tolerance": t,
+            "clear_quantity_tolerance": boolean(),
+            "clear_price_tolerance": boolean(),
+            "realized_fx_gain_account_id": identifier(),
+            "realized_fx_loss_account_id": identifier(),
+            "clear_realized_fx_gain_account": boolean(),
+            "clear_realized_fx_loss_account": boolean(),
+            "reason": string(500),
+        }),
     )
 }
 fn tax_schema(update: bool) -> Value {
@@ -1032,7 +1152,16 @@ fn document_schema(note: bool) -> Value {
         &["tax_code_id", "tax_amount"],
         json!({"tax_code_id":identifier(),"tax_amount":string(25)}),
     );
-    let mut props = json!({"party_document_number":string(100),"document_date":day(),"due_date":day(),"description":string(500),"lines":{"type":"array","items":line},"tax_lines":{"type":"array","items":tax}});
+    let mut props = json!({
+        "party_document_number": string(100),
+        "document_date": day(),
+        "due_date": day(),
+        "currency_code": string(3),
+        "exchange_rate": string(32),
+        "description": string(500),
+        "lines": {"type":"array","items":line},
+        "tax_lines": {"type":"array","items":tax},
+    });
     if note {
         props["bill_id"] = identifier();
         schema(&["bill_id", "document_date", "lines"], props)
@@ -1061,7 +1190,16 @@ fn replace_schema() -> Value {
 fn payment_schema() -> Value {
     schema(
         &["payment_date", "paid_from_account_id", "allocations"],
-        json!({"payment_date":day(),"vendor_id":identifier(),"supplier_key":string(100),"paid_from_account_id":identifier(),"reference":string(100),"description":string(500),"allocations":{"type":"array","items":object(&["document_id","amount"],json!({"document_id":identifier(),"amount":string(25)}))}}),
+        json!({
+            "payment_date": day(),
+            "vendor_id": identifier(),
+            "supplier_key": string(100),
+            "paid_from_account_id": identifier(),
+            "exchange_rate": string(32),
+            "reference": string(100),
+            "description": string(500),
+            "allocations": {"type":"array","items":object(&["document_id","amount"],json!({"document_id":identifier(),"amount":string(25)}))},
+        }),
     )
 }
 fn document_id() -> Value {

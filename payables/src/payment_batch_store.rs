@@ -100,7 +100,7 @@ pub(crate) async fn candidates(
         .query(
             "SELECT p.id, p.payment_number, r.id, r.request_number, p.payment_date::text, \
                     p.party_key, p.party_name, p.paid_from_account_id, p.amount, \
-                    p.currency_code, p.reference \
+                    p.currency_code, p.exchange_rate, p.functional_amount, p.reference \
              FROM finance_payables_payments p \
              JOIN finance_payables_payment_request_events e \
                ON e.tenant_id=p.tenant_id AND e.company_id=p.company_id \
@@ -157,7 +157,9 @@ pub(crate) async fn candidates(
             paid_from_account_id: row.get(7),
             amount: store::money(row.get(8))?,
             currency_code: row.get(9),
-            reference: row.get(10),
+            exchange_rate: row.get(10),
+            functional_amount: store::money(row.get(11))?,
+            reference: row.get(12),
             document_numbers: document_numbers_for_payment(c, tenant, company, payment_id).await?,
         });
     }
@@ -223,6 +225,7 @@ pub(crate) async fn fetch_batch(
             &format!(
                 "SELECT id, batch_number, payment_date::text, paid_from_account_id, currency_code, \
                         format_key, status, reference, description, item_count, total_amount, \
+                        functional_total_amount, \
                         export_artifact_id, export_file_name, export_content_type, export_byte_size, \
                         export_sha256, exported_by_user_id, exported_by_impersonator_id, \
                         to_char(exported_at AT TIME ZONE 'UTC','{ISO}'), \
@@ -246,6 +249,7 @@ pub(crate) async fn fetch_batch(
             &format!(
                 "SELECT i.id, i.line_number, i.request_id, r.request_number, i.payment_id, p.payment_number, \
                         i.party_key, i.party_code, i.party_name, i.amount, i.currency_code, \
+                        i.exchange_rate, i.functional_amount, \
                         i.payment_reference, i.status, i.bank_reference, i.confirmation_detail, \
                         to_char(i.confirmed_at AT TIME ZONE 'UTC','{ISO}') \
                  FROM finance_payables_payment_batch_items i \
@@ -276,11 +280,13 @@ pub(crate) async fn fetch_batch(
             party_name: ir.get(8),
             amount: store::money(ir.get(9))?,
             currency_code: ir.get(10),
-            payment_reference: ir.get(11),
-            status: ir.get(12),
-            bank_reference: ir.get(13),
-            confirmation_detail: ir.get(14),
-            confirmed_at: ir.get(15),
+            exchange_rate: ir.get(11),
+            functional_amount: store::money(ir.get(12))?,
+            payment_reference: ir.get(13),
+            status: ir.get(14),
+            bank_reference: ir.get(15),
+            confirmation_detail: ir.get(16),
+            confirmed_at: ir.get(17),
         });
     }
 
@@ -340,26 +346,27 @@ fn hydrate_header(
         description: row.get(8),
         item_count: row.get(9),
         total_amount: store::money(row.get(10))?,
-        export_artifact_id: row.get(11),
-        export_file_name: row.get(12),
-        export_content_type: row.get(13),
-        export_byte_size: row.get(14),
-        export_sha256: row.get(15),
-        exported_by_user_id: row.get(16),
-        exported_by_impersonator_id: row.get(17),
-        exported_at: row.get(18),
-        confirmed_by_user_id: row.get(19),
-        confirmed_by_impersonator_id: row.get(20),
-        confirmed_at: row.get(21),
-        accepted_count: row.get(22),
-        rejected_count: row.get(23),
-        cancelled_by_user_id: row.get(24),
-        cancelled_by_impersonator_id: row.get(25),
-        cancelled_at: row.get(26),
-        cancel_reason: row.get(27),
-        created_by_user_id: row.get(28),
-        created_by_impersonator_id: row.get(29),
-        created_at: row.get(30),
+        functional_total_amount: store::money(row.get(11))?,
+        export_artifact_id: row.get(12),
+        export_file_name: row.get(13),
+        export_content_type: row.get(14),
+        export_byte_size: row.get(15),
+        export_sha256: row.get(16),
+        exported_by_user_id: row.get(17),
+        exported_by_impersonator_id: row.get(18),
+        exported_at: row.get(19),
+        confirmed_by_user_id: row.get(20),
+        confirmed_by_impersonator_id: row.get(21),
+        confirmed_at: row.get(22),
+        accepted_count: row.get(23),
+        rejected_count: row.get(24),
+        cancelled_by_user_id: row.get(25),
+        cancelled_by_impersonator_id: row.get(26),
+        cancelled_at: row.get(27),
+        cancel_reason: row.get(28),
+        created_by_user_id: row.get(29),
+        created_by_impersonator_id: row.get(30),
+        created_at: row.get(31),
         items,
         confirmation,
     })
@@ -459,7 +466,8 @@ pub(crate) async fn page_batches(
         .query(
             "SELECT b.id, b.batch_number, b.payment_date::text, b.paid_from_account_id, \
                     b.currency_code, b.format_key, b.status, b.reference, b.item_count, \
-                    b.total_amount, b.accepted_count, b.rejected_count, b.export_artifact_id IS NOT NULL \
+                    b.total_amount, b.functional_total_amount, b.accepted_count, \
+                    b.rejected_count, b.export_artifact_id IS NOT NULL \
              FROM finance_payables_payment_batches b \
              WHERE b.tenant_id=$1 AND b.company_id=$2 \
                AND ($3::text IS NULL OR b.status=$3) \
@@ -505,9 +513,10 @@ pub(crate) async fn page_batches(
             reference: r.get(7),
             item_count: r.get(8),
             total_amount: store::money(r.get(9))?,
-            accepted_count: r.get(10),
-            rejected_count: r.get(11),
-            has_export: r.get(12),
+            functional_total_amount: store::money(r.get(10))?,
+            accepted_count: r.get(11),
+            rejected_count: r.get(12),
+            has_export: r.get(13),
         });
     }
     Ok(PaymentBatchPage {

@@ -105,6 +105,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 payable_account_id: payable,
                 quantity_tolerance: None,
                 price_tolerance: None,
+                realized_fx_gain_account_id: None,
+                realized_fx_loss_account_id: None,
             },
             reason: None,
         },
@@ -195,6 +197,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         party_document_number: Some(number.into()),
         document_date: date(2026, 10, 10),
         due_date: None,
+        currency_code: None,
+        exchange_rate: None,
         description: None,
         lines: vec![DocumentLineInput {
             description: "Supplies".into(),
@@ -298,6 +302,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 vendor_id: Some(id),
                 supplier_key: None,
                 paid_from_account_id: bank,
+                exchange_rate: None,
                 reference: None,
                 description: None,
                 allocations: vec![AllocationInput {
@@ -318,6 +323,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 vendor_id: None,
                 supplier_key: None,
                 paid_from_account_id: bank,
+                exchange_rate: None,
                 reference: None,
                 description: None,
                 allocations: vec![AllocationInput {

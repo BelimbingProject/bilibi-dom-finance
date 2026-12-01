@@ -106,6 +106,8 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
         party_document_number: Some(number.into()),
         document_date: date(2026, 12, 20),
         due_date: None,
+        currency_code: None,
+        exchange_rate: None,
         description: None,
         lines: vec![l],
         tax_lines: None,

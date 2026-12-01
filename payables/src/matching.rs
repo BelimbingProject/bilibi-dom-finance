@@ -43,7 +43,6 @@ pub(crate) async fn evaluate(
     company: i64,
     document: &Document,
     settings: &Settings,
-    book_currency: &str,
     source: bool,
 ) -> Result<Vec<MatchLine>> {
     let lines: Vec<_> = document
@@ -86,14 +85,14 @@ pub(crate) async fn evaluate(
             result.ordered_unit_price = Some(order.unit_price);
             result.received_quantity = Some(order.received_quantity);
             check_order(&mut result, &order);
-            let same_currency = order.currency_code == book_currency;
+            let same_currency = order.currency_code == document.currency_code;
             if !same_currency {
                 exception(
                     &mut result,
                     "currency_mismatch",
                     format!(
-                        "the order is in {}, the book in {book_currency}",
-                        order.currency_code
+                        "the order is in {}, the bill in {}",
+                        order.currency_code, document.currency_code
                     ),
                 );
             }

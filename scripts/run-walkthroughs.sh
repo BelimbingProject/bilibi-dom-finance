@@ -63,6 +63,7 @@ WALKTHROUGHS=(
   'einvoice-pages|einvoice-pages|'
   'bills-ui|bills-ui|'
   'payment-batches|payment-batches|'
+  'multi-currency-payables|multi-currency-payables|'
   'ledger-ui|ledger-ui|'
   'ledger-ui-opening-proof|ledger-ui|opening-proof'
   'ledger-ui-book-proof|ledger-ui|book-proof|seed'

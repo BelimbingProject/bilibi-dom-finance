@@ -29,6 +29,7 @@ pub(super) struct BatchForm {
     formats: Vec<PaymentFileFormatInfo>,
     accounts: Vec<Account>,
     units: Option<MinorUnits>,
+    units_map: super::fx::UnitsMap,
     currency: String,
     errors: BTreeMap<String, Vec<String>>,
     notice: Option<(StatusKind, String)>,
@@ -73,7 +74,9 @@ impl BatchForm {
         if let Some(first) = matching.first() {
             self.account = first.paid_from_account_id.to_string();
             for candidate in &matching {
-                if candidate.paid_from_account_id == first.paid_from_account_id {
+                if candidate.paid_from_account_id == first.paid_from_account_id
+                    && candidate.currency_code == first.currency_code
+                {
                     self.picked.insert(candidate.payment_id);
                 }
             }
@@ -135,7 +138,17 @@ impl BatchForm {
             return Ok(());
         };
         self.units = Some(book.minor_units);
-        self.currency = book.currency_code;
+        self.currency = book.currency_code.clone();
+        self.units_map = pages
+            .units_map(
+                db,
+                scope,
+                Some(&super::fx::BookCurrency {
+                    code: book.currency_code,
+                    minor_units: book.minor_units,
+                }),
+            )
+            .await;
         if self.date.is_empty() {
             self.date = pages.today(db, scope).await?.to_string();
         }
@@ -306,12 +319,20 @@ impl BatchForm {
             }
             "batch_pick_all" => {
                 self.errors.clear();
-                let ids: Vec<i64> = self
-                    .account_candidates()
-                    .into_iter()
-                    .map(|c| c.payment_id)
-                    .collect();
-                self.picked.extend(ids);
+                let eligible = self.account_candidates();
+                let target_cur = eligible
+                    .iter()
+                    .find(|c| self.picked.contains(&c.payment_id))
+                    .or_else(|| eligible.first())
+                    .map(|c| c.currency_code.clone());
+                if let Some(cur) = target_cur {
+                    let ids: Vec<i64> = eligible
+                        .into_iter()
+                        .filter(|c| c.currency_code == cur)
+                        .map(|c| c.payment_id)
+                        .collect();
+                    self.picked.extend(ids);
+                }
                 Ok(Outcome::Stay)
             }
             "batch_pick_none" => {
@@ -560,13 +581,24 @@ impl BatchForm {
 
         let eligible = self.account_candidates();
         let mut selected_total = Money::ZERO;
+        let mut selected_func_total = Money::ZERO;
+        let mut selected_currency: Option<String> = None;
+        let mut mixed_currencies = false;
         let mut selected_count = 0usize;
         let mut rows = Vec::with_capacity(eligible.len());
         for c in &eligible {
             let checked = self.picked.contains(&c.payment_id);
             if checked {
                 selected_count += 1;
+                if let Some(ref cur) = selected_currency {
+                    if *cur != c.currency_code {
+                        mixed_currencies = true;
+                    }
+                } else {
+                    selected_currency = Some(c.currency_code.clone());
+                }
                 selected_total = selected_total + c.amount;
+                selected_func_total = selected_func_total + c.functional_amount;
             }
             let tick = render(
                 Field::in_form(PREFIX, &format!("pick_{}", c.payment_id))
@@ -585,12 +617,22 @@ impl BatchForm {
                 detail.push_str(" · Bills ");
                 detail.push_str(&c.document_numbers.join(", "));
             }
+            let item_units =
+                super::fx::minor_units_for(&self.units_map, self.units, &c.currency_code);
             rows.push(CandidateRow {
                 payment_id: c.payment_id,
                 tick,
                 party_name: c.party_name.clone(),
                 detail,
-                amount: format!("{} {}", c.amount.display(self.units), c.currency_code),
+                amount: super::fx::format_amount_pair(
+                    c.amount,
+                    item_units,
+                    &c.currency_code,
+                    c.functional_amount,
+                    self.units,
+                    &self.currency,
+                    true,
+                ),
             });
         }
 
@@ -623,13 +665,30 @@ impl BatchForm {
                 body: Html::text("Clear"),
                 ..Button::default()
             })?);
+            let summary = if mixed_currencies {
+                format!(
+                    "{selected_count} of {} selected · Mixed currencies (a batch must use one currency)",
+                    rows.len()
+                )
+            } else {
+                let cur = selected_currency.as_deref().unwrap_or(&self.currency);
+                let sel_units = super::fx::minor_units_for(&self.units_map, self.units, cur);
+                let total_label = super::fx::format_amount_pair(
+                    selected_total,
+                    sel_units,
+                    cur,
+                    selected_func_total,
+                    self.units,
+                    &self.currency,
+                    true,
+                );
+                format!(
+                    "{selected_count} of {} selected · Total {total_label}",
+                    rows.len()
+                )
+            };
             render(CandidatesSection {
-                summary: format!(
-                    "{selected_count} of {} selected · Total {} {}",
-                    rows.len(),
-                    selected_total.display(self.units),
-                    self.currency
-                ),
+                summary,
                 pick_buttons,
                 rows,
             })?

@@ -24,6 +24,35 @@ pub(super) const HEADER: &[&str] = &[
     "currency_code",
     "source_tax_facts",
 ];
+pub(super) const FX_HEADER: &[&str] = &[
+    "source_id",
+    "vendor_code",
+    "vendor_name",
+    "document_reference",
+    "document_date",
+    "due_date",
+    "original_total",
+    "outstanding",
+    "control_account_code",
+    "party_kind",
+    "item_kind",
+    "source_kind",
+    "source_system",
+    "currency_code",
+    "source_tax_facts",
+    "exchange_rate",
+    "functional_outstanding",
+];
+pub(super) fn accepted_header(row: &[String]) -> Option<bool> {
+    let cols: Vec<&str> = row.iter().map(String::as_str).collect();
+    if cols == HEADER {
+        Some(false)
+    } else if cols == FX_HEADER {
+        Some(true)
+    } else {
+        None
+    }
+}
 pub(super) struct Prepared {
     pub review: Value,
     context: OpeningContext,
@@ -211,7 +240,7 @@ impl Payables {
         let stages = c.query("SELECT to_jsonb(s)-'payload'||jsonb_build_object('part_count',payload->'part_count','csv_bytes',octet_length(payload->>'csv')) FROM finance_payables_opening_stages s WHERE tenant_id=$1 AND company_id=$2 ORDER BY id", &[&s.tenant(), &company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>();
         let stage_sources = c.query("SELECT jsonb_build_object('source_reference',source_reference,'opening_account_classifications',payload->'opening_account_classifications') FROM (SELECT DISTINCT ON (source_reference) source_reference,payload,id FROM finance_payables_opening_stages WHERE tenant_id=$1 AND company_id=$2 ORDER BY source_reference,id DESC) source ORDER BY id", &[&s.tenant(), &company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>();
         Ok(
-            json!({"opening":opening,"book":self.ledger.get_book_on(c,s,company).await?,"opening_accounts":opening_accounts,"batch":c.query_opt("SELECT to_jsonb(b) || jsonb_build_object('state','reconciled') FROM finance_payables_opening_batches b WHERE tenant_id=$1 AND company_id=$2 ORDER BY id DESC LIMIT 1",&[&s.tenant(),&company]).await?.map(|r|r.get::<_,Value>(0)),"stages":stages,"stage_sources":stage_sources,"decisions":c.query("SELECT to_jsonb(d) FROM finance_payables_opening_decisions d WHERE tenant_id=$1 AND company_id=$2 ORDER BY id",&[&s.tenant(),&company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>(),"header":HEADER,"items":items,"item_count":total,"items_next":next}),
+            json!({"opening":opening,"book":self.ledger.get_book_on(c,s,company).await?,"opening_accounts":opening_accounts,"batch":c.query_opt("SELECT to_jsonb(b) || jsonb_build_object('state','reconciled') FROM finance_payables_opening_batches b WHERE tenant_id=$1 AND company_id=$2 ORDER BY id DESC LIMIT 1",&[&s.tenant(),&company]).await?.map(|r|r.get::<_,Value>(0)),"stages":stages,"stage_sources":stage_sources,"decisions":c.query("SELECT to_jsonb(d) FROM finance_payables_opening_decisions d WHERE tenant_id=$1 AND company_id=$2 ORDER BY id",&[&s.tenant(),&company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>(),"header":HEADER,"fx_header":FX_HEADER,"items":items,"item_count":total,"items_next":next}),
         )
     }
     pub(super) async fn prepare_opening(
@@ -255,21 +284,29 @@ impl Payables {
         let replacement = self.opening_replacement(c, s, company, input).await?;
         let parsed = crate::opening_csv::parse(csv.as_bytes(), ",")
             .map_err(|e| invalid("csv", format!("cannot read CSV: {e:?}")))?;
-        if parsed
-            .first()
-            .map(|r| r.iter().map(String::as_str).collect::<Vec<_>>())
-            != Some(HEADER.to_vec())
-            || !(2..=10001).contains(&parsed.len())
-            || (input["staged"] != true && (parsed.len() > 501 || csv.len() > 131072))
-        {
-            return Err(invalid(
-                "csv",
-                format!(
-                    "requires header {} and 1 to 500 rows directly, or up to 10000 rows from staged batches",
-                    HEADER.join(",")
-                ),
-            ));
-        }
+        let has_fx_cols = match parsed.first().and_then(|r| accepted_header(r)) {
+            Some(fx)
+                if (2..=10001).contains(&parsed.len())
+                    && (input["staged"] == true
+                        || (parsed.len() <= 501 && csv.len() <= 131072)) =>
+            {
+                fx
+            }
+            _ => {
+                return Err(invalid(
+                    "csv",
+                    format!(
+                        "requires header {} (or with exchange_rate,functional_outstanding) and 1 to 500 rows directly, or up to 10000 rows from staged batches",
+                        HEADER.join(",")
+                    ),
+                ));
+            }
+        };
+        let expected_cols = if has_fx_cols {
+            FX_HEADER.len()
+        } else {
+            HEADER.len()
+        };
         let (_, setup) = store::settings(c, s.tenant(), company)
             .await?
             .ok_or(PayablesError::PayablesNotConfigured)?;
@@ -391,7 +428,7 @@ impl Payables {
         let mut credits = BTreeMap::<i64, Money>::new();
         for (index, row) in parsed.into_iter().enumerate().skip(1) {
             let fail = |text: &str| invalid("csv", format!("row {}: {text}", index + 1));
-            if row.len() != HEADER.len() {
+            if row.len() != expected_cols {
                 return Err(fail("has the wrong number of columns"));
             }
             let row: Vec<_> = row.iter().map(|v| v.trim()).collect();
@@ -461,11 +498,19 @@ impl Payables {
             if row[12].is_empty() || row[12].chars().count() > 200 {
                 return Err(fail("source_system must contain 1 to 200 characters"));
             }
-            if row[13] != book.currency_code {
-                return Err(fail(
-                    "currency_code must match the book's currency; translation is not supported",
-                ));
-            }
+            let row_ccy = currency::resolve_currency_on(c, &book, Some(row[13]), "currency_code")
+                .await
+                .map_err(|e| match e {
+                    PayablesError::Invalid(es) => {
+                        let msg = es
+                            .into_iter()
+                            .map(|f| format!("currency_code {}", f.message))
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        fail(&msg)
+                    }
+                    other => other,
+                })?;
             let due: jiff::civil::Date = if is_credit && row[5].is_empty() {
                 date
             } else {
@@ -481,16 +526,82 @@ impl Payables {
                     "document_date must precede conversion and due_date must not precede document_date",
                 ));
             }
-            let original = Money::parse(row[6], book.minor_units)
-                .map_err(|_| fail("original_total must be a book-precision amount"))?;
-            let residual = Money::parse(row[7], book.minor_units)
-                .map_err(|_| fail("outstanding must be a book-precision amount"))?;
+            let original = Money::parse(row[6], row_ccy.minor_units)
+                .map_err(|_| fail("original_total must match the row currency precision"))?;
+            let residual = Money::parse(row[7], row_ccy.minor_units)
+                .map_err(|_| fail("outstanding must match the row currency precision"))?;
             if !original.is_positive() || !residual.is_positive() || residual > original {
                 return Err(fail(
                     "outstanding must be positive and no greater than original_total",
                 ));
             }
-            let tax_facts = source_tax_facts(row[14], original, book.minor_units)
+            let (exchange_rate, functional_outstanding) = if !has_fx_cols {
+                if row_ccy.is_foreign {
+                    return Err(fail(
+                        "foreign-currency opening items require the exchange_rate and functional_outstanding columns",
+                    ));
+                }
+                (Decimal::ONE, residual)
+            } else {
+                let raw_rate = row[15];
+                let raw_func = row[16];
+                let rate = if !row_ccy.is_foreign {
+                    if raw_rate.is_empty() {
+                        Decimal::ONE
+                    } else {
+                        let parsed_rate = currency::parse_rate_text(raw_rate, "exchange_rate")
+                            .map_err(|_| fail("exchange_rate must be 1 for book currency"))?;
+                        if parsed_rate != Decimal::ONE {
+                            return Err(fail("exchange_rate must be 1 for book currency"));
+                        }
+                        Decimal::ONE
+                    }
+                } else {
+                    if raw_rate.is_empty() {
+                        return Err(fail(
+                            "exchange_rate is required for foreign-currency opening items",
+                        ));
+                    }
+                    currency::parse_rate_text(raw_rate, "exchange_rate")
+                        .map_err(|_| fail("exchange_rate must be a positive decimal"))?
+                };
+                let expected_func = if row_ccy.is_foreign {
+                    let converted = currency::convert_to_functional(
+                        residual.amount(),
+                        rate,
+                        book.minor_units,
+                        "functional_outstanding",
+                    )
+                    .map_err(|_| fail("functional_outstanding is out of range"))?;
+                    if !converted.is_positive() {
+                        return Err(fail(
+                            "outstanding converts to zero in the book currency at this exchange rate",
+                        ));
+                    }
+                    converted
+                } else {
+                    residual
+                };
+                let func = if raw_func.is_empty() {
+                    expected_func
+                } else {
+                    let supplied = Money::parse(raw_func, book.minor_units).map_err(|_| {
+                        fail("functional_outstanding must be a book-precision amount")
+                    })?;
+                    if !supplied.is_positive() {
+                        return Err(fail("functional_outstanding must be positive"));
+                    }
+                    if supplied != expected_func {
+                        return Err(fail(&format!(
+                            "functional_outstanding must equal outstanding at the exchange rate ({})",
+                            expected_func.display(book.minor_units)
+                        )));
+                    }
+                    supplied
+                };
+                (rate, func)
+            };
+            let tax_facts = source_tax_facts(row[14], original, row_ccy.minor_units)
                 .map_err(|message| fail(&message))?;
             let account = chart
                 .iter()
@@ -500,15 +611,21 @@ impl Payables {
                 })?;
             let balance = balances.entry(account.id).or_insert(Money::ZERO);
             *balance = Money::new(
-                (*balance + if is_credit { -residual } else { residual }).amount(),
+                (*balance
+                    + if is_credit {
+                        -functional_outstanding
+                    } else {
+                        functional_outstanding
+                    })
+                .amount(),
                 book.minor_units,
             )
             .map_err(|e| fail(&e.to_string()))?;
             let gross = if is_credit { &mut credits } else { &mut debits };
             let value = gross.entry(account.id).or_insert(Money::ZERO);
-            *value = Money::new((*value + residual).amount(), book.minor_units)
+            *value = Money::new((*value + functional_outstanding).amount(), book.minor_units)
                 .map_err(|e| fail(&e.to_string()))?;
-            rows.push(json!({"item_kind":row[10],"source_kind":source_kind,"source_system":row[12],"currency_code":row[13],"source_tax_facts":tax_facts,"source_id":row[0],"vendor_code":row[1],"party_kind":row[9],"vendor_name":row[2],"vendor_id":vendor_id,"vendor":vendor,"party_key":party_key,"document_reference":row[3],"document_date":date.to_string(),"due_date":if is_credit && row[5].is_empty() { Value::Null } else { json!(due.to_string()) },"original_total":original,"outstanding":residual,"settled_before_conversion":original-residual,"account_id":account.id,"account_code":account.code}));
+            rows.push(json!({"item_kind":row[10],"source_kind":source_kind,"source_system":row[12],"currency_code":row_ccy.code,"book_currency_code":book.currency_code,"exchange_rate":exchange_rate.normalize().to_string(),"functional_outstanding":functional_outstanding,"source_tax_facts":tax_facts,"source_id":row[0],"vendor_code":row[1],"party_kind":row[9],"vendor_name":row[2],"vendor_id":vendor_id,"vendor":vendor,"party_key":party_key,"document_reference":row[3],"document_date":date.to_string(),"due_date":if is_credit && row[5].is_empty() { Value::Null } else { json!(due.to_string()) },"original_total":original,"outstanding":residual,"settled_before_conversion":original-residual,"account_id":account.id,"account_code":account.code}));
         }
         if !recorded.is_empty() {
             let (ids, keys, numbers, rows_at): (Vec<i64>, Vec<String>, Vec<String>, Vec<i32>) =
@@ -671,19 +788,38 @@ impl Payables {
             }
             facts["party"] = frozen[&vendor_id].clone();
         }
+        let mut foreign_currencies = BTreeSet::new();
+        for facts in &rows {
+            if let Some(code) = facts["currency_code"].as_str() {
+                if code != entry.currency_code {
+                    foreign_currencies.insert(code.to_owned());
+                }
+            }
+        }
+        for code in foreign_currencies {
+            currency::mark_used_on(
+                &self.currencies,
+                tx,
+                s,
+                &entry.currency_code,
+                &code,
+                "currency_code",
+            )
+            .await?;
+        }
         let batch=tx.mutate(move |sql|Box::pin(async move {
             let (batch,change)=store::insert(sql,store::Table::OpeningBatch,json!({"tenant_id":tenant,"company_id":company,"source_reference":source,"source_csv":csv,"currency_code":entry.currency_code,"conversion_date":entry.entry_date.to_string(),"entry_id":entry.id,"entry_number":entry.entry_number,"recorded_by_user_id":actor,"recorded_by_impersonator_id":imp,"recorded_at":jiff::Timestamp::now().to_string()})).await?;
             let mut changes=vec![change];
             for facts in rows {
                 let control = facts["account_id"].as_i64().ok_or(Error::Invalid)?;
-                let (old,change)=store::insert(sql,store::Table::Documents,json!({"tenant_id":tenant,"company_id":company,"opening_batch_id":batch["id"],"document_type":if facts["item_kind"]=="supplier_credit" {"opening_credit"} else {"bill"},"status":"draft","party_key":facts["party_key"],"party_code":facts["party"]["party_code"],"party_name":facts["party"]["party_name"],"party_tax_id":facts["party"]["party_tax_identifier"],"party_registration_id":facts["party"]["party_registration_identifier"],"party_document_number":facts["document_reference"],"document_date":facts["document_date"],"due_date":if facts["due_date"].is_null() { &facts["document_date"] } else { &facts["due_date"] },"currency_code":entry.currency_code,"description":"Opening outstanding balance; no new purchase","total_net":facts["outstanding"],"total_tax":"0","total":facts["outstanding"],"created_by_user_id":actor,"created_by_impersonator_id":imp})).await?;
+                let (old,change)=store::insert(sql,store::Table::Documents,json!({"tenant_id":tenant,"company_id":company,"opening_batch_id":batch["id"],"document_type":if facts["item_kind"]=="supplier_credit" {"opening_credit"} else {"bill"},"status":"draft","party_key":facts["party_key"],"party_code":facts["party"]["party_code"],"party_name":facts["party"]["party_name"],"party_tax_id":facts["party"]["party_tax_identifier"],"party_registration_id":facts["party"]["party_registration_identifier"],"party_document_number":facts["document_reference"],"document_date":facts["document_date"],"due_date":if facts["due_date"].is_null() { &facts["document_date"] } else { &facts["due_date"] },"currency_code":facts["currency_code"],"book_currency_code":entry.currency_code,"exchange_rate":facts["exchange_rate"],"description":"Opening outstanding balance; no new purchase","total_net":facts["outstanding"],"total_tax":"0","total":facts["outstanding"],"functional_total_net":facts["functional_outstanding"],"functional_total_tax":"0","functional_total":facts["functional_outstanding"],"created_by_user_id":actor,"created_by_impersonator_id":imp})).await?;
                 let id=old["id"].as_i64().ok_or(Error::Invalid)?;changes.push(change);
-                changes.push(store::insert(sql,store::Table::Lines,json!({"tenant_id":tenant,"company_id":company,"document_id":id,"line_number":1,"description":"Opening outstanding balance; no new purchase","account_id":control,"amount":facts["outstanding"]})).await?.1);
+                changes.push(store::insert(sql,store::Table::Lines,json!({"tenant_id":tenant,"company_id":company,"document_id":id,"line_number":1,"description":"Opening outstanding balance; no new purchase","account_id":control,"amount":facts["outstanding"],"functional_amount":facts["functional_outstanding"]})).await?.1);
                 let approved:Value=sql.query_one("UPDATE finance_payables_documents d SET status='approved',approved_by_user_id=$4,approved_by_impersonator_id=$5 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(d)",&[&tenant,&company,&id,&actor,&imp]).await?.get(0);
                 changes.push(Change{kind:"finance.payables.document".into(),id,old,new:approved.clone()});
                 let posted:Value=sql.query_one("UPDATE finance_payables_documents d SET status='posted',posted_by_user_id=$4,posted_by_impersonator_id=$5,payable_account_id=$6,entry_id=$7,entry_number=$8 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(d)",&[&tenant,&company,&id,&actor,&imp,&control,&entry.id,&entry.entry_number]).await?.get(0);
                 changes.push(Change{kind:"finance.payables.document".into(),id,old:approved,new:posted});
-                changes.push(store::insert(sql,store::Table::OpeningItem,json!({"tenant_id":tenant,"company_id":company,"batch_id":batch["id"],"source_id":facts["source_id"],"document_id":id,"source_facts":facts})).await?.1);
+                changes.push(store::insert(sql,store::Table::OpeningItem,json!({"tenant_id":tenant,"company_id":company,"batch_id":batch["id"],"source_id":facts["source_id"],"document_id":id,"currency_code":facts["currency_code"],"exchange_rate":facts["exchange_rate"],"functional_outstanding":facts["functional_outstanding"],"source_facts":facts})).await?.1);
             }
             Ok((batch,changes))
         })).await?;

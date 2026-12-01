@@ -7,9 +7,11 @@
 mod agent_operations;
 mod batch_operations;
 mod contributions;
+mod currency;
 mod document_page;
 mod documents;
 mod fiscal;
+mod fx_posting;
 pub use documents::NotPosted;
 mod opening;
 mod opening_csv;
@@ -77,7 +79,7 @@ pub const DOCUMENT_SOURCE: &str = "finance/payables/document";
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/records", "base/tenancy", "base/ui", "core/company", "finance/attachments", "finance/ledger"],
+    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/records", "base/tenancy", "base/ui", "core/company", "core/currency", "finance/attachments", "finance/ledger"],
     migrations: &[
         ("finance-payables-001-documents", include_str!("../migrations/001-documents.sql")),
         ("finance-payables-002-payments", include_str!("../migrations/002-payments.sql")),
@@ -91,9 +93,11 @@ inventory::submit! { Module {
             ("finance-payables-010-credit-settlements", include_str!("../migrations/010-credit-settlements.sql")),
             ("finance-payables-011-drop-vendor-keys", include_str!("../migrations/011-drop-vendor-keys.sql")),
             ("finance-payables-012-payment-batches", include_str!("../migrations/012-payment-batches.sql")),
+            ("finance-payables-013-multi-currency", include_str!("../migrations/013-multi-currency.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
+        currencies: s.get(bilibi_currency::SERVICE)?,
         artifacts: s.get("base/artifacts.store")?,
         parties: s.get("base/tenancy.parties")?,
         records: s.get(bilibi_records::SERVICE)?,
@@ -215,6 +219,10 @@ pub struct Settings {
     pub payable_account_id: i64,
     pub quantity_tolerance: Option<Tolerance>,
     pub price_tolerance: Option<Tolerance>,
+    #[serde(default)]
+    pub realized_fx_gain_account_id: Option<i64>,
+    #[serde(default)]
+    pub realized_fx_loss_account_id: Option<i64>,
 }
 #[derive(Clone, Debug)]
 pub struct SettingsInput {
@@ -267,6 +275,13 @@ pub struct NewDocument {
     pub party_document_number: Option<String>,
     pub document_date: Date,
     pub due_date: Option<Date>,
+    /// Optional 3-letter ISO currency code; defaults to the book's currency
+    /// for bills and to the original bill's currency for debit notes.
+    pub currency_code: Option<String>,
+    /// Optional positive exchange rate (`1 currency = rate book`). When
+    /// omitted on a foreign bill, resolved from Ledger's `spot` rate on or
+    /// before `document_date`. Debit notes inherit their bill's booking rate.
+    pub exchange_rate: Option<Decimal>,
     pub description: Option<String>,
     pub lines: Vec<DocumentLineInput>,
     /// None computes tax. Some overrides amounts for the used codes the party states.
@@ -295,6 +310,8 @@ pub struct DocumentLine {
     pub account_id: i64,
     #[serde(deserialize_with = "read_money")]
     pub amount: Money,
+    #[serde(deserialize_with = "read_money")]
+    pub functional_amount: Money,
     pub tax_code_id: Option<i64>,
     pub external_order_line_id: Option<String>,
     pub order_line_id: Option<i64>,
@@ -312,6 +329,10 @@ pub struct TaxLine {
     pub taxable_amount: Money,
     #[serde(deserialize_with = "read_money")]
     pub tax_amount: Money,
+    #[serde(deserialize_with = "read_money")]
+    pub functional_taxable_amount: Money,
+    #[serde(deserialize_with = "read_money")]
+    pub functional_tax_amount: Money,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Document {
@@ -331,6 +352,9 @@ pub struct Document {
     #[serde(serialize_with = "as_text", deserialize_with = "read_date")]
     pub due_date: Date,
     pub currency_code: String,
+    pub book_currency_code: String,
+    #[serde(serialize_with = "currency::as_decimal_text")]
+    pub exchange_rate: Decimal,
     pub description: Option<String>,
     #[serde(deserialize_with = "read_money")]
     pub total_net: Money,
@@ -338,6 +362,12 @@ pub struct Document {
     pub total_tax: Money,
     #[serde(deserialize_with = "read_money")]
     pub total: Money,
+    #[serde(deserialize_with = "read_money")]
+    pub functional_total_net: Money,
+    #[serde(deserialize_with = "read_money")]
+    pub functional_total_tax: Money,
+    #[serde(deserialize_with = "read_money")]
+    pub functional_total: Money,
     pub created_by_user_id: i64,
     pub created_by_impersonator_id: Option<i64>,
     pub created_at: String,
@@ -360,6 +390,8 @@ pub struct Document {
     pub debit_note_ids: Vec<i64>,
     #[serde(default, deserialize_with = "read_optional_money")]
     pub outstanding: Option<Money>,
+    #[serde(default, deserialize_with = "read_optional_money")]
+    pub functional_outstanding: Option<Money>,
     /// None unless a bill (not voided) names an order line; else one of
     /// [`MATCH_STATUSES`], read from its latest match event.
     pub match_status: Option<String>,
@@ -500,6 +532,11 @@ pub struct DocumentPageRow {
     /// What a posted bill or supplier credit still owes; absent otherwise.
     pub outstanding: Option<Decimal>,
     pub currency_code: String,
+    pub book_currency_code: String,
+    #[serde(serialize_with = "currency::as_decimal_text")]
+    pub exchange_rate: Decimal,
+    pub functional_total: Decimal,
+    pub functional_outstanding: Option<Decimal>,
     pub status: String,
     pub match_status: Option<String>,
     pub opening: bool,
@@ -514,6 +551,7 @@ pub struct DocumentPageRow {
 
 pub struct Payables {
     ledger: Arc<Ledger>,
+    currencies: Arc<bilibi_currency::Currencies>,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
     records: Arc<bilibi_records::Records>,

@@ -6,7 +6,7 @@ use crate::{
 };
 use bilibi_database::Db;
 use bilibi_finance_ledger::{
-    AccountType, Approval, EntryOwner, MinorUnits, NewEntry, NewLine, PostOptions, Preparer,
+    AccountType, Approval, EntryOwner, MinorUnits, NewEntry, PostOptions, Preparer,
 };
 use rust_decimal::RoundingStrategy;
 use serde_json::json;
@@ -259,6 +259,61 @@ impl Payables {
             return Err(invalid("party_document_number","is already recorded for this vendor"));
         }
         let book = self.ledger.get_book_on(c, s, company).await?;
+        let (currency_spec, exchange_rate) = if let Some(b) = &original {
+            if let Some(raw_ccy) = input
+                .currency_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                let code = currency::valid_currency_shape(raw_ccy, "currency_code")?;
+                if code != b.currency_code {
+                    return Err(invalid(
+                        "currency_code",
+                        "must match the corrected bill's currency",
+                    ));
+                }
+            }
+            if let Some(rate) = input.exchange_rate {
+                let valid = currency::validate_rate_value(rate, "exchange_rate")?;
+                if valid != b.exchange_rate.normalize() {
+                    return Err(invalid(
+                        "exchange_rate",
+                        "must match the corrected bill's exchange rate",
+                    ));
+                }
+            }
+            let units = currency::minor_units_for(c, &book, &b.currency_code).await?;
+            (
+                currency::CurrencySpec {
+                    code: b.currency_code.clone(),
+                    minor_units: units,
+                    is_foreign: b.currency_code != book.currency_code,
+                },
+                b.exchange_rate.normalize(),
+            )
+        } else {
+            let spec = currency::resolve_currency_on(
+                c,
+                &book,
+                input.currency_code.as_deref(),
+                "currency_code",
+            )
+            .await?;
+            let rate = currency::resolve_exchange_rate_on(
+                &self.ledger,
+                c,
+                s,
+                company,
+                &book,
+                &spec,
+                input.exchange_rate,
+                input.document_date,
+            )
+            .await?;
+            (spec, rate)
+        };
+        let txn_units = currency_spec.minor_units;
         let accounts = self.ledger.list_accounts_on(c, s, company).await?;
         let codes = store::taxes(c, tenant, company).await?;
         if input.lines.is_empty() {
@@ -271,7 +326,7 @@ impl Payables {
         let mut taxable: Vec<(i64, Money)> = Vec::new();
         let mut net = Money::ZERO;
         for (i, line) in input.lines.iter().enumerate() {
-            let validation = (|| -> Result<(String, Money, Option<String>)> {
+            let validation = (|| -> Result<(String, Money, Money, Option<String>)> {
                 let description = string(&line.description, "description", 500, true)?
                     .ok_or(PayablesError::InvalidOption)?;
                 account(
@@ -280,7 +335,24 @@ impl Payables {
                     "account_id",
                     &[AccountType::Asset, AccountType::Expense],
                 )?;
-                let amount = checked(line.amount, book.minor_units, "amount", true)?;
+                let amount = checked(line.amount, txn_units, "amount", true)?;
+                let functional_amount = if currency_spec.is_foreign {
+                    let converted = currency::convert_to_functional(
+                        amount.amount(),
+                        exchange_rate,
+                        book.minor_units,
+                        "amount",
+                    )?;
+                    if !converted.is_positive() {
+                        return Err(invalid(
+                            "amount",
+                            "converts to zero in the book currency at this exchange rate",
+                        ));
+                    }
+                    converted
+                } else {
+                    amount
+                };
                 let external =
                     optional(&line.external_order_line_id, "external_order_line_id", 100)?;
                 if line.order_line_id.is_some_and(|id| id < 1) {
@@ -319,17 +391,18 @@ impl Payables {
                         return Err(invalid("tax_code_id", "is inactive"));
                     }
                 }
-                Ok((description, amount, external))
+                Ok((description, amount, functional_amount, external))
             })();
-            let (description, amount, external) = validation.map_err(|e| match e {
-                PayablesError::Invalid(mut errors) => {
-                    for e in &mut errors {
-                        e.line = Some(i + 1);
+            let (description, amount, functional_amount, external) =
+                validation.map_err(|e| match e {
+                    PayablesError::Invalid(mut errors) => {
+                        for e in &mut errors {
+                            e.line = Some(i + 1);
+                        }
+                        PayablesError::Invalid(errors)
                     }
-                    PayablesError::Invalid(errors)
-                }
-                e => e,
-            })?;
+                    e => e,
+                })?;
             net = net + amount;
             if let Some(id) = line.tax_code_id {
                 if let Some((_, sum)) = taxable.iter_mut().find(|(k, _)| *k == id) {
@@ -338,9 +411,9 @@ impl Payables {
                     taxable.push((id, amount));
                 }
             }
-            lines.push(json!({"tenant_id":tenant,"company_id":company,"line_number":i+1,"description":description,"account_id":line.account_id,"amount":amount,"tax_code_id":line.tax_code_id,"external_order_line_id":external,"order_line_id":line.order_line_id,"quantity":line.quantity}));
+            lines.push(json!({"tenant_id":tenant,"company_id":company,"line_number":i+1,"description":description,"account_id":line.account_id,"amount":amount,"functional_amount":functional_amount,"tax_code_id":line.tax_code_id,"external_order_line_id":external,"order_line_id":line.order_line_id,"quantity":line.quantity}));
         }
-        checked(net, book.minor_units, "total_net", true)?;
+        checked(net, txn_units, "total_net", true)?;
         let named: Vec<(usize, Option<i64>, Option<Decimal>)> = input
             .lines
             .iter()
@@ -374,7 +447,7 @@ impl Payables {
                 if !taxable.iter().any(|(id, _)| *id == tax.tax_code_id) {
                     return Err(invalid("tax_lines", "names a tax code no line uses"));
                 }
-                let amount = checked(tax.tax_amount, book.minor_units, "tax_lines", false)?;
+                let amount = checked(tax.tax_amount, txn_units, "tax_lines", false)?;
                 if stated.insert(tax.tax_code_id, amount).is_some() {
                     return Err(invalid("tax_lines", "names a tax code twice"));
                 }
@@ -382,6 +455,7 @@ impl Payables {
         }
         let mut taxes = Vec::new();
         let mut tax_total = Money::ZERO;
+        let mut functional_tax_total = Money::ZERO;
         for (i, (id, base)) in taxable.iter().enumerate() {
             let code = codes
                 .iter()
@@ -392,24 +466,56 @@ impl Payables {
                 None => {
                     let computed = (base.amount() * code.rate / Decimal::from(100))
                         .round_dp_with_strategy(
-                            u32::from(book.minor_units.get()),
+                            u32::from(txn_units.get()),
                             RoundingStrategy::MidpointAwayFromZero,
                         );
-                    Money::new(computed, book.minor_units)
+                    Money::new(computed, txn_units)
                         .map_err(|e| invalid("tax_lines", e.to_string()))?
                 }
             };
+            let (func_base, func_tax) = if currency_spec.is_foreign {
+                let fb = currency::convert_to_functional(
+                    base.amount(),
+                    exchange_rate,
+                    book.minor_units,
+                    "tax_lines",
+                )?;
+                let ft = currency::convert_to_functional(
+                    amount.amount(),
+                    exchange_rate,
+                    book.minor_units,
+                    "tax_lines",
+                )?;
+                (fb, ft)
+            } else {
+                (*base, amount)
+            };
             tax_total = tax_total + amount;
-            taxes.push(json!({"tenant_id":tenant,"company_id":company,"line_number":i+1,"tax_code_id":id,"tax_code":code.code,"rate":code.rate,"account_id":code.account_id,"taxable_amount":base,"tax_amount":amount}));
+            functional_tax_total = functional_tax_total + func_tax;
+            taxes.push(json!({"tenant_id":tenant,"company_id":company,"line_number":i+1,"tax_code_id":id,"tax_code":code.code,"rate":code.rate,"account_id":code.account_id,"taxable_amount":base,"tax_amount":amount,"functional_taxable_amount":func_base,"functional_tax_amount":func_tax}));
         }
-        let total = checked(net + tax_total, book.minor_units, "total", true)?;
+        let total = checked(net + tax_total, txn_units, "total", true)?;
+        let (functional_total_net, functional_total_tax, functional_total) =
+            if currency_spec.is_foreign {
+                let f_total = currency::convert_to_functional(
+                    total.amount(),
+                    exchange_rate,
+                    book.minor_units,
+                    "total",
+                )?;
+                let f_tax = checked(functional_tax_total, book.minor_units, "tax_lines", false)?;
+                let f_net = checked(f_total - f_tax, book.minor_units, "total_net", true)?;
+                (f_net, f_tax, f_total)
+            } else {
+                (net, tax_total, total)
+            };
         let mut capacity =
             note_capacity(c, tenant, company, bill, input.document_date, total).await?;
         if bill.is_some() {
             capacity["order_line_quantities"] = json!(quantity_capacity);
         }
         let kind = if bill.is_some() { "debit_note" } else { "bill" };
-        let header = json!({"tenant_id":tenant,"company_id":company,"document_type":kind,"status":"draft","corrects_document_id":bill,"party_key":key,"party_code":code,"party_name":name,"party_tax_id":tax_id,"party_registration_id":registration,"party_address":address,"party_document_number":number,"document_date":input.document_date.to_string(),"due_date":due.to_string(),"currency_code":book.currency_code,"description":description,"total_net":net,"total_tax":tax_total,"total":total,"created_by_user_id":actor,"created_by_impersonator_id":imp});
+        let header = json!({"tenant_id":tenant,"company_id":company,"document_type":kind,"status":"draft","corrects_document_id":bill,"party_key":key,"party_code":code,"party_name":name,"party_tax_id":tax_id,"party_registration_id":registration,"party_address":address,"party_document_number":number,"document_date":input.document_date.to_string(),"due_date":due.to_string(),"currency_code":currency_spec.code,"book_currency_code":book.currency_code,"exchange_rate":exchange_rate.normalize().to_string(),"description":description,"total_net":net,"total_tax":tax_total,"total":total,"functional_total_net":functional_total_net,"functional_total_tax":functional_total_tax,"functional_total":functional_total,"created_by_user_id":actor,"created_by_impersonator_id":imp});
         Ok((header, lines, taxes, capacity))
     }
     pub(super) async fn create_document_on(
@@ -424,6 +530,23 @@ impl Payables {
         let (mut header, lines, taxes, _) = self
             .prepare_document(tx.sql(), s, company, bill, input, None)
             .await?;
+        let doc_ccy = header["currency_code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let book_ccy = header["book_currency_code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        currency::mark_used_on(
+            &self.currencies,
+            tx,
+            s,
+            &book_ccy,
+            &doc_ccy,
+            "currency_code",
+        )
+        .await?;
         if bill.is_none() {
             let vendor = self
                 .vendor_on(
@@ -698,23 +821,16 @@ impl Payables {
             d.total,
         )
         .await?;
+        let book = self.ledger.get_book_on(c, s, company).await?;
         let mut matched = None;
         if d.document_type == "bill" && d.lines.iter().any(|l| l.order_line_id.is_some()) {
             let settings = store::settings(c, s.tenant(), company)
                 .await?
                 .ok_or(PayablesError::PayablesNotConfigured)?
                 .1;
-            let book = self.ledger.get_book_on(c, s, company).await?;
-            let lines = matching::evaluate(
-                c,
-                s.tenant(),
-                company,
-                &d,
-                &settings,
-                &book.currency_code,
-                self.order_source,
-            )
-            .await?;
+            let lines =
+                matching::evaluate(c, s.tenant(), company, &d, &settings, self.order_source)
+                    .await?;
             if !lines.iter().all(|l| l.exceptions.is_empty())
                 && !matching::covered(&approved_lines(&d), &lines)
             {
@@ -755,29 +871,7 @@ impl Payables {
             }
         };
         let debit = d.document_type == "bill";
-        let side = |id, amount| {
-            if debit {
-                NewLine::debit(id, amount)
-            } else {
-                NewLine::credit(id, amount)
-            }
-        };
-        let mut lines: Vec<NewLine> = d
-            .lines
-            .iter()
-            .map(|l| side(l.account_id, l.amount).described(&l.description))
-            .collect();
-        lines.extend(
-            d.tax_lines
-                .iter()
-                .filter(|t| !t.tax_amount.is_zero())
-                .map(|t| side(t.account_id, t.tax_amount).described(&t.tax_code)),
-        );
-        lines.push(if debit {
-            NewLine::credit(payable, d.total)
-        } else {
-            NewLine::debit(payable, d.total)
-        });
+        let lines = fx_posting::document_entry_lines(&d, payable, book.minor_units)?;
         let description = if debit {
             format!(
                 "Bill {} from {}",

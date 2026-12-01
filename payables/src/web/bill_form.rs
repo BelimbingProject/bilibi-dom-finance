@@ -43,6 +43,9 @@ struct Draft {
     due: String,
     /// What the vendor's terms last put in `due`.
     filled_due: String,
+    currency: String,
+    exchange_rate: String,
+    rate_note: String,
     description: String,
     lines: Vec<Line>,
     next: u32,
@@ -74,6 +77,7 @@ pub(super) struct BillForm {
     suppliers: Vec<Vendor>,
     accounts: Vec<Account>,
     taxes: Vec<TaxCode>,
+    currencies: Vec<super::fx::CurrencyOption>,
     units: Option<MinorUnits>,
     currency: String,
     unavailable: Option<&'static str>,
@@ -96,10 +100,33 @@ impl BillForm {
             suppliers: vec![],
             accounts: vec![],
             taxes: vec![],
+            currencies: vec![],
             units: None,
             currency: String::new(),
             unavailable: None,
         })
+    }
+
+    fn doc_currency(&self) -> &str {
+        if self.draft.currency.is_empty() {
+            &self.currency
+        } else {
+            &self.draft.currency
+        }
+    }
+
+    fn doc_units(&self) -> Option<MinorUnits> {
+        let code = self.doc_currency();
+        self.currencies
+            .iter()
+            .find(|c| c.code == code)
+            .map(|c| c.minor_units)
+            .or(self.units)
+    }
+
+    fn is_foreign(&self) -> bool {
+        let code = self.doc_currency();
+        !code.is_empty() && !self.currency.is_empty() && code != self.currency
     }
 
     pub(super) async fn reload(
@@ -121,7 +148,18 @@ impl BillForm {
             }
         };
         self.units = Some(book.minor_units);
-        self.currency = book.currency_code;
+        self.currency = book.currency_code.clone();
+        self.currencies = self
+            .pages
+            .currency_options(
+                db,
+                scope,
+                Some(&super::fx::BookCurrency {
+                    code: book.currency_code,
+                    minor_units: book.minor_units,
+                }),
+            )
+            .await;
         self.accounts = self
             .pages
             .ledger
@@ -212,14 +250,24 @@ impl BillForm {
 
     /// The first values of the form: today, or the draft being corrected.
     async fn start(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        let units = self.units.ok_or(Error::Internal)?;
+        let book_units = self.units.ok_or(Error::Internal)?;
         let mut draft = Draft::default();
         match (&self.source, self.note) {
             (Some(d), false) => {
+                let doc_units = self
+                    .currencies
+                    .iter()
+                    .find(|c| c.code == d.currency_code)
+                    .map(|c| c.minor_units)
+                    .unwrap_or(book_units);
                 draft.vendor = d.vendor_id.map(|id| id.to_string()).unwrap_or_default();
                 draft.number = d.party_document_number.clone().unwrap_or_default();
                 draft.date = d.document_date.to_string();
                 draft.due = d.due_date.to_string();
+                draft.currency = d.currency_code.clone();
+                if d.currency_code != self.currency {
+                    draft.exchange_rate = d.exchange_rate.normalize().to_string();
+                }
                 draft.description = d.description.clone().unwrap_or_default();
                 for l in &d.lines {
                     draft.add_line();
@@ -227,11 +275,20 @@ impl BillForm {
                     line.description = l.description.clone();
                     line.account = l.account_id.to_string();
                     line.tax = l.tax_code_id.map(|t| t.to_string()).unwrap_or_default();
-                    line.amount = l.amount.shown(units);
+                    line.amount = l.amount.shown(doc_units);
                 }
+            }
+            (Some(b), true) => {
+                draft.date = self.pages.today(db, scope).await?.to_string();
+                draft.currency = b.currency_code.clone();
+                if b.currency_code != self.currency {
+                    draft.exchange_rate = b.exchange_rate.normalize().to_string();
+                }
+                draft.add_line();
             }
             _ => {
                 draft.date = self.pages.today(db, scope).await?.to_string();
+                draft.currency = self.currency.clone();
                 draft.add_line();
             }
         }
@@ -240,8 +297,8 @@ impl BillForm {
         Ok(())
     }
 
-    /// Reads the browser's fields into the draft.
-    fn read(&mut self, v: &Value) {
+    /// Reads the browser's fields into the draft. Returns whether currency or date changed.
+    fn read(&mut self, v: &Value) -> (bool, bool) {
         let mut fields: HashMap<&str, &str> = HashMap::new();
         let mut lines: BTreeMap<u32, Line> = BTreeMap::new();
         let mut any_line = false;
@@ -282,11 +339,25 @@ impl BillForm {
             }
         };
         let previous = d.vendor.clone();
+        let prev_currency = d.currency.clone();
+        let prev_date = d.date.clone();
         take(&fields, "vendor", &mut d.vendor);
         take(&fields, "number", &mut d.number);
         take(&fields, "date", &mut d.date);
         take(&fields, "due", &mut d.due);
+        if !self.note {
+            take(&fields, "currency", &mut d.currency);
+            d.currency = d.currency.trim().to_ascii_uppercase();
+            if d.currency.is_empty() {
+                d.currency = self.currency.clone();
+            }
+        }
+        take(&fields, "exchange_rate", &mut d.exchange_rate);
         take(&fields, "description", &mut d.description);
+        if d.currency == self.currency {
+            d.exchange_rate.clear();
+            d.rate_note.clear();
+        }
         if any_line {
             let before = std::mem::take(&mut d.lines);
             d.lines = lines.into_values().collect();
@@ -331,6 +402,51 @@ impl BillForm {
                 }
             }
         }
+        let currency_changed = prev_currency != self.draft.currency;
+        let date_changed = prev_date != self.draft.date;
+        (currency_changed, date_changed)
+    }
+
+    async fn refresh_spot_rate(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        force: bool,
+    ) {
+        if !self.is_foreign() {
+            self.draft.exchange_rate.clear();
+            self.draft.rate_note.clear();
+            return;
+        }
+        if !force && !self.draft.exchange_rate.trim().is_empty() {
+            return;
+        }
+        let code = self.doc_currency().to_owned();
+        let date = self.draft.date.clone();
+        if date.trim().is_empty() {
+            return;
+        }
+        match self
+            .pages
+            .lookup_spot_rate(db, scope, &code, &self.currency, &date)
+            .await
+        {
+            Some((rate, effective)) => {
+                self.draft.rate_note =
+                    super::fx::spot_rate_hint(&rate, &effective, &code, &self.currency);
+                self.draft.exchange_rate = rate;
+            }
+            None => {
+                if force {
+                    self.draft.exchange_rate.clear();
+                }
+                self.draft.rate_note = format!(
+                    "No spot rate on or before {}. Enter an exchange rate (1 {code} = ? {}).",
+                    bilibi_finance_ledger::dates::display_text(&date),
+                    self.currency
+                );
+            }
+        }
     }
 
     /// The contract's input, leaving out what the person left blank so its
@@ -348,6 +464,12 @@ impl BillForm {
         put(&mut v, "party_document_number", &d.number);
         put(&mut v, "document_date", &d.date);
         put(&mut v, "due_date", &d.due);
+        if !self.note && !d.currency.trim().is_empty() {
+            put(&mut v, "currency_code", &d.currency);
+        }
+        if self.is_foreign() {
+            put(&mut v, "exchange_rate", &d.exchange_rate);
+        }
         put(&mut v, "description", &d.description);
         v["lines"] = json!(d
             .lines
@@ -375,7 +497,7 @@ impl BillForm {
     /// Net, tax by code and total as the facade will work them out: tax is
     /// rounded half up once per code.
     fn totals(&self) -> Option<(Money, Money, Money, bool)> {
-        let units = self.units?;
+        let units = self.doc_units()?;
         let mut net = Decimal::ZERO;
         let mut bases: Vec<(i64, Decimal)> = vec![];
         let mut complete = true;
@@ -424,6 +546,8 @@ impl BillForm {
             "party_document_number" => top("number", "Supplier's invoice number"),
             "document_date" => top("date", "Date"),
             "due_date" => top("due", "Due date"),
+            "currency_code" => top("currency", "Currency"),
+            "exchange_rate" => top("exchange-rate", "Exchange rate"),
             "description" => top("description", "Description"),
             "lines" => Some(("payables-record-add-line".into(), "Lines".into())),
             _ => {
@@ -576,7 +700,9 @@ impl BillForm {
     }
 
     fn body(&self) -> Result<String> {
-        let units = self.units.ok_or(Error::Internal)?;
+        let book_units = self.units.ok_or(Error::Internal)?;
+        let units = self.doc_units().unwrap_or(book_units);
+        let doc_currency = self.doc_currency();
         let d = &self.draft;
         let field = |key: &str, element: &str, label: &str, value: &str| {
             Field::in_form(PREFIX, key)
@@ -636,6 +762,18 @@ impl BillForm {
             })?),
             _ => None,
         };
+        let currency_picker = if self.note {
+            None
+        } else {
+            Some(
+                Combobox::new("payables-record-currency", format!("{PREFIX}[currency]"))
+                    .label("Currency")
+                    .aria_label("Currency")
+                    .value(doc_currency)
+                    .options(super::fx::currency_choices(&self.currencies))
+                    .errors(self.errors_for("payables-record-currency")),
+            )
+        };
         let mut document = vec![
             field(
                 "number",
@@ -659,6 +797,25 @@ impl BillForm {
                 }),
             field("description", "description", "Description", &d.description),
         ];
+        if self.is_foreign() {
+            let hint = if d.rate_note.is_empty() {
+                format!("1 {doc_currency} = ? {}", self.currency)
+            } else {
+                d.rate_note.clone()
+            };
+            document.insert(
+                3,
+                field(
+                    "exchange_rate",
+                    "exchange-rate",
+                    &format!("Exchange rate ({doc_currency} → {})", self.currency),
+                    &d.exchange_rate,
+                )
+                .attr("inputmode", "decimal")
+                .attr("data-debounce", "400")
+                .hint(hint),
+            );
+        }
         if !self.note {
             document[0] = document[0].clone().required();
         }
@@ -737,17 +894,35 @@ impl BillForm {
         };
         let totals = match self.totals() {
             Some((net, tax, total, complete)) => {
-                let shown = |m: Money| format!("{} {}", m.display(units), self.currency);
+                let shown = |m: Money| format!("{} {doc_currency}", m.display(units));
+                let mut items = vec![
+                    plain("Net", &shown(net)),
+                    plain("Tax", &shown(tax)),
+                    plain(
+                        if complete { "Total" } else { "Total so far" },
+                        &shown(total),
+                    ),
+                ];
+                if self.is_foreign() {
+                    if let Ok(rate) =
+                        crate::currency::parse_rate_text(&d.exchange_rate, "exchange_rate")
+                    {
+                        if let Ok(func) = crate::currency::convert_to_functional(
+                            total.amount(),
+                            rate,
+                            book_units,
+                            "exchange_rate",
+                        ) {
+                            items.push(plain(
+                                "Book equivalent",
+                                &format!("{} {}", func.display(book_units), self.currency),
+                            ));
+                        }
+                    }
+                }
                 Some(render(Facts {
                     id: "payables-record-totals",
-                    items: vec![
-                        plain("Net", &shown(net)),
-                        plain("Tax", &shown(tax)),
-                        plain(
-                            if complete { "Total" } else { "Total so far" },
-                            &shown(total),
-                        ),
-                    ],
+                    items,
                 })?)
             }
             None => None,
@@ -808,6 +983,7 @@ impl BillForm {
             suppliers,
             party,
             source_facts,
+            currency_picker,
             document,
             lines,
             add_line,
@@ -833,7 +1009,10 @@ impl BillForm {
         let kind = v["type"].as_str().ok_or(Error::Invalid)?;
         match kind {
             "edit" => {
-                self.read(v);
+                let (currency_changed, date_changed) = self.read(v);
+                if currency_changed || date_changed {
+                    self.refresh_spot_rate(db, scope, true).await;
+                }
                 self.errors.clear();
                 self.notice = None;
             }
@@ -917,6 +1096,7 @@ struct View {
     suppliers: Option<Combobox>,
     party: Vec<Field>,
     source_facts: Option<Html>,
+    currency_picker: Option<Combobox>,
     document: Vec<Field>,
     lines: Vec<LineView>,
     add_line: Option<Html>,

@@ -55,6 +55,7 @@ pub struct BatchExportContext {
     pub reference: Option<String>,
     pub description: Option<String>,
     pub total_amount: Money,
+    pub functional_total_amount: Money,
     pub items: Vec<BatchExportItem>,
 }
 
@@ -74,6 +75,10 @@ pub struct BatchExportItem {
     #[serde(deserialize_with = "crate::read_money")]
     pub amount: Money,
     pub currency_code: String,
+    #[serde(serialize_with = "crate::currency::as_decimal_text")]
+    pub exchange_rate: Decimal,
+    #[serde(deserialize_with = "crate::read_money")]
+    pub functional_amount: Money,
     pub payment_reference: Option<String>,
     pub document_numbers: Vec<String>,
 }

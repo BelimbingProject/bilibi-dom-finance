@@ -132,7 +132,7 @@ pub(crate) async fn settings(
     tenant: i64,
     company: i64,
 ) -> DbResult<Option<(i64, Settings)>> {
-    let r=c.query_opt("SELECT id,payable_account_id,quantity_tolerance_kind,quantity_tolerance,price_tolerance_kind,price_tolerance FROM finance_payables_settings WHERE tenant_id=$1 AND company_id=$2",&[&tenant,&company]).await?;
+    let r=c.query_opt("SELECT id,payable_account_id,quantity_tolerance_kind,quantity_tolerance,price_tolerance_kind,price_tolerance,realized_fx_gain_account_id,realized_fx_loss_account_id FROM finance_payables_settings WHERE tenant_id=$1 AND company_id=$2",&[&tenant,&company]).await?;
     Ok(r.map(|r| {
         (
             r.get(0),
@@ -140,6 +140,8 @@ pub(crate) async fn settings(
                 payable_account_id: r.get(1),
                 quantity_tolerance: tolerance(&r, 2, 3),
                 price_tolerance: tolerance(&r, 4, 5),
+                realized_fx_gain_account_id: r.get(6),
+                realized_fx_loss_account_id: r.get(7),
             },
         )
     }))
@@ -157,7 +159,9 @@ fn tolerance(r: &Row, k: usize, v: usize) -> Option<Tolerance> {
 pub(crate) fn settings_json(s: &Settings) -> Value {
     json!({"payable_account_id":s.payable_account_id,
         "quantity_tolerance_kind":s.quantity_tolerance.as_ref().map(|t|t.kind),"quantity_tolerance":s.quantity_tolerance.as_ref().map(|t|t.value),
-        "price_tolerance_kind":s.price_tolerance.as_ref().map(|t|t.kind),"price_tolerance":s.price_tolerance.as_ref().map(|t|t.value)})
+        "price_tolerance_kind":s.price_tolerance.as_ref().map(|t|t.kind),"price_tolerance":s.price_tolerance.as_ref().map(|t|t.value),
+        "realized_fx_gain_account_id":s.realized_fx_gain_account_id,
+        "realized_fx_loss_account_id":s.realized_fx_loss_account_id})
 }
 pub(crate) async fn taxes(
     c: &dyn OperationClient,
@@ -191,6 +195,15 @@ fn amount(r: &Value, k: &str) -> DbResult<Money> {
     let d = Decimal::from_str_exact(&r[k].to_string()).map_err(|_| Error::Invalid)?;
     money(d)
 }
+pub(crate) fn decimal_value(r: &Value, k: &str) -> DbResult<Decimal> {
+    let s = r[k]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| r[k].to_string());
+    Decimal::from_str_exact(&s)
+        .map(|d| d.normalize())
+        .map_err(|_| Error::Invalid)
+}
 pub(crate) async fn document(
     c: &dyn OperationClient,
     tenant: i64,
@@ -215,20 +228,22 @@ pub(crate) async fn document_record(
     let Some(row)=c.query_opt("SELECT to_jsonb(d) FROM finance_payables_documents d WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await? else {return Ok(None)};
     let v: Value = row.get(0);
     let mut lines = Vec::new();
-    for r in c.query("SELECT id,line_number,description,account_id,amount,tax_code_id,external_order_line_id,order_line_id,quantity FROM finance_payables_document_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await? {
-        lines.push(DocumentLine {id:r.get(0),line_number:r.get(1),description:r.get(2),account_id:r.get(3),amount:money(r.get(4))?,tax_code_id:r.get(5),external_order_line_id:r.get(6),order_line_id:r.get(7),quantity:r.get(8)});
+    for r in c.query("SELECT id,line_number,description,account_id,amount,functional_amount,tax_code_id,external_order_line_id,order_line_id,quantity FROM finance_payables_document_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await? {
+        lines.push(DocumentLine {id:r.get(0),line_number:r.get(1),description:r.get(2),account_id:r.get(3),amount:money(r.get(4))?,functional_amount:money(r.get(5))?,tax_code_id:r.get(6),external_order_line_id:r.get(7),order_line_id:r.get(8),quantity:r.get(9)});
     }
     let mut tax_lines = Vec::new();
-    for r in c.query("SELECT id,line_number,tax_code_id,tax_code,rate,account_id,taxable_amount,tax_amount FROM finance_payables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await? {
-        tax_lines.push(TaxLine {id:r.get(0),line_number:r.get(1),tax_code_id:r.get(2),tax_code:r.get(3),rate:r.get(4),account_id:r.get(5),taxable_amount:money(r.get(6))?,tax_amount:money(r.get(7))?});
+    for r in c.query("SELECT id,line_number,tax_code_id,tax_code,rate,account_id,taxable_amount,tax_amount,functional_taxable_amount,functional_tax_amount FROM finance_payables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await? {
+        tax_lines.push(TaxLine {id:r.get(0),line_number:r.get(1),tax_code_id:r.get(2),tax_code:r.get(3),rate:r.get(4),account_id:r.get(5),taxable_amount:money(r.get(6))?,tax_amount:money(r.get(7))?,functional_taxable_amount:money(r.get(8))?,functional_tax_amount:money(r.get(9))?});
     }
     let status = text(&v, "status")?;
     let kind = text(&v, "document_type")?;
-    let outstanding = if ["bill", "opening_credit"].contains(&kind.as_str()) && status == "posted" {
-        Some(outstanding(c, tenant, company, id).await?)
-    } else {
-        None
-    };
+    let (outstanding, functional_outstanding) =
+        if ["bill", "opening_credit"].contains(&kind.as_str()) && status == "posted" {
+            let (txn, func) = outstanding_both(c, tenant, company, id).await?;
+            (Some(txn), Some(func))
+        } else {
+            (None, None)
+        };
     Ok(Some(Document {
         settlements:c.query("SELECT to_jsonb(e)-'review' FROM finance_payables_settlements e WHERE e.tenant_id=$1 AND e.company_id=$2 AND (e.credit_document_id=$3 OR e.target_document_id=$3) ORDER BY e.settlement_number",&[&tenant,&company,&id]).await?.iter().map(|r|r.get(0)).collect(),
         opening: c.query_opt("SELECT i.source_facts || jsonb_build_object('source_reference',b.source_reference,'conversion_date',b.conversion_date::text,'batch_id',b.id,'replaced_by_batch_id',(SELECT x.batch_id FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=b.id)) FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.id=i.batch_id AND b.tenant_id=$1 AND b.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=$3",&[&tenant,&company,&id]).await?.map(|r|r.get(0)),
@@ -252,10 +267,15 @@ pub(crate) async fn document_record(
             .map_err(|_| Error::Invalid)?,
         due_date: text(&v, "due_date")?.parse().map_err(|_| Error::Invalid)?,
         currency_code: text(&v, "currency_code")?,
+        book_currency_code: text(&v, "book_currency_code")?,
+        exchange_rate: decimal_value(&v, "exchange_rate")?,
         description: opt_text(&v, "description"),
         total_net: amount(&v, "total_net")?,
         total_tax: amount(&v, "total_tax")?,
         total: amount(&v, "total")?,
+        functional_total_net: amount(&v, "functional_total_net")?,
+        functional_total_tax: amount(&v, "functional_total_tax")?,
+        functional_total: amount(&v, "functional_total")?,
         created_by_user_id: int(&v, "created_by_user_id")?,
         created_by_impersonator_id: opt_int(&v, "created_by_impersonator_id"),
         created_at: text(&v, "created_at")?,
@@ -276,6 +296,7 @@ pub(crate) async fn document_record(
         tax_lines,
         debit_note_ids: Vec::new(),
         outstanding,
+        functional_outstanding,
         match_status: None,
         match_events: match_events(c, tenant, company, id, true).await?,
     })
@@ -351,20 +372,15 @@ pub(crate) async fn record_match(
 }
 /// With only documents in NP1, debit notes are the reductions. NP3 extends
 /// this date-window minimum with allocations and reversal events.
-pub(crate) async fn outstanding(
+pub(crate) async fn outstanding_both(
     c: &dyn OperationClient,
     tenant: i64,
     company: i64,
     bill: i64,
-) -> DbResult<Money> {
-    if c.query_opt("SELECT i.id FROM finance_payables_opening_items i JOIN finance_payables_opening_decisions x ON x.replaces_batch_id=i.batch_id AND x.tenant_id=$1 AND x.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=$3",&[&tenant,&company,&bill]).await?.is_some() {return Ok(Money::ZERO);}
-    crate::balances::owed(
-        c,
-        tenant,
-        company,
-        bill,
-        jiff::civil::date(9999, 12, 31),
-        i64::MAX,
-    )
-    .await
+) -> DbResult<(Money, Money)> {
+    if c.query_opt("SELECT i.id FROM finance_payables_opening_items i JOIN finance_payables_opening_decisions x ON x.replaces_batch_id=i.batch_id AND x.tenant_id=$1 AND x.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=$3",&[&tenant,&company,&bill]).await?.is_some() {return Ok((Money::ZERO, Money::ZERO));}
+    let far = jiff::civil::date(9999, 12, 31);
+    let txn = crate::balances::owed(c, tenant, company, bill, far, i64::MAX).await?;
+    let func = crate::balances::owed_functional(c, tenant, company, bill, far, i64::MAX).await?;
+    Ok((txn, func))
 }

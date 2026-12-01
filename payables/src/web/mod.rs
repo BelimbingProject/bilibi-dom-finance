@@ -8,6 +8,7 @@ mod bills;
 mod credits;
 mod downloads;
 mod format;
+mod fx;
 mod opening;
 mod payment;
 mod payment_batch;

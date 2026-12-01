@@ -165,6 +165,8 @@ async fn main() -> Outcome<()> {
                     payable_account_id: payable,
                     quantity_tolerance: None,
                     price_tolerance: None,
+                    realized_fx_gain_account_id: None,
+                    realized_fx_loss_account_id: None,
                 },
                 reason: None,
             },
@@ -307,6 +309,7 @@ async fn main() -> Outcome<()> {
                 vendor_id: Some(vendor_b),
                 supplier_key: None,
                 paid_from_account_id: cash,
+                exchange_rate: None,
                 reference: Some("PAY-UNAPPROVED".into()),
                 description: None,
                 allocations: vec![AllocationInput {
@@ -373,7 +376,7 @@ async fn main() -> Outcome<()> {
             c,
             "double-batch partial unique index",
             &format!(
-                "BEGIN; SELECT id FROM companies WHERE tenant_id=1 AND id={COMPANY} FOR UPDATE; INSERT INTO finance_payables_payment_batches(id,tenant_id,company_id,payment_date,paid_from_account_id,currency_code,format_key,status,item_count,total_amount,created_by_user_id) VALUES(999,1,{COMPANY},'2026-11-12',{cash},'MYR','generic_csv','draft',1,1250.00,4); INSERT INTO finance_payables_payment_batch_items(tenant_id,company_id,batch_id,line_number,request_id,payment_id,party_key,party_code,party_name,amount,currency_code,status) VALUES(1,{COMPANY},999,1,{},{},'{}','{}','{}',1250.00,'MYR','pending'); COMMIT;",
+                "BEGIN; SELECT id FROM companies WHERE tenant_id=1 AND id={COMPANY} FOR UPDATE; INSERT INTO finance_payables_payment_batches(id,tenant_id,company_id,payment_date,paid_from_account_id,currency_code,format_key,status,item_count,total_amount,functional_total_amount,created_by_user_id) VALUES(999,1,{COMPANY},'2026-11-12',{cash},'MYR','generic_csv','draft',1,1250.00,1250.00,4); INSERT INTO finance_payables_payment_batch_items(tenant_id,company_id,batch_id,line_number,request_id,payment_id,party_key,party_code,party_name,amount,currency_code,exchange_rate,functional_amount,status) VALUES(1,{COMPANY},999,1,{},{},'{}','{}','{}',1250.00,'MYR',1,1250.00,'pending'); COMMIT;",
                 req_a.id, pay_a.id, item0.party_key, item0.party_code, item0.party_name
             ),
             "duplicate key",
@@ -393,7 +396,7 @@ async fn main() -> Outcome<()> {
             c,
             "batched payment reversal trigger",
             &format!(
-                "BEGIN; SELECT id FROM companies WHERE tenant_id=1 AND id={COMPANY} FOR UPDATE; INSERT INTO finance_payables_payments(tenant_id,company_id,payment_date,party_key,party_name,paid_from_account_id,amount,currency_code,reverses_payment_id,entry_id,entry_number,posted_by_user_id) VALUES(1,{COMPANY},'2026-11-15','{}','North Paper',{cash},1250.00,'MYR',{},{},{},4); COMMIT;",
+                "BEGIN; SELECT id FROM companies WHERE tenant_id=1 AND id={COMPANY} FOR UPDATE; INSERT INTO finance_payables_payments(tenant_id,company_id,payment_date,party_key,party_name,paid_from_account_id,amount,currency_code,exchange_rate,functional_amount,reverses_payment_id,entry_id,entry_number,posted_by_user_id) VALUES(1,{COMPANY},'2026-11-15','{}','North Paper',{cash},1250.00,'MYR',1,1250.00,{},{},{},4); COMMIT;",
                 pay_a.party_key, pay_a.id, pay_a.entry_id, pay_a.entry_number
             ),
             "active or bank-accepted payment batch",

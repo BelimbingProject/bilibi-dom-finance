@@ -52,7 +52,17 @@ impl Payments {
         let mut rows = Vec::with_capacity(self.batches.len());
         for b in &self.batches {
             let account = self.account_label(b.paid_from_account_id);
-            let total = format!("{} {}", b.total_amount.display(self.units), b.currency_code);
+            let batch_units =
+                super::super::fx::minor_units_for(&self.units_map, self.units, &b.currency_code);
+            let total = super::super::fx::format_amount_pair(
+                b.total_amount,
+                batch_units,
+                &b.currency_code,
+                b.functional_total_amount,
+                self.units,
+                &self.book_currency,
+                true,
+            );
             let mut row_actions = Vec::new();
             if b.has_export {
                 row_actions.push(RecordAction::local(

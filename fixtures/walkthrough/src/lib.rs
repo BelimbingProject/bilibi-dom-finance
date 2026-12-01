@@ -29,6 +29,7 @@ pub mod attachments;
 pub mod charts;
 pub mod controls;
 pub mod matching;
+pub mod multi_currency_payables;
 pub mod payables;
 pub mod payment_batches;
 pub mod payments;

@@ -6,10 +6,10 @@ use crate::{
 };
 use bilibi_database::Db;
 use bilibi_finance_ledger::{
-    AccountType, Approval, EntryOwner, NewEntry, NewLine, PostOptions, Preparer, Reversal,
+    AccountType, Approval, EntryOwner, NewEntry, PostOptions, Preparer, Reversal,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct AllocationInput {
@@ -21,6 +21,12 @@ pub struct Allocation {
     pub line_number: i32,
     pub document_id: i64,
     pub amount: Money,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub functional_booking_amount: Option<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub functional_settlement_amount: Option<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub realized_fx_gain_loss: Option<Money>,
 }
 #[derive(Clone, Debug)]
 pub struct NewPayment {
@@ -28,6 +34,10 @@ pub struct NewPayment {
     pub vendor_id: Option<i64>,
     pub supplier_key: Option<String>,
     pub paid_from_account_id: i64,
+    /// Optional settlement exchange rate (`1 payment_currency = rate book`).
+    /// When omitted on foreign-currency payments, resolved from Ledger's `spot`
+    /// rate on or before `payment_date`.
+    pub exchange_rate: Option<Decimal>,
     pub reference: Option<String>,
     pub description: Option<String>,
     pub allocations: Vec<AllocationInput>,
@@ -45,6 +55,10 @@ pub struct PaymentRequest {
     pub paid_from_account_id: i64,
     pub amount: Money,
     pub currency_code: String,
+    pub book_currency_code: String,
+    #[serde(serialize_with = "currency::as_decimal_text")]
+    pub exchange_rate: Decimal,
+    pub functional_amount: Money,
     pub reference: Option<String>,
     pub description: Option<String>,
     pub allocations: Vec<Allocation>,
@@ -76,6 +90,11 @@ pub struct Payment {
     pub paid_from_account_id: i64,
     pub amount: Money,
     pub currency_code: String,
+    pub book_currency_code: String,
+    #[serde(serialize_with = "currency::as_decimal_text")]
+    pub exchange_rate: Decimal,
+    pub functional_amount: Money,
+    pub realized_fx_gain_loss: Money,
     pub reference: Option<String>,
     pub description: Option<String>,
     pub reverses_payment_id: Option<i64>,
@@ -179,9 +198,18 @@ impl Payables {
         input: &NewPayment,
     ) -> Result<PaymentRequest> {
         join(tx, s, company, SUBMIT_PAYMENTS).await?;
-        let (mut value, _) = self
+        let (mut value, plan) = self
             .validate_payment(tx.sql(), s, company, input, false)
             .await?;
+        currency::mark_used_on(
+            &self.currencies,
+            tx,
+            s,
+            &plan.book_currency_code,
+            &plan.currency_code,
+            "currency_code",
+        )
+        .await?;
         value["submitted_by_user_id"] = json!(s.user());
         value["submitted_by_impersonator_id"] = json!(s.impersonator().map(|p| p.user()));
         let allocations = input.allocations.clone();
@@ -250,7 +278,7 @@ impl Payables {
             .check_approval(tx, s, company, &approval(&r, override_reason))
             .await?;
         let input = requested(&r);
-        let (mut value, groups) = self
+        let (mut value, plan) = self
             .validate_payment(tx.sql(), s, company, &input, true)
             .await?;
         // Reserve only the record ID; the database assigns the payment number.
@@ -262,17 +290,18 @@ impl Payables {
             )
             .await?
             .get(0);
-        let (new, mut options) = posting(&input, &value, &groups)?;
+        let (new, mut options) = posting(&input, &value, &plan)?;
         options.owner = Some(owner(payment_id));
         let entry = self
             .ledger
             .post_entry_in(tx, s, company, &new, &options)
             .await?;
+        value["realized_fx_gain_loss"] = json!(plan.total_realized_fx);
         value["entry_id"] = json!(entry.id);
         value["entry_number"] = json!(entry.entry_number);
         value["posted_by_user_id"] = json!(s.user());
         value["posted_by_impersonator_id"] = json!(s.impersonator().map(|p| p.user()));
-        insert_payment(tx, s, company, payment_id, value, input.allocations).await?;
+        insert_payment(tx, s, company, payment_id, value, plan.allocations).await?;
         decide(tx, s, company, id, "posted", None, Some(payment_id)).await?;
         payment(tx.sql(), s.tenant(), company, payment_id).await
     }
@@ -403,7 +432,7 @@ impl Payables {
             )
             .await?
             .get(0);
-        insert_payment(tx,s,company,payment_id,json!({"tenant_id":s.tenant(),"company_id":company,"payment_date":date.to_string(),"party_key":p.party_key,"party_name":p.party_name,"paid_from_account_id":p.paid_from_account_id,"amount":p.amount,"currency_code":p.currency_code,"reference":p.reference,"description":description,"reverses_payment_id":id,"entry_id":entry.id,"entry_number":entry.entry_number,"posted_by_user_id":s.user(),"posted_by_impersonator_id":s.impersonator().map(|p|p.user())}),vec![]).await?;
+        insert_payment(tx,s,company,payment_id,json!({"tenant_id":s.tenant(),"company_id":company,"payment_date":date.to_string(),"party_key":p.party_key,"party_name":p.party_name,"paid_from_account_id":p.paid_from_account_id,"amount":p.amount,"currency_code":p.currency_code,"book_currency_code":p.book_currency_code,"exchange_rate":p.exchange_rate.normalize().to_string(),"functional_amount":p.functional_amount,"realized_fx_gain_loss":-p.realized_fx_gain_loss,"reference":p.reference,"description":description,"reverses_payment_id":id,"entry_id":entry.id,"entry_number":entry.entry_number,"posted_by_user_id":s.user(),"posted_by_impersonator_id":s.impersonator().map(|p|p.user())}),vec![]).await?;
         payment(tx.sql(), s.tenant(), company, payment_id).await
     }
     pub(super) async fn validate_payment(
@@ -413,7 +442,7 @@ impl Payables {
         company: i64,
         input: &NewPayment,
         decided_request: bool,
-    ) -> Result<(Value, BTreeMap<i64, Money>)> {
+    ) -> Result<(Value, fx_posting::PaymentPlan)> {
         let book = self.ledger.get_book_on(c, s, company).await?;
         let accounts = self.ledger.list_accounts_on(c, s, company).await?;
         account(
@@ -430,6 +459,24 @@ impl Payables {
             .await?
             .ok_or_else(|| invalid("allocations", "is not a document of this company"))?;
         let key = first_bill.party.key.clone();
+        let pay_currency = first_bill.currency_code.clone();
+        let txn_units = currency::minor_units_for(c, &book, &pay_currency).await?;
+        let currency_spec = currency::CurrencySpec {
+            code: pay_currency.clone(),
+            minor_units: txn_units,
+            is_foreign: pay_currency != book.currency_code,
+        };
+        let exchange_rate = currency::resolve_exchange_rate_on(
+            &self.ledger,
+            c,
+            s,
+            company,
+            &book,
+            &currency_spec,
+            input.exchange_rate,
+            input.payment_date,
+        )
+        .await?;
         let owner = vendors::of_key(c, s.tenant(), company, &key).await?;
         if let Some(vendor) = input.vendor_id {
             self.vendor_on(c, s, company, vendor).await?;
@@ -466,11 +513,11 @@ impl Payables {
             return Err(invalid("allocations", "should have at most 500 item(s)"));
         }
         let mut seen = BTreeSet::new();
-        let mut groups = BTreeMap::new();
+        let mut items = Vec::with_capacity(input.allocations.len());
         let mut total = Money::ZERO;
         let mut latest: Option<(Date, i64, String)> = None;
         for (i, a) in input.allocations.iter().enumerate() {
-            let checked: Result<Document> = async {
+            let checked: Result<(Document, Money, Money, Money)> = async {
                 if !seen.insert(a.document_id) {
                     return Err(invalid("document_id", "is allocated twice"));
                 }
@@ -486,6 +533,12 @@ impl Payables {
                         "has another supplier key; pay each supplier key separately",
                     ));
                 }
+                if b.currency_code != pay_currency {
+                    return Err(invalid(
+                        "document_id",
+                        "has another currency; pay each currency separately",
+                    ));
+                }
                 crate::opening::settlement_date(
                     c,
                     s.tenant(),
@@ -498,7 +551,7 @@ impl Payables {
                 if b.document_date > input.payment_date {
                     return Err(invalid("document_id", "is dated after the payment"));
                 }
-                let amount = Money::new(a.amount.amount(), book.minor_units)
+                let amount = Money::new(a.amount.amount(), txn_units)
                     .map_err(|e| invalid("amount", e.to_string()))?;
                 if !amount.is_positive() {
                     return Err(invalid("amount", "must be greater than 0"));
@@ -508,10 +561,12 @@ impl Payables {
                 {
                     return Err(invalid("amount", "exceeds what is owed on the bill"));
                 }
-                Ok(b)
+                let (txn_rem, func_rem) =
+                    store::outstanding_both(c, s.tenant(), company, b.id).await?;
+                Ok((b, amount, txn_rem, func_rem))
             }
             .await;
-            let b = checked.map_err(|e| match e {
+            let (b, amount, txn_rem, func_rem) = checked.map_err(|e| match e {
                 PayablesError::Invalid(mut es) => {
                     for e in &mut es {
                         e.line = Some(i + 1);
@@ -520,24 +575,34 @@ impl Payables {
                 }
                 e => e,
             })?;
-            let group = groups
-                .entry(b.payable_account_id.ok_or(PayablesError::NotPostedBill)?)
-                .or_insert(Money::ZERO);
-            *group = *group + a.amount;
-            total = total + a.amount;
+            total = total + amount;
             if latest
                 .as_ref()
                 .is_none_or(|(date, id, _)| (b.document_date, b.id) > (*date, *id))
             {
-                latest = Some((b.document_date, b.id, b.party.name));
+                latest = Some((b.document_date, b.id, b.party.name.clone()));
             }
+            items.push((b, amount, txn_rem, func_rem));
         }
-        Money::new(total.amount(), book.minor_units)
-            .map_err(|e| invalid("amount", e.to_string()))?;
+        let total =
+            Money::new(total.amount(), txn_units).map_err(|e| invalid("amount", e.to_string()))?;
+        let settings = store::settings(c, s.tenant(), company)
+            .await?
+            .map(|(_, st)| st);
+        let plan = fx_posting::plan_payment(
+            &pay_currency,
+            &book.currency_code,
+            book.minor_units,
+            exchange_rate,
+            total,
+            &items,
+            settings.as_ref(),
+            &accounts,
+        )?;
         let name = latest.ok_or(PayablesError::InvalidOption)?.2;
         Ok((
-            json!({"tenant_id":s.tenant(),"company_id":company,"payment_date":input.payment_date.to_string(),"party_key":key,"party_name":name,"paid_from_account_id":input.paid_from_account_id,"amount":total,"currency_code":book.currency_code,"reference":reference,"description":description}),
-            groups,
+            json!({"tenant_id":s.tenant(),"company_id":company,"payment_date":input.payment_date.to_string(),"party_key":key,"party_name":name,"paid_from_account_id":input.paid_from_account_id,"amount":total,"currency_code":pay_currency,"book_currency_code":book.currency_code,"exchange_rate":exchange_rate.normalize().to_string(),"functional_amount":plan.total_functional,"reference":reference,"description":description}),
+            plan,
         ))
     }
     pub async fn get_payment_request(
@@ -726,6 +791,7 @@ pub(super) fn requested(r: &PaymentRequest) -> NewPayment {
         vendor_id: r.vendor_id,
         supplier_key: Some(r.party_key.clone()),
         paid_from_account_id: r.paid_from_account_id,
+        exchange_rate: Some(r.exchange_rate),
         reference: r.reference.clone(),
         description: r.description.clone(),
         allocations: r
@@ -741,31 +807,18 @@ pub(super) fn requested(r: &PaymentRequest) -> NewPayment {
 pub(super) fn posting(
     input: &NewPayment,
     value: &Value,
-    groups: &BTreeMap<i64, Money>,
+    plan: &fx_posting::PaymentPlan,
 ) -> Result<(NewEntry, PostOptions)> {
     let name = value["party_name"]
         .as_str()
         .ok_or(PayablesError::InvalidOption)?;
-    let amount = store::money(input.allocations.iter().map(|a| a.amount.amount()).sum())?;
-    let mut lines: Vec<_> = groups
-        .iter()
-        .map(|(id, a)| NewLine::debit(*id, *a).described(name))
-        .collect();
-    lines.push(NewLine::credit(input.paid_from_account_id, amount).described(name));
-    Ok((
-        NewEntry {
-            entry_date: input.payment_date,
-            description: input
-                .description
-                .clone()
-                .unwrap_or_else(|| format!("Payment to {name}").chars().take(500).collect()),
-            reference: input.reference.clone(),
-            lines,
-        },
-        PostOptions {
-            owner: None,
-            settlement_account_ids: groups.keys().copied().collect(),
-        },
+    Ok(fx_posting::payment_entry(
+        input.payment_date,
+        input.paid_from_account_id,
+        name,
+        input.reference.clone(),
+        input.description.clone(),
+        plan,
     ))
 }
 pub(super) fn owner(id: i64) -> EntryOwner {
@@ -780,7 +833,7 @@ async fn insert_payment(
     company: i64,
     id: i64,
     mut value: Value,
-    allocations: Vec<AllocationInput>,
+    allocations: Vec<fx_posting::PlannedAllocation>,
 ) -> Result<()> {
     let tenant = s.tenant();
     value["id"] = json!(id);
@@ -789,7 +842,7 @@ async fn insert_payment(
         let row=sql.query_one("INSERT INTO finance_payables_payments SELECT (jsonb_populate_record(NULL::finance_payables_payments,$1)).* RETURNING to_jsonb(finance_payables_payments)",&[&value]).await?;
         let row:Value=row.get(0);
         let mut changes=vec![bilibi_database::Change {kind:"finance.payables.payment".into(),id,old:Value::Null,new:row}];
-        for (i,a) in allocations.iter().enumerate() {let (_,change)=store::insert(sql,Table::Allocations,json!({"tenant_id":tenant,"company_id":company,"payment_id":id,"line_number":i+1,"document_id":a.document_id,"amount":a.amount})).await?;changes.push(change);}
+        for (i,a) in allocations.iter().enumerate() {let (_,change)=store::insert(sql,Table::Allocations,json!({"tenant_id":tenant,"company_id":company,"payment_id":id,"line_number":i+1,"document_id":a.document_id,"amount":a.txn_amount,"functional_booking_amount":a.functional_booking_amount,"functional_settlement_amount":a.functional_settlement_amount,"realized_fx_gain_loss":a.realized_fx_gain_loss})).await?;changes.push(change);}
         Ok(((),changes))
     })).await?;
     Ok(())
@@ -820,21 +873,35 @@ async fn allocations(
     id: i64,
     requests: bool,
 ) -> Result<Vec<Allocation>> {
-    let (table, key) = if requests {
-        ("finance_payables_payment_request_allocations", "request_id")
-    } else {
-        ("finance_payables_payment_allocations", "payment_id")
-    };
-    let rows=c.query(&format!("SELECT line_number,document_id,amount FROM {table} WHERE tenant_id=$1 AND company_id=$2 AND {key}=$3 ORDER BY line_number"),&[&tenant,&company,&id]).await?;
-    rows.iter()
-        .map(|r| {
-            Ok(Allocation {
-                line_number: r.get(0),
-                document_id: r.get(1),
-                amount: store::money(r.get(2))?,
+    if requests {
+        let rows=c.query("SELECT line_number,document_id,amount FROM finance_payables_payment_request_allocations WHERE tenant_id=$1 AND company_id=$2 AND request_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await?;
+        rows.iter()
+            .map(|r| {
+                Ok(Allocation {
+                    line_number: r.get(0),
+                    document_id: r.get(1),
+                    amount: store::money(r.get(2))?,
+                    functional_booking_amount: None,
+                    functional_settlement_amount: None,
+                    realized_fx_gain_loss: None,
+                })
             })
-        })
-        .collect()
+            .collect()
+    } else {
+        let rows=c.query("SELECT line_number,document_id,amount,functional_booking_amount,functional_settlement_amount,realized_fx_gain_loss FROM finance_payables_payment_allocations WHERE tenant_id=$1 AND company_id=$2 AND payment_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await?;
+        rows.iter()
+            .map(|r| {
+                Ok(Allocation {
+                    line_number: r.get(0),
+                    document_id: r.get(1),
+                    amount: store::money(r.get(2))?,
+                    functional_booking_amount: Some(store::money(r.get(3))?),
+                    functional_settlement_amount: Some(store::money(r.get(4))?),
+                    realized_fx_gain_loss: Some(store::money(r.get(5))?),
+                })
+            })
+            .collect()
+    }
 }
 // Codes are immutable Core facts already frozen on the allocated bills.
 async fn allocation_code(
@@ -858,7 +925,7 @@ pub(crate) async fn request(
     company: i64,
     id: i64,
 ) -> Result<PaymentRequest> {
-    let r=c.query_opt("SELECT request_number,payment_date::text,party_key,party_name,paid_from_account_id,amount,currency_code,reference,description,submitted_by_user_id,submitted_by_impersonator_id,submitted_at::text FROM finance_payables_payment_requests WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await?.ok_or(PayablesError::PaymentRequestNotFound)?;
+    let r=c.query_opt("SELECT request_number,payment_date::text,party_key,party_name,paid_from_account_id,amount,currency_code,book_currency_code,exchange_rate,functional_amount,reference,description,submitted_by_user_id,submitted_by_impersonator_id,submitted_at::text FROM finance_payables_payment_requests WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await?.ok_or(PayablesError::PaymentRequestNotFound)?;
     let decision=c.query_opt("SELECT event,reason,payment_id,actor_user_id,actor_impersonator_id,occurred_at::text FROM finance_payables_payment_request_events WHERE tenant_id=$1 AND company_id=$2 AND request_id=$3",&[&tenant,&company,&id]).await?.map(|e|PaymentDecision {event:e.get(0),reason:e.get(1),payment_id:e.get(2),actor_user_id:e.get(3),actor_impersonator_id:e.get(4),occurred_at:e.get(5)});
     Ok(PaymentRequest {
         id,
@@ -871,11 +938,14 @@ pub(crate) async fn request(
         paid_from_account_id: r.get(4),
         amount: store::money(r.get(5))?,
         currency_code: r.get(6),
-        reference: r.get(7),
-        description: r.get(8),
-        submitted_by_user_id: r.get(9),
-        submitted_by_impersonator_id: r.get(10),
-        submitted_at: r.get(11),
+        book_currency_code: r.get(7),
+        exchange_rate: r.get::<_, Decimal>(8).normalize(),
+        functional_amount: store::money(r.get(9))?,
+        reference: r.get(10),
+        description: r.get(11),
+        submitted_by_user_id: r.get(12),
+        submitted_by_impersonator_id: r.get(13),
+        submitted_at: r.get(14),
         status: decision.as_ref().map_or("submitted", |e| &e.event).into(),
         decision,
         allocations: allocations(c, tenant, company, id, true).await?,
@@ -887,7 +957,7 @@ pub(crate) async fn payment(
     company: i64,
     id: i64,
 ) -> Result<Payment> {
-    let r=c.query_opt("SELECT payment_number,payment_date::text,party_key,party_name,paid_from_account_id,amount,currency_code,reference,description,reverses_payment_id,entry_id,entry_number,posted_by_user_id,posted_by_impersonator_id,posted_at::text FROM finance_payables_payments WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await?.ok_or(PayablesError::PaymentNotFound)?;
+    let r=c.query_opt("SELECT payment_number,payment_date::text,party_key,party_name,paid_from_account_id,amount,currency_code,book_currency_code,exchange_rate,functional_amount,realized_fx_gain_loss,reference,description,reverses_payment_id,entry_id,entry_number,posted_by_user_id,posted_by_impersonator_id,posted_at::text FROM finance_payables_payments WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await?.ok_or(PayablesError::PaymentNotFound)?;
     let reversed=c.query_opt("SELECT id FROM finance_payables_payments WHERE tenant_id=$1 AND company_id=$2 AND reverses_payment_id=$3",&[&tenant,&company,&id]).await?.map(|r|r.get(0));
     Ok(Payment {
         id,
@@ -900,21 +970,25 @@ pub(crate) async fn payment(
             c,
             tenant,
             company,
-            r.get::<_, Option<i64>>(9).unwrap_or(id),
+            r.get::<_, Option<i64>>(13).unwrap_or(id),
             false,
         )
         .await?,
         paid_from_account_id: r.get(4),
         amount: store::money(r.get(5))?,
         currency_code: r.get(6),
-        reference: r.get(7),
-        description: r.get(8),
-        reverses_payment_id: r.get(9),
-        entry_id: r.get(10),
-        entry_number: r.get(11),
-        posted_by_user_id: r.get(12),
-        posted_by_impersonator_id: r.get(13),
-        posted_at: r.get(14),
+        book_currency_code: r.get(7),
+        exchange_rate: r.get::<_, Decimal>(8).normalize(),
+        functional_amount: store::money(r.get(9))?,
+        realized_fx_gain_loss: store::money(r.get(10))?,
+        reference: r.get(11),
+        description: r.get(12),
+        reverses_payment_id: r.get(13),
+        entry_id: r.get(14),
+        entry_number: r.get(15),
+        posted_by_user_id: r.get(16),
+        posted_by_impersonator_id: r.get(17),
+        posted_at: r.get(18),
         reversed_by_payment_id: reversed,
         allocations: allocations(c, tenant, company, id, false).await?,
     })

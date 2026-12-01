@@ -109,6 +109,8 @@ pub(super) async fn prove_payables(
                     payable_account_id: account("2000")?,
                     quantity_tolerance: None,
                     price_tolerance: None,
+                    realized_fx_gain_account_id: None,
+                    realized_fx_loss_account_id: None,
                 },
                 reason: Some("Fixture posting accounts".into()),
             },
@@ -124,6 +126,8 @@ pub(super) async fn prove_payables(
                 party_document_number: Some("NE5-SUPPLIER-REF".into()),
                 document_date: "2026-09-01".parse()?,
                 due_date: None,
+                currency_code: None,
+                exchange_rate: None,
                 description: None,
                 lines: vec![DocumentLineInput {
                     description: "Self-billed supplies".into(),

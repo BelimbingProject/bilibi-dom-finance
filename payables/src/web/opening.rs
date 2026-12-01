@@ -605,15 +605,39 @@ impl Opening {
                 .or_else(|| context["book"]["minor_units"].as_i64())
                 .and_then(bilibi_finance_ledger::MinorUnits::new)
                 .ok_or(Error::Internal)?;
+            let book_currency = facts["currency_code"]
+                .as_str()
+                .or_else(|| context["book"]["currency_code"].as_str())
+                .unwrap_or("");
             let money = |v: &Value| {
                 v.as_str()
                     .and_then(|s| bilibi_finance_ledger::Money::parse(s, units).ok())
                     .map(|m| m.display(units))
-                    .unwrap_or_default()
+                    .unwrap_or_else(|| v.as_str().unwrap_or("").to_owned())
             };
             let mut rows = vec![];
             for r in facts["rows"].as_array().into_iter().flatten() {
                 let text = |key: &str| r[key].as_str().unwrap_or("");
+                let row_cur = text("currency_code");
+                let is_fx =
+                    !row_cur.is_empty() && !book_currency.is_empty() && row_cur != book_currency;
+                let currency_cell = if is_fx {
+                    let rate = text("exchange_rate");
+                    if rate.is_empty() {
+                        row_cur.to_owned()
+                    } else {
+                        format!("{row_cur} @ {rate}")
+                    }
+                } else {
+                    row_cur.to_owned()
+                };
+                let balance_cell = if is_fx {
+                    let txn = text("outstanding");
+                    let func = money(&r["functional_outstanding"]);
+                    format!("{txn} {row_cur} ({func} {book_currency})")
+                } else {
+                    money(&r["outstanding"])
+                };
                 rows.push(
                     FlexRow::new(text("source_id"))
                         .cell("source", Cell::text(text("source_id")))
@@ -626,7 +650,7 @@ impl Opening {
                             )),
                         )
                         .cell("system", Cell::text(text("source_system")))
-                        .cell("currency", Cell::text(text("currency_code")))
+                        .cell("currency", Cell::text(currency_cell))
                         .cell("tax", Cell::text(r["source_tax_facts"].to_string()))
                         .cell(
                             "record",
@@ -651,7 +675,7 @@ impl Opening {
                             ))),
                         )
                         .cell("original", Cell::text(money(&r["original_total"])))
-                        .cell("balance", Cell::text(money(&r["outstanding"])))
+                        .cell("balance", Cell::text(balance_cell))
                         .cell(
                             "due",
                             Cell::text(bilibi_finance_ledger::dates::display_text(text(

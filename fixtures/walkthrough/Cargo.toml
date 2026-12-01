@@ -105,3 +105,8 @@ path = "src/bin/approval-journals.rs"
 [[bin]]
 name = "payment-batches"
 path = "src/bin/payment-batches.rs"
+
+# Multi-currency payables bills, payments, realized FX, payment batches, opening AP and browser proof.
+[[bin]]
+name = "multi-currency-payables"
+path = "src/bin/multi-currency-payables.rs"

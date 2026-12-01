@@ -38,6 +38,13 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "audit_trace_id",
             "audit_action",
             "recorded_at",
+            "currency_code",
+            "book_currency_code",
+            "exchange_rate",
+            "functional_credit_amount",
+            "functional_target_amount",
+            "functional_cash_amount",
+            "realized_fx_gain_loss",
         ],
     ),
     (
@@ -103,6 +110,9 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "source_id",
             "document_id",
             "source_facts",
+            "currency_code",
+            "exchange_rate",
+            "functional_outstanding",
         ],
     ),
     (
@@ -136,6 +146,9 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "line_number",
             "document_id",
             "amount",
+            "functional_booking_amount",
+            "functional_settlement_amount",
+            "realized_fx_gain_loss",
         ],
     ),
     (
@@ -179,6 +192,11 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "voided_by_impersonator_id",
             "voided_at",
             "void_reason",
+            "book_currency_code",
+            "exchange_rate",
+            "functional_total_net",
+            "functional_total_tax",
+            "functional_total",
         ],
     ),
     (
@@ -197,6 +215,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "external_order_line_id",
             "order_line_id",
             "quantity",
+            "functional_amount",
         ],
     ),
     (
@@ -313,6 +332,10 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "posted_by_user_id",
             "posted_by_impersonator_id",
             "posted_at",
+            "book_currency_code",
+            "exchange_rate",
+            "functional_amount",
+            "realized_fx_gain_loss",
         ],
     ),
     (
@@ -335,6 +358,9 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "submitted_by_user_id",
             "submitted_by_impersonator_id",
             "submitted_at",
+            "book_currency_code",
+            "exchange_rate",
+            "functional_amount",
         ],
     ),
     (
@@ -380,6 +406,8 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "price_tolerance",
             "inserted_at",
             "updated_at",
+            "realized_fx_gain_account_id",
+            "realized_fx_loss_account_id",
         ],
     ),
     (
@@ -403,6 +431,10 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "changed_by_user_id",
             "changed_by_impersonator_id",
             "changed_at",
+            "old_realized_fx_gain_account_id",
+            "new_realized_fx_gain_account_id",
+            "old_realized_fx_loss_account_id",
+            "new_realized_fx_loss_account_id",
         ],
     ),
     (
@@ -458,6 +490,8 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "account_id",
             "taxable_amount",
             "tax_amount",
+            "functional_taxable_amount",
+            "functional_tax_amount",
         ],
     ),
     (
@@ -497,6 +531,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "created_by_user_id",
             "created_by_impersonator_id",
             "created_at",
+            "functional_total_amount",
         ],
     ),
     (
@@ -520,6 +555,8 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "bank_reference",
             "confirmation_detail",
             "confirmed_at",
+            "exchange_rate",
+            "functional_amount",
         ],
     ),
     (
@@ -596,6 +633,21 @@ fn column(dataset: &str, field: &str) -> String {
             | "received_quantity"
             | "rejected_quantity"
             | "unit_price"
+            | "exchange_rate"
+            | "functional_total_net"
+            | "functional_total_tax"
+            | "functional_total"
+            | "functional_amount"
+            | "functional_total_amount"
+            | "functional_taxable_amount"
+            | "functional_tax_amount"
+            | "functional_booking_amount"
+            | "functional_settlement_amount"
+            | "functional_outstanding"
+            | "functional_credit_amount"
+            | "functional_target_amount"
+            | "functional_cash_amount"
+            | "realized_fx_gain_loss"
     ) {
         format!("r.{field}::text AS {field}")
     } else {

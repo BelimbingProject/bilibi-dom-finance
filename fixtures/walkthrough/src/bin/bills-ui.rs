@@ -94,6 +94,8 @@ async fn main() -> Outcome<()> {
                 payable_account_id: account("2000")?,
                 quantity_tolerance: None,
                 price_tolerance: None,
+                realized_fx_gain_account_id: None,
+                realized_fx_loss_account_id: None,
             },
             reason: None,
         },
@@ -114,6 +116,8 @@ async fn main() -> Outcome<()> {
             party_document_number: Some(number.into()),
             document_date: date(2026, 10, 17),
             due_date: Some(date(2026, 11, 16)),
+            currency_code: None,
+            exchange_rate: None,
             description: Some("Source documents and independent review".into()),
             lines: vec![DocumentLineInput {
                 description: "Paper supplies".into(),

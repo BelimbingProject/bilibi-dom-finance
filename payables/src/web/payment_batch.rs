@@ -29,6 +29,8 @@ pub(super) struct BatchPage {
     batch: Option<PaymentBatch>,
     accounts: Vec<Account>,
     units: Option<MinorUnits>,
+    batch_units: Option<MinorUnits>,
+    book_currency: String,
     can_batch: bool,
     dialogs: BatchDialogs,
     flash: Option<(StatusKind, String)>,
@@ -67,6 +69,8 @@ impl BatchPage {
             batch: None,
             accounts: Vec::new(),
             units: None,
+            batch_units: None,
+            book_currency: String::new(),
             can_batch: false,
             dialogs: BatchDialogs::new(),
             flash: None,
@@ -107,7 +111,11 @@ impl BatchPage {
         let Some(batch) = &self.batch else {
             return Ok(());
         };
-        self.units = self.pages.units(db, scope).await;
+        let book = self.pages.book_currency(db, scope).await;
+        self.units = book.as_ref().map(|b| b.minor_units);
+        self.book_currency = book.as_ref().map(|b| b.code.clone()).unwrap_or_default();
+        let units_map = self.pages.units_map(db, scope, book.as_ref()).await;
+        self.batch_units = super::fx::minor_units_for(&units_map, self.units, &batch.currency_code);
         self.accounts = self
             .pages
             .ledger
@@ -200,7 +208,16 @@ impl BatchPage {
                 || "Account unavailable".into(),
                 |a| format!("{} · {}", a.name, a.code),
             );
-        let total = format!("{} {}", b.total_amount.display(self.units), b.currency_code);
+        let batch_units = self.batch_units.or(self.units);
+        let total = super::fx::format_amount_pair(
+            b.total_amount,
+            batch_units,
+            &b.currency_code,
+            b.functional_total_amount,
+            self.units,
+            &self.book_currency,
+            true,
+        );
         let details = render(Facts {
             id: "payables-batch-facts",
             items: vec![
@@ -351,10 +368,14 @@ impl BatchPage {
                     .slot(
                         "amount",
                         render(Tabular {
-                            text: format!(
-                                "{} {}",
-                                item.amount.display(self.units),
-                                item.currency_code
+                            text: super::fx::format_amount_pair(
+                                item.amount,
+                                batch_units,
+                                &item.currency_code,
+                                item.functional_amount,
+                                self.units,
+                                &self.book_currency,
+                                true,
                             ),
                         })?,
                     )
