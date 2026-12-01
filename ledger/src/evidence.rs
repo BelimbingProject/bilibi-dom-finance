@@ -293,6 +293,10 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "account_id",
             "debit",
             "credit",
+            "transaction_currency_code",
+            "exchange_rate",
+            "transaction_debit",
+            "transaction_credit",
             "description",
         ],
     ),
@@ -333,6 +337,10 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "account_id",
             "debit",
             "credit",
+            "transaction_currency_code",
+            "exchange_rate",
+            "transaction_debit",
+            "transaction_credit",
             "description",
         ],
     ),
@@ -391,7 +399,10 @@ fn column(table: &str, field: &str) -> String {
         }
     } else if field.ends_with("_date") {
         format!("to_char(r.{field},'YYYY-MM-DD') AS {field}")
-    } else if matches!(field, "debit" | "credit" | "rate") {
+    } else if matches!(
+        field,
+        "debit" | "credit" | "transaction_debit" | "transaction_credit" | "rate" | "exchange_rate"
+    ) {
         format!("r.{field}::text AS {field}")
     } else {
         format!("r.{field}")

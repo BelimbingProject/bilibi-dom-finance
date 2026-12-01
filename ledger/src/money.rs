@@ -73,6 +73,23 @@ impl Money {
     pub(crate) fn stored(amount: Decimal) -> Self {
         Self(amount.normalize())
     }
+    /// Converts a transaction-currency amount into the book's currency at
+    /// `exchange_rate` (`1 transaction = exchange_rate book`), rounding
+    /// half-away-from-zero to `units`.
+    pub fn convert(
+        transaction_amount: Decimal,
+        exchange_rate: Decimal,
+        units: MinorUnits,
+    ) -> Result<Self, MoneyError> {
+        let product = transaction_amount
+            .checked_mul(exchange_rate)
+            .ok_or(MoneyError::TooLarge)?;
+        let rounded = product.round_dp_with_strategy(
+            u32::from(units.get()),
+            rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+        );
+        Self::new(rounded, units)
+    }
     /// An amount as a person types or pastes it: decimal notation (`"12.50"`,
     /// `"-3"`), with or without thousands commas (`"1,250.00"`, the way
     /// [`Money::display`] writes it).

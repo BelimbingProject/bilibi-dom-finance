@@ -56,69 +56,7 @@ pub(super) struct LookupResult {
     pub identity: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-pub(super) struct CurrencyOptions {
-    #[serde(default)]
-    pub reference: String,
-    #[serde(default)]
-    pub currencies: Vec<CurrencyOption>,
-}
-impl CurrencyOptions {
-    pub(super) fn listed(&self) -> bool {
-        self.reference == "iso4217"
-    }
-    pub(super) fn choices(&self) -> Vec<Choice> {
-        self.currencies.iter().map(CurrencyOption::choice).collect()
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct CurrencyOption {
-    pub code: String,
-    pub name: String,
-    #[serde(default)]
-    pub common_names: Vec<String>,
-}
-impl CurrencyOption {
-    /// Mirrors Core Currency's `Currency::choice`: ISO code and name with the
-    /// primary common name in the label and extra common names in the muted
-    /// detail, so typing "RMB" or "RM" finds CNY and MYR.
-    pub(super) fn choice(&self) -> Choice {
-        fn words(text: &str) -> Vec<String> {
-            text.to_lowercase()
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .map(str::to_owned)
-                .collect()
-        }
-        let iso_words = words(&self.name);
-        let extras: Vec<&String> = self
-            .common_names
-            .iter()
-            .filter(|common| {
-                let cw = words(common);
-                cw.is_empty() || !iso_words.windows(cw.len()).any(|run| run == cw)
-            })
-            .collect();
-        let display_name = match extras.first() {
-            Some(common) => format!("{} ({common})", self.name),
-            None => self.name.clone(),
-        };
-        let label = format!("{} — {display_name}", self.code);
-        let detail = extras
-            .into_iter()
-            .skip(1)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        let choice = Choice::new(label, self.code.clone());
-        if detail.is_empty() {
-            choice
-        } else {
-            choice.detail(detail)
-        }
-    }
-}
+pub(super) use super::super::view::CurrencyOptions;
 
 #[derive(Default)]
 pub(super) struct RateDraft {

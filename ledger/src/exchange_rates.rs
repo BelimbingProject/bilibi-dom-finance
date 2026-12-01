@@ -14,9 +14,10 @@ pub(crate) use store::{
     find_rate, find_type_by_id, history_for_slot, list_rates, list_types, lookup_rate,
 };
 pub(crate) use validation::{
-    parse_rate_text, validate_new_rate, validate_new_type, validate_supersede, validate_type_change,
+    parse_rate_text, valid_currency_shape, validate_new_rate, validate_new_type,
+    validate_rate_value, validate_supersede, validate_type_change,
 };
-use validation::{valid_currency_shape, ValidRateType, ValidRateTypeChange};
+use validation::{ValidRateType, ValidRateTypeChange};
 
 use crate::{
     agent_operations, as_text, currency, join, people, Ledger, LedgerError, Result,

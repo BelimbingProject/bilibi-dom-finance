@@ -72,7 +72,8 @@ pub(crate) async fn insert(
         let row = client
             .query_one(
                 "INSERT INTO finance_ledger_journal_lines(tenant_id,company_id,journal_id,line_number,account_id,\
-                 debit,credit,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+                 debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit,description) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",
                 &[
                     &tenant,
                     &company_id,
@@ -81,6 +82,10 @@ pub(crate) async fn insert(
                     &line.account_id,
                     &line.debit.amount(),
                     &line.credit.amount(),
+                    &line.transaction_currency_code,
+                    &line.exchange_rate,
+                    &line.transaction_debit.amount(),
+                    &line.transaction_credit.amount(),
                     &line.description,
                 ],
             )
@@ -92,6 +97,10 @@ pub(crate) async fn insert(
             new: json!({
                 "journal_id": journal_id, "line_number": number, "account_id": line.account_id,
                 "debit": line.debit.amount().to_string(), "credit": line.credit.amount().to_string(),
+                "transaction_currency_code": line.transaction_currency_code,
+                "exchange_rate": line.exchange_rate.normalize().to_string(),
+                "transaction_debit": line.transaction_debit.amount().to_string(),
+                "transaction_credit": line.transaction_credit.amount().to_string(),
                 "description": line.description,
             }),
         });
@@ -207,7 +216,7 @@ pub(crate) async fn link(
 }
 
 /// The entry an approval posts: the journal's date, description, reference
-/// and lines.
+/// and lines (including transaction currency, exchange rate and amounts).
 pub(crate) fn entry(journal: &Journal) -> NewEntry {
     NewEntry {
         entry_date: journal.entry_date,
@@ -221,6 +230,10 @@ pub(crate) fn entry(journal: &Journal) -> NewEntry {
                 debit: line.debit,
                 credit: line.credit,
                 description: line.description.clone(),
+                transaction_currency_code: Some(line.transaction_currency_code.clone()),
+                exchange_rate: Some(line.exchange_rate),
+                transaction_debit: Some(line.transaction_debit.amount()),
+                transaction_credit: Some(line.transaction_credit.amount()),
             })
             .collect(),
     }
@@ -291,7 +304,9 @@ async fn hydrate(
     let mut lines: BTreeMap<i64, Vec<EntryLine>> = BTreeMap::new();
     for row in client
         .query(
-            "SELECT journal_id,line_number,account_id,debit,credit,description FROM finance_ledger_journal_lines \
+            "SELECT journal_id,line_number,account_id,debit,credit,\
+             transaction_currency_code,exchange_rate,transaction_debit,transaction_credit,description \
+             FROM finance_ledger_journal_lines \
              WHERE tenant_id=$1 AND journal_id = ANY($2) ORDER BY journal_id, line_number",
             &[&tenant, &ids],
         )
@@ -302,7 +317,11 @@ async fn hydrate(
             account_id: row.get(2),
             debit: Money::stored(row.get::<_, Decimal>(3)),
             credit: Money::stored(row.get::<_, Decimal>(4)),
-            description: row.get(5),
+            transaction_currency_code: row.get(5),
+            exchange_rate: row.get::<_, Decimal>(6).normalize(),
+            transaction_debit: Money::stored(row.get::<_, Decimal>(7)),
+            transaction_credit: Money::stored(row.get::<_, Decimal>(8)),
+            description: row.get(9),
         });
     }
     rows.iter()

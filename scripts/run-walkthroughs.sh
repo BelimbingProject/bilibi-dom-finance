@@ -44,6 +44,7 @@ WALKTHROUGHS=(
   'bad-debt|bad-debt|'
   'chart-templates|chart-templates|'
   'exchange-rates|exchange-rates||seed'
+  'multi-currency-journals|multi-currency-journals|'
   'conversion|conversion|||slow'
   'engagement-access|engagement-access|'
   'fixed-assets|fixed-assets|'

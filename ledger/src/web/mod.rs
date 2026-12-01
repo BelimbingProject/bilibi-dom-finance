@@ -14,6 +14,7 @@ mod groups;
 mod journal;
 mod journal_period;
 mod journals;
+mod line_table;
 mod opening;
 mod trial;
 mod view;
@@ -799,7 +800,11 @@ fn field_label(path: &str) -> String {
         "entry_date" => "Date".into(),
         "csv" => "Opening balances CSV".into(),
         "account_id" => "Account".into(),
-        "currency_code" => "Currency".into(),
+        "currency_code" | "transaction_currency_code" => "Currency".into(),
+        "exchange_rate" => "Exchange rate".into(),
+        "rate_type" => "Rate type".into(),
+        "transaction_debit" => "Debit".into(),
+        "transaction_credit" => "Credit".into(),
         "minor_units" => "Decimal places".into(),
         "start_date" => "Start date".into(),
         "end_date" => "End date".into(),

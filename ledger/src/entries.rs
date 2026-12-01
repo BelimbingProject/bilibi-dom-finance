@@ -4,11 +4,13 @@
 //! validation, insertion and reading here; the facade authorizes and holds
 //! the company lock, and these run inside it.
 use crate::{
-    periods, Entry, EntryLine, EntryOwner, EntryQuery, FieldError, LedgerError, Money, NewEntry,
-    NewLine,
+    line_currency::{self, CurrencyPolicy},
+    periods, Book, Entry, EntryLine, EntryOwner, EntryQuery, FieldError, LedgerError, Money,
+    NewEntry, NewLine,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Result;
+use bilibi_tenancy::Scope;
 use jiff::{civil::Date, Timestamp};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -24,7 +26,8 @@ const MAX_LIMIT: u32 = 500;
 const ENTRY_COLUMNS: &str = "id,entry_number,entry_date::text AS entry_date,description,reference,\
      currency_code,reverses_entry_id,owner_module,owner_record,posted_by_user_id,\
      posted_by_impersonator_id,to_char(posted_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS posted_at";
-const LINE_COLUMNS: &str = "entry_id,line_number,account_id,debit,credit,description";
+const LINE_COLUMNS: &str = "entry_id,line_number,account_id,debit,credit,\
+     transaction_currency_code,exchange_rate,transaction_debit,transaction_credit,description";
 
 /// Latest dated posting, including backdated entries but not year-end closing
 /// entries and their reversals, for the report's opening month.
@@ -96,7 +99,8 @@ impl ValidEntry {
 }
 
 /// The mirror image of `original`: each line's debit becomes a credit and
-/// the other way round, with its description.
+/// the other way round, preserving transaction currency, exchange rate,
+/// swapped transaction amounts and description.
 pub(crate) fn mirror(original: &Entry, entry_date: Date, description: String) -> NewEntry {
     NewEntry {
         entry_date,
@@ -110,6 +114,10 @@ pub(crate) fn mirror(original: &Entry, entry_date: Date, description: String) ->
                 debit: line.credit,
                 credit: line.debit,
                 description: line.description.clone(),
+                transaction_currency_code: Some(line.transaction_currency_code.clone()),
+                exchange_rate: Some(line.exchange_rate),
+                transaction_debit: Some(line.transaction_credit.amount()),
+                transaction_credit: Some(line.transaction_debit.amount()),
             })
             .collect(),
     }
@@ -119,6 +127,11 @@ pub(crate) struct ValidLine {
     pub account_id: i64,
     pub debit: Money,
     pub credit: Money,
+    pub transaction_currency_code: String,
+    #[serde(serialize_with = "crate::as_decimal_text")]
+    pub exchange_rate: Decimal,
+    pub transaction_debit: Money,
+    pub transaction_credit: Money,
     pub description: Option<String>,
 }
 
@@ -146,20 +159,23 @@ pub(crate) fn owner_valid(owner: &EntryOwner) -> bool {
 }
 
 /// `Entry.changeset/2`, `Line.changeset/3` and the facade's balance,
-/// account and open-period rules, in one pass: every refusal comes back, not
-/// only the first. The owner's record must also have no original entry yet.
+/// currency, account and open-period rules, in one pass: every refusal comes
+/// back, not only the first. The owner's record must also have no original
+/// entry yet.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn validate(
     client: &dyn OperationClient,
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
-    units: crate::MinorUnits,
+    book: &Book,
     new: &NewEntry,
     owner: Option<&EntryOwner>,
     inactive: Inactive<'_>,
+    policy: CurrencyPolicy,
 ) -> Result<std::result::Result<ValidEntry, Vec<FieldError>>> {
-    let refusal = periods::date_refusal(client, tenant, company_id, new.entry_date).await?;
+    let refusal = periods::date_refusal(client, scope.tenant(), company_id, new.entry_date).await?;
     validate_values(
-        client, tenant, company_id, units, new, owner, inactive, refusal,
+        client, scope, company_id, book, new, owner, inactive, policy, refusal,
     )
     .await
 }
@@ -168,9 +184,9 @@ pub(crate) async fn validate(
 /// date or state may use this path; actual posting still checks the database.
 pub(crate) async fn validate_reopening(
     client: &dyn OperationClient,
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
-    units: crate::MinorUnits,
+    book: &Book,
     new: &NewEntry,
     year: &crate::FiscalYear,
 ) -> Result<std::result::Result<ValidEntry, Vec<FieldError>>> {
@@ -185,27 +201,32 @@ pub(crate) async fn validate_reopening(
     }
     validate_values(
         client,
-        tenant,
+        scope,
         company_id,
-        units,
+        book,
         new,
         None,
         Inactive::Any,
+        CurrencyPolicy::AllowWithdrawn,
         None,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn validate_values(
     client: &dyn OperationClient,
-    tenant: i64,
+    scope: &Scope,
     company_id: i64,
-    units: crate::MinorUnits,
+    book: &Book,
     new: &NewEntry,
     owner: Option<&EntryOwner>,
     inactive: Inactive<'_>,
+    policy: CurrencyPolicy,
     date_refusal: Option<String>,
 ) -> Result<std::result::Result<ValidEntry, Vec<FieldError>>> {
+    let tenant = scope.tenant();
+    let units = book.minor_units;
     let mut errors = Vec::new();
     if let Some(message) = date_refusal {
         errors.push(FieldError::new("entry_date", message));
@@ -240,20 +261,27 @@ async fn validate_values(
     for (index, line) in new.lines.iter().enumerate() {
         let number = index + 1;
         let before = errors.len();
-        let mut add = |field: &'static str, message: String| {
-            errors.push(FieldError::new(field, message).on_line(number))
-        };
         let (debit, credit) = (line.debit, line.credit);
         for (field, amount) in [("debit", debit), ("credit", credit)] {
             if amount.amount().is_sign_negative() && !amount.is_zero() {
-                add(field, "must be greater than or equal to 0".into());
+                errors.push(
+                    FieldError::new(field, "must be greater than or equal to 0").on_line(number),
+                );
             } else if Money::new(amount.amount(), units).is_err() {
-                add(field, format!("has more than {units} decimal places"));
+                errors.push(
+                    FieldError::new(field, format!("has more than {units} decimal places"))
+                        .on_line(number),
+                );
             }
         }
         if debit.is_positive() == credit.is_positive() {
-            add("debit", "a line has either a debit or a credit".into());
+            errors.push(
+                FieldError::new("debit", "a line has either a debit or a credit").on_line(number),
+            );
         }
+        let currency_fields =
+            line_currency::validate_line(client, scope, book, line, number, policy, &mut errors)
+                .await?;
         let line_description = line
             .description
             .as_deref()
@@ -264,9 +292,12 @@ async fn validate_values(
             .as_ref()
             .is_some_and(|text| text.chars().count() > DESCRIPTION_LIMIT)
         {
-            add(
-                "description",
-                format!("should be at most {DESCRIPTION_LIMIT} character(s)"),
+            errors.push(
+                FieldError::new(
+                    "description",
+                    format!("should be at most {DESCRIPTION_LIMIT} character(s)"),
+                )
+                .on_line(number),
             );
         }
         line_errors |= errors.len() > before;
@@ -274,6 +305,10 @@ async fn validate_values(
             account_id: line.account_id,
             debit,
             credit,
+            transaction_currency_code: currency_fields.transaction_currency_code,
+            exchange_rate: currency_fields.exchange_rate,
+            transaction_debit: currency_fields.transaction_debit,
+            transaction_credit: currency_fields.transaction_credit,
             description: line_description,
         });
     }
@@ -404,7 +439,8 @@ pub(crate) async fn insert(
         let row = client
             .query_one(
                 "INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,\
-                 debit,credit,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+                 debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit,description) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",
                 &[
                     &tenant,
                     &company_id,
@@ -413,6 +449,10 @@ pub(crate) async fn insert(
                     &line.account_id,
                     &line.debit.amount(),
                     &line.credit.amount(),
+                    &line.transaction_currency_code,
+                    &line.exchange_rate,
+                    &line.transaction_debit.amount(),
+                    &line.transaction_credit.amount(),
                     &line.description,
                 ],
             )
@@ -422,6 +462,10 @@ pub(crate) async fn insert(
             json!({
                 "entry_id": entry_id, "line_number": number, "account_id": line.account_id,
                 "debit": line.debit.amount().to_string(), "credit": line.credit.amount().to_string(),
+                "transaction_currency_code": line.transaction_currency_code,
+                "exchange_rate": line.exchange_rate.normalize().to_string(),
+                "transaction_debit": line.transaction_debit.amount().to_string(),
+                "transaction_credit": line.transaction_credit.amount().to_string(),
                 "description": line.description,
             }),
         ));
@@ -535,6 +579,10 @@ async fn hydrate(
             account_id: row.get("account_id"),
             debit: Money::stored(row.get::<_, Decimal>("debit")),
             credit: Money::stored(row.get::<_, Decimal>("credit")),
+            transaction_currency_code: row.get("transaction_currency_code"),
+            exchange_rate: row.get::<_, Decimal>("exchange_rate").normalize(),
+            transaction_debit: Money::stored(row.get::<_, Decimal>("transaction_debit")),
+            transaction_credit: Money::stored(row.get::<_, Decimal>("transaction_credit")),
             description: row.get("description"),
         });
     }

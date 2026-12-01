@@ -113,7 +113,91 @@ pub(crate) struct Line {
     pub account_id: i64,
     pub debit: String,
     pub credit: String,
+    #[serde(default)]
+    pub transaction_currency_code: String,
+    #[serde(default)]
+    pub exchange_rate: String,
+    #[serde(default)]
+    pub transaction_debit: String,
+    #[serde(default)]
+    pub transaction_credit: String,
     pub description: Option<String>,
+}
+
+fn default_currency_units() -> u8 {
+    2
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct CurrencyOptions {
+    #[serde(default)]
+    pub reference: String,
+    #[serde(default)]
+    pub currencies: Vec<CurrencyOption>,
+}
+impl CurrencyOptions {
+    pub(crate) fn listed(&self) -> bool {
+        self.reference == "iso4217"
+    }
+    pub(crate) fn choices(&self) -> Vec<Choice> {
+        self.currencies.iter().map(CurrencyOption::choice).collect()
+    }
+    pub(crate) fn minor_units(&self, code: &str) -> Option<crate::MinorUnits> {
+        self.currencies
+            .iter()
+            .find(|c| c.code.eq_ignore_ascii_case(code))
+            .and_then(|c| crate::MinorUnits::new(i64::from(c.minor_units)))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct CurrencyOption {
+    pub code: String,
+    pub name: String,
+    #[serde(default)]
+    pub common_names: Vec<String>,
+    #[serde(default = "default_currency_units")]
+    pub minor_units: u8,
+}
+impl CurrencyOption {
+    /// Mirrors Core Currency's `Currency::choice`: ISO code and name with the
+    /// primary common name in the label and extra common names in the muted
+    /// detail, so typing "RMB" or "RM" finds CNY and MYR.
+    pub(crate) fn choice(&self) -> Choice {
+        fn words(text: &str) -> Vec<String> {
+            text.to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned)
+                .collect()
+        }
+        let iso_words = words(&self.name);
+        let extras: Vec<&String> = self
+            .common_names
+            .iter()
+            .filter(|common| {
+                let cw = words(common);
+                cw.is_empty() || !iso_words.windows(cw.len()).any(|run| run == cw)
+            })
+            .collect();
+        let display_name = match extras.first() {
+            Some(common) => format!("{} ({common})", self.name),
+            None => self.name.clone(),
+        };
+        let label = format!("{} — {display_name}", self.code);
+        let detail = extras
+            .into_iter()
+            .skip(1)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let choice = Choice::new(label, self.code.clone());
+        if detail.is_empty() {
+            choice
+        } else {
+            choice.detail(detail)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
