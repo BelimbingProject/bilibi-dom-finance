@@ -120,6 +120,29 @@ impl Receivables {
             AccountType::Asset,
         )?;
         v::account(&mut data, "income_account_id", &chart, AccountType::Income)?;
+        if old
+            .as_ref()
+            .and_then(|o| o["cash_discount_account_id"].as_i64())
+            .is_some()
+            && attrs
+                .get("cash_discount_account_id")
+                .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()))
+        {
+            return Err(invalid("cash_discount_account_id", "can't be blank"));
+        }
+        if let Some(discount_account) = v::integer(&mut data, "cash_discount_account_id", false)? {
+            if old
+                .as_ref()
+                .and_then(|o| o["cash_discount_account_id"].as_i64())
+                != Some(discount_account)
+            {
+                crate::cash_discounts::validate_discount_account(
+                    &chart,
+                    discount_account,
+                    "cash_discount_account_id",
+                )?;
+            }
+        }
         let control = data["receivable_account_id"]
             .as_i64()
             .expect("validated account id");
@@ -140,9 +163,13 @@ impl Receivables {
         let accounts = chart
             .into_iter()
             .filter(|a| {
-                ["receivable_account_id", "income_account_id"]
-                    .iter()
-                    .any(|field| data[*field].as_i64() == Some(a.id))
+                [
+                    "receivable_account_id",
+                    "income_account_id",
+                    "cash_discount_account_id",
+                ]
+                .iter()
+                .any(|field| data[*field].as_i64() == Some(a.id))
             })
             .collect();
         Ok(Prepared {
@@ -170,7 +197,10 @@ impl Receivables {
             .columns
             .iter()
             .copied()
-            .filter(|f| old.as_ref().map(|o| &o[*f]) != Some(&data[*f]))
+            .filter(|f| {
+                old.as_ref().and_then(|o| o.get(*f)).unwrap_or(&Value::Null)
+                    != data.get(*f).unwrap_or(&Value::Null)
+            })
             .collect();
         let result = if fields.is_empty() {
             old.expect("existing unchanged setup")
@@ -464,7 +494,7 @@ impl Receivables {
             })
             .collect();
         let defaults = if customer {
-            json!({"active":true,"payment_terms_days":0,"record_kind":null,"record_id":null})
+            json!({"active":true,"payment_terms_days":0,"cash_discount_term_id":null,"record_kind":null,"record_id":null})
         } else if tax {
             json!({"active":true})
         } else {
@@ -528,6 +558,38 @@ impl Receivables {
                 target = Some(prepared);
             }
             v::range(&mut data, "payment_terms_days", 0, 3650)?;
+            if attrs
+                .get("clear_cash_discount_term")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                if attrs
+                    .get("cash_discount_term_id")
+                    .is_some_and(|v| !v.is_null())
+                {
+                    return Err(invalid(
+                        "cash_discount_term_id",
+                        "cannot be set when clear_cash_discount_term is true",
+                    ));
+                }
+                data["cash_discount_term_id"] = Value::Null;
+            }
+            if let Some(term_id) = v::integer(&mut data, "cash_discount_term_id", false)? {
+                if old
+                    .as_ref()
+                    .and_then(|o| o["cash_discount_term_id"].as_i64())
+                    != Some(term_id)
+                {
+                    crate::cash_discounts::validate_active_term(
+                        client,
+                        tenant,
+                        company,
+                        term_id,
+                        "cash_discount_term_id",
+                    )
+                    .await?;
+                }
+            }
         } else if tax {
             v::text(&mut data, "name", true, 200)?;
             v::decimal(&mut data, "rate", false, Decimal::from(1000), 4)?;

@@ -19,6 +19,7 @@ pub(crate) const SETUPS: Table = Table {
     columns: &[
         "receivable_account_id",
         "income_account_id",
+        "cash_discount_account_id",
         "invoice_layout",
     ],
     timestamps: true,
@@ -47,10 +48,29 @@ pub(crate) const TAX: Table = Table {
     columns: &["code", "name", "rate", "account_id", "active"],
     timestamps: true,
 };
+pub(crate) const CASH_DISCOUNT_TERMS: Table = Table {
+    name: "finance_receivables_cash_discount_terms",
+    kind: "finance.receivables.cash_discount_term",
+    columns: &[
+        "code",
+        "name",
+        "discount_days",
+        "rate",
+        "account_id",
+        "active",
+    ],
+    timestamps: true,
+};
 pub(crate) const CUSTOMERS: Table = Table {
     name: "finance_receivables_customers",
     kind: "finance.receivables.customer",
-    columns: &["payment_terms_days", "active", "record_kind", "record_id"],
+    columns: &[
+        "payment_terms_days",
+        "cash_discount_term_id",
+        "active",
+        "record_kind",
+        "record_id",
+    ],
     timestamps: true,
 };
 pub(crate) const DOCUMENTS: Table = Table {
@@ -61,6 +81,7 @@ pub(crate) const DOCUMENTS: Table = Table {
         "status",
         "series_id",
         "customer_id",
+        "cash_discount_term_id",
         "credited_document_id",
         "currency_code",
         "issue_date",
@@ -118,6 +139,10 @@ pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
                         "quantity",
                         "unit_price",
                         "amount",
+                        "settled_amount",
+                        "cash_received",
+                        "discount_amount",
+                        "discount_total",
                         "tax_rate",
                         "tax_amount",
                         "taxable_amount",

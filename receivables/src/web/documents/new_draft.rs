@@ -50,6 +50,17 @@ impl Documents {
             )
             .await?
             .0;
+        self.cash_discount_terms = self
+            .pages
+            .read_all(
+                db,
+                scope,
+                "finance.receivables.cash_discount.list",
+                json!({}),
+                ("after_code", "next_after_code"),
+            )
+            .await?
+            .0;
         self.can_issue = self.pages.allowed(db, scope, ISSUE).await?;
         let mut open = self.series.iter().filter(|s| s.kind == kind && s.active);
         let only = match (open.next(), open.next()) {
@@ -138,8 +149,17 @@ impl Documents {
         match customer {
             Some((id, true)) => {
                 if self.start_draft(db, scope, "invoice").await? {
+                    let default_term = self
+                        .customers
+                        .iter()
+                        .find(|c| c.id == id)
+                        .and_then(|c| c.cash_discount_term_id)
+                        .filter(|tid| self.cash_discount_terms.iter().any(|t| t.id == *tid && t.active));
                     if let Some(form) = self.create.as_mut() {
                         form.customer = id.to_string();
+                        if let Some(tid) = default_term {
+                            form.cash_discount_term_id = tid.to_string();
+                        }
                     }
                 }
             }

@@ -122,6 +122,7 @@ pub(super) struct Documents {
     /// What the New invoice dialog's lines choose from, read when it opens.
     accounts: Vec<super::Account>,
     tax_codes: Vec<TaxCode>,
+    cash_discount_terms: Vec<crate::CashDiscountTerm>,
     create: Option<InvoiceForm>,
     /// A draft the dialog saved whose issue waits for confirmation.
     issuing: Option<super::issue::Issue>,
@@ -185,6 +186,7 @@ impl Documents {
             can_issue: false,
             accounts: vec![],
             tax_codes: vec![],
+            cash_discount_terms: vec![],
             create: None,
             issuing: None,
             opening: None,

@@ -8,7 +8,7 @@ use super::{
     format::{self as f, Errors},
     render, Account, Flash, Pages, Written, DENIED, RECEIPTS,
 };
-use crate::{Customer, Document, Payment, Series, POST_PAYMENTS};
+use crate::{CashDiscountTerm, Customer, Document, Payment, Series, POST_PAYMENTS};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{MoneySeen, RecordAction, RecordActions};
 use bilibi_tenancy::Scope;
@@ -26,6 +26,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+mod discounts;
 mod seen;
 
 const SIZES: [u64; 3] = [25, 50, 100];
@@ -87,7 +88,9 @@ pub(super) struct Payments {
     customers: Vec<Customer>,
     series: Vec<Series>,
     accounts: Vec<Account>,
+    cash_discount_terms: Vec<CashDiscountTerm>,
     control: Option<i64>,
+    discount_account: Option<i64>,
     figures: f::Figures,
     cut: bool,
     can_record: bool,
@@ -116,6 +119,7 @@ impl Payments {
             BuiltinColumn::new("amount", "Amount")
                 .sortable("amount")
                 .right(),
+            BuiltinColumn::new("discount", "Cash discount").right(),
             BuiltinColumn::new("deposit", "Deposited to"),
             BuiltinColumn::new("reference", "Reference"),
             BuiltinColumn::new("status", "Status"),
@@ -129,7 +133,9 @@ impl Payments {
             customers: vec![],
             series: vec![],
             accounts: vec![],
+            cash_discount_terms: vec![],
             control: None,
+            discount_account: None,
             figures: f::Figures::default(),
             cut: false,
             can_record: false,
@@ -212,15 +218,22 @@ impl Payments {
                 .and_then(|v| serde_json::from_value(v).ok());
             match invoice.filter(|d| d.outstanding.is_some_and(|m| m.is_positive())) {
                 Some(d) => {
-                    let customer = d.customer_id.to_string();
+                    let customer_id = d.customer_id;
+                    let customer = customer_id.to_string();
                     owed = self.open_invoices(db, scope, &customer).await?;
-                    let due = d
-                        .outstanding
-                        .map(|m| self.figures.shown(m))
-                        .unwrap_or_default();
                     values.insert("customer_id".into(), customer);
-                    values.insert("amount".into(), due.clone());
-                    values.insert(format!("alloc_{}", d.id), due);
+                    let customer_rec = self.customers.iter().find(|c| c.id == customer_id);
+                    let net_cash = discounts::prefill_for_invoice(
+                        &mut values,
+                        &d,
+                        customer_rec,
+                        &self.cash_discount_terms,
+                        self.discount_account,
+                        &self.figures,
+                    )
+                    .map(|m| self.figures.shown(m))
+                    .unwrap_or_default();
+                    values.insert("amount".into(), net_cash);
                 }
                 None => self
                     .flash
@@ -295,12 +308,28 @@ impl Payments {
             .await?
             .0;
         self.accounts = self.pages.accounts(db, scope).await;
-        self.control = self
+        self.cash_discount_terms = self
+            .pages
+            .read_all(
+                db,
+                scope,
+                "finance.receivables.cash_discount.list",
+                json!({}),
+                ("after_code", "next_after_code"),
+            )
+            .await?
+            .0;
+        let setup = self
             .pages
             .read(db, scope, "finance.receivables.setup.get", json!({}))
             .await
-            .ok()
+            .ok();
+        self.control = setup
+            .as_ref()
             .and_then(|v| v["setup"]["receivable_account_id"].as_i64());
+        self.discount_account = setup
+            .as_ref()
+            .and_then(|v| v["setup"]["cash_discount_account_id"].as_i64());
         self.figures = self.pages.figures(db, scope).await;
         self.can_record = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         Ok(())
@@ -453,6 +482,14 @@ impl Payments {
                 )
                 .slot("amount", f::tabular(&self.figures.money(p.amount))?)
                 .slot(
+                    "discount",
+                    if p.discount_total.is_positive() {
+                        f::tabular(&self.figures.money(p.discount_total))?
+                    } else {
+                        Html::text("—")
+                    },
+                )
+                .slot(
                     "deposit",
                     super::account_html(&self.accounts, p.deposit_account_id)?,
                 )
@@ -565,7 +602,17 @@ impl Payments {
             labels.push((
                 format!("allocations.{i}.amount"),
                 format!("receivables-receipt-alloc-{}", d.id),
-                format!("Amount for {}", reference(d)),
+                format!("Settled amount for {}", reference(d)),
+            ));
+            labels.push((
+                format!("allocations.{i}.cash_discount_term_id"),
+                format!("receivables-receipt-term-{}", d.id),
+                format!("Cash discount term for {}", reference(d)),
+            ));
+            labels.push((
+                format!("allocations.{i}.discount_amount"),
+                format!("receivables-receipt-disc-{}", d.id),
+                format!("Cash discount for {}", reference(d)),
             ));
         }
         let mut body = render(draft.errors.summary("receivables-receipt-errors", &labels))?;
@@ -687,30 +734,42 @@ impl Payments {
                 text: "This customer has no issued invoice that is still owed.",
             })?);
         }
-        for d in &draft.open {
-            body.push(&render(
-                Field::in_form("receipt", &format!("alloc_{}", d.id))
-                    .id(format!("receivables-receipt-alloc-{}", d.id))
-                    .label(format!(
-                        "{} · due {} · {} unpaid",
-                        reference(d),
-                        bilibi_finance_ledger::dates::display_text(
-                            d.due_date.as_deref().unwrap_or("—")
-                        ),
-                        self.figures.optional(d.outstanding)
-                    ))
-                    .attr("inputmode", "decimal")
-                    .value(value(&format!("alloc_{}", d.id))),
+        let selected_customer = value("customer_id")
+            .parse::<i64>()
+            .ok()
+            .and_then(|id| self.customers.iter().find(|c| c.id == id));
+        for (i, d) in draft.open.iter().enumerate() {
+            body.push(&discounts::render_invoice_row(
+                d,
+                i,
+                selected_customer,
+                &draft.values,
+                &draft.errors,
+                &self.cash_discount_terms,
+                self.discount_account,
+                &self.figures,
             )?);
         }
-        let (applied, received) = self.totals(draft);
+        let (settled, discount, cash_applied, received) =
+            discounts::totals(&draft.values, &draft.open);
+        let summary_text = if discount > Decimal::ZERO {
+            format!(
+                "Settled {} · Cash discount {} · Cash applied {} of {} received.",
+                self.figures.decimal(settled),
+                self.figures.decimal(discount),
+                self.figures.decimal(cash_applied),
+                self.figures.decimal(received)
+            )
+        } else {
+            format!(
+                "Applied {} of {} received.",
+                self.figures.decimal(cash_applied),
+                self.figures.decimal(received)
+            )
+        };
         body.push(&render(Note {
             id: "receivables-receipt-total",
-            text: &format!(
-                "Applied {} of {} received.",
-                self.figures.decimal(applied),
-                self.figures.decimal(received)
-            ),
+            text: &summary_text,
         })?);
         let form = render(Form {
             id: "receivables-receipt-form",
@@ -754,27 +813,6 @@ impl Payments {
             ModalWidth::Wide,
             &self.flash,
             inner,
-        )
-    }
-
-    /// What the typed allocations add up to, and the amount received.
-    fn totals(&self, draft: &Draft) -> (Decimal, Decimal) {
-        let number = |text: &str| text.trim().parse::<Decimal>().unwrap_or(Decimal::ZERO);
-        let applied = draft
-            .open
-            .iter()
-            .map(|d| {
-                number(
-                    draft
-                        .values
-                        .get(&format!("alloc_{}", d.id))
-                        .map_or("", String::as_str),
-                )
-            })
-            .sum();
-        (
-            applied,
-            number(draft.values.get("amount").map_or("", String::as_str)),
         )
     }
 
@@ -836,8 +874,7 @@ impl Payments {
                 redirect = self.seen.take().and_then(|seen| seen.back(None));
             }
             "receipt_change" => {
-                let form = params::form_values_checked(v, "receipt", params::FIELD_LIMIT)
-                    .map_err(bilibi_database::Error::refused)?;
+                let mut form = discounts::read_receipt_form(v);
                 let after = form.get("customer_id").cloned().unwrap_or_default();
                 let changed = self.draft.as_ref().is_some_and(|d| {
                     d.values.get("customer_id").cloned().unwrap_or_default() != after
@@ -848,36 +885,40 @@ impl Payments {
                     None
                 };
                 if let Some(draft) = &mut self.draft {
-                    draft.values = form;
                     if let Some(open) = open {
                         draft.open = open;
                     }
+                    let customer = after
+                        .parse::<i64>()
+                        .ok()
+                        .and_then(|id| self.customers.iter().find(|c| c.id == id));
+                    discounts::sync_on_change(
+                        &draft.values,
+                        &mut form,
+                        &draft.open,
+                        customer,
+                        &self.cash_discount_terms,
+                        self.discount_account,
+                        &self.figures,
+                    );
+                    draft.values = form;
                 }
             }
             "apply_oldest" => {
                 if let Some(draft) = &mut self.draft {
-                    let mut left = draft
+                    let customer = draft
                         .values
-                        .get("amount")
-                        .and_then(|t| t.trim().parse::<Decimal>().ok())
-                        .unwrap_or(Decimal::ZERO);
-                    let mut assigned = Vec::new();
-                    for d in &draft.open {
-                        let owes = d.outstanding.map_or(Decimal::ZERO, |m| m.amount());
-                        let take = left.min(owes);
-                        assigned.push((
-                            d.id,
-                            if take > Decimal::ZERO {
-                                f::decimal(take)
-                            } else {
-                                String::new()
-                            },
-                        ));
-                        left -= take.max(Decimal::ZERO);
-                    }
-                    for (id, text) in assigned {
-                        draft.values.insert(format!("alloc_{id}"), text);
-                    }
+                        .get("customer_id")
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .and_then(|id| self.customers.iter().find(|c| c.id == id));
+                    discounts::apply_oldest(
+                        &mut draft.values,
+                        &draft.open,
+                        customer,
+                        &self.cash_discount_terms,
+                        self.discount_account,
+                        &self.figures,
+                    );
                 }
             }
             "save_receipt" => {
@@ -909,14 +950,7 @@ impl Payments {
                     for key in ["reference", "description"] {
                         f::put(&mut input, key, f::posted(&draft.values, key));
                     }
-                    let allocations: Vec<_> = draft
-                        .open
-                        .iter()
-                        .filter_map(|d| {
-                            let text = f::posted(&draft.values, &format!("alloc_{}", d.id));
-                            (!text.is_empty()).then(|| json!({"document_id": d.id, "amount": text}))
-                        })
-                        .collect();
+                    let allocations = discounts::build_allocations(&draft.values, &draft.open);
                     input["allocations"] = json!(allocations);
                     if !local.is_empty() {
                         draft.errors = local;

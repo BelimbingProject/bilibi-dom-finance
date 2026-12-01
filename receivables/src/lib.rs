@@ -2,6 +2,7 @@
 //! H2 exposes reviewed agent operations. The reference has no pages (`web: nil`);
 //! `web/` adds them, calling those same operations (ADR 01).
 mod agent_operations;
+mod cash_discounts;
 mod companies;
 mod configuration;
 mod contributions;
@@ -31,6 +32,10 @@ mod validation;
 mod web;
 mod write_offs;
 
+pub use cash_discounts::{
+    CashDiscountAllocationFact, CashDiscountSettlement, CashDiscountTerm,
+    EVENT_REVERSED as CASH_DISCOUNT_REVERSED_EVENT, EVENT_SETTLED as CASH_DISCOUNT_SETTLED_EVENT,
+};
 pub use contributions::{
     APPROVE_WRITE_OFFS, CAPABILITIES, ISSUE, MANAGE_CUSTOMERS, MANAGE_DOCUMENTS, MANAGE_SETUP,
     POST_PAYMENTS, SUBMIT_WRITE_OFFS, VIEW,
@@ -73,7 +78,8 @@ inventory::submit! {
             ("finance-receivables-011-sales-orders", include_str!("../migrations/011-sales-orders.sql")),
             ("finance-receivables-012-mail", include_str!("../migrations/012-mail.sql")),
             ("finance-receivables-013-statement-mail", include_str!("../migrations/013-statement-mail.sql")),
-            ("finance-receivables-014-print-facts", include_str!("../migrations/014-print-facts.sql"))],
+            ("finance-receivables-014-print-facts", include_str!("../migrations/014-print-facts.sql")),
+            ("finance-receivables-015-cash-discounts", include_str!("../migrations/015-cash-discounts.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,
@@ -87,8 +93,10 @@ inventory::submit! {
                 media: services.get(bilibi_media::SERVICE)?,
                 settings: services.get("base/settings.store")?,
                 queue: services.get(bilibi_queue::SERVICE)?,
+                events: services.get(bilibi_events::SERVICE)?,
             });
             agent_operations::bind(receivables.clone())?;
+            cash_discounts::bind(receivables.clone())?;
             order_operations::bind(receivables.clone())?;
             opening_operations::bind(receivables.clone())?;
             Ok(receivables)
@@ -122,6 +130,8 @@ pub enum ReceivableError {
     SeriesNotFound,
     #[error("Tax code not found")]
     TaxCodeNotFound,
+    #[error("Cash discount term not found")]
+    CashDiscountTermNotFound,
     #[error("Customer not found")]
     CustomerNotFound,
     #[error("Document not found")]
@@ -199,6 +209,7 @@ pub struct Receivables {
     parties: Arc<bilibi_tenancy::PartyProofs>,
     records: Arc<bilibi_records::Records>,
     queue: Arc<bilibi_queue::Queue>,
+    events: Arc<bilibi_events::Events>,
 }
 
 impl Receivables {

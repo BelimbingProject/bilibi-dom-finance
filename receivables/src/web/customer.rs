@@ -11,8 +11,8 @@ use super::{
     render, Flash, Pages, Written, CUSTOMERS, INVOICES, RECEIPTS,
 };
 use crate::{
-    Customer as Record, Document, PartyFacts, Payment, MANAGE_CUSTOMERS, MANAGE_DOCUMENTS,
-    POST_PAYMENTS,
+    CashDiscountTerm, Customer as Record, Document, PartyFacts, Payment, MANAGE_CUSTOMERS,
+    MANAGE_DOCUMENTS, POST_PAYMENTS,
 };
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{RecordAction, RecordActions};
@@ -20,9 +20,9 @@ use bilibi_records::{Reference, Resolved};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, ButtonVariant, Card, Cell, CommitStates, CommitStatus, EmptyState,
-    Facts, Field, FlexRow, Header, Html, InlineChoice, InlineEdit, InputKind, ListColumns,
-    PageVariant, Restricted, SectionHeading, StatusKind,
+    params, BackLink, Button, ButtonVariant, Card, Cell, Combobox, CommitStates, CommitStatus,
+    EmptyState, Facts, Field, FlexRow, Header, Html, InlineChoice, InlineEdit, InputKind,
+    ListColumns, PageVariant, Restricted, SectionHeading, StatusKind,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -49,6 +49,7 @@ pub(super) struct Customer {
     company_name: String,
     documents: Vec<Document>,
     payments: Vec<Payment>,
+    cash_discount_terms: Vec<CashDiscountTerm>,
     can_edit: bool,
     can_invoice: bool,
     can_receive: bool,
@@ -70,6 +71,7 @@ impl Customer {
             company_name: String::new(),
             documents: vec![],
             payments: vec![],
+            cash_discount_terms: vec![],
             can_edit: false,
             can_invoice: false,
             can_receive: false,
@@ -135,6 +137,17 @@ impl Customer {
         self.can_invoice = self.pages.allowed(db, scope, MANAGE_DOCUMENTS).await?;
         self.can_receive = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         self.figures = self.pages.figures(db, scope).await;
+        self.cash_discount_terms = self
+            .pages
+            .read_all(
+                db,
+                scope,
+                "finance.receivables.cash_discount.list",
+                json!({}),
+                ("after_code", "next_after_code"),
+            )
+            .await?
+            .0;
         self.company_name = self.pages.company_name(db, scope).await;
         self.company = PartyView::default();
         if let Some(company) = self.record.as_ref().map(|c| c.party.clone()) {
@@ -247,6 +260,42 @@ impl Customer {
                 field.allow_empty = false;
             }
             items.push(f::fact_html(label, render(InlineEdit { field })?));
+        }
+        if !self.cash_discount_terms.is_empty() || c.cash_discount_term_id.is_some() {
+            let current = c
+                .cash_discount_term_id
+                .map(|id| id.to_string())
+                .unwrap_or_default();
+            let field = f::inline(
+                "cash_discount_term_id",
+                "Early-payment cash discount",
+                &current,
+                c.id,
+                "save_customer",
+                self.can_edit,
+                &self.statuses,
+            );
+            let editor = Combobox::new(
+                "receivables-customer-cash_discount_term_id-input",
+                "cash_discount_term_id",
+            )
+            .aria_label("Early-payment cash discount")
+            .placeholder("None")
+            .wrapper_class("mb-0")
+            .value(current)
+            .options(f::discount_term_choices(&self.cash_discount_terms, "None"));
+            items.push(f::fact_html(
+                "Early-payment cash discount",
+                render(InlineChoice {
+                    field,
+                    display: Html::text(&f::discount_term_label(
+                        &self.cash_discount_terms,
+                        c.cash_discount_term_id,
+                        None,
+                    )),
+                    editor: render(editor)?,
+                })?,
+            ));
         }
         render(Facts { id, items })
     }
@@ -610,14 +659,31 @@ impl Customer {
             .find(|(k, _)| *k == key)
             .map(|(_, l)| *l)
             .or((key == "active").then_some("Status"))
+            .or((key == "cash_discount_term_id").then_some("Early-payment cash discount"))
             .ok_or(Error::Invalid)?;
         if v["id"].as_str() != Some(&self.id.to_string()) {
             return Err(Error::Invalid);
         }
         let submitted = v["value"].as_str().ok_or(Error::Invalid)?.trim().to_owned();
         let mut input = json!({"customer_id": self.id});
+        let mut shown = submitted.clone();
         match key {
             "active" => input["active"] = json!(submitted == "true"),
+            "cash_discount_term_id" => {
+                if submitted.is_empty() {
+                    input["clear_cash_discount_term"] = json!(true);
+                    shown = "None".into();
+                } else if let Ok(tid) = submitted.parse::<i64>() {
+                    input["cash_discount_term_id"] = json!(tid);
+                    shown = f::discount_term_label(&self.cash_discount_terms, Some(tid), None);
+                } else {
+                    self.statuses.put(
+                        key,
+                        CommitStatus::refusal(label, &submitted, &["must be a cash discount term"]),
+                    );
+                    return Ok(());
+                }
+            }
             "payment_terms_days" => match submitted.parse::<i64>() {
                 Ok(days) => input[key] = json!(days),
                 Err(_) => {
@@ -655,7 +721,7 @@ impl Customer {
             )
             .await?;
         self.statuses
-            .put(key, f::commit_status(&written, key, label, &submitted));
+            .put(key, f::commit_status(&written, key, label, &shown));
         Ok(())
     }
 

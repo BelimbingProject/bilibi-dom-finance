@@ -199,6 +199,28 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "payment_id",
             "document_id",
             "amount",
+            "settled_amount",
+            "cash_received",
+            "discount_amount",
+            "cash_discount_term_id",
+            "discount_account_id",
+        ],
+    ),
+    (
+        "cash_discount_term",
+        "finance_receivables_cash_discount_terms",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "code",
+            "name",
+            "discount_days",
+            "rate",
+            "account_id",
+            "active",
+            "inserted_at",
+            "updated_at",
         ],
     ),
     (
@@ -211,6 +233,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "code",
             "name",
             "payment_terms_days",
+            "cash_discount_term_id",
             "active",
             "inserted_at",
             "updated_at",
@@ -262,6 +285,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "discarded_at",
             "inserted_at",
             "updated_at",
+            "cash_discount_term_id",
         ],
     ),
     // Bilimbi's frozen document_line list repeats quantity. Keep both positions,
@@ -308,6 +332,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "recorded_by_user_id",
             "recorded_by_impersonator_id",
             "recorded_at",
+            "discount_total",
         ],
     ),
     (
@@ -355,6 +380,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "income_account_id",
             "inserted_at",
             "updated_at",
+            "cash_discount_account_id",
         ],
     ),
     (
@@ -425,6 +451,10 @@ fn column(field: &str) -> String {
         "quantity"
             | "unit_price"
             | "amount"
+            | "settled_amount"
+            | "cash_received"
+            | "discount_amount"
+            | "discount_total"
             | "rate"
             | "tax_rate"
             | "tax_amount"

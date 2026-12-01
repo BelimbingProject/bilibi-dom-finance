@@ -11,6 +11,8 @@
 //! prefix, digits and rate are fixed once saved. A setup that is not yet
 //! configured needs both accounts in one `setup.configure`, so the first
 //! choice is kept on the page (never persisted) until the second arrives.
+mod cash_discounts;
+
 use super::{
     format::{self as f, Errors},
     render, Account, Flash, Pages, Written, DENIED, READ_LIMIT,
@@ -80,6 +82,7 @@ pub(super) struct Settings {
     series_cols: ListColumns,
     tax_cols: ListColumns,
     change_cols: ListColumns,
+    cash_discounts: cash_discounts::CashDiscounts,
 }
 
 impl Settings {
@@ -136,6 +139,7 @@ impl Settings {
                 ],
                 &[],
             )?,
+            cash_discounts: cash_discounts::CashDiscounts::new()?,
         })
     }
 
@@ -217,6 +221,7 @@ impl Settings {
         self.series_cols.load(&self.series, |s| s.id.to_string());
         self.tax_cols.load(&self.taxes, |t| t.id.to_string());
         self.change_cols.load(&self.changes, |c| c.id.to_string());
+        self.cash_discounts.load(db, &self.pages, scope).await?;
         Ok(())
     }
 
@@ -251,6 +256,7 @@ impl Settings {
     fn default_of(&self, key: &'static str) -> Option<i64> {
         match &self.setup {
             Some(setup) if key == "receivable_account_id" => Some(setup.receivable_account_id),
+            Some(setup) if key == "cash_discount_account_id" => setup.cash_discount_account_id,
             Some(setup) => Some(setup.income_account_id),
             None => self.pending.get(key).copied(),
         }
@@ -307,6 +313,8 @@ impl Settings {
             .value(current.map(|id| id.to_string()).unwrap_or_default())
             .options(if key == "receivable_account_id" {
                 self.receivable_choices()
+            } else if key == "cash_discount_account_id" {
+                cash_discounts::CashDiscounts::discount_account_choices(&self.accounts, false)
             } else {
                 self.account_choices(kind)
             });
@@ -489,6 +497,12 @@ impl Settings {
                     "Default income account",
                     "income",
                     "Used for an invoice line that names no account.",
+                )?,
+                self.default_fact(
+                    "cash_discount_account_id",
+                    "Cash discount account",
+                    "income",
+                    "Optional income or expense account used for early-payment cash discounts when a term does not set its own.",
                 )?,
             ],
         })?);
@@ -722,7 +736,18 @@ impl Settings {
             ..Card::default()
         })?);
 
-        let modal = self.switch_dialog()?.or(self.dialog_html()?);
+        body.push(
+            &self
+                .cash_discounts
+                .section(&self.accounts, self.can_manage, &self.statuses)?,
+        );
+
+        let modal = self
+            .switch_dialog()?
+            .or(self.dialog_html()?)
+            .or(self
+                .cash_discounts
+                .dialog(&self.company, &self.accounts, &self.flash)?);
         f::frame(
             "receivables-settings",
             PageVariant::Detail,
@@ -754,10 +779,10 @@ impl Settings {
                 )
                 .cell(
                     "field",
-                    Cell::text(if c.field == "income_account_id" {
-                        "Default income account"
-                    } else {
-                        "Receivable account"
+                    Cell::text(match c.field.as_str() {
+                        "income_account_id" => "Default income account",
+                        "cash_discount_account_id" => "Cash discount account",
+                        _ => "Receivable account",
                     }),
                 )
                 .slot(
@@ -978,12 +1003,13 @@ impl Settings {
         let key: &'static str = match v["field"].as_str() {
             Some("receivable_account_id") => "receivable_account_id",
             Some("income_account_id") => "income_account_id",
+            Some("cash_discount_account_id") => "cash_discount_account_id",
             _ => return Err(Error::Invalid),
         };
-        let label = if key == "receivable_account_id" {
-            "Receivable account"
-        } else {
-            "Default income account"
+        let label = match key {
+            "receivable_account_id" => "Receivable account",
+            "cash_discount_account_id" => "Cash discount account",
+            _ => "Default income account",
         };
         let submitted = v["value"].as_str().ok_or(Error::Invalid)?.trim().to_owned();
         let Ok(id) = submitted.parse::<i64>() else {
@@ -1030,6 +1056,10 @@ impl Settings {
         ) else {
             return Ok(());
         };
+        let mut payload = json!({"receivable_account_id": receivable, "income_account_id": income});
+        if let Some(discount) = self.pending.get("cash_discount_account_id").copied() {
+            payload["cash_discount_account_id"] = json!(discount);
+        }
         let written = self
             .pages
             .write(
@@ -1038,7 +1068,7 @@ impl Settings {
                 credential,
                 "configure",
                 "finance.receivables.setup.configure",
-                json!({"receivable_account_id": receivable, "income_account_id": income}),
+                payload,
             )
             .await?;
         for (field, name, account) in [
@@ -1407,7 +1437,10 @@ impl Settings {
                     });
                 }
             }
-            "cancel_dialog" => self.dialog = None,
+            "cancel_dialog" => {
+                self.dialog = None;
+                self.cash_discounts.close();
+            }
             "save_series" | "save_tax" => {
                 let series = v["type"] == "save_series";
                 if v["field"].is_string() {
@@ -1439,7 +1472,25 @@ impl Settings {
                     self.statuses.put(key, CommitStatus::None);
                 }
             }
-            _ => return Err(Error::Invalid),
+            _ => {
+                if !self
+                    .cash_discounts
+                    .event(
+                        db,
+                        &self.pages,
+                        scope,
+                        credential,
+                        &self.accounts,
+                        self.can_manage,
+                        &mut self.statuses,
+                        &mut self.flash,
+                        v,
+                    )
+                    .await?
+                {
+                    return Err(Error::Invalid);
+                }
+            }
         }
         Ok(())
     }

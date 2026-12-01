@@ -238,6 +238,9 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("save_tax", "finance.receivables.tax_code.update"),
         ("toggle_series", "finance.receivables.series.update"),
         ("toggle_tax", "finance.receivables.tax_code.update"),
+        ("save_cash_discount", "finance.receivables.cash_discount.create"),
+        ("save_cash_discount", "finance.receivables.cash_discount.update"),
+        ("toggle_cash_discount", "finance.receivables.cash_discount.update"),
     ],
     pending: Pending::None,
 }) }

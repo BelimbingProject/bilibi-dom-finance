@@ -7,7 +7,7 @@ use super::{
     format::{self as f, Errors},
     render, Account, Flash, Pages, Written, CUSTOMERS, DENIED, INVOICES, RECEIPTS,
 };
-use crate::{Customer, Document, Payment as Record, POST_PAYMENTS};
+use crate::{CashDiscountTerm, Customer, Document, Payment as Record, POST_PAYMENTS};
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::{DocumentLayout, EntryLink, People, RecordAction, RecordActions};
@@ -27,6 +27,7 @@ pub(super) struct Payment {
     customer: Option<Customer>,
     documents: Vec<Document>,
     accounts: Vec<Account>,
+    cash_discount_terms: Vec<CashDiscountTerm>,
     figures: f::Figures,
     can_post: bool,
     flash: Flash,
@@ -49,6 +50,7 @@ impl Payment {
             customer: None,
             documents: vec![],
             accounts: vec![],
+            cash_discount_terms: vec![],
             figures: f::Figures::default(),
             can_post: false,
             flash: Flash::default(),
@@ -59,9 +61,12 @@ impl Payment {
                 &[
                     ("invoice", "Invoice"),
                     ("due", "Due"),
-                    ("amount", "Applied"),
+                    ("cash", "Cash received"),
+                    ("discount", "Cash discount"),
+                    ("amount", "Settled"),
+                    ("term", "Discount term"),
                 ],
-                &["amount"],
+                &["cash", "discount", "amount"],
             )?,
         })
     }
@@ -129,6 +134,17 @@ impl Payment {
         let customer_id = p.customer_id;
         self.figures = self.pages.figures(db, scope).await;
         self.accounts = self.pages.accounts(db, scope).await;
+        self.cash_discount_terms = self
+            .pages
+            .read_all(
+                db,
+                scope,
+                "finance.receivables.cash_discount.list",
+                json!({}),
+                ("after_code", "next_after_code"),
+            )
+            .await?
+            .0;
         self.customer = self
             .pages
             .read(
@@ -212,28 +228,44 @@ impl Payment {
             || format!("Customer #{}", p.customer_id),
             |c| c.name.clone(),
         );
+        let mut fact_items = vec![
+            f::fact_html(
+                "Customer",
+                f::link(&format!("{CUSTOMERS}/{}", p.customer_id), &customer_name)?,
+            ),
+            f::fact(
+                "Date received",
+                &bilibi_finance_ledger::dates::display_text(&p.payment_date),
+            ),
+            f::fact(
+                "Cash received",
+                &self.figures.with_currency(p.amount, &p.currency_code),
+            ),
+        ];
+        if p.discount_total.is_positive() {
+            let settled_total = p.amount + p.discount_total;
+            fact_items.push(f::fact(
+                "Cash discount",
+                &self
+                    .figures
+                    .with_currency(p.discount_total, &p.currency_code),
+            ));
+            fact_items.push(f::fact(
+                "Total settled",
+                &self.figures.with_currency(settled_total, &p.currency_code),
+            ));
+        }
+        fact_items.extend([
+            f::fact_html(
+                "Deposited to",
+                super::account_html(&self.accounts, p.deposit_account_id)?,
+            ),
+            f::fact("Reference", f::optional(&p.reference)),
+            f::fact("Description", f::optional(&p.description)),
+        ]);
         let facts = render(Facts {
             id: "receivables-receipt-facts",
-            items: vec![
-                f::fact_html(
-                    "Customer",
-                    f::link(&format!("{CUSTOMERS}/{}", p.customer_id), &customer_name)?,
-                ),
-                f::fact(
-                    "Date received",
-                    &bilibi_finance_ledger::dates::display_text(&p.payment_date),
-                ),
-                f::fact(
-                    "Amount",
-                    &self.figures.with_currency(p.amount, &p.currency_code),
-                ),
-                f::fact_html(
-                    "Deposited to",
-                    super::account_html(&self.accounts, p.deposit_account_id)?,
-                ),
-                f::fact("Reference", f::optional(&p.reference)),
-                f::fact("Description", f::optional(&p.description)),
-            ],
+            items: fact_items,
         })?;
         self.allocations
             .load(&p.allocations, |a| a.document_id.to_string());
@@ -242,6 +274,18 @@ impl Payment {
             let doc = self.documents.iter().find(|d| d.id == a.document_id);
             let mut row = FlexRow::new(a.document_id.to_string());
             row.dom_id = Some(format!("receivables-receipt-allocation-{}", a.document_id));
+            let term_text = match a.cash_discount_term_id {
+                Some(tid) => self
+                    .cash_discount_terms
+                    .iter()
+                    .find(|t| t.id == tid)
+                    .map_or_else(
+                        || format!("Term #{tid}"),
+                        |t| format!("{} ({}%)", t.code, f::decimal(t.rate)),
+                    ),
+                None if a.discount_amount.is_positive() => "Manual".to_owned(),
+                None => "—".to_owned(),
+            };
             rows.push(
                 row.slot(
                     "invoice",
@@ -257,7 +301,17 @@ impl Payment {
                         |d| bilibi_finance_ledger::dates::display_text(f::optional(&d.due_date)),
                     )),
                 )
-                .slot("amount", f::tabular(&self.figures.money(a.amount))?),
+                .slot("cash", f::tabular(&self.figures.money(a.cash_received))?)
+                .slot(
+                    "discount",
+                    if a.discount_amount.is_positive() {
+                        f::tabular(&self.figures.money(a.discount_amount))?
+                    } else {
+                        Html::text("—")
+                    },
+                )
+                .slot("amount", f::tabular(&self.figures.money(a.settled_amount))?)
+                .cell("term", Cell::text(term_text)),
             );
         }
         let mut body = f::announce(p.id)?;
