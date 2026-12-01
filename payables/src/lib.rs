@@ -42,6 +42,10 @@ pub use payments::{
     Allocation, AllocationInput, NewPayment, Payment, PaymentDecision, PaymentQuery,
     PaymentRequest, PaymentRequestPage, PaymentRequestPageQuery, PaymentRequestQuery,
 };
+mod settlement_evidence;
+pub use settlement_evidence::{
+    PaymentAllocationAccount, PaymentAllocationBasis, PaymentSettlementEvidence,
+};
 mod balances;
 pub use balances::{
     AgedDocument, AgedParty, AgedPayables, AgingQuery, BalancePins, ControlAccount, OtherPosting,

@@ -1,13 +1,19 @@
 //! Bilimbi Reports.Web.{ReportsLive,AccountActivityLive}, Finance 4abfaf82.
 //! Page state owns navigation and posting invalidation; figures remain in Reports.
+mod activity;
+mod classifications;
 mod figures;
 mod sections;
+mod statements;
 
+pub(crate) use self::activity::clear_flash;
+pub(super) use self::activity::{company, render};
+use self::activity::{period, period_event, PageView};
 use crate::{ActivityQuery, Reports, ReportsError};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{
-    filter::Outcome, Clock, DisplayContext, DisplayPolicy, FinancialYears, Period, PeriodFilter,
+    filter::Outcome, Clock, DisplayContext, DisplayPolicy, FinancialYears, PeriodFilter,
 };
 use bilibi_locale::Locales;
 use bilibi_tenancy::Scope;
@@ -16,8 +22,7 @@ use bilibi_ui::{
         self, LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest, Subscription,
     },
-    params, Choice, FilterToolbar, FlashMap, Html, ListColumns, ListSpec, ListState, StatusKind,
-    Tab, Tabs, ToolbarControl, NO_FLASH,
+    params, Html, ListColumns, ListSpec, ListState, StatusKind, Tab, Tabs, NO_FLASH,
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -30,11 +35,13 @@ use std::{
 };
 use tokio::{sync::broadcast, task::JoinHandle};
 
-const VIEWS: [(&str, &str); 4] = [
+const VIEWS: [(&str, &str); 6] = [
     ("overview", "Overview"),
     ("profit-and-loss", "Profit and loss"),
     ("balance-sheet", "Balance sheet"),
     ("cash-position", "Cash position"),
+    ("cash-flow", "Cash flow"),
+    ("changes-in-equity", "Changes in equity"),
 ];
 const PATH: &str = "/finance/reports";
 
@@ -70,6 +77,9 @@ struct State {
     notices_unavailable: bool,
     framed: bool,
     auditor_pack: Option<String>,
+    can_issue: bool,
+    displayed_fingerprint: Option<String>,
+    issue_confirm: Option<(i64, String)>,
     flash: Option<(StatusKind, String)>,
 }
 
@@ -101,29 +111,8 @@ impl State {
         .shared()
         .map_err(|_| Error::Internal)?;
         let mut query = request.query.clone();
-        if !activity
-            && !["period", "from", "to"]
-                .iter()
-                .any(|key| query.contains_key(*key))
-        {
-            let book = pages
-                .contracts
-                .read(
-                    request.db,
-                    scope,
-                    "finance.ledger.book.get",
-                    &serde_json::json!({"company_id":company(scope)?}),
-                )
-                .await
-                .map_err(|_| Error::Internal)?;
-            if let Some(date) = book["result"]["latest_entry_date"]
-                .as_str()
-                .and_then(|s| s.parse::<jiff::civil::Date>().ok())
-            {
-                query.insert("period".into(), "custom".into());
-                query.insert("from".into(), date.first_of_month().to_string());
-                query.insert("to".into(), date.last_of_month().to_string());
-            }
+        if !activity {
+            activity::default_custom_period(&pages, request.db, scope, &mut query).await?;
         }
         let mut state = Self {
             pages,
@@ -148,6 +137,9 @@ impl State {
             notices_unavailable: false,
             framed: request.framed,
             auditor_pack: None,
+            can_issue: false,
+            displayed_fingerprint: None,
+            issue_confirm: None,
             flash: None,
         };
         state.canonicalize();
@@ -163,8 +155,13 @@ impl State {
     fn pinned(&self) -> Option<i64> {
         params::positive_id(self.query.get("through").map(String::as_str))
     }
-    fn compare(&self) -> bool {
-        self.query.get("compare").is_none_or(|s| s != "none")
+
+    fn loaded_through(&self) -> Option<i64> {
+        self.loaded
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(figures::Report::header)
+            .map(|h| h.through_entry_number)
     }
 
     fn canonicalize(&mut self) {
@@ -203,6 +200,9 @@ impl State {
     async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         // Clear before reading: a commit during the read schedules another pass.
         self.dirty.store(false, Ordering::SeqCst);
+        self.can_issue = self.may(db, scope, crate::ISSUE).await?;
+        self.displayed_fingerprint = None;
+        let mut loaded_fingerprint = None;
         let company = company(scope)?;
         let through = self.pinned();
         let reports = &self.pages.reports;
@@ -262,38 +262,22 @@ impl State {
                     Err(error) => Err(error),
                 }
             } else {
-                let periods = if self.compare() {
-                    (if self.query.get("compare").is_some_and(|v| v == "previous") {
-                        crate::previous_period(current)
-                    } else {
-                        crate::previous_year(current)
-                    })
-                    .map(|previous| vec![current, previous])
-                } else {
-                    Ok(vec![current])
-                };
-                match periods {
-                    Err(e) => Err(e),
-                    Ok(periods) => {
-                        let dates = periods.iter().map(|p| p.to).collect::<Vec<_>>();
-                        match self.view() {
-                            "profit-and-loss" => reports
-                                .profit_and_loss(db, scope, company, &periods, through)
-                                .await
-                                .map(figures::Report::Profit),
-                            "balance-sheet" => reports
-                                .balance_sheet(db, scope, company, &dates, through)
-                                .await
-                                .map(figures::Report::Balance),
-                            _ => reports
-                                .cash_position(db, scope, company, &dates, through)
-                                .await
-                                .map(figures::Report::Cash),
+                match statements::issue_target(self.view(), &self.query, current) {
+                    Some(issue) => match reports
+                        .load_live_statement(db, scope, company, &issue, through, self.can_issue)
+                        .await
+                    {
+                        Ok((stmt, fp)) => {
+                            loaded_fingerprint = fp;
+                            Ok(figures::Report::from(stmt))
                         }
-                    }
+                        Err(error) => Err(error),
+                    },
+                    None => Err(ReportsError::InvalidOption),
                 }
             }
         });
+        self.displayed_fingerprint = loaded_fingerprint;
         Ok(())
     }
 
@@ -301,6 +285,7 @@ impl State {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         let kind = value["type"].as_str().unwrap_or_default();
@@ -320,11 +305,81 @@ impl State {
         if self.activity {
             return Ok(());
         }
+        if kind == "open_issue_snapshot" {
+            if self.view() == "overview" || !self.may(db, scope, crate::ISSUE).await? {
+                self.flash = Some((
+                    StatusKind::Error,
+                    "You do not have permission to do that.".into(),
+                ));
+                return Ok(());
+            }
+            if let (Some(through), Some(fp)) = (
+                self.pinned().or_else(|| self.loaded_through()),
+                self.displayed_fingerprint.clone(),
+            ) {
+                self.issue_confirm = Some((through, fp));
+            }
+            return Ok(());
+        }
+        if kind == "cancel_issue_snapshot" {
+            self.issue_confirm = None;
+            return Ok(());
+        }
+        if kind == "confirm_issue_snapshot" {
+            let confirm = self.issue_confirm.take();
+            if !self.may(db, scope, crate::ISSUE).await? {
+                self.flash = Some((
+                    StatusKind::Error,
+                    "You do not have permission to do that.".into(),
+                ));
+                return Ok(());
+            }
+            let current = crate::Period {
+                from: self.filter.period.from,
+                to: self.filter.period.to,
+            };
+            let through = confirm
+                .as_ref()
+                .map(|(pin, _)| *pin)
+                .or_else(|| self.pinned())
+                .or_else(|| self.loaded_through());
+            let Some(fp) = confirm
+                .map(|(_, fp)| fp)
+                .or_else(|| self.displayed_fingerprint.clone())
+            else {
+                self.flash = Some((
+                    StatusKind::Error,
+                    "The report could not be verified. Reload the page and try again.".into(),
+                ));
+                self.load(db, scope).await?;
+                return Ok(());
+            };
+            let (flash, needs_reload) = statements::submit_issue_snapshot(
+                &self.pages,
+                db,
+                scope,
+                credential,
+                self.view(),
+                &self.query,
+                current,
+                through,
+                &fp,
+                company(scope)?,
+            )
+            .await;
+            if let Some(flash) = flash {
+                self.flash = Some(flash);
+            }
+            if needs_reload {
+                self.load(db, scope).await?;
+            }
+            return Ok(());
+        }
         if kind == "export_auditor_pack" {
             // A mounted control is never authority: every event asks again,
             // and a missing export grant gets Bilimbi's generic denial, not
             // the facade's auditor-access sentence about source modules.
-            if !self.may_export(db, scope).await? {
+            if !self.may(db, scope, crate::EXPORT).await? {
                 self.flash = Some((
                     StatusKind::Error,
                     "You do not have permission to do that.".into(),
@@ -462,6 +517,7 @@ impl State {
             self.pinned().is_some(),
             &export_query,
             self.auditor_pack.as_deref(),
+            self.can_issue,
         )?);
         if !self.activity {
             let addresses = VIEWS.map(|(view, _)| self.address(view));
@@ -490,6 +546,27 @@ impl State {
                 &self.display,
                 &self.names,
                 self.framed,
+            )?);
+        }
+        if let Some((through, _)) = &self.issue_confirm {
+            let warning = match &self.loaded {
+                Some(Ok(figures::Report::CashFlow(cf))) if !cf.ambiguous_entries.is_empty() => {
+                    let nums: Vec<String> = cf
+                        .ambiguous_entries
+                        .iter()
+                        .map(|e| format!("#{}", e.entry_number))
+                        .collect();
+                    Some(format!(
+                        "Warning: compound entries {} have ambiguous cash allocation and leave an unexplained difference.",
+                        nums.join(", ")
+                    ))
+                }
+                _ => None,
+            };
+            after.push(statements::issue_snapshot_dialog(
+                statements::view_label(self.view()),
+                Some(*through),
+                warning.as_deref(),
             )?);
         }
         let mut flash = NO_FLASH;
@@ -523,25 +600,7 @@ impl State {
                     .get("compare")
                     .map(String::as_str)
                     .unwrap_or("year");
-                let mut choices = vec![
-                    Choice::new("Same dates last year", "year"),
-                    Choice::new("Previous period", "previous"),
-                ];
-                if self.view() != "overview" {
-                    choices.push(Choice::new("No comparison", "none"));
-                }
-                let mut toolbar = FilterToolbar::new(
-                    "report-comparison",
-                    vec![ToolbarControl::select(
-                        "report-comparison-choice",
-                        "compare",
-                        "Compare with",
-                        selected,
-                        choices,
-                    )],
-                );
-                toolbar.event = "compare";
-                Some(render(toolbar)?)
+                Some(activity::compare_toolbar(self.view(), selected)?)
             },
             timezone_request: &self.timezone_request,
         }
@@ -563,66 +622,11 @@ impl Pages {
         scope: &Scope,
         today: jiff::civil::Date,
     ) -> Result<Option<FinancialYears>> {
-        let mut after: Option<String> = None;
-        let mut previous: Option<(jiff::civil::Date, jiff::civil::Date)> = None;
-        loop {
-            let mut input = serde_json::json!({"company_id": company(scope)?, "page_size": 100});
-            if let Some(cursor) = &after {
-                input["after_start_date"] = cursor.clone().into();
-            }
-            let page = match self
-                .contracts
-                .read(db, scope, "finance.ledger.fiscal_year.list", &input)
-                .await
-            {
-                Ok(page) => page,
-                Err(
-                    bilibi_agent_api::Error::Forbidden
-                    | bilibi_agent_api::Error::Backend(Error::Forbidden),
-                ) => return Ok(None),
-                Err(_) => return Err(Error::Internal),
-            };
-            let records = page["result"]["records"]
-                .as_array()
-                .ok_or(Error::Internal)?;
-            for row in records {
-                let start = row["start_date"]
-                    .as_str()
-                    .and_then(|s| s.parse().ok())
-                    .ok_or(Error::Internal)?;
-                let end: jiff::civil::Date = row["end_date"]
-                    .as_str()
-                    .and_then(|s| s.parse().ok())
-                    .ok_or(Error::Internal)?;
-                if start <= today && today <= end {
-                    let next_start = end.tomorrow().map_err(|_| Error::Internal)?;
-                    let years = match previous {
-                        Some((prior_start, prior_end))
-                            if prior_end.tomorrow().ok() == Some(start) =>
-                        {
-                            FinancialYears::new(prior_start, start, next_start)
-                        }
-                        _ => FinancialYears::current(start, next_start),
-                    };
-                    return years.map(Some).map_err(|_| Error::Internal);
-                }
-                previous = Some((start, end));
-            }
-            after = page["result"]["next_after_start_date"]
-                .as_str()
-                .map(str::to_owned);
-            if after.is_none() {
-                return Ok(None);
-            }
-        }
+        activity::financial_years(self, db, scope, today).await
     }
 
     async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
-        let client = db.get().await?;
-        let locale = self.locales.resolve(&**client, scope, None).await?.locale;
-        self.display
-            .display(&**client, scope, scope.current_company(), locale)
-            .await
+        activity::display(self, db, scope).await
     }
 }
 
@@ -641,6 +645,7 @@ impl Page<Scope, Error> for Pages {
                     request.db,
                     self.clone(),
                     request.scope.ok_or(Error::Unauthorized)?,
+                    request.query,
                 )
                 .await?;
                 return Ok(PageBody {
@@ -668,6 +673,7 @@ impl Page<Scope, Error> for Pages {
                         request.db,
                         self.clone(),
                         request.scope.ok_or(Error::Unauthorized)?,
+                        request.query,
                     )
                     .await?,
                 ) as Box<dyn LiveState<Scope, Error>>));
@@ -717,6 +723,7 @@ impl LiveState<Scope, Error> for State {
                 LiveInput::Params(query) => {
                     // A patch keeps the flash, as Bilimbi's handle_params does.
                     self.auditor_pack = None;
+                    self.issue_confirm = None;
                     self.query = query.clone();
                     self.list = ListState::parse(query, self.list.spec().clone().into())
                         .map_err(|_| Error::Internal)?;
@@ -726,7 +733,10 @@ impl LiveState<Scope, Error> for State {
                     self.canonicalize();
                     self.load(request.db, request.scope).await?;
                 }
-                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
+                LiveInput::Event(value) => {
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
+                }
                 LiveInput::Refresh => {
                     let dirty = self.dirty.swap(false, Ordering::SeqCst);
                     if self.loaded.is_none()
@@ -748,67 +758,15 @@ impl LiveState<Scope, Error> for State {
 }
 
 impl State {
-    async fn may_export(&self, db: &Db, scope: &Scope) -> Result<bool> {
+    async fn may(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
         let Ok(company) = company(scope) else {
             return Ok(false);
         };
         let client = db.get().await?;
-        match bilibi_company::authorize_work_target(&**client, scope, company, crate::EXPORT).await
-        {
+        match bilibi_company::authorize_work_target(&**client, scope, company, capability).await {
             Ok(_) => Ok(true),
             Err(Error::Forbidden | Error::Unauthorized | Error::NotFound) => Ok(false),
             Err(error) => Err(error),
         }
-    }
-}
-
-fn company(scope: &Scope) -> Result<i64> {
-    scope
-        .current_company()
-        .map(|id| id.get())
-        .ok_or(Error::Forbidden)
-}
-fn period_event(kind: &str) -> bool {
-    matches!(
-        kind.split_once(':').map(|(name, _)| name).unwrap_or(kind),
-        "period_select" | "period_apply" | "period_cancel"
-    )
-}
-
-fn period(query: &HashMap<String, String>, clock: &Clock, years: Option<FinancialYears>) -> Period {
-    Period::parse_with_financial_years(
-        |k| {
-            query
-                .get(k)
-                .cloned()
-                .or_else(|| (k == "period").then(|| "this_month".into()))
-        },
-        clock.today,
-        years,
-    )
-}
-fn render(template: impl Template) -> Result<Html> {
-    Html::render(&template).map_err(|_| Error::Internal)
-}
-
-#[derive(Template)]
-#[template(path = "page.html")]
-struct PageView<'a> {
-    id: &'a str,
-    before: Vec<Html>,
-    after: Vec<Html>,
-    filter: Option<Html>,
-    compare: Option<Html>,
-    timezone_request: &'a str,
-    flash: FlashMap<'a>,
-}
-
-// The browser may dismiss an older success while a refusal is in flight.
-pub(super) fn clear_flash(flash: &mut Option<(StatusKind, String)>, value: &Value) {
-    if flash
-        .as_ref()
-        .is_some_and(|(kind, _)| value["key"].as_str() == Some(kind.name()))
-    {
-        *flash = None;
     }
 }

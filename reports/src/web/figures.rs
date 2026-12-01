@@ -1,17 +1,19 @@
 //! Presentation of Bilimbi Reports.Web.Figures. Never calculates ledger totals.
-use super::{render, PATH};
+use super::activity::{activity, window};
+use super::statements::{render_cash_flow, render_changes_in_equity};
+use super::{render as page_render, PATH};
 use crate::{
-    AccountActivity, BalanceSheet, CashPosition, Column, Group, Header, Overview, ProfitAndLoss,
-    ReportsError, Section,
+    AccountActivity, BalanceSheet, CashFlow, CashPosition, ChangesInEquity, Column, Group, Header,
+    Overview, ProfitAndLoss, ReportsError, Section,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_datetime::{DisplayContext, Format, Precision};
+use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::{AccountType, MinorUnits, Money, People};
 use bilibi_ui::{
-    params, Alert, BackLink, BuiltinColumn, Button, Card, EmptyState, Fact, Facts, FlexRow,
-    FlexTable, Html, ListColumns, ListState, RecordLink, SectionHeading, StatItem, StatStrip,
-    StatusKind, TableEmpty,
+    params, Alert, BackLink, BuiltinColumn, Button, Card, EmptyState, FlexRow, FlexTable, Html,
+    ListColumns, ListState, RecordLink, SectionHeading, StatItem, StatStrip, StatusKind,
+    TableEmpty,
 };
 use std::collections::HashMap;
 
@@ -20,7 +22,20 @@ pub(super) enum Report {
     Profit(ProfitAndLoss),
     Balance(BalanceSheet),
     Cash(CashPosition),
+    CashFlow(Box<CashFlow>),
+    Equity(ChangesInEquity),
     Activity(AccountActivity),
+}
+impl From<crate::issued::LiveStatement> for Report {
+    fn from(stmt: crate::issued::LiveStatement) -> Self {
+        match stmt {
+            crate::issued::LiveStatement::Profit(r) => Self::Profit(r),
+            crate::issued::LiveStatement::Balance(r) => Self::Balance(r),
+            crate::issued::LiveStatement::Cash(r) => Self::Cash(r),
+            crate::issued::LiveStatement::CashFlow(r) => Self::CashFlow(r),
+            crate::issued::LiveStatement::Equity(r) => Self::Equity(r),
+        }
+    }
 }
 impl Report {
     pub(super) fn header(&self) -> Option<&Header> {
@@ -29,6 +44,8 @@ impl Report {
             Self::Profit(r) => Some(&r.header),
             Self::Balance(r) => Some(&r.header),
             Self::Cash(r) => Some(&r.header),
+            Self::CashFlow(r) => Some(&r.header),
+            Self::Equity(r) => Some(&r.header),
             Self::Activity(_) => None,
         }
     }
@@ -46,6 +63,7 @@ impl Report {
             Self::Profit(r) => &r.unmatched_codes[..],
             Self::Balance(r) => &r.unmatched_codes,
             Self::Cash(r) => &r.unmatched_codes,
+            Self::CashFlow(r) => &r.unmatched_codes,
             _ => &[],
         };
         if !unmatched.is_empty() {
@@ -62,6 +80,10 @@ impl Report {
         match self {
             Self::Overview(r) => parts.extend(overview(r, columns, list, query, display)?),
             Self::Activity(r) => parts.extend(activity(r, columns, list, query, display, names)?),
+            Self::CashFlow(r) => parts.extend(render_cash_flow(r, columns, list, display, framed)?),
+            Self::Equity(r) => {
+                parts.extend(render_changes_in_equity(r, columns, list, display, framed)?)
+            }
             Self::Profit(r) => {
                 let mut rows = Vec::new();
                 for g in &r.groups {
@@ -170,6 +192,7 @@ pub(super) fn header(
     pinned: bool,
     query: &HashMap<String, String>,
     auditor_pack: Option<&str>,
+    can_issue: bool,
 ) -> Result<Html> {
     let mut subtitle = Html::EMPTY;
     let mut actions = Html::EMPTY;
@@ -239,6 +262,15 @@ pub(super) fn header(
                 id: "download-auditor-pack",
                 href: &format!("/finance/reports/auditor-packs/{artifact}"),
                 body: Html::text("Download auditor pack"),
+                ..Button::default()
+            })?);
+        }
+        if can_issue && !matches!(report, Some(Report::Overview(_))) {
+            actions.push(&render(Button {
+                id: "issue-snapshot",
+                event: "open_issue_snapshot",
+                button_type: "button",
+                body: Html::text("Issue snapshot"),
                 ..Button::default()
             })?);
         }
@@ -480,19 +512,19 @@ fn sections(
     }
     Ok(())
 }
-fn row(id: &str) -> FlexRow {
+pub(super) fn row(id: &str) -> FlexRow {
     let mut row = FlexRow::new(id);
     row.dom_id = Some(id.into());
     row
 }
-fn heading(id: &str, label: &str, n: usize) -> Result<FlexRow> {
+pub(super) fn heading(id: &str, label: &str, n: usize) -> Result<FlexRow> {
     let mut row = row(id).slot("account", text("", label, true)?);
     for i in 0..n {
         row = row.slot(&format!("v{i}"), Html::EMPTY);
     }
     Ok(row)
 }
-fn total(id: &str, label: &str, values: &[Money], units: MinorUnits) -> Result<FlexRow> {
+pub(super) fn total(id: &str, label: &str, values: &[Money], units: MinorUnits) -> Result<FlexRow> {
     let mut row = row(id).slot("account", text("", label, true)?);
     for (i, value) in values.iter().enumerate() {
         row = row.slot(&format!("v{i}"), text("", &amount(*value, units), true)?);
@@ -523,11 +555,11 @@ fn extra_optional(
 }
 #[derive(Template)]
 #[template(source = r#"<em>{{ text }}</em>"#, ext = "html")]
-struct Italic<'a> {
-    text: &'a str,
+pub(super) struct Italic<'a> {
+    pub(super) text: &'a str,
 }
 
-fn statement(
+pub(super) fn statement(
     id: &'static str,
     h: &Header,
     rows: Vec<FlexRow>,
@@ -540,6 +572,8 @@ fn statement(
         "profit-and-loss" => "Profit and loss",
         "balance-sheet" => "Balance sheet",
         "cash-position" => "Cash position",
+        "cash-flow" => "Statement of cash flows",
+        "changes-in-equity" => "Statement of changes in equity",
         _ => id,
     };
     let mut body = Html::EMPTY;
@@ -571,7 +605,7 @@ fn statement(
     Ok(statement)
 }
 
-fn table(
+pub(super) fn table(
     id: &'static str,
     labels: &[(String, String)],
     rows: Vec<FlexRow>,
@@ -585,6 +619,8 @@ fn table(
         ("profit-and-loss", 2) => "profit-and-loss-single",
         ("balance-sheet", 2) => "balance-sheet-single",
         ("cash-position", 2) => "cash-position-single",
+        ("cash-flow", 2) => "cash-flow-single",
+        ("changes-in-equity", 2) => "changes-in-equity-single",
         _ => id,
     };
     if !columns.contains_key(key) {
@@ -626,147 +662,6 @@ fn table(
     render(t)
 }
 
-fn activity(
-    a: &AccountActivity,
-    columns: &mut HashMap<&'static str, ListColumns>,
-    list: &ListState,
-    query: &HashMap<String, String>,
-    display: &DisplayContext,
-    names: &People,
-) -> Result<Vec<Html>> {
-    let units = a.minor_units;
-    let totals = render(Facts {
-        id: "activity-totals",
-        items: vec![
-            Fact {
-                title: "Debits",
-                id: "activity-debits",
-                value: Html::text(&amount(a.debits, units)),
-            },
-            Fact {
-                title: "Credits",
-                id: "activity-credits",
-                value: Html::text(&amount(a.credits, units)),
-            },
-            Fact {
-                title: "Debits less credits",
-                id: "activity-net",
-                value: Html::text(&format!(
-                    "{} {}",
-                    amount(a.debits - a.credits, units),
-                    a.currency_code
-                )),
-            },
-        ],
-    })?;
-    let compact = columns
-        .get("activity-entries")
-        .is_some_and(|c| c.mode() == bilibi_ui::RowMode::Compact);
-    let mut rows = Vec::new();
-    for own in &a.entries {
-        let e = &own.entry;
-        let mut desc = e.description.clone();
-        if e.reverses_entry_id.is_some() {
-            desc.push_str(" · reversal");
-        }
-        if e.reversed_by_entry_id.is_some() {
-            desc.push_str(" · reversed");
-        }
-        let instant = display.render(e.posted_at, Format::DateTime, Precision::Minute);
-        let posted = render(Posted {
-            id: &format!("activity-entry-{}-posted", e.id),
-            instant: bilibi_ui::flex_table::Instant::new(
-                &instant.iso,
-                &instant.text,
-                &instant.company,
-                &instant.utc,
-                instant.mode.as_str(),
-            ),
-            by: &names.who(Some(e.posted_by_user_id), e.posted_by_impersonator_id),
-            compact,
-        })?;
-        rows.push(
-            row(&format!("activity-entry-{}", e.id))
-                .slot(
-                    "entry",
-                    render(EntryLink {
-                        id: e.id,
-                        number: e.entry_number,
-                    })?,
-                )
-                .slot(
-                    "date",
-                    Html::text(&bilibi_finance_ledger::dates::display(e.entry_date)),
-                )
-                .slot("description", Html::text(&desc))
-                .slot(
-                    "reference",
-                    Html::text(e.reference.as_deref().unwrap_or("")),
-                )
-                .slot("debit", text("", &amount(own.debit, units), false)?)
-                .slot("credit", text("", &amount(own.credit, units), false)?)
-                .slot("posted", posted),
-        );
-    }
-    let labels = [
-        ("entry", "Entry"),
-        ("date", "Date"),
-        ("description", "Description"),
-        ("reference", "Reference"),
-        ("debit", "Debit"),
-        ("credit", "Credit"),
-        ("posted", "Posted"),
-    ]
-    .map(|(k, v)| (k.into(), v.into()));
-    let t = table(
-        "activity-entries",
-        &labels,
-        rows,
-        "Entries",
-        Some(EmptyState::missing(
-            "No entries",
-            "No entry in this window posts to this account.",
-        )),
-        columns,
-        list,
-    )?;
-    let mut parts = vec![
-        totals,
-        render(Card {
-            id: "activity-entries-card",
-            class: "mt-4",
-            inner_class: "p-0",
-            body: t,
-            ..Card::default()
-        })?,
-    ];
-    if a.more {
-        if let Some(last) = a.entries.last() {
-            let mut q = HashMap::from([
-                ("through".into(), a.through_entry_number.to_string()),
-                ("after_date".into(), last.entry.entry_date.to_string()),
-                ("after_id".into(), last.entry.id.to_string()),
-            ]);
-            if let Some(d) = a.from {
-                q.insert("from".into(), d.to_string());
-            }
-            if let Some(d) = a.to {
-                q.insert("to".into(), d.to_string());
-            }
-            if query.get("closing").is_some_and(|v| v == "excluded") {
-                q.insert("closing".into(), "excluded".into());
-            }
-            parts.push(render(Button {
-                id: "activity-next",
-                href: &params::address(&format!("{PATH}/accounts/{}", a.account.id), &q),
-                body: Html::text("Next entries"),
-                ..Button::default()
-            })?);
-        }
-    }
-    Ok(parts)
-}
-
 fn type_label(t: AccountType) -> &'static str {
     match t {
         AccountType::Asset => "Assets",
@@ -793,23 +688,15 @@ fn column_label(c: &Column, display: &DisplayContext) -> String {
         }
     }
 }
-fn window(a: &AccountActivity) -> String {
-    match (a.from, a.to) {
-        (None, None) => "All entries".into(),
-        (None, Some(to)) => format!("Up to {}", bilibi_finance_ledger::dates::display(to)),
-        (Some(from), None) => format!("From {}", bilibi_finance_ledger::dates::display(from)),
-        (Some(from), Some(to)) => format!(
-            "{} – {}",
-            bilibi_finance_ledger::dates::display(from),
-            bilibi_finance_ledger::dates::display(to)
-        ),
-    }
-}
-fn amount(m: Money, u: MinorUnits) -> String {
+pub(super) fn amount(m: Money, u: MinorUnits) -> String {
     m.display(u)
 }
 
-fn text(id: &str, text: &str, emphasis: bool) -> Result<Html> {
+pub(super) fn render(template: impl Template) -> Result<Html> {
+    page_render(template)
+}
+
+pub(super) fn text(id: &str, text: &str, emphasis: bool) -> Result<Html> {
     render(Text { id, text, emphasis })
 }
 #[derive(Template)]
@@ -825,9 +712,9 @@ struct Text<'a> {
     source = r#"{{ name }} <span class="italic text-ink-muted">{{ code }}</span>"#,
     ext = "html"
 )]
-struct AccountName<'a> {
-    name: &'a str,
-    code: &'a str,
+pub(super) struct AccountName<'a> {
+    pub(super) name: &'a str,
+    pub(super) code: &'a str,
 }
 /// An entry's number, opening the entry in the ledger.
 #[derive(Template)]
@@ -835,9 +722,9 @@ struct AccountName<'a> {
     source = r#"<a href="/finance/ledger/journals/entry-{{ id }}" class="tabular-nums text-link hover:underline">{{ number }}</a>"#,
     ext = "html"
 )]
-struct EntryLink {
-    id: i64,
-    number: i64,
+pub(super) struct EntryLink {
+    pub(super) id: i64,
+    pub(super) number: i64,
 }
 #[derive(Template)]
 #[template(path = "header.html")]
@@ -854,12 +741,4 @@ struct HeaderView<'a> {
 #[template(path = "overview.html")]
 struct OverviewView {
     strips: Vec<Html>,
-}
-#[derive(Template)]
-#[template(path = "posted.html")]
-struct Posted<'a> {
-    id: &'a str,
-    instant: bilibi_ui::flex_table::Instant,
-    by: &'a str,
-    compact: bool,
 }

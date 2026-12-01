@@ -129,7 +129,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::DO
 // the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/reports.pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "finance/reports.pages",
-    contracts: &[],
+    contracts: &[("confirm_issue_snapshot", "finance.reports.issue")],
     pending: bilibi_module_registry::contributions::Pending::Events { events:&["export_auditor_pack"], reason: "Generating the auditor pack writes through the Reports facade; no contract yet." },
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/reports.control-pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
@@ -158,7 +158,7 @@ bilibi_menu::contribute!(
 );
 
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/reports.section-pages", provenance!(), &bilibi_module_registry::contributions::PageWrites {
-    service:"finance/reports.section-pages",contracts:&[("save_sections","finance.reports.sections.set")],pending:bilibi_module_registry::contributions::Pending::None,
+    service:"finance/reports.section-pages",contracts:&[("save_sections","finance.reports.sections.set"),("save_classification","finance.reports.cash_flow_classifications.update")],pending:bilibi_module_registry::contributions::Pending::None,
 }) }
 
 // The Finance setup page: what the current company has set up and what remains.

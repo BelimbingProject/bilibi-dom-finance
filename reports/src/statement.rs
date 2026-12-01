@@ -8,9 +8,54 @@
 //! account no section covers is listed after them under no heading. Each
 //! account reports its own postings, so a parent is never counted twice.
 use crate::layout::Section as Layout;
-use crate::{Group, Row, Section};
+use crate::{Group, Period, ReportsError, Result, Row, Section};
 use bilibi_finance_ledger::{Account, AccountType, Money};
+use jiff::Span;
 use std::collections::{BTreeMap, HashMap};
+
+/// The period of the same length that ends the day before `period` starts. A
+/// period of whole calendar months gives the same number of whole months
+/// before it, so a quarter compares with the previous quarter; any other
+/// period gives the same number of days. A period at the calendar's edge is
+/// `InvalidOption`.
+pub fn previous_period(period: Period) -> Result<Period> {
+    let Period { from, to } = period;
+    let before = from.yesterday().map_err(|_| ReportsError::InvalidOption)?;
+    let start = if from.day() == 1 && to == to.last_of_month() {
+        let months = (i32::from(to.year()) - i32::from(from.year())) * 12 + i32::from(to.month())
+            - i32::from(from.month())
+            + 1;
+        from.checked_sub(Span::new().months(months))
+    } else {
+        let days = from
+            .until(to)
+            .map_err(|_| ReportsError::InvalidOption)?
+            .get_days()
+            + 1;
+        from.checked_sub(Span::new().days(days))
+    };
+    Ok(Period {
+        from: start.map_err(|_| ReportsError::InvalidOption)?,
+        to: before,
+    })
+}
+
+/// The corresponding dates in the preceding calendar year. A leap day is
+/// constrained to the last day of February in a non-leap year.
+pub fn previous_year(period: Period) -> Result<Period> {
+    let from = period
+        .from
+        .checked_sub(Span::new().years(1))
+        .map_err(|_| ReportsError::InvalidOption)?;
+    let mut to = period
+        .to
+        .checked_sub(Span::new().years(1))
+        .map_err(|_| ReportsError::InvalidOption)?;
+    if period.from == period.from.first_of_month() && period.to == period.to.last_of_month() {
+        to = to.last_of_month();
+    }
+    Ok(Period { from, to })
+}
 
 /// One column's totals: each posted account's debits and credits.
 pub(crate) type Column = HashMap<i64, (Money, Money)>;

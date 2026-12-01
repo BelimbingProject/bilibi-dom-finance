@@ -7,7 +7,7 @@ use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_finance_ledger::{
     AccountType, Ledger, MinorUnits, Money, NewAccount, NewEntry, NewLine, PostOptions,
 };
-use bilibi_finance_reports::SECTIONS;
+use bilibi_finance_reports::{Reports, SECTIONS, SERVICE as REPORTS};
 use bilibi_finance_walkthrough_fixture::{install, sign_in};
 use bilibi_module_registry::Services;
 use bilibi_party_ids::OrganisationId;
@@ -21,9 +21,11 @@ use std::{collections::HashMap, time::Duration};
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_ledger_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_reports_roles!();
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 type State = Box<dyn LiveState<Scope, Error>>;
+static CREDENTIALS: std::sync::OnceLock<HashMap<i64, String>> = std::sync::OnceLock::new();
 
 async fn update(
     db: &mut bilibi_database::Db,
@@ -35,7 +37,11 @@ async fn update(
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: CREDENTIALS
+                .get()
+                .and_then(|tokens| tokens.get(&scope.user()))
+                .map(String::as_str)
+                .unwrap_or(""),
             input,
         })
         .await?)
@@ -148,6 +154,15 @@ async fn main() -> Outcome<()> {
     bilibi_database::migrate(db, &modules).await?;
     let services = bilibi_finance_walkthrough_fixture::services(&pool, &modules)?;
     let installed = install(db, &services).await?;
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_finance_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    let _ = CREDENTIALS.set(HashMap::from([(1, login.token)]));
     let manager = sign_in(db, &services, 1, 1).await?;
     let admin = sign_in(db, &services, 1, 4).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
@@ -425,7 +440,13 @@ async fn main() -> Outcome<()> {
     assert!(cell(&unpinned.html, "profit-and-loss-net-income").contains("1,121.25"));
     println!("NT2: mounted read hears commit; stale pin freezes clicked cutoff; pinned notices ignored; unpin latest; range draft/error and compact survive");
 
-    for view in ["overview", "balance-sheet", "cash-position"] {
+    for view in [
+        "overview",
+        "balance-sheet",
+        "cash-position",
+        "cash-flow",
+        "changes-in-equity",
+    ] {
         let mut params = q.clone();
         params.insert("view".into(), view.into());
         let page = update(db, &mut latest, &manager, LiveInput::Params(&params)).await?;
@@ -434,13 +455,429 @@ async fn main() -> Outcome<()> {
             match view {
                 "overview" => "overview-figure-net-income",
                 "balance-sheet" => "balance-sheet-earnings",
-                _ => "cash-position-cash-total",
+                "cash-position" => "cash-position-cash-total",
+                "cash-flow" => "cash-flow-closing-cash",
+                _ => "changes-in-equity-closing-total",
             },
         );
         if view == "overview" {
             assert!(cell(&page.html, "overview-figure-net-income").contains("1,121.25"));
         }
+        if view == "cash-flow" {
+            assert!(cell(&page.html, "cash-flow-net-change").contains("1,121.25"));
+            assert!(!page.html.contains("id=\"cash-flow-unexplained-alert\""));
+            has(&page, "id=\"issue-snapshot\"");
+            let opened = update(
+                db,
+                &mut latest,
+                &manager,
+                LiveInput::Event(&json!({"type":"open_issue_snapshot"})),
+            )
+            .await?;
+            has(&opened, "id=\"issue-snapshot-modal\"");
+            let confirmed = update(
+                db,
+                &mut latest,
+                &manager,
+                LiveInput::Event(&json!({"type":"confirm_issue_snapshot"})),
+            )
+            .await?;
+            has(&confirmed, "Issued snapshot #");
+        }
+        if view == "changes-in-equity" {
+            assert!(cell(&page.html, "changes-in-equity-closing-total").contains("2,371.25"));
+        }
     }
+    // Finding 2 & 4 + Re-review Probe 4: post a loan draw and repayment in the same
+    // period -> separate receipts/payments rows in cash flow, and verify that any
+    // classification commit (either before opening or while the confirmation is open)
+    // refuses stale issuance, leaves issued snapshots untouched, and reloads to match
+    // what any subsequent snapshot stores.
+    let loan = ledger
+        .create_account(
+            db,
+            &manager,
+            1,
+            &NewAccount::new("2300", "Bank loan", AccountType::Liability),
+        )
+        .await?
+        .id;
+    post(
+        db,
+        &ledger,
+        &manager,
+        cash,
+        loan,
+        "1000",
+        date(2026, 10, 17),
+        "Loan draw",
+    )
+    .await?;
+    post(
+        db,
+        &ledger,
+        &manager,
+        loan,
+        cash,
+        "400",
+        date(2026, 10, 17),
+        "Loan repayment",
+    )
+    .await?;
+    let reports_facade = services.get::<Reports>(REPORTS)?;
+    let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let mut cf_params = q.clone();
+    cf_params.insert("view".into(), "cash-flow".into());
+    let cf_gross = update(db, &mut latest, &manager, LiveInput::Params(&cf_params)).await?;
+    let receipt_row = cell(
+        &cf_gross.html,
+        &format!("cash-flow-financing-account-{loan}-receipt"),
+    );
+    let payment_row = cell(
+        &cf_gross.html,
+        &format!("cash-flow-financing-account-{loan}-payment"),
+    );
+    assert!(receipt_row.contains("— receipts") && receipt_row.contains("1,000.00"));
+    assert!(payment_row.contains("— payments") && payment_row.contains("400.00"));
+
+    let before_count = {
+        let client = db.get().await?;
+        registry
+            .call_on(
+                &**client,
+                &manager,
+                "finance.reports.issued.list",
+                &json!({"company_id": 1, "kind": "cash_flow"}),
+            )
+            .await?["result"]["records"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let sec_pages = services.get::<PageService<Scope, Error>>("finance/reports.section-pages")?;
+    let cf_tab_q = HashMap::from([("tab".into(), "cash-flow".into())]);
+    let mut stale_sec = sec_pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "sections",
+            scope: Some(&manager),
+            path: &HashMap::new(),
+            query: &cf_tab_q,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .unwrap();
+    let _ = update(db, &mut stale_sec, &manager, LiveInput::Refresh).await?;
+
+    // Save 2300 -> operating_working_capital BEFORE opening confirmation on displayed financing page:
+    // the single-read fingerprint must still reject confirmation and reload.
+    update(
+        db,
+        &mut stale_sec,
+        &manager,
+        LiveInput::Event(
+            &json!({"type":"save_classification","id":"2300","value":"operating_working_capital"}),
+        ),
+    )
+    .await?;
+    let opened_stale = update(
+        db,
+        &mut latest,
+        &manager,
+        LiveInput::Event(&json!({"type":"open_issue_snapshot"})),
+    )
+    .await?;
+    has(&opened_stale, "id=\"issue-snapshot-modal\"");
+    let conflicted = update(
+        db,
+        &mut latest,
+        &manager,
+        LiveInput::Event(&json!({"type":"confirm_issue_snapshot"})),
+    )
+    .await?;
+    has(&conflicted, "changed while the dialog was open");
+    assert!(!conflicted.html.contains("Issued snapshot #"));
+    assert!(
+        !conflicted
+            .html
+            .contains(&format!("cash-flow-financing-account-{loan}-receipt")),
+        "reloaded page must move 2300 out of financing"
+    );
+    {
+        let client = db.get().await?;
+        let mid_count = registry
+            .call_on(
+                &**client,
+                &manager,
+                "finance.reports.issued.list",
+                &json!({"company_id": 1, "kind": "cash_flow"}),
+            )
+            .await?["result"]["records"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(
+            mid_count, before_count,
+            "refused confirm must not store a snapshot"
+        );
+    }
+
+    // Issue from the reloaded page (showing 0 financing) -> stored snapshot has 0 financing.
+    let reopened_wc = update(
+        db,
+        &mut latest,
+        &manager,
+        LiveInput::Event(&json!({"type":"open_issue_snapshot"})),
+    )
+    .await?;
+    has(&reopened_wc, "id=\"issue-snapshot-modal\"");
+    let issued_wc = update(
+        db,
+        &mut latest,
+        &manager,
+        LiveInput::Event(&json!({"type":"confirm_issue_snapshot"})),
+    )
+    .await?;
+    has(&issued_wc, "Issued snapshot #");
+    let wc_snap_id = {
+        let client = db.get().await?;
+        registry
+            .call_on(
+                &**client,
+                &manager,
+                "finance.reports.issued.list",
+                &json!({"company_id": 1, "kind": "cash_flow"}),
+            )
+            .await?["result"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_i64())
+            .max()
+            .unwrap()
+    };
+    let wc_stored = reports_facade
+        .get_issued_report(db, &manager, 1, wc_snap_id)
+        .await?;
+    assert_eq!(wc_stored.content["financing_activities"], json!([]));
+
+    // Restore 2300 -> default while confirmation is open (second conflict path), then reload & issue gross financing.
+    let opened_while_wc = update(
+        db,
+        &mut latest,
+        &manager,
+        LiveInput::Event(&json!({"type":"open_issue_snapshot"})),
+    )
+    .await?;
+    has(&opened_while_wc, "id=\"issue-snapshot-modal\"");
+    update(
+        db,
+        &mut stale_sec,
+        &manager,
+        LiveInput::Event(&json!({"type":"save_classification","id":"2300","value":"default"})),
+    )
+    .await?;
+    let conflicted_restore = update(
+        db,
+        &mut latest,
+        &manager,
+        LiveInput::Event(&json!({"type":"confirm_issue_snapshot"})),
+    )
+    .await?;
+    has(&conflicted_restore, "changed while the dialog was open");
+    assert!(conflicted_restore
+        .html
+        .contains(&format!("cash-flow-financing-account-{loan}-receipt")));
+    let reopened = update(
+        db,
+        &mut latest,
+        &manager,
+        LiveInput::Event(&json!({"type":"open_issue_snapshot"})),
+    )
+    .await?;
+    has(&reopened, "id=\"issue-snapshot-modal\"");
+    let issued_fresh = update(
+        db,
+        &mut latest,
+        &manager,
+        LiveInput::Event(&json!({"type":"confirm_issue_snapshot"})),
+    )
+    .await?;
+    has(&issued_fresh, "Issued snapshot #");
+    let fresh_snap_id = {
+        let client = db.get().await?;
+        registry
+            .call_on(
+                &**client,
+                &manager,
+                "finance.reports.issued.list",
+                &json!({"company_id": 1, "kind": "cash_flow"}),
+            )
+            .await?["result"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["id"].as_i64())
+            .max()
+            .unwrap()
+    };
+    let fresh_stored = reports_facade
+        .get_issued_report(db, &manager, 1, fresh_snap_id)
+        .await?;
+    let fresh_fin = fresh_stored.content["financing_activities"]
+        .as_array()
+        .unwrap();
+    assert!(fresh_fin
+        .iter()
+        .any(|r| r["code"] == "2300" && r["direction"] == "receipt"));
+    assert!(fresh_fin
+        .iter()
+        .any(|r| r["code"] == "2300" && r["direction"] == "payment"));
+    for (view, expected_text) in [
+        ("cash-flow", "Net cash from operating activities"),
+        ("changes-in-equity", "Total closing equity"),
+    ] {
+        let mut cf_export = export_query.clone();
+        cf_export.insert("view".into(), view.into());
+        cf_export.remove("through");
+        let csv = downloads
+            .0
+            .serve(bilibi_ui::download::DownloadRequest {
+                db,
+                operation: "export",
+                scope: &manager,
+                path: &path,
+                query: &cf_export,
+            })
+            .await?;
+        let csv = String::from_utf8(csv.bytes)?;
+        assert!(csv.contains(expected_text));
+        if view == "cash-flow" {
+            assert!(csv.contains("Bank loan · 2300 — receipts"));
+            assert!(csv.contains("Bank loan · 2300 — payments"));
+        }
+    }
+    // Exercise Findings 5 & 6 on /finance/reports/sections: concurrent single-account
+    // updates preserve unrelated overrides, and unopened books load cleanly.
+    let pages = services.get::<PageService<Scope, Error>>("finance/reports.section-pages")?;
+    let cf_tab = HashMap::from([("tab".into(), "cash-flow".into())]);
+    let mut sec = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "sections",
+            scope: Some(&manager),
+            path: &HashMap::new(),
+            query: &cf_tab,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .unwrap();
+    let mut sec2 = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "sections",
+            scope: Some(&manager),
+            path: &HashMap::new(),
+            query: &cf_tab,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .unwrap();
+    let sec_view = update(db, &mut sec, &manager, LiveInput::Refresh).await?;
+    let _ = update(db, &mut sec2, &manager, LiveInput::Refresh).await?;
+    has(&sec_view, "id=\"cash-flow-classifications\"");
+    let saved = update(
+        db,
+        &mut sec,
+        &manager,
+        LiveInput::Event(
+            &json!({"type":"save_classification","id":"4000","value":"operating_working_capital"}),
+        ),
+    )
+    .await?;
+    has(&saved, "Saved");
+    let saved2 = update(
+        db,
+        &mut sec2,
+        &manager,
+        LiveInput::Event(&json!({"type":"save_classification","id":"5000","value":"financing"})),
+    )
+    .await?;
+    has(&saved2, "Saved");
+    let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    {
+        let client = db.get().await?;
+        let cls = registry
+            .call_on(
+                &**client,
+                &manager,
+                "finance.reports.cash_flow_classifications.get",
+                &json!({"company_id": 1}),
+            )
+            .await?;
+        let accounts = cls["result"]["accounts"].as_array().unwrap();
+        assert_eq!(
+            accounts.iter().find(|a| a["code"] == "4000").unwrap()["classification"],
+            "operating_working_capital"
+        );
+        assert_eq!(
+            accounts.iter().find(|a| a["code"] == "5000").unwrap()["classification"],
+            "financing"
+        );
+    }
+    for code in ["4000", "5000"] {
+        update(
+            db,
+            &mut sec,
+            &manager,
+            LiveInput::Event(&json!({"type":"save_classification","id":code,"value":"default"})),
+        )
+        .await?;
+    }
+
+    // Company 2 has no open book yet; both Sections tabs must load cleanly.
+    let auth = services.get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
+    let admin_co2 = {
+        let client = db.get().await?;
+        auth.authenticate_session(&**client, 1, 4, None, Some(2), String::new())
+            .await?
+    };
+    let mut co2_default = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "sections",
+            scope: Some(&admin_co2),
+            path: &HashMap::new(),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .unwrap();
+    let mut co2_cf = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "sections",
+            scope: Some(&admin_co2),
+            path: &HashMap::new(),
+            query: &cf_tab,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .unwrap();
+    let co2_default_view = update(db, &mut co2_default, &admin_co2, LiveInput::Refresh).await?;
+    has(&co2_default_view, "Report sections");
+    let co2_cf_view = update(db, &mut co2_cf, &admin_co2, LiveInput::Refresh).await?;
+    has(&co2_cf_view, "No chart of accounts yet");
     update(db, &mut latest, &manager, LiveInput::Params(&q)).await?;
     let single = update(
         db,
@@ -490,6 +927,7 @@ async fn configure(db: &mut Db, services: &Services, scope: &Scope) -> Outcome<(
         .await?;
     settings.put(&mut tx,scope,Target::Company(OrganisationId::new(1)?),SECTIONS,json!([
         {"report":"profit_and_loss","name":"Operations","accounts":["4000","5000","MISSING"]},
+        {"report":"balance_sheet","name":"Non-current liabilities","accounts":["2300"]},
         {"report":"cash_position","name":"Cash and bank","accounts":["1000"]}
     ])).await?;
     tx.commit().await?;

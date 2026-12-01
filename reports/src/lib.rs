@@ -31,6 +31,9 @@
 //! they are when it runs.
 mod agent_operations;
 mod auditor_pack;
+mod cash_flow;
+mod cash_flow_engine;
+mod cash_flow_evidence;
 mod configuration;
 mod contributions;
 mod controls;
@@ -38,6 +41,7 @@ mod conversion;
 pub use conversion::ConversionPins;
 mod conversion_operations;
 mod conversion_page;
+mod equity;
 mod export;
 mod issued;
 mod layout;
@@ -47,17 +51,24 @@ mod setup_page;
 mod source_period;
 mod source_period_web;
 mod statement;
+mod statement_operations;
 mod web;
 
 pub use auditor_pack::AuditorPack;
 pub use bilibi_finance_ledger::{PostingEvent, PostingSubscription};
-pub use configuration::SECTIONS;
+pub use cash_flow::{
+    AccountCashFlowClassification, CashFlow, CashFlowAmbiguousEntry, CashFlowClassification,
+    CashFlowDifference, CashFlowDirection, CashFlowRow,
+};
+pub use configuration::{CASH_FLOW_CLASSIFICATIONS, SECTIONS};
 pub use contributions::{CAPABILITIES, EXPORT, ISSUE, SIGN_OFF};
+pub use equity::{ChangesInEquity, EquityAccountMovement, EquityClosingTie};
 pub use issued::{EvidencePage, IssuedReport};
 pub use setup::{SetupArea, SetupOverview, SetupState};
+pub use statement::{previous_period, previous_year};
 
 use bilibi_company::WriteError;
-use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction};
+use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction};
 use bilibi_finance_ledger::{
     Account, AccountType, Entry, EntryQuery, Ledger, LedgerError, MinorUnits, Money, TotalsQuery,
 };
@@ -65,7 +76,7 @@ use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, Span};
+use jiff::civil::Date;
 use serde::Serialize;
 use serde_json::{json, Value};
 use statement::Column as Totals;
@@ -80,7 +91,7 @@ pub const VIEW: &str = "finance.ledger.view";
 
 /// Bump whenever the interpretation of issued content or a report's
 /// calculation changes.
-const IMPLEMENTATION_VERSION: &str = "2";
+const IMPLEMENTATION_VERSION: &str = "3";
 /// A report reads one to four columns.
 const MAX_COLUMNS: usize = 4;
 /// Entries an account's activity lists at a time when no limit is given.
@@ -119,7 +130,7 @@ inventory::submit! {
                 sst: services.get(bilibi_finance_sst::SERVICE)?,
                 fixed_assets: services.get(bilibi_finance_fixed_assets::SERVICE)?,
             },
-        }); agent_operations::bind(reports.clone())?; Ok(reports) } }, Service { id: "finance/reports.pages", factory: |services| {
+        }); agent_operations::bind(reports.clone())?; statement_operations::bind(reports.clone())?; Ok(reports) } }, Service { id: "finance/reports.pages", factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
                 reports: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
@@ -401,6 +412,8 @@ pub enum Issue {
     ProfitAndLoss(Vec<Period>),
     BalanceSheet(Vec<Date>),
     CashPosition(Vec<Date>),
+    CashFlow(Vec<Period>),
+    ChangesInEquity(Vec<Period>),
     TrialBalance(Date),
     // TODO(finance/receivables, finance/payables): Bilimbi also issues the
     // aged receivables and aged payables, under each module's own view
@@ -413,53 +426,11 @@ impl Issue {
             Self::ProfitAndLoss(_) => "profit_and_loss",
             Self::BalanceSheet(_) => "balance_sheet",
             Self::CashPosition(_) => "cash_position",
+            Self::CashFlow(_) => "cash_flow",
+            Self::ChangesInEquity(_) => "changes_in_equity",
             Self::TrialBalance(_) => "trial_balance",
         }
     }
-}
-
-/// The period of the same length that ends the day before `period` starts. A
-/// period of whole calendar months gives the same number of whole months
-/// before it, so a quarter compares with the previous quarter; any other
-/// period gives the same number of days. A period at the calendar's edge is
-/// `InvalidOption`.
-pub fn previous_period(period: Period) -> Result<Period> {
-    let Period { from, to } = period;
-    let before = from.yesterday().map_err(|_| ReportsError::InvalidOption)?;
-    let start = if from.day() == 1 && to == to.last_of_month() {
-        let months = (i32::from(to.year()) - i32::from(from.year())) * 12 + i32::from(to.month())
-            - i32::from(from.month())
-            + 1;
-        from.checked_sub(Span::new().months(months))
-    } else {
-        let days = from
-            .until(to)
-            .map_err(|_| ReportsError::InvalidOption)?
-            .get_days()
-            + 1;
-        from.checked_sub(Span::new().days(days))
-    };
-    Ok(Period {
-        from: start.map_err(|_| ReportsError::InvalidOption)?,
-        to: before,
-    })
-}
-
-/// The corresponding dates in the preceding calendar year. A leap day is
-/// constrained to the last day of February in a non-leap year.
-pub fn previous_year(period: Period) -> Result<Period> {
-    let from = period
-        .from
-        .checked_sub(Span::new().years(1))
-        .map_err(|_| ReportsError::InvalidOption)?;
-    let mut to = period
-        .to
-        .checked_sub(Span::new().years(1))
-        .map_err(|_| ReportsError::InvalidOption)?;
-    if period.from == period.from.first_of_month() && period.to == period.to.last_of_month() {
-        to = to.last_of_month();
-    }
-    Ok(Period { from, to })
 }
 
 /// The facade, resolved from the registry as [`SERVICE`].
@@ -473,18 +444,18 @@ pub struct Reports {
 
 /// One live read: the ledger's columns at one entry number, the chart and the
 /// layout they are arranged by.
-struct Read {
-    company_id: i64,
-    currency_code: String,
-    minor_units: MinorUnits,
-    through_entry_number: i64,
-    accounts: Vec<Account>,
-    columns: Vec<Totals>,
-    layout: Value,
-    cash_defaults: Option<Vec<i64>>,
+pub(crate) struct Read {
+    pub(crate) company_id: i64,
+    pub(crate) currency_code: String,
+    pub(crate) minor_units: MinorUnits,
+    pub(crate) through_entry_number: i64,
+    pub(crate) accounts: Vec<Account>,
+    pub(crate) columns: Vec<Totals>,
+    pub(crate) layout: Value,
+    pub(crate) cash_defaults: Option<Vec<i64>>,
 }
 impl Read {
-    fn header(&self, columns: Vec<Column>) -> Header {
+    pub(crate) fn header(&self, columns: Vec<Column>) -> Header {
         Header {
             company_id: self.company_id,
             currency_code: self.currency_code.clone(),
@@ -494,7 +465,7 @@ impl Read {
         }
     }
     /// One report's sections, each account's section and the unmatched codes.
-    fn arrange(&self, report: &str) -> Arranged {
+    pub(crate) fn arrange(&self, report: &str) -> Arranged {
         let sections = layout::sections(&self.layout, report);
         let (mut membership, unmatched) = layout::assign(&self.accounts, &sections);
         if report == "cash_position" {
@@ -509,15 +480,15 @@ impl Read {
         }
     }
 }
-struct Arranged {
-    sections: Vec<layout::Section>,
-    membership: BTreeMap<i64, usize>,
-    unmatched: Vec<String>,
+pub(crate) struct Arranged {
+    pub(crate) sections: Vec<layout::Section>,
+    pub(crate) membership: BTreeMap<i64, usize>,
+    pub(crate) unmatched: Vec<String>,
 }
 impl Arranged {
     /// What an issued statement stores of its layout: every covered account's
     /// section, the effective sections and the unmatched codes.
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({
             "account_sections": self.membership.iter().map(|(id, index)| (id.to_string(), json!(index))).collect::<serde_json::Map<_, _>>(),
             "sections": self.sections,
@@ -786,98 +757,13 @@ impl Reports {
                 "finance.reports.issue_report",
             )
             .await?;
-        let (content, chart, layout, membership, through) = match issue {
-            Issue::ProfitAndLoss(periods) => {
-                let (report, read, arranged) = self
-                    .profit_and_loss_read(
-                        tx.sql(),
-                        scope,
-                        company_id,
-                        periods,
-                        through_entry_number,
-                    )
-                    .await?;
-                (
-                    json(&report)?,
-                    read.accounts,
-                    read.layout,
-                    arranged.to_json(),
-                    read.through_entry_number,
-                )
-            }
-            Issue::BalanceSheet(dates) => {
-                let (report, read, arranged) = self
-                    .balance_sheet_read(tx.sql(), scope, company_id, dates, through_entry_number)
-                    .await?;
-                (
-                    json(&report)?,
-                    read.accounts,
-                    read.layout,
-                    arranged.to_json(),
-                    read.through_entry_number,
-                )
-            }
-            Issue::CashPosition(dates) => {
-                let (report, read, arranged) = self
-                    .cash_position_read(tx.sql(), scope, company_id, dates, through_entry_number)
-                    .await?;
-                (
-                    json(&report)?,
-                    read.accounts,
-                    read.layout,
-                    arranged.to_json(),
-                    read.through_entry_number,
-                )
-            }
-            Issue::TrialBalance(as_of) => {
-                let report = self
-                    .ledger
-                    .trial_balance_on(tx.sql(), scope, company_id, *as_of, through_entry_number)
-                    .await?;
-                let chart = self
-                    .ledger
-                    .list_accounts_on(tx.sql(), scope, company_id)
-                    .await?;
-                let layout = self.layout(tx.sql(), scope, company_id).await?;
-                let through = report.through_entry_number;
-                (json(&report)?, chart, layout, json!({}), through)
-            }
-        };
-        let new = issued::NewIssued {
-            tenant_id: scope.tenant(),
-            company_id,
-            kind: issue.kind(),
-            implementation_version: IMPLEMENTATION_VERSION,
-            through_entry_number: through,
-            content,
-            chart: json(&chart)?,
-            layout: json!({ "configured_sections": layout }),
-            membership,
-            issued_by_user_id: scope.user(),
-            issued_by_impersonator_id: scope.impersonator().map(|operator| operator.user()),
-        };
-        let stored = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let stored = issued::insert(sql, &new).await?;
-                    let change = Change {
-                        kind: "finance.reports.issued".into(),
-                        id: stored.id,
-                        old: Value::Null,
-                        new: issued::summary(&stored),
-                    };
-                    Ok((stored, vec![change]))
-                })
-            })
+        let stored = self
+            .issue_report_on(&mut tx, scope, company_id, issue, through_entry_number)
             .await?;
         tx.commit().await?;
         Ok(stored)
     }
 
-    /// The stored issued copy (`finance.ledger.view`); it never recomputes a
-    /// figure or a label. Conversion copies also require every source view.
-    /// `ReportNotFound` for a missing id or another
-    /// company's.
     pub async fn get_issued_report(
         &self,
         db: &Db,
@@ -886,12 +772,23 @@ impl Reports {
         id: i64,
     ) -> Result<IssuedReport> {
         let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        let report = issued::find(&**client, scope.tenant(), company_id, id)
+        self.get_issued_report_on(&**client, scope, company_id, id)
+            .await
+    }
+
+    pub(crate) async fn get_issued_report_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        id: i64,
+    ) -> Result<IssuedReport> {
+        authorize(client, scope, company_id, VIEW).await?;
+        let report = issued::find(client, scope.tenant(), company_id, id)
             .await?
             .ok_or(ReportsError::ReportNotFound)?;
         if report.kind == conversion::KIND {
-            self.conversion_access(&**client, scope, company_id, VIEW)
+            self.conversion_access(client, scope, company_id, VIEW)
                 .await?;
         }
         Ok(report)
@@ -969,7 +866,7 @@ impl Reports {
 
     // Reading
 
-    async fn profit_and_loss_read(
+    pub(crate) async fn profit_and_loss_read(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
@@ -1011,7 +908,7 @@ impl Reports {
         Ok((report, read, arranged))
     }
 
-    async fn balance_sheet_read(
+    pub(crate) async fn balance_sheet_read(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
@@ -1088,7 +985,7 @@ impl Reports {
         Ok((report, read, arranged))
     }
 
-    async fn cash_position_read(
+    pub(crate) async fn cash_position_read(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
@@ -1209,7 +1106,7 @@ impl Reports {
     /// The company's [`SECTIONS`] value as Base Settings resolves it (company,
     /// then tenant, then the empty default). A stored value that no longer
     /// validates groups nothing rather than grouping wrongly.
-    async fn layout(
+    pub(crate) async fn layout(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,

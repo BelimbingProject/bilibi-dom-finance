@@ -599,6 +599,30 @@ macro_rules! walkthrough_reports_roles {
     };
 }
 
+/// What the Platform fixture's roles hold in the fixed assets module.
+#[macro_export]
+macro_rules! walkthrough_fixed_assets_roles {
+    () => {
+        $crate::inventory::submit! { $crate::registry::Contribution::new($crate::authz::VOCABULARY, "walkthrough.fixture.finance.fixed_assets", $crate::registry::Provenance { module: "finance/fixed_assets", source: file!(), line: line!() }, &$crate::authz::VocabularyContribution {
+            domains: &[],
+            verbs: &[],
+            capabilities: &[],
+            roles: &[
+                $crate::authz::RoleDefinition { code: "manager", name: "manager", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                    "finance.fixed-assets.view", "finance.fixed-assets.finance-asset-configure",
+                    "finance.fixed-assets.finance-asset-acquire", "finance.fixed-assets.finance-asset-depreciate",
+                    "finance.fixed-assets.finance-asset-reverse", "finance.fixed-assets.finance-asset-dispose",
+                    "finance.fixed-assets.finance-asset-void",
+                ] },
+                $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
+                    "finance.fixed-assets.view",
+                ] },
+            ],
+            system_principals: &[],
+        }) }
+    };
+}
+
 /// What the Platform fixture's roles hold in the reconciliation module: the
 /// manager every capability, the clerk views and imports statements, the viewer
 /// only view. Declared in the expanding example's own crate beside

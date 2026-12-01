@@ -3,10 +3,15 @@
 //! section membership as durable JSON. PostgreSQL stamps `issued_at` and
 //! refuses update, delete and truncate. The evidence page exports the table
 //! for the auditor's pack, as the pack's `issued-reports.csv`.
-use crate::{ReportsError, Result};
-use bilibi_database::Error;
+use crate::{
+    authorize, refusal, Issue, Reports, ReportsError, Result, IMPLEMENTATION_VERSION, ISSUE, VIEW,
+};
+use bilibi_company::WriteError;
+use bilibi_database::{Change, Db, Error, MutationTransaction};
+use bilibi_tenancy::Scope;
 use serde::Serialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio_postgres::{GenericClient, Row};
 
 pub(crate) const DATASETS: &[&str] = &["issued", "conversion_signoff"];
@@ -155,6 +160,46 @@ pub(crate) async fn find(
         .map(view))
 }
 
+pub(crate) async fn list_summaries(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    kind: Option<&str>,
+    after: i64,
+    excluded_kind: &str,
+) -> std::result::Result<(Vec<Value>, Option<i64>), Error> {
+    let rows = client
+        .query(
+            &format!(
+                "SELECT id,kind,implementation_version,through_entry_number,issued_by_user_id,\
+                 issued_by_impersonator_id,to_char(issued_at,'{ISO}') \
+                 FROM finance_reports_issued \
+                 WHERE tenant_id=$1 AND company_id=$2 AND kind <> $3 \
+                 AND ($4::text IS NULL OR kind = $4) AND id > $5 ORDER BY id LIMIT 100"
+            ),
+            &[&tenant, &company_id, &excluded_kind, &kind, &after],
+        )
+        .await?;
+    let records: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "id": row.get::<_, i64>(0),
+                "kind": row.get::<_, String>(1),
+                "implementation_version": row.get::<_, String>(2),
+                "through_entry_number": row.get::<_, i64>(3),
+                "issued_by_user_id": row.get::<_, i64>(4),
+                "issued_by_impersonator_id": row.get::<_, Option<i64>>(5),
+                "issued_at": row.get::<_, String>(6),
+            })
+        })
+        .collect();
+    let next_after = (records.len() == 100)
+        .then(|| records.last().and_then(|r| r["id"].as_i64()))
+        .flatten();
+    Ok((records, next_after))
+}
+
 /// One evidence page: the explicit fields, the rows and the cursor of the next
 /// page (the last row's id when the page was full).
 #[derive(Clone, Debug, Serialize)]
@@ -289,4 +334,382 @@ pub(crate) async fn page(
     )
     .await?;
     selected_issued_page(client, tenant, company_id, selected).await
+}
+
+pub(crate) struct IssuedPayload {
+    pub kind: &'static str,
+    pub through_entry_number: i64,
+    pub content: Value,
+    pub chart: Value,
+    pub layout: Value,
+    pub membership: Value,
+    pub fingerprint: String,
+}
+
+pub(crate) enum LiveStatement {
+    Profit(crate::ProfitAndLoss),
+    Balance(crate::BalanceSheet),
+    Cash(crate::CashPosition),
+    CashFlow(Box<crate::CashFlow>),
+    Equity(crate::ChangesInEquity),
+}
+
+fn assemble_issued_payload(
+    kind: &'static str,
+    through: i64,
+    content: Value,
+    accounts: &[bilibi_finance_ledger::Account],
+    layout: Value,
+    classifications: Value,
+    membership: Value,
+) -> Result<IssuedPayload> {
+    let chart_json = crate::json(&accounts)?;
+    let layout_json = json!({
+        "configured_sections": layout,
+        "cash_flow_classifications": classifications,
+    });
+    let fingerprint = snapshot_fingerprint(
+        kind,
+        through,
+        &content,
+        &chart_json,
+        &layout_json,
+        &membership,
+    );
+    Ok(IssuedPayload {
+        kind,
+        through_entry_number: through,
+        content,
+        chart: chart_json,
+        layout: layout_json,
+        membership,
+        fingerprint,
+    })
+}
+
+fn snapshot_fingerprint(
+    kind: &str,
+    through: i64,
+    content: &Value,
+    chart: &Value,
+    layout: &Value,
+    membership: &Value,
+) -> String {
+    let encoded = json!({
+        "kind": kind,
+        "through_entry_number": through,
+        "content": content,
+        "chart": chart,
+        "layout": layout,
+        "membership": membership,
+    })
+    .to_string();
+    Sha256::digest(encoded.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Reports {
+    pub(crate) async fn load_live_statement(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        issue: &Issue,
+        through_entry_number: Option<i64>,
+        include_fingerprint: bool,
+    ) -> Result<(LiveStatement, Option<String>)> {
+        let client = db.get().await.map_err(Error::from)?;
+        authorize(&**client, scope, company_id, VIEW).await?;
+        let sql = &**client;
+        match issue {
+            Issue::ProfitAndLoss(periods) => {
+                let (report, read, arranged) = self
+                    .profit_and_loss_read(sql, scope, company_id, periods, through_entry_number)
+                    .await?;
+                let fp = if include_fingerprint {
+                    let cls = self.classifications_setting(sql, scope, company_id).await?;
+                    Some(
+                        assemble_issued_payload(
+                            issue.kind(),
+                            read.through_entry_number,
+                            crate::json(&report)?,
+                            &read.accounts,
+                            read.layout,
+                            cls,
+                            arranged.to_json(),
+                        )?
+                        .fingerprint,
+                    )
+                } else {
+                    None
+                };
+                Ok((LiveStatement::Profit(report), fp))
+            }
+            Issue::BalanceSheet(dates) => {
+                let (report, read, arranged) = self
+                    .balance_sheet_read(sql, scope, company_id, dates, through_entry_number)
+                    .await?;
+                let fp = if include_fingerprint {
+                    let cls = self.classifications_setting(sql, scope, company_id).await?;
+                    Some(
+                        assemble_issued_payload(
+                            issue.kind(),
+                            read.through_entry_number,
+                            crate::json(&report)?,
+                            &read.accounts,
+                            read.layout,
+                            cls,
+                            arranged.to_json(),
+                        )?
+                        .fingerprint,
+                    )
+                } else {
+                    None
+                };
+                Ok((LiveStatement::Balance(report), fp))
+            }
+            Issue::CashPosition(dates) => {
+                let (report, read, arranged) = self
+                    .cash_position_read(sql, scope, company_id, dates, through_entry_number)
+                    .await?;
+                let fp = if include_fingerprint {
+                    let cls = self.classifications_setting(sql, scope, company_id).await?;
+                    Some(
+                        assemble_issued_payload(
+                            issue.kind(),
+                            read.through_entry_number,
+                            crate::json(&report)?,
+                            &read.accounts,
+                            read.layout,
+                            cls,
+                            arranged.to_json(),
+                        )?
+                        .fingerprint,
+                    )
+                } else {
+                    None
+                };
+                Ok((LiveStatement::Cash(report), fp))
+            }
+            Issue::CashFlow(periods) => {
+                let (report, read, cls, membership) = self
+                    .cash_flow_read(sql, scope, company_id, periods, through_entry_number)
+                    .await?;
+                let fp = if include_fingerprint {
+                    Some(
+                        assemble_issued_payload(
+                            issue.kind(),
+                            read.through_entry_number,
+                            crate::json(&report)?,
+                            &read.accounts,
+                            read.layout,
+                            cls,
+                            membership,
+                        )?
+                        .fingerprint,
+                    )
+                } else {
+                    None
+                };
+                Ok((LiveStatement::CashFlow(Box::new(report)), fp))
+            }
+            Issue::ChangesInEquity(periods) => {
+                let (report, read, membership) = self
+                    .changes_in_equity_read(sql, scope, company_id, periods, through_entry_number)
+                    .await?;
+                let fp = if include_fingerprint {
+                    let cls = self.classifications_setting(sql, scope, company_id).await?;
+                    Some(
+                        assemble_issued_payload(
+                            issue.kind(),
+                            read.through_entry_number,
+                            crate::json(&report)?,
+                            &read.accounts,
+                            read.layout,
+                            cls,
+                            membership,
+                        )?
+                        .fingerprint,
+                    )
+                } else {
+                    None
+                };
+                Ok((LiveStatement::Equity(report), fp))
+            }
+            Issue::TrialBalance(_) => Err(ReportsError::InvalidOption),
+        }
+    }
+
+    pub(crate) async fn build_issued_payload(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        issue: &Issue,
+        through_entry_number: Option<i64>,
+    ) -> Result<IssuedPayload> {
+        authorize(sql, scope, company_id, ISSUE).await?;
+        let (content, chart, layout, classifications, membership, through) = match issue {
+            Issue::ProfitAndLoss(periods) => {
+                let (report, read, arranged) = self
+                    .profit_and_loss_read(sql, scope, company_id, periods, through_entry_number)
+                    .await?;
+                let cls = self.classifications_setting(sql, scope, company_id).await?;
+                (
+                    crate::json(&report)?,
+                    read.accounts,
+                    read.layout,
+                    cls,
+                    arranged.to_json(),
+                    read.through_entry_number,
+                )
+            }
+            Issue::BalanceSheet(dates) => {
+                let (report, read, arranged) = self
+                    .balance_sheet_read(sql, scope, company_id, dates, through_entry_number)
+                    .await?;
+                let cls = self.classifications_setting(sql, scope, company_id).await?;
+                (
+                    crate::json(&report)?,
+                    read.accounts,
+                    read.layout,
+                    cls,
+                    arranged.to_json(),
+                    read.through_entry_number,
+                )
+            }
+            Issue::CashPosition(dates) => {
+                let (report, read, arranged) = self
+                    .cash_position_read(sql, scope, company_id, dates, through_entry_number)
+                    .await?;
+                let cls = self.classifications_setting(sql, scope, company_id).await?;
+                (
+                    crate::json(&report)?,
+                    read.accounts,
+                    read.layout,
+                    cls,
+                    arranged.to_json(),
+                    read.through_entry_number,
+                )
+            }
+            Issue::CashFlow(periods) => {
+                let (report, read, cls, membership) = self
+                    .cash_flow_read(sql, scope, company_id, periods, through_entry_number)
+                    .await?;
+                (
+                    crate::json(&report)?,
+                    read.accounts,
+                    read.layout,
+                    cls,
+                    membership,
+                    read.through_entry_number,
+                )
+            }
+            Issue::ChangesInEquity(periods) => {
+                let (report, read, membership) = self
+                    .changes_in_equity_read(sql, scope, company_id, periods, through_entry_number)
+                    .await?;
+                let cls = self.classifications_setting(sql, scope, company_id).await?;
+                (
+                    crate::json(&report)?,
+                    read.accounts,
+                    read.layout,
+                    cls,
+                    membership,
+                    read.through_entry_number,
+                )
+            }
+            Issue::TrialBalance(as_of) => {
+                let report = self
+                    .ledger
+                    .trial_balance_on(sql, scope, company_id, *as_of, through_entry_number)
+                    .await?;
+                let chart = self.ledger.list_accounts_on(sql, scope, company_id).await?;
+                let layout = self.layout(sql, scope, company_id).await?;
+                let cls = self.classifications_setting(sql, scope, company_id).await?;
+                let through = report.through_entry_number;
+                (
+                    crate::json(&report)?,
+                    chart,
+                    layout,
+                    cls,
+                    json!({}),
+                    through,
+                )
+            }
+        };
+        assemble_issued_payload(
+            issue.kind(),
+            through,
+            content,
+            &chart,
+            layout,
+            classifications,
+            membership,
+        )
+    }
+
+    pub(crate) async fn insert_issued_payload_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        payload: IssuedPayload,
+    ) -> Result<IssuedReport> {
+        let new = NewIssued {
+            tenant_id: scope.tenant(),
+            company_id,
+            kind: payload.kind,
+            implementation_version: IMPLEMENTATION_VERSION,
+            through_entry_number: payload.through_entry_number,
+            content: payload.content,
+            chart: payload.chart,
+            layout: payload.layout,
+            membership: payload.membership,
+            issued_by_user_id: scope.user(),
+            issued_by_impersonator_id: scope.impersonator().map(|operator| operator.user()),
+        };
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let stored = insert(sql, &new).await?;
+                let change = Change {
+                    kind: "finance.reports.issued".into(),
+                    id: stored.id,
+                    old: Value::Null,
+                    new: summary(&stored),
+                };
+                Ok((stored, vec![change]))
+            })
+        })
+        .await
+        .map_err(ReportsError::from)
+    }
+
+    pub(crate) async fn issue_report_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        issue: &Issue,
+        through_entry_number: Option<i64>,
+    ) -> Result<IssuedReport> {
+        authorize(tx.sql(), scope, company_id, ISSUE).await?;
+        bilibi_company::require_writable(tx.sql(), scope, company_id, true)
+            .await
+            .map_err(|error| match error {
+                WriteError::NotFound => ReportsError::CompanyNotFound,
+                WriteError::Archived => ReportsError::CompanyArchived,
+                WriteError::Access(error) => refusal(error),
+                WriteError::InUse | WriteError::Stale | WriteError::Invalid(_) => {
+                    ReportsError::Failed(Error::Internal)
+                }
+            })?;
+        let payload = self
+            .build_issued_payload(tx.sql(), scope, company_id, issue, through_entry_number)
+            .await?;
+        self.insert_issued_payload_on(tx, scope, company_id, payload)
+            .await
+    }
 }

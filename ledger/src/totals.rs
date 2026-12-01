@@ -145,3 +145,53 @@ async fn sums(
 fn amount(row: &Row, column: &str) -> Money {
     Money::stored(row.get::<_, Decimal>(column))
 }
+
+impl crate::Ledger {
+    /// Distinct postable asset account IDs credited in net on original
+    /// non-closing entries owned by `owner_module` whose `owner_record` starts
+    /// with `record_prefix`, up to `through_entry_number`.
+    pub async fn owner_record_credited_accounts_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &bilibi_tenancy::Scope,
+        company_id: i64,
+        owner_module: &str,
+        record_prefix: &str,
+        through_entry_number: Option<i64>,
+    ) -> Result<Vec<i64>, LedgerError> {
+        crate::authorize(client, scope, company_id, crate::VIEW).await?;
+        if through_entry_number.is_some_and(|number| number < 0) {
+            return Err(LedgerError::InvalidOption);
+        }
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT DISTINCT l.account_id \
+                     FROM finance_ledger_entry_lines l \
+                     JOIN finance_ledger_entries e ON e.id = l.entry_id \
+                     JOIN finance_ledger_accounts a ON a.id = l.account_id \
+                     WHERE e.tenant_id=$1 AND e.company_id=$2 \
+                       AND e.reverses_entry_id IS NULL \
+                       AND ({not_closing}) \
+                       AND e.owner_module=$3 \
+                       AND starts_with(COALESCE(e.owner_record, ''), $4) \
+                       AND ($5::bigint IS NULL OR e.entry_number <= $5) \
+                       AND NOT a.is_group AND a.account_type='asset' \
+                     GROUP BY e.id, l.account_id \
+                     HAVING sum(l.credit - l.debit) > 0 \
+                     ORDER BY l.account_id",
+                    not_closing = periods::NOT_CLOSING,
+                ),
+                &[
+                    &scope.tenant(),
+                    &company_id,
+                    &owner_module,
+                    &record_prefix,
+                    &through_entry_number,
+                ],
+            )
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
+    }
+}
