@@ -249,6 +249,30 @@ pub(crate) async fn validate_line(
                 )
                 .on_line(number),
             );
+        } else if functional_single
+            && line
+                .exchange_rate
+                .is_some_and(|rate| exchange_rates::validate_rate_value(rate).is_ok())
+        {
+            let (field, txn, functional) = if td_pos {
+                ("debit", td, line.debit)
+            } else {
+                ("credit", tc, line.credit)
+            };
+            if let Ok(expected) = Money::convert(txn, exchange_rate, book.minor_units) {
+                if expected != functional {
+                    errors.push(
+                        FieldError::new(
+                            field,
+                            format!(
+                                "must equal the transaction amount at the exchange rate ({})",
+                                expected.display(book.minor_units)
+                            ),
+                        )
+                        .on_line(number),
+                    );
+                }
+            }
         }
         (td_money, tc_money)
     };

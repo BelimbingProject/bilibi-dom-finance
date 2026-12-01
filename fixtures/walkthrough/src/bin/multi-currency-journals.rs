@@ -408,6 +408,27 @@ async fn main() -> Outcome<()> {
             .await,
         Err(LedgerError::Invalid(ref e)) if e.iter().any(|f| f.field == "exchange_rate" && f.line == Some(1))
     ));
+    // Functional amount that disagrees with transaction amount times rate.
+    assert!(matches!(
+        ledger
+            .post_entry(
+                db,
+                &manager,
+                COMPANY,
+                &NewEntry {
+                    entry_date: date(2026, 3, 15),
+                    description: "Amount contradicts rate".into(),
+                    reference: None,
+                    lines: vec![
+                        NewLine::foreign_debit(cash, "USD", dec("4.5"), dec("100"), Money::parse("1.00", units)?),
+                        NewLine::credit(sales, Money::parse("1.00", units)?),
+                    ],
+                },
+                &PostOptions::default(),
+            )
+            .await,
+        Err(LedgerError::Invalid(ref e)) if e.iter().any(|f| f.field == "debit" && f.line == Some(1))
+    ));
     // Side mismatch (functional debit with transaction credit).
     assert!(matches!(
         ledger
