@@ -10,6 +10,8 @@ pub struct Setup {
     pub company_id: i64,
     pub receivable_account_id: i64,
     pub income_account_id: i64,
+    #[serde(default)]
+    pub cash_discount_account_id: Option<i64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupChange {
@@ -50,6 +52,8 @@ pub struct Customer {
     pub name: String,
     pub party: bilibi_finance_ledger::PartyFacts,
     pub payment_terms_days: i32,
+    #[serde(default)]
+    pub cash_discount_term_id: Option<i64>,
     pub active: bool,
 }
 
@@ -91,6 +95,8 @@ pub struct Document {
     pub status: String,
     pub series_id: i64,
     pub customer_id: i64,
+    #[serde(default)]
+    pub cash_discount_term_id: Option<i64>,
     pub credited_document_id: Option<i64>,
     pub receivable_account_id: Option<i64>,
     pub currency_code: String,
@@ -221,6 +227,16 @@ pub struct Allocation {
     pub document_id: i64,
     #[serde(deserialize_with = "money")]
     pub amount: Money,
+    #[serde(deserialize_with = "money")]
+    pub settled_amount: Money,
+    #[serde(deserialize_with = "money")]
+    pub cash_received: Money,
+    #[serde(deserialize_with = "money")]
+    pub discount_amount: Money,
+    #[serde(default)]
+    pub cash_discount_term_id: Option<i64>,
+    #[serde(default)]
+    pub discount_account_id: Option<i64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaymentReversal {
@@ -242,6 +258,8 @@ pub struct Payment {
     pub payment_date: String,
     #[serde(deserialize_with = "money")]
     pub amount: Money,
+    #[serde(deserialize_with = "money")]
+    pub discount_total: Money,
     pub currency_code: String,
     pub deposit_account_id: i64,
     pub reference: Option<String>,

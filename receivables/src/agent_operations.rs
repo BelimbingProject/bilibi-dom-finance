@@ -29,6 +29,7 @@ pub(super) fn failure(error: ReceivableError, children: &str) -> bilibi_agent_ap
         ReceivableError::CompanyNotFound
         | ReceivableError::SeriesNotFound
         | ReceivableError::TaxCodeNotFound
+        | ReceivableError::CashDiscountTermNotFound
         | ReceivableError::CustomerNotFound
         | ReceivableError::DocumentNotFound
         | ReceivableError::PaymentNotFound => return E::NotFound,
@@ -265,7 +266,7 @@ impl Write {
 
 // SQL JSON snapshots retain arbitrary precision. Wire reviews use text for
 // decimals too, including before images nested in facts and tax snapshots.
-fn decimal_text(value: &mut Value) {
+pub(super) fn decimal_text(value: &mut Value) {
     match value {
         Value::Array(rows) => rows.iter_mut().for_each(decimal_text),
         Value::Object(fields) => {
@@ -276,6 +277,10 @@ fn decimal_text(value: &mut Value) {
                         | "quantity"
                         | "unit_price"
                         | "amount"
+                        | "settled_amount"
+                        | "cash_received"
+                        | "discount_amount"
+                        | "discount_total"
                         | "tax_rate"
                         | "tax_amount"
                         | "taxable_amount"
@@ -636,7 +641,7 @@ fn target() -> Value {
 fn configure() -> Value {
     schema(
         &[],
-        json!({"receivable_account_id":identifier(),"income_account_id":identifier(),"invoice_layout":object(&[], json!({"company_name":string(200),"registration_number":string(100),"tax_number":string(100),"payment_terms":string(2000),"bank_details":string(2000),"address":string(2000),"contact":string(500),"footer":string(4000)}))}),
+        json!({"receivable_account_id":identifier(),"income_account_id":identifier(),"cash_discount_account_id":identifier(),"invoice_layout":object(&[], json!({"company_name":string(200),"registration_number":string(100),"tax_number":string(100),"payment_terms":string(2000),"bank_details":string(2000),"address":string(2000),"contact":string(500),"footer":string(4000)}))}),
     )
 }
 fn series_create() -> Value {
@@ -664,7 +669,7 @@ fn tax_update() -> Value {
     )
 }
 fn customer_own_fields() -> Value {
-    json!({"payment_terms_days":{"type":"integer","minimum":0,"maximum":3650},"active":boolean()})
+    json!({"payment_terms_days":{"type":"integer","minimum":0,"maximum":3650},"cash_discount_term_id":identifier(),"clear_cash_discount_term":boolean(),"active":boolean()})
 }
 /// A new Core company to create and link in the same transaction.
 fn company_creation() -> Value {
@@ -707,7 +712,7 @@ fn customers() -> Value {
 fn draft_fields() -> Value {
     // Empty text clears an optional date; the facade validates ISO dates.
     // Required settlement dates retain the strict date schema.
-    json!({"series_id":identifier(),"customer_id":identifier(),"credited_document_id":identifier(),"issue_date":string(10),"due_date":string(10),"description":string(500),"lines":{"type":"array","items":object(&["description","quantity","unit_price"],json!({"description":string(500),"quantity":string(40),"unit_price":string(40),"account_id":identifier(),"tax_code_id":identifier()}))}})
+    json!({"series_id":identifier(),"customer_id":identifier(),"cash_discount_term_id":identifier(),"clear_cash_discount_term":boolean(),"credited_document_id":identifier(),"issue_date":string(10),"due_date":string(10),"description":string(500),"lines":{"type":"array","items":object(&["description","quantity","unit_price"],json!({"description":string(500),"quantity":string(40),"unit_price":string(40),"account_id":identifier(),"tax_code_id":identifier()}))}})
 }
 fn draft_create() -> Value {
     let mut p = draft_fields();
@@ -738,7 +743,7 @@ fn payment_record() -> Value {
             "deposit_account_id",
             "allocations",
         ],
-        json!({"series_id":identifier(),"customer_id":identifier(),"payment_date":day(),"amount":string(40),"deposit_account_id":identifier(),"reference":string(100),"description":string(500),"allocations":{"type":"array","items":object(&["document_id","amount"],json!({"document_id":identifier(),"amount":string(40)}))}}),
+        json!({"series_id":identifier(),"customer_id":identifier(),"payment_date":day(),"amount":string(40),"deposit_account_id":identifier(),"reference":string(100),"description":string(500),"allocations":{"type":"array","items":object(&["document_id","amount"],json!({"document_id":identifier(),"amount":string(40),"discount_amount":string(40),"cash_discount_term_id":identifier(),"apply_cash_discount":boolean()}))}}),
     )
 }
 fn payment_reverse() -> Value {

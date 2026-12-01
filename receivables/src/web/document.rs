@@ -50,6 +50,7 @@ pub(super) struct Document {
     series: Option<Series>,
     accounts: Vec<Account>,
     tax_codes: Vec<TaxCode>,
+    cash_discount_terms: Vec<crate::CashDiscountTerm>,
     /// Receipts that settle this invoice, and credit notes that credit it.
     receipts: Vec<Payment>,
     credits: Vec<Record>,
@@ -97,6 +98,7 @@ impl Document {
             series: None,
             accounts: vec![],
             tax_codes: vec![],
+            cash_discount_terms: vec![],
             receipts: vec![],
             credits: vec![],
             figures: f::Figures::default(),
@@ -319,6 +321,17 @@ impl Document {
             )
             .await?
             .0;
+        self.cash_discount_terms = self
+            .pages
+            .read_all(
+                db,
+                scope,
+                "finance.receivables.cash_discount.list",
+                json!({}),
+                ("after_code", "next_after_code"),
+            )
+            .await?
+            .0;
         self.accounts = self.pages.accounts(db, scope).await;
         self.credited = match credited {
             Some(id) => self
@@ -516,6 +529,7 @@ impl Document {
             "issue_date" => "Issue date",
             "due_date" => "Due date",
             "description" => "Description",
+            "cash_discount_term_id" => "Early-payment cash discount",
             _ => return Err(Error::Invalid),
         };
         if v["id"].as_str() != Some(&self.id.to_string()) {
@@ -529,6 +543,25 @@ impl Document {
             );
             return Ok(());
         }
+        let mut payload = json!({"document_id": self.id});
+        let mut shown = submitted.clone();
+        if key == "cash_discount_term_id" {
+            if submitted.is_empty() {
+                payload["clear_cash_discount_term"] = json!(true);
+                shown = "None".into();
+            } else if let Ok(tid) = submitted.parse::<i64>() {
+                payload["cash_discount_term_id"] = json!(tid);
+                shown = f::discount_term_label(&self.cash_discount_terms, Some(tid), None);
+            } else {
+                self.statuses.put(
+                    key,
+                    CommitStatus::refusal(label, &submitted, &["must be a cash discount term"]),
+                );
+                return Ok(());
+            }
+        } else {
+            payload[key] = json!(submitted);
+        }
         let written = self
             .pages
             .write(
@@ -537,11 +570,11 @@ impl Document {
                 credential,
                 "save_draft",
                 "finance.receivables.draft.update",
-                json!({"document_id": self.id, key: submitted}),
+                payload,
             )
             .await?;
         self.statuses
-            .put(key, f::commit_status(&written, key, label, &submitted));
+            .put(key, f::commit_status(&written, key, label, &shown));
         Ok(())
     }
 

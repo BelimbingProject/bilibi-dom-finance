@@ -230,6 +230,7 @@ impl Receivables {
         let mut fields = vec![
             "series_id",
             "customer_id",
+            "cash_discount_term_id",
             "issue_date",
             "due_date",
             "description",
@@ -237,7 +238,7 @@ impl Receivables {
         if id.is_none() {
             fields.push("kind");
         }
-        let defaults = json!({"status":"draft","currency_code":book.currency_code,"subtotal":"0","tax_total":"0","total":"0"});
+        let defaults = json!({"status":"draft","currency_code":book.currency_code,"subtotal":"0","tax_total":"0","total":"0","cash_discount_term_id":null});
         let mut data = v::merge(Some(old.as_ref().unwrap_or(&defaults)), attrs, &fields)?;
         v::choice(&mut data, "kind", Self::document_kinds())?;
         if data["kind"] == "credit_note" {
@@ -282,8 +283,59 @@ impl Receivables {
             // A new invoice needs an active customer and Core party; a credit
             // note may name any customer.
             Self::invoiceable(&self.customer(client, scope, customer.clone()).await?)?;
+            let clear_term = attrs
+                .get("clear_cash_discount_term")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if clear_term {
+                if attrs
+                    .get("cash_discount_term_id")
+                    .is_some_and(|v| !v.is_null())
+                {
+                    return Err(invalid(
+                        "cash_discount_term_id",
+                        "cannot be set when clear_cash_discount_term is true",
+                    ));
+                }
+                data["cash_discount_term_id"] = Value::Null;
+            } else if id.is_none() && attrs.get("cash_discount_term_id").is_none() {
+                if let Some(default_term) = customer["cash_discount_term_id"].as_i64() {
+                    if crate::cash_discounts::validate_active_term(
+                        client,
+                        tenant,
+                        company,
+                        default_term,
+                        "cash_discount_term_id",
+                    )
+                    .await
+                    .is_ok()
+                    {
+                        data["cash_discount_term_id"] = json!(default_term);
+                    }
+                }
+            }
+            if let Some(term_id) = v::integer(&mut data, "cash_discount_term_id", false)? {
+                crate::cash_discounts::validate_active_term(
+                    client,
+                    tenant,
+                    company,
+                    term_id,
+                    "cash_discount_term_id",
+                )
+                .await?;
+            }
         }
         if data["kind"] == "credit_note" {
+            if attrs
+                .get("cash_discount_term_id")
+                .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()))
+            {
+                return Err(invalid(
+                    "cash_discount_term_id",
+                    "only invoices can have a cash discount term",
+                ));
+            }
+            data["cash_discount_term_id"] = Value::Null;
             let credited = store::find(
                 client,
                 DOCUMENTS,

@@ -42,6 +42,7 @@ WALKTHROUGHS=(
   'approval-journals|approval-journals|'
   'auditor-pack|auditor-pack|'
   'bad-debt|bad-debt|'
+  'cash-discounts|cash-discounts|'
   'chart-templates|chart-templates|'
   'exchange-rates|exchange-rates||seed'
   'conversion|conversion|||slow'

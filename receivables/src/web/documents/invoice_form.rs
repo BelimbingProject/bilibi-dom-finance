@@ -26,6 +26,8 @@ pub(in crate::web) struct InvoiceForm {
     pub kind: &'static str,
     pub customer: String,
     pub credited: String,
+    pub cash_discount_term_id: String,
+    term_touched: bool,
     series: String,
     issue_date: String,
     due_date: String,
@@ -44,6 +46,8 @@ impl InvoiceForm {
             kind,
             customer: String::new(),
             credited: String::new(),
+            cash_discount_term_id: String::new(),
+            term_touched: false,
             series: series.map(|id| id.to_string()).unwrap_or_default(),
             issue_date: today,
             due_date: String::new(),
@@ -59,9 +63,11 @@ impl InvoiceForm {
     }
 
     fn read(&mut self, v: &Value) {
+        let prev_term = self.cash_discount_term_id.clone();
         for (key, into) in [
             ("customer_id", &mut self.customer),
             ("credited_document_id", &mut self.credited),
+            ("cash_discount_term_id", &mut self.cash_discount_term_id),
             ("series_id", &mut self.series),
             ("issue_date", &mut self.issue_date),
             ("due_date", &mut self.due_date),
@@ -70,6 +76,9 @@ impl InvoiceForm {
             if let Some(text) = v[format!("{FORM}[{key}]")].as_str() {
                 *into = text.chars().take(1024).collect();
             }
+        }
+        if self.cash_discount_term_id != prev_term {
+            self.term_touched = true;
         }
         self.lines.read(v);
     }
@@ -107,6 +116,18 @@ impl InvoiceForm {
         ] {
             f::put(&mut input, key, text.trim());
         }
+        if !self.credit() {
+            let term = self.cash_discount_term_id.trim();
+            if term.is_empty() {
+                if self.term_touched {
+                    input["clear_cash_discount_term"] = json!(true);
+                }
+            } else if let Ok(tid) = term.parse::<i64>() {
+                if tid > 0 {
+                    input["cash_discount_term_id"] = json!(tid);
+                }
+            }
+        }
         input["lines"] = self.lines.input();
         if issue && !self.lines.any() {
             self.refuse("lines", "needs at least one line before it is issued");
@@ -131,7 +152,22 @@ impl Documents {
             "cancel_create" => self.create = None,
             "draft_change" => {
                 if let Some(form) = &mut self.create {
+                    let prev_customer = form.customer.clone();
                     form.read(v);
+                    if !form.credit() && form.customer != prev_customer && !form.term_touched {
+                        let default_term = self
+                            .customers
+                            .iter()
+                            .find(|c| c.id.to_string() == form.customer)
+                            .and_then(|c| c.cash_discount_term_id)
+                            .filter(|tid| {
+                                self.cash_discount_terms
+                                    .iter()
+                                    .any(|t| t.id == *tid && t.active)
+                            });
+                        form.cash_discount_term_id =
+                            default_term.map(|id| id.to_string()).unwrap_or_default();
+                    }
                 }
             }
             "add_line" | "remove_line" | "paste_open" | "paste_close" | "paste_lines" => {
@@ -383,6 +419,23 @@ impl Documents {
             )?);
         }
         body.push(&f::two(head)?);
+        if !credit && self.cash_discount_terms.iter().any(|t| t.active) {
+            body.push(&render(
+                Combobox::new(
+                    at("cash_discount_term_id"),
+                    format!("{FORM}[cash_discount_term_id]"),
+                )
+                .label("Early-payment cash discount")
+                .aria_label("Early-payment cash discount")
+                .placeholder("None")
+                .options(f::discount_term_choices(&self.cash_discount_terms, "None"))
+                .value(&form.cash_discount_term_id)
+                .errors(
+                    form.errors
+                        .under("cash_discount_term_id", "Early-payment cash discount"),
+                ),
+            )?);
+        }
         body.push(&render(SectionHeading {
             id: "receivables-draft-lines-heading",
             title: "Lines",

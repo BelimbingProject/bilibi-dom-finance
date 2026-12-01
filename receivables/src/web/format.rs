@@ -523,3 +523,56 @@ pub(super) fn sentences(fields: &BTreeMap<String, Vec<String>>) -> String {
     }
     parts.join(" ")
 }
+
+/// Active early-payment cash discount terms as searchable combobox options,
+/// prefixed with a clear "None" choice.
+pub(super) fn discount_term_choices(
+    terms: &[crate::CashDiscountTerm],
+    empty_label: &str,
+) -> Vec<bilibi_ui::Choice> {
+    let mut options = vec![bilibi_ui::Choice::new(empty_label, "")];
+    for t in terms.iter().filter(|t| t.active) {
+        options.push(
+            bilibi_ui::Choice::new(&t.name, t.id.to_string()).detail(format!(
+                "{} · {}% / {}d",
+                t.code,
+                decimal(t.rate),
+                t.discount_days
+            )),
+        );
+    }
+    options
+}
+
+/// Plain label for a cash discount term ID, optionally with its cutoff date
+/// for an issued invoice.
+pub(super) fn discount_term_label(
+    terms: &[crate::CashDiscountTerm],
+    id: Option<i64>,
+    issue_date: Option<&str>,
+) -> String {
+    let Some(id) = id else {
+        return "None".into();
+    };
+    let Some(term) = terms.iter().find(|t| t.id == id) else {
+        return format!("Discount term #{id}");
+    };
+    let cutoff = issue_date
+        .and_then(|s| s.parse::<jiff::civil::Date>().ok())
+        .and_then(|d| crate::cash_discounts::cutoff_date(d, term.discount_days));
+    match cutoff {
+        Some(until) => format!(
+            "{} ({}% if paid by {})",
+            term.name,
+            decimal(term.rate),
+            bilibi_finance_ledger::dates::display(until)
+        ),
+        None => format!(
+            "{} ({} · {}% / {}d)",
+            term.name,
+            term.code,
+            decimal(term.rate),
+            term.discount_days
+        ),
+    }
+}

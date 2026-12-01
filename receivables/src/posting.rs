@@ -79,6 +79,7 @@ const PAYMENTS: Table = Table {
         "payment_reference",
         "payment_date",
         "amount",
+        "discount_total",
         "currency_code",
         "deposit_account_id",
         "reference",
@@ -93,7 +94,16 @@ const PAYMENTS: Table = Table {
 const ALLOCATIONS: Table = Table {
     name: "finance_receivables_allocations",
     kind: "finance.receivables.allocation",
-    columns: &["payment_id", "document_id", "amount"],
+    columns: &[
+        "payment_id",
+        "document_id",
+        "amount",
+        "settled_amount",
+        "cash_received",
+        "discount_amount",
+        "cash_discount_term_id",
+        "discount_account_id",
+    ],
     timestamps: false,
 };
 const REVERSALS: Table = Table {
@@ -193,6 +203,16 @@ impl Receivables {
         };
         if draft.kind == "invoice" {
             Self::invoiceable(&customer)?;
+            if let Some(term_id) = draft.cash_discount_term_id {
+                crate::cash_discounts::validate_active_term(
+                    client,
+                    tenant,
+                    company,
+                    term_id,
+                    "cash_discount_term_id",
+                )
+                .await?;
+            }
         }
         if series["active"] != true {
             return Err(invalid("series_id", "is inactive"));
@@ -525,8 +545,10 @@ impl Receivables {
         let mut seen = BTreeSet::new();
         let mut allocations = Vec::new();
         let mut credits = Vec::new();
+        let mut discount_debits = Vec::new();
         let mut invoices = Vec::new();
-        let mut total = Money::ZERO;
+        let mut total_cash = Money::ZERO;
+        let mut total_discount = Money::ZERO;
         for (index, input) in inputs.iter().enumerate() {
             let allocation = async {
                 let mut a = v::merge(None, input, &["document_id", "amount"])?;
@@ -580,7 +602,26 @@ impl Receivables {
                         ),
                     )
                 })?;
-                Ok((a, control, allocated, invoice))
+                let resolved = crate::cash_discounts::resolve_allocation_discount(
+                    client,
+                    tenant,
+                    company,
+                    input,
+                    allocated,
+                    &invoice,
+                    &customer,
+                    &setup,
+                    &chart,
+                    date,
+                    book.minor_units,
+                )
+                .await?;
+                a["settled_amount"] = json!(resolved.settled_amount);
+                a["cash_received"] = json!(resolved.cash_received);
+                a["discount_amount"] = json!(resolved.discount_amount);
+                a["cash_discount_term_id"] = json!(resolved.cash_discount_term_id);
+                a["discount_account_id"] = json!(resolved.discount_account_id);
+                Ok((a, control, resolved, invoice))
             }
             .await
             .map_err(|e| match e {
@@ -592,12 +633,16 @@ impl Receivables {
                 }
                 other => other,
             })?;
-            total = total + allocation.2;
-            credits.push((allocation.1, allocation.2));
+            total_cash = total_cash + allocation.2.cash_received;
+            total_discount = total_discount + allocation.2.discount_amount;
+            credits.push((allocation.1, allocation.2.settled_amount));
+            if let Some(disc_account) = allocation.2.discount_account_id {
+                discount_debits.push((disc_account, allocation.2.discount_amount));
+            }
             allocations.push(allocation.0);
             invoices.push(allocation.3);
         }
-        if total != amount {
+        if total_cash != amount {
             return Err(invalid(
                 "allocations",
                 "do not add up to the payment amount",
@@ -614,8 +659,14 @@ impl Receivables {
         }
         let (number, reference) = next_number(client, tenant, company, &series, true).await?;
         let credits = group(credits);
+        let discount_debits = group(discount_debits);
         let settlement_account_ids = credits.keys().copied().collect();
         let mut lines = vec![NewLine::debit(deposit, amount)];
+        lines.extend(
+            discount_debits
+                .into_iter()
+                .map(|(id, amount)| NewLine::debit(id, amount)),
+        );
         lines.extend(
             credits
                 .into_iter()
@@ -631,6 +682,7 @@ impl Receivables {
             owner: None,
             settlement_account_ids,
         };
+        data["discount_total"] = json!(total_discount);
         data["payment_number"] = json!(number);
         data["payment_reference"] = json!(reference);
         data["currency_code"] = json!(book.currency_code);
@@ -703,6 +755,10 @@ impl Receivables {
         })
         .await?;
         let result = read_payment(tx.sql(), tenant, company, id).await?;
+        if result.discount_total.is_positive() {
+            self.record_cash_discount_event(tx, scope, company, id, false)
+                .await?;
+        }
         Ok(result)
     }
 
@@ -808,6 +864,10 @@ impl Receivables {
         })
         .await?;
         let result = read_payment(tx.sql(), tenant, company, id).await?;
+        if result.discount_total.is_positive() {
+            self.record_cash_discount_event(tx, scope, company, id, true)
+                .await?;
+        }
         Ok(result)
     }
 

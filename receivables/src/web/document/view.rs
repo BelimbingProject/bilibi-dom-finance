@@ -17,8 +17,8 @@ use bilibi_finance_ledger::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    BackLink, Button, ButtonVariant, Card, Cell, ConfirmDialog, EmptyState, Facts, FlexRow, Header,
-    Html, InlineEdit, InlineLongText, PageVariant, SectionHeading,
+    BackLink, Button, ButtonVariant, Card, Cell, Combobox, ConfirmDialog, EmptyState, Facts,
+    FlexRow, Header, Html, InlineChoice, InlineEdit, InlineLongText, PageVariant, SectionHeading,
 };
 use serde_json::Value;
 
@@ -304,6 +304,55 @@ impl Document {
             },
             "From the customer's payment terms",
         )?);
+        if d.kind == "invoice" {
+            if self.draft()
+                && (!self.cash_discount_terms.is_empty() || d.cash_discount_term_id.is_some())
+            {
+                let current = d
+                    .cash_discount_term_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_default();
+                let field = f::inline(
+                    "cash_discount_term_id",
+                    "Early-payment cash discount",
+                    &current,
+                    d.id,
+                    "save_draft",
+                    editable,
+                    &self.statuses,
+                );
+                let editor = Combobox::new(
+                    "receivables-invoice-cash_discount_term_id-input",
+                    "cash_discount_term_id",
+                )
+                .aria_label("Early-payment cash discount")
+                .placeholder("None")
+                .wrapper_class("mb-0")
+                .value(current)
+                .options(f::discount_term_choices(&self.cash_discount_terms, "None"));
+                items.push(f::fact_html(
+                    "Early-payment cash discount",
+                    render(InlineChoice {
+                        field,
+                        display: Html::text(&f::discount_term_label(
+                            &self.cash_discount_terms,
+                            d.cash_discount_term_id,
+                            d.issue_date.as_deref(),
+                        )),
+                        editor: render(editor)?,
+                    })?,
+                ));
+            } else if d.cash_discount_term_id.is_some() {
+                items.push(f::fact(
+                    "Early-payment cash discount",
+                    &f::discount_term_label(
+                        &self.cash_discount_terms,
+                        d.cash_discount_term_id,
+                        d.issue_date.as_deref(),
+                    ),
+                ));
+            }
+        }
         if self.draft() {
             items.push(f::fact(
                 "Series",
@@ -665,8 +714,23 @@ impl Document {
                 .allocations
                 .iter()
                 .filter(|a| a.document_id == d.id)
-                .map(|a| a.amount.amount())
+                .map(|a| a.settled_amount.amount())
                 .sum::<rust_decimal::Decimal>();
+            let discount = p
+                .allocations
+                .iter()
+                .filter(|a| a.document_id == d.id)
+                .map(|a| a.discount_amount.amount())
+                .sum::<rust_decimal::Decimal>();
+            let shown_amount = if discount > rust_decimal::Decimal::ZERO {
+                format!(
+                    "{} ({} discount)",
+                    self.figures.decimal(allocated),
+                    self.figures.decimal(discount)
+                )
+            } else {
+                self.figures.decimal(allocated)
+            };
             let mut row = FlexRow::new(format!("p{}", p.id));
             row.dom_id = Some(format!("receivables-invoice-receipt-{}", p.id));
             applied.push(
@@ -678,7 +742,7 @@ impl Document {
                     "date",
                     Cell::text(bilibi_finance_ledger::dates::display_text(&p.payment_date)),
                 )
-                .slot("amount", f::tabular(&self.figures.decimal(allocated))?)
+                .slot("amount", f::tabular(&shown_amount)?)
                 .slot("status", super::super::payments::status_badge(p)?),
             );
         }
