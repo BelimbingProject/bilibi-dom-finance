@@ -349,7 +349,7 @@ macro_rules! walkthrough_ledger_roles {
             capabilities: &[],
             roles: &[
                 $crate::authz::RoleDefinition { code: "manager", name: "manager", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
-                    "finance.ledger.view", "finance.ledger.accounts.manage", "finance.ledger.entries.post",
+                    "finance.ledger.view", "finance.ledger.accounts.manage", "finance.ledger.exchange-rates.manage", "finance.ledger.entries.post",
                     "finance.ledger.templates.manage",
                     "finance.ledger.periods.manage", "finance.ledger.periods.reopen", "finance.ledger.periods.lock",
                     "finance.ledger.duty-separation.manage", "finance.ledger.controlled-bookkeeping.manage",

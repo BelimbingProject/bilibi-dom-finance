@@ -48,22 +48,31 @@ fn bound() -> Result<&'static Bound> {
 /// is unavailable and the code is taken as typed.
 pub(crate) type Chosen = Option<Currency>;
 
-fn refusal(why: Unusable) -> FieldError {
-    FieldError::new("currency_code", why.message())
+fn refusal(field: &'static str, why: Unusable) -> FieldError {
+    FieldError::new(field, why.message())
 }
 
-/// The currency for a code in the book's own write: Core's `check` accepts
-/// any current currency and marks a first use in this transaction. When the
-/// list was never imported, the code is taken unchecked.
+/// The currency for a code in a write: Core's `check` accepts any current
+/// currency and marks a first use in this transaction. When the list was
+/// never imported, the code is taken unchecked.
 pub(crate) async fn choose_on(
     tx: &mut bilibi_database::MutationTransaction<'_>,
     scope: &Scope,
     code: &str,
 ) -> Result<std::result::Result<Chosen, FieldError>> {
+    choose_on_field(tx, scope, code, "currency_code").await
+}
+
+pub(crate) async fn choose_on_field(
+    tx: &mut bilibi_database::MutationTransaction<'_>,
+    scope: &Scope,
+    code: &str,
+    field: &'static str,
+) -> Result<std::result::Result<Chosen, FieldError>> {
     if let Ok(currency) = bound()?.currencies.check(tx, scope, code).await? {
         return Ok(Ok(Some(currency)));
     }
-    decide(tx.sql(), scope, code).await
+    decide(tx.sql(), scope, code, field).await
 }
 
 /// How far the list can help: see the module notes.
@@ -156,21 +165,49 @@ pub(crate) async fn choose(
     scope: &Scope,
     code: &str,
 ) -> Result<std::result::Result<Chosen, FieldError>> {
-    decide(client, scope, code).await
+    choose_field(client, scope, code, "currency_code").await
+}
+
+pub(crate) async fn choose_field(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    code: &str,
+    field: &'static str,
+) -> Result<std::result::Result<Chosen, FieldError>> {
+    decide(client, scope, code, field).await
+}
+
+/// Checks that a currency code exists in Core's catalog (including withdrawn
+/// currencies, so historical lookups still resolve), or passes unchecked when
+/// the catalog was never installed.
+pub(crate) async fn known_field(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    code: &str,
+    field: &'static str,
+) -> Result<std::result::Result<Chosen, FieldError>> {
+    if reference(client).await? == Reference::Unavailable {
+        return Ok(Ok(None));
+    }
+    Ok(match get(client, scope, code).await? {
+        Some(currency) => Ok(Some(currency)),
+        None => Err(refusal(field, Unusable::Unknown)),
+    })
 }
 
 async fn decide(
     client: &dyn OperationClient,
     scope: &Scope,
     code: &str,
+    field: &'static str,
 ) -> Result<std::result::Result<Chosen, FieldError>> {
     if reference(client).await? == Reference::Unavailable {
         return Ok(Ok(None));
     }
     Ok(match get(client, scope, code).await? {
-        Some(currency) if currency.withdrawn => Err(refusal(Unusable::Withdrawn)),
+        Some(currency) if currency.withdrawn => Err(refusal(field, Unusable::Withdrawn)),
         Some(currency) => Ok(Some(currency)),
-        None => Err(refusal(Unusable::Unknown)),
+        None => Err(refusal(field, Unusable::Unknown)),
     })
 }
 
@@ -265,9 +302,20 @@ pub(crate) async fn options(
             needle.is_empty()
                 || c.code.to_lowercase().contains(&needle)
                 || c.name.to_lowercase().contains(&needle)
+                || c.common_names
+                    .iter()
+                    .any(|common| common.to_lowercase().contains(&needle))
         })
         .take(300)
-        .map(|c| json!({"code": c.code, "name": c.name, "minor_units": c.minor_units, "used": c.used}))
+        .map(|c| {
+            json!({
+                "code": c.code,
+                "name": c.name,
+                "common_names": c.common_names,
+                "minor_units": c.minor_units,
+                "used": c.used,
+            })
+        })
         .collect();
     Ok(json!({
         "reference": reference.as_str(),

@@ -565,26 +565,19 @@ pub async fn run() -> Outcome<()> {
         .remove(0);
     let current = now.to_zoned(jiff::tz::TimeZone::UTC).date();
     let mut closed = None;
-    let mut closed_year = false;
+    let mut year_closed = false;
     for period in year
         .periods
         .iter()
         .filter(|p| p.start_date <= current && p.status == PeriodStatus::Open)
     {
+        // A year's last period closes only with the year, so in that month
+        // the proof closes the year and restores it by reopening the year.
         if period.end_date == year.end_date {
             ledger
-                .close_fiscal_year(
-                    db,
-                    &manager,
-                    COMPANY,
-                    year.id,
-                    &YearClose {
-                        description: Some("NE6 closed-period reversal proof".into()),
-                        reference: None,
-                    },
-                )
+                .close_fiscal_year(db, &manager, COMPANY, year.id, &YearClose::default())
                 .await?;
-            closed_year = true;
+            year_closed = true;
         } else {
             ledger
                 .close_period(
@@ -595,8 +588,8 @@ pub async fn run() -> Outcome<()> {
                     Some("NE6 closed-period reversal proof"),
                 )
                 .await?;
-            closed = Some(period.id);
         }
+        closed = Some(period.id);
     }
     let cancelled = einvoice
         .cancel_document(db, &manager, COMPANY, id, "NE6 reversal proof")
@@ -612,7 +605,7 @@ pub async fn run() -> Outcome<()> {
         .await?,
         "It failed again:",
     );
-    if closed_year {
+    if year_closed {
         ledger
             .reopen_fiscal_year(
                 db,

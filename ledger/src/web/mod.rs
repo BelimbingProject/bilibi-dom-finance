@@ -8,6 +8,7 @@ mod accounts;
 mod book;
 mod books;
 mod entry;
+mod exchange_rates;
 mod group;
 mod groups;
 mod journal;
@@ -142,6 +143,11 @@ route!(
     "/finance/ledger/trial-balance",
     "trial"
 );
+route!(
+    "finance/ledger.exchange-rates",
+    "/finance/ledger/exchange-rates",
+    "exchange_rates"
+);
 
 macro_rules! menu {
     ($id:literal, $label:literal, $path:literal, $order:literal) => {
@@ -207,6 +213,12 @@ menu!(
     13,
     bilibi_module_registry::contributions::CompanyScope::Tenant
 );
+menu!(
+    "finance.ledger.exchange-rates",
+    "Exchange rates",
+    "/finance/ledger/exchange-rates",
+    14
+);
 
 // Every write these pages make is a ledger contract (ADR 01).
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: MODULE, source: file!(), line: line!() }, &PageWrites {
@@ -252,6 +264,11 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("do_confirm", "finance.ledger.fiscal_year.lock"),
         ("do_reopen", "finance.ledger.period.reopen"),
         ("do_reopen", "finance.ledger.fiscal_year.reopen"),
+        ("create_rate_type", "finance.ledger.exchange_rate.type.create"),
+        ("save_type_field", "finance.ledger.exchange_rate.type.update"),
+        ("toggle_type", "finance.ledger.exchange_rate.type.update"),
+        ("record_rate", "finance.ledger.exchange_rate.record"),
+        ("supersede_rate", "finance.ledger.exchange_rate.supersede"),
     ],
     pending: Pending::None,
 }) }
@@ -1164,6 +1181,7 @@ impl Page<Scope, Error> for Pages {
             "years" => "Fiscal years",
             "trial" => "Trial balance",
             "opening" => "Opening balances",
+            "exchange_rates" => "Exchange rates",
             _ => return None,
         })
     }
@@ -1226,6 +1244,7 @@ impl Pages {
             "years" => Box::new(years::Years::new(pages, r.query)?),
             "trial" => Box::new(trial::Trial::new(pages, r.query)),
             "opening" => Box::new(opening::Opening::new(pages, r.query)?),
+            "exchange_rates" => Box::new(exchange_rates::ExchangeRates::new(pages, r.query)?),
             _ => return Err(Error::NotFound),
         })
     }

@@ -9,7 +9,7 @@ use bilibi_module_registry::{Contribution, Provenance};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-fn invalid(error: LedgerError) -> bilibi_agent_api::Error {
+pub(super) fn invalid(error: LedgerError) -> bilibi_agent_api::Error {
     use bilibi_agent_api::Error as E;
     match error {
         LedgerError::Unauthorized => E::Forbidden,
@@ -17,6 +17,8 @@ fn invalid(error: LedgerError) -> bilibi_agent_api::Error {
         | LedgerError::AccountNotFound
         | LedgerError::EntryNotFound
         | LedgerError::JournalNotFound
+        | LedgerError::ExchangeRateTypeNotFound
+        | LedgerError::ExchangeRateRecordNotFound
         | LedgerError::FiscalYearNotFound
         | LedgerError::PeriodNotFound => E::NotFound,
         LedgerError::Failed(error) => error.into(),
@@ -821,7 +823,7 @@ impl Write {
 // fences other transactions, but not an earlier operation in this same plan.
 // Keep only hashes in a transaction-local FIFO; compare again immediately
 // before each write. No persistent state, pooled side reads or business writes.
-async fn fence(
+pub(super) async fn fence(
     client: &dyn OperationClient,
     value: &Value,
     consume: bool,

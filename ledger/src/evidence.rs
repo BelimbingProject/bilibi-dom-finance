@@ -197,6 +197,44 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "exchange_rate",
+        "finance_ledger_exchange_rates",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "rate_type_id",
+            "from_currency",
+            "to_currency",
+            "effective_date",
+            "rate",
+            "source",
+            "note",
+            "supersedes_rate_id",
+            "supersede_reason",
+            "recorded_by_user_id",
+            "recorded_by_impersonator_id",
+            "recorded_at",
+        ],
+    ),
+    (
+        "exchange_rate_type",
+        "finance_ledger_exchange_rate_types",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "code",
+            "name",
+            "description",
+            "active",
+            "created_by_user_id",
+            "created_by_impersonator_id",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
         "fiscal_year",
         "finance_ledger_fiscal_years",
         &[
@@ -340,12 +378,20 @@ pub(crate) fn datasets() -> Vec<&'static str> {
 }
 
 /// A field as the export writes it.
-fn column(field: &str) -> String {
+fn column(table: &str, field: &str) -> String {
+    let utc_tz = matches!(
+        table,
+        "finance_ledger_exchange_rate_types" | "finance_ledger_exchange_rates"
+    );
     if field.ends_with("_at") {
-        format!("to_char(r.{field},'{ISO}') AS {field}")
+        if utc_tz {
+            format!("to_char(r.{field} AT TIME ZONE 'UTC','{ISO}') AS {field}")
+        } else {
+            format!("to_char(r.{field},'{ISO}') AS {field}")
+        }
     } else if field.ends_with("_date") {
         format!("to_char(r.{field},'YYYY-MM-DD') AS {field}")
-    } else if matches!(field, "debit" | "credit") {
+    } else if matches!(field, "debit" | "credit" | "rate") {
         format!("r.{field}::text AS {field}")
     } else {
         format!("r.{field}")
@@ -371,7 +417,7 @@ pub(crate) async fn page(
     if !(1..=MAX_LIMIT).contains(&limit) || after < 0 {
         return Err(LedgerError::InvalidOption);
     }
-    let select: Vec<String> = fields.iter().map(|field| column(field)).collect();
+    let select: Vec<String> = fields.iter().map(|field| column(table, field)).collect();
     let row = client
         .query_one(
             &format!(
