@@ -274,8 +274,7 @@ impl Payables {
         value["posted_by_impersonator_id"] = json!(s.impersonator().map(|p| p.user()));
         insert_payment(tx, s, company, payment_id, value, input.allocations).await?;
         decide(tx, s, company, id, "posted", None, Some(payment_id)).await?;
-        let result = payment(tx.sql(), s.tenant(), company, payment_id).await?;
-        Ok(result)
+        payment(tx.sql(), s.tenant(), company, payment_id).await
     }
     pub async fn reject_payment(
         &self,
@@ -360,6 +359,7 @@ impl Payables {
         if p.reversed_by_payment_id.is_some() {
             return Err(PayablesError::AlreadyReversed);
         }
+        crate::payment_batch_store::ensure_payment_reversible(c, s.tenant(), company, id).await?;
         if date < p.payment_date {
             return Err(invalid(
                 "payment_date",
@@ -404,8 +404,7 @@ impl Payables {
             .await?
             .get(0);
         insert_payment(tx,s,company,payment_id,json!({"tenant_id":s.tenant(),"company_id":company,"payment_date":date.to_string(),"party_key":p.party_key,"party_name":p.party_name,"paid_from_account_id":p.paid_from_account_id,"amount":p.amount,"currency_code":p.currency_code,"reference":p.reference,"description":description,"reverses_payment_id":id,"entry_id":entry.id,"entry_number":entry.entry_number,"posted_by_user_id":s.user(),"posted_by_impersonator_id":s.impersonator().map(|p|p.user())}),vec![]).await?;
-        let result = payment(tx.sql(), s.tenant(), company, payment_id).await?;
-        Ok(result)
+        payment(tx.sql(), s.tenant(), company, payment_id).await
     }
     pub(super) async fn validate_payment(
         &self,

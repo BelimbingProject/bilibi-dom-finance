@@ -100,3 +100,8 @@ workspace = true
 [[bin]]
 name = "approval-journals"
 path = "src/bin/approval-journals.rs"
+
+# Multi-supplier payment batch runs, pluggable payment file format export/import and browser proof.
+[[bin]]
+name = "payment-batches"
+path = "src/bin/payment-batches.rs"

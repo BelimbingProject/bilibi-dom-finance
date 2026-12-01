@@ -1,17 +1,22 @@
 //! Bilimbi Finance.Payables.Web at 4abfaf829321f8540581d833752a086b21b45ba9.
 //! Pages only compose shared components and call the authorized facade.
 mod aged;
+mod batch_form;
 mod bill;
 mod bill_form;
 mod bills;
 mod credits;
+mod downloads;
 mod format;
 mod opening;
 mod payment;
+mod payment_batch;
 mod payment_form;
 mod payments;
 mod setup;
 mod vendors;
+
+pub(crate) use downloads::{Downloads, FILES};
 
 use crate::{Payables, MODULE, SUBMIT_PAYMENTS, VIEW};
 use askama::Template;
@@ -173,6 +178,12 @@ route!(
     "payment",
     VIEW
 );
+route!(
+    "finance/payables.payment-batch",
+    "/finance/payables/payment-batches/{id}",
+    "payment_batch",
+    VIEW
+);
 route!("finance/payables.aged", AGED, "aged", VIEW);
 route!("finance/payables.setup", SETUP, "setup", VIEW);
 
@@ -300,6 +311,7 @@ impl Page<Scope, Error> for Pages {
             "payments" => Some("Payments"),
             "payment_new" => Some("Request a payment"),
             "payment" => Some("Payment"),
+            "payment_batch" => Some("Payment batch"),
             "aged" => Some("Payables aging"),
             "setup" => Some("Payables settings"),
             _ => None,
@@ -331,6 +343,7 @@ impl Page<Scope, Error> for Pages {
                 "payments" => {
                     let mut state = payments::Payments::new(self.clone(), r.query, r.framed)?;
                     state.reload(r.db, scope).await?;
+                    state.open_requested(r.db, scope).await?;
                     (state.body()?, None)
                 }
                 "payment_new" => {
@@ -340,6 +353,12 @@ impl Page<Scope, Error> for Pages {
                 }
                 "payment" => {
                     let mut state = payment::Request::new(self.clone(), r.path, r.query)?;
+                    state.reload(r.db, scope).await?;
+                    state.open_requested(r.db, scope).await?;
+                    (state.body(r.db, scope).await?, state.title())
+                }
+                "payment_batch" => {
+                    let mut state = payment_batch::BatchPage::new(self.clone(), r.path, r.query)?;
                     state.reload(r.db, scope).await?;
                     state.open_requested(r.db, scope).await?;
                     (state.body(r.db, scope).await?, state.title())
@@ -376,9 +395,20 @@ impl Page<Scope, Error> for Pages {
                 }
                 "bills" => Box::new(bills::Bills::new(self.clone(), r.query, r.framed)?),
                 "bill" => Box::new(bill::Bill::new(self.clone(), r.path, r.query)?),
-                "payments" => Box::new(payments::Payments::new(self.clone(), r.query, r.framed)?),
+                "payments" => {
+                    let mut state = payments::Payments::new(self.clone(), r.query, r.framed)?;
+                    state
+                        .open_requested(r.db, r.scope.ok_or(Error::Unauthorized)?)
+                        .await?;
+                    Box::new(state)
+                }
                 "payment_new" => Box::new(payment_form::PaymentForm::new(self.clone(), r.query)?),
                 "payment" => Box::new(payment::Request::new(self.clone(), r.path, r.query)?),
+                "payment_batch" => Box::new(payment_batch::BatchPage::new(
+                    self.clone(),
+                    r.path,
+                    r.query,
+                )?),
                 "aged" => Box::new(aged::Aged::new(self.clone(), r.query)?),
                 "setup" => Box::new(setup::Setup::new(self.clone())?),
                 _ => return Err(Error::NotFound),
@@ -427,6 +457,10 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("approve_payment", "finance.payables.payment.approve"),
         ("reject_payment", "finance.payables.payment.reject"),
         ("reverse_payment", "finance.payables.payment.reverse"),
+        ("create_payment_batch", "finance.payables.payment_batch.create"),
+        ("export_payment_batch", "finance.payables.payment_batch.export"),
+        ("confirm_payment_batch", "finance.payables.payment_batch.confirm"),
+        ("cancel_payment_batch", "finance.payables.payment_batch.cancel"),
         ("save_settings", "finance.payables.settings.put"),
         ("save_tax_code", "finance.payables.tax_code.update"),
         ("save_tax_code_new", "finance.payables.tax_code.create"),

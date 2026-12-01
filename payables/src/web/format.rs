@@ -100,12 +100,15 @@ pub(super) fn tolerance(t: &Option<Tolerance>) -> String {
 // Payables' PostgreSQL JSON timestamps have no offset; schema stamps UTC.
 // Never interpret them in the browser's zone or silently replace a bad value.
 pub(super) fn time(display: &DisplayContext, id: &str, at: &str) -> Result<Html> {
-    let at = at
-        .parse::<jiff::civil::DateTime>()
-        .map_err(|_| Error::Internal)?
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .map_err(|_| Error::Internal)?
-        .timestamp();
+    let at = match at.parse::<jiff::Timestamp>() {
+        Ok(ts) => ts,
+        Err(_) => at
+            .parse::<jiff::civil::DateTime>()
+            .map_err(|_| Error::Internal)?
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .map_err(|_| Error::Internal)?
+            .timestamp(),
+    };
     let r = display.render(at, Format::DateTime, Precision::Second);
     super::render(Time {
         element_id: id,
@@ -181,6 +184,37 @@ pub(super) fn request_status(status: &str) -> Result<Html> {
         "submitted" => ("waiting for approval", BadgeKind::Neutral),
         "posted" => ("paid", BadgeKind::Success),
         "rejected" => ("rejected", BadgeKind::Danger),
+        other => (other, BadgeKind::Neutral),
+    };
+    badge(label, kind, true)
+}
+
+pub(super) fn batch_status(
+    status: &str,
+    accepted: Option<i32>,
+    rejected: Option<i32>,
+) -> Result<Html> {
+    match (status, accepted, rejected) {
+        ("confirmed", Some(acc), Some(rej)) if rej > 0 => badge(
+            &format!("confirmed · {acc} accepted, {rej} rejected"),
+            BadgeKind::Warning,
+            true,
+        ),
+        ("confirmed", _, _) => badge("confirmed", BadgeKind::Success, true),
+        ("exported", _, _) => badge("exported", BadgeKind::Warning, true),
+        ("cancelled", _, _) => badge("cancelled", BadgeKind::Danger, true),
+        ("draft", _, _) => badge("draft", BadgeKind::Neutral, true),
+        (other, _, _) => badge(other, BadgeKind::Neutral, true),
+    }
+}
+
+pub(super) fn batch_item_status(status: &str) -> Result<Html> {
+    let (label, kind) = match status {
+        "accepted" => ("accepted", BadgeKind::Success),
+        "rejected" => ("rejected", BadgeKind::Danger),
+        "exported" => ("exported", BadgeKind::Warning),
+        "cancelled" => ("cancelled", BadgeKind::Neutral),
+        "pending" => ("pending", BadgeKind::Neutral),
         other => (other, BadgeKind::Neutral),
     };
     badge(label, kind, true)
