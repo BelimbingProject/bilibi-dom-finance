@@ -11,6 +11,7 @@ const REPLACED: &str = "EXISTS(SELECT 1 FROM finance_payables_opening_items i JO
 /// What a posted bill still owes after every debit note, payment and
 /// settlement on record (`store::outstanding` for one bill).
 const OWED: &str = "finance_payables_residual($1,$2,d.id,'9999-12-31'::date,9223372036854775807,9223372036854775807)";
+const FUNC_OWED: &str = "finance_payables_functional_residual($1,$2,d.id,'9999-12-31'::date,9223372036854775807,9223372036854775807)";
 /// A bill's three-way match as the list names it, or NULL without order lines.
 const MATCH: &str = "CASE WHEN d.document_type<>'bill' OR d.status='voided' OR NOT EXISTS(SELECT 1 FROM finance_payables_document_lines l WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.document_id=d.id AND l.order_line_id IS NOT NULL) THEN NULL ELSE COALESCE((SELECT CASE e.event WHEN 'posted' THEN CASE WHEN EXISTS(SELECT 1 FROM finance_payables_match_lines ml JOIN finance_payables_match_exceptions me ON me.match_line_id=ml.id AND me.tenant_id=$1 AND me.company_id=$2 WHERE ml.tenant_id=$1 AND ml.company_id=$2 AND ml.event_id=e.id) THEN 'posted_with_exceptions' ELSE 'matched' END WHEN 'held' THEN 'held' ELSE 'exception_approved' END FROM finance_payables_match_events e WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.document_id=d.id ORDER BY e.id DESC LIMIT 1),'pending') END";
 
@@ -86,7 +87,7 @@ impl Payables {
         let offset = (page - 1) * q.page_size;
         let rows = c
             .query(
-                &format!("SELECT d.id,d.document_number,d.document_type,d.party_code,d.party_name,d.party_document_number,d.document_date::text,d.total,d.currency_code,d.status,{MATCH},EXISTS(SELECT 1 FROM finance_payables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id),d.due_date::text,{REPLACED},CASE WHEN d.document_type IN ('bill','opening_credit') AND d.status='posted' THEN CASE WHEN {REPLACED} THEN 0 ELSE {OWED} END END{filter} ORDER BY d.document_date DESC,d.id DESC LIMIT $8 OFFSET $9"),
+                &format!("SELECT d.id,d.document_number,d.document_type,d.party_code,d.party_name,d.party_document_number,d.document_date::text,d.total,d.currency_code,d.status,{MATCH},EXISTS(SELECT 1 FROM finance_payables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id),d.due_date::text,{REPLACED},CASE WHEN d.document_type IN ('bill','opening_credit') AND d.status='posted' THEN CASE WHEN {REPLACED} THEN 0 ELSE {OWED} END END,d.book_currency_code,d.exchange_rate,d.functional_total,CASE WHEN d.document_type IN ('bill','opening_credit') AND d.status='posted' THEN CASE WHEN {REPLACED} THEN 0 ELSE {FUNC_OWED} END END{filter} ORDER BY d.document_date DESC,d.id DESC LIMIT $8 OFFSET $9"),
                 &[&s.tenant(), &company, &q.document_type, &q.status, &search, &q.source, &day, &q.page_size, &offset],
             )
             .await?;
@@ -114,6 +115,10 @@ impl Payables {
                     total,
                     outstanding,
                     currency_code: row.get(8),
+                    book_currency_code: row.get(15),
+                    exchange_rate: row.get::<_, Decimal>(16).normalize(),
+                    functional_total: row.get(17),
+                    functional_outstanding: row.get(18),
                     status,
                     match_status: row.get(10),
                     opening: row.get(11),
@@ -158,7 +163,7 @@ impl Payables {
         let day = as_of.unwrap_or_else(today).to_string();
         let row = c
             .query_opt(
-                &format!("SELECT count(*) FILTER (WHERE t.status<>'posted'),COALESCE(sum(t.total) FILTER (WHERE t.status<>'posted'),0),count(*) FILTER (WHERE t.owed>0),COALESCE(sum(t.owed) FILTER (WHERE t.owed>0),0),count(*) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date),COALESCE(sum(t.owed) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date),0),max($3::text::date-t.due_date) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date) FROM (SELECT d.status,d.total,d.due_date,CASE WHEN d.status='posted' AND NOT {REPLACED} THEN {OWED} ELSE 0 END AS owed FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.document_type='bill' AND d.status IN ('draft','approved','held','posted')) t"),
+                &format!("SELECT count(*) FILTER (WHERE t.status<>'posted'),COALESCE(sum(t.functional_total) FILTER (WHERE t.status<>'posted'),0),count(*) FILTER (WHERE t.owed>0),COALESCE(sum(t.func_owed) FILTER (WHERE t.owed>0),0),count(*) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date),COALESCE(sum(t.func_owed) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date),0),max($3::text::date-t.due_date) FILTER (WHERE t.owed>0 AND t.due_date<$3::text::date) FROM (SELECT d.status,d.functional_total,d.due_date,CASE WHEN d.status='posted' AND NOT {REPLACED} THEN {OWED} ELSE 0 END AS owed,CASE WHEN d.status='posted' AND NOT {REPLACED} THEN {FUNC_OWED} ELSE 0 END AS func_owed FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.document_type='bill' AND d.status IN ('draft','approved','held','posted')) t"),
                 &[&s.tenant(), &company, &day],
             )
             .await?

@@ -69,6 +69,7 @@ pub(super) struct Bills {
     success: bool,
     total: u64,
     units: Option<MinorUnits>,
+    units_map: super::fx::UnitsMap,
     /// The three figures above the list; absent when they cannot be read.
     summary: Option<OwedSummary>,
     currency: String,
@@ -118,6 +119,7 @@ impl Bills {
             success: false,
             total: 0,
             units: None,
+            units_map: super::fx::UnitsMap::new(),
             summary: None,
             currency: String::new(),
             can_pay: false,
@@ -165,11 +167,15 @@ impl Bills {
                     .map_err(|_| Error::Internal)?;
                 self.total = page["total"].as_u64().ok_or(Error::Internal)?;
                 self.list.page = page["page"].as_u64().ok_or(Error::Internal)?;
-                self.units = self.pages.units(db, scope).await;
+                let book = self.pages.book_currency(db, scope).await;
+                self.units = book.as_ref().map(|b| b.minor_units);
+                self.currency = book
+                    .as_ref()
+                    .map(|b| b.code.clone())
+                    .or_else(|| self.documents.first().map(|d| d.book_currency_code.clone()))
+                    .unwrap_or_default();
+                self.units_map = self.pages.units_map(db, scope, book.as_ref()).await;
                 self.unavailable = false;
-                if let Some(first) = self.documents.first() {
-                    self.currency = first.currency_code.clone();
-                }
                 self.summary = self
                     .pages
                     .contracts
@@ -346,11 +352,24 @@ impl Bills {
                     .slot(
                         "total",
                         render(Tabular {
-                            text: format!(
-                                "{} {}",
-                                Money::display_decimal(d.total, self.units),
-                                d.currency_code
-                            ),
+                            text: {
+                                let doc_units = super::fx::minor_units_for(
+                                    &self.units_map,
+                                    self.units,
+                                    &d.currency_code,
+                                );
+                                let txn = Money::display_decimal(d.total, doc_units);
+                                if d.currency_code == d.book_currency_code {
+                                    format!("{txn} {}", d.currency_code)
+                                } else {
+                                    format!(
+                                        "{txn} {} ({} {})",
+                                        d.currency_code,
+                                        Money::display_decimal(d.functional_total, self.units),
+                                        d.book_currency_code
+                                    )
+                                }
+                            },
                         })?,
                     )
                     .slot(
@@ -358,7 +377,26 @@ impl Bills {
                         render(Tabular {
                             text: d.outstanding.map_or_else(
                                 || "—".into(),
-                                |owed| Money::display_decimal(owed, self.units),
+                                |owed| {
+                                    let doc_units = super::fx::minor_units_for(
+                                        &self.units_map,
+                                        self.units,
+                                        &d.currency_code,
+                                    );
+                                    let txn = Money::display_decimal(owed, doc_units);
+                                    if d.currency_code == d.book_currency_code {
+                                        txn
+                                    } else if let Some(func_owed) = d.functional_outstanding {
+                                        format!(
+                                            "{txn} {} ({} {})",
+                                            d.currency_code,
+                                            Money::display_decimal(func_owed, self.units),
+                                            d.book_currency_code
+                                        )
+                                    } else {
+                                        format!("{txn} {}", d.currency_code)
+                                    }
+                                },
                             ),
                         })?,
                     )

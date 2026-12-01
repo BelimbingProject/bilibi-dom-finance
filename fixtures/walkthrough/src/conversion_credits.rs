@@ -822,6 +822,7 @@ pub(super) async fn prove(
         vendor_id: config["vendor_id"].as_i64(),
         supplier_key: None,
         paid_from_account_id: config["bank"].as_i64().unwrap(),
+        exchange_rate: None,
         reference: Some("credit-capacity".into()),
         description: None,
         allocations: vec![bilibi_finance_payables::AllocationInput {
@@ -913,6 +914,8 @@ pub(super) async fn prove(
                 party_document_number: Some("LATER-BACKDATED".into()),
                 document_date: date(2026, 7, 5),
                 due_date: Some(date(2026, 7, 15)),
+                currency_code: None,
+                exchange_rate: None,
                 description: Some("Later backdated membership proof".into()),
                 lines: vec![DocumentLineInput {
                     description: "Later backdated membership proof".into(),

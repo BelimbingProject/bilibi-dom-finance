@@ -32,6 +32,7 @@ pub(super) struct Bill {
     balance_pins: Value,
     document: Option<Document>,
     units: Option<MinorUnits>,
+    doc_units: Option<MinorUnits>,
     accounts: Vec<(i64, String, String)>,
     dialog: Option<Dialog>,
     credit_actions: super::credits::Credits,
@@ -57,6 +58,7 @@ impl Bill {
             balance_pins: Value::Null,
             document: None,
             units: None,
+            doc_units: None,
             accounts: vec![],
             dialog: None,
             credit_actions: super::credits::Credits::new()?,
@@ -142,6 +144,9 @@ impl Bill {
         }
 
         if let Some(d) = &self.document {
+            let book = self.pages.book_currency(db, scope).await;
+            let units_map = self.pages.units_map(db, scope, book.as_ref()).await;
+            self.doc_units = super::fx::minor_units_for(&units_map, self.units, &d.currency_code);
             if !historical {
                 self.credit_actions
                     .load(db, &self.pages, scope, d.id, &d.document_type)

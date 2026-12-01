@@ -132,6 +132,8 @@ impl Payables {
         let mut items = Vec::with_capacity(input.payment_ids.len());
         let mut review_items = Vec::with_capacity(input.payment_ids.len());
         let mut total = Money::ZERO;
+        let mut functional_total = Money::ZERO;
+        let mut batch_currency: Option<(String, bilibi_finance_ledger::MinorUnits)> = None;
 
         for (idx, &payment_id) in input.payment_ids.iter().enumerate() {
             if payment_id <= 0 {
@@ -175,13 +177,23 @@ impl Payables {
                     "uses a different paid-from account than this batch",
                 ));
             }
-            if p.currency_code != book.currency_code {
-                return Err(line_invalid(
-                    idx,
-                    "payment_id",
-                    "does not match the book currency",
-                ));
-            }
+            let batch_units = if let Some((ref cur, units)) = batch_currency {
+                if p.currency_code != *cur {
+                    return Err(line_invalid(
+                        idx,
+                        "payment_id",
+                        format!(
+                            "uses {} instead of the batch currency {}",
+                            p.currency_code, cur
+                        ),
+                    ));
+                }
+                units
+            } else {
+                let units = crate::currency::minor_units_for(c, &book, &p.currency_code).await?;
+                batch_currency = Some((p.currency_code.clone(), units));
+                units
+            };
             let req_row = c
                 .query_opt(
                     "SELECT e.request_id, r.request_number \
@@ -214,9 +226,12 @@ impl Payables {
                 return Err(PayablesError::PaymentInBatch);
             }
 
-            let amount = Money::new(p.amount.amount(), book.minor_units)
+            let amount = Money::new(p.amount.amount(), batch_units)
                 .map_err(|e| line_invalid(idx, "amount", e.to_string()))?;
+            let functional_amount = Money::new(p.functional_amount.amount(), book.minor_units)
+                .map_err(|e| line_invalid(idx, "functional_amount", e.to_string()))?;
             total = total + amount;
+            functional_total = functional_total + functional_amount;
             let line_number = (idx + 1) as i32;
             items.push(json!({
                 "tenant_id": s.tenant(),
@@ -229,6 +244,8 @@ impl Payables {
                 "party_name": p.party_name,
                 "amount": amount,
                 "currency_code": p.currency_code,
+                "exchange_rate": p.exchange_rate.to_string(),
+                "functional_amount": functional_amount,
                 "payment_reference": p.reference,
                 "status": "pending",
             }));
@@ -240,27 +257,34 @@ impl Payables {
                 "request_number": request_number,
                 "party_code": p.party_code,
                 "party_name": p.party_name,
-                "amount": amount.shown(book.minor_units),
+                "amount": amount.shown(batch_units),
                 "currency_code": p.currency_code,
+                "exchange_rate": p.exchange_rate.to_string(),
+                "functional_amount": functional_amount.shown(book.minor_units),
                 "payment_reference": p.reference,
             }));
         }
 
-        Money::new(total.amount(), book.minor_units)
+        let (currency_code, batch_units) =
+            batch_currency.ok_or_else(|| invalid("payment_ids", "select at least one payment"))?;
+        Money::new(total.amount(), batch_units)
             .map_err(|e| invalid("total_amount", e.to_string()))?;
+        Money::new(functional_total.amount(), book.minor_units)
+            .map_err(|e| invalid("functional_total_amount", e.to_string()))?;
         let item_count = items.len() as i32;
         let header = json!({
             "tenant_id": s.tenant(),
             "company_id": company,
             "payment_date": input.payment_date.to_string(),
             "paid_from_account_id": input.paid_from_account_id,
-            "currency_code": book.currency_code,
+            "currency_code": currency_code,
             "format_key": input.format_key,
             "status": "draft",
             "reference": reference,
             "description": description,
             "item_count": item_count,
             "total_amount": total,
+            "functional_total_amount": functional_total,
             "created_by_user_id": s.user(),
             "created_by_impersonator_id": s.impersonator().map(|p| p.user()),
         });
@@ -273,9 +297,11 @@ impl Payables {
             },
             "format_key": format.format_key(),
             "format_display_name": format.display_name(),
-            "currency_code": book.currency_code,
+            "currency_code": currency_code,
+            "book_currency_code": book.currency_code,
             "item_count": item_count,
-            "total_amount": total.shown(book.minor_units),
+            "total_amount": total.shown(batch_units),
+            "functional_total_amount": functional_total.shown(book.minor_units),
             "reference": reference,
             "description": description,
             "items": review_items,

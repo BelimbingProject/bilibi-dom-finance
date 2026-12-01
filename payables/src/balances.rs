@@ -44,10 +44,16 @@ pub struct AgedDocument {
     #[serde(serialize_with = "date_text", deserialize_with = "read_date")]
     pub due_date: Date,
     pub currency_code: String,
+    #[serde(serialize_with = "crate::currency::as_decimal_text")]
+    pub exchange_rate: Decimal,
     #[serde(deserialize_with = "read_money")]
     pub total: Money,
     #[serde(deserialize_with = "read_money")]
     pub outstanding: Money,
+    #[serde(deserialize_with = "read_money")]
+    pub functional_total: Money,
+    #[serde(deserialize_with = "read_money")]
+    pub functional_outstanding: Money,
     pub days_overdue: i32,
     pub bucket: usize,
 }
@@ -71,6 +77,7 @@ pub struct AgedPayables {
     pub through_opening_batch_id: i64,
     pub through_settlement_number: i64,
     pub company_id: i64,
+    pub currency_code: String,
     #[serde(serialize_with = "date_text", deserialize_with = "read_date")]
     pub as_of: Date,
     pub through_entry_number: i64,
@@ -139,7 +146,9 @@ pub struct TieOut {
 
 // Own-table sums only. Each reduction counts by both effective date and posting number.
 const OWED: &str = r#"
-SELECT b.id,finance_payables_residual($1,$2,b.id,$3::text::date,$4,$6) AS owed
+SELECT b.id,
+       finance_payables_residual($1,$2,b.id,$3::text::date,$4,$6) AS owed,
+       finance_payables_functional_residual($1,$2,b.id,$3::text::date,$4,$6) AS functional_owed
 FROM finance_payables_documents b WHERE b.tenant_id=$1 AND b.company_id=$2 AND b.document_type IN ('bill','opening_credit') AND b.status='posted' AND b.document_date<=$3::text::date AND b.entry_number<=$4
 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches o ON o.id=i.batch_id AND o.tenant_id=$1 AND o.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=b.id AND o.conversion_date>$3::text::date)
 "#;
@@ -154,6 +163,30 @@ pub(crate) async fn owed(
     let r = c
         .query_opt(
             &format!("SELECT owed FROM ({OWED}) o WHERE id=$5"),
+            &[
+                &tenant,
+                &company,
+                &date.to_string(),
+                &through,
+                &bill,
+                &i64::MAX,
+            ],
+        )
+        .await?
+        .ok_or(Error::NotFound)?;
+    store::money(r.get(0))
+}
+pub(crate) async fn owed_functional(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    bill: i64,
+    date: Date,
+    through: i64,
+) -> bilibi_database::Result<Money> {
+    let r = c
+        .query_opt(
+            &format!("SELECT functional_owed FROM ({OWED}) o WHERE id=$5"),
             &[
                 &tenant,
                 &company,
@@ -228,7 +261,7 @@ impl Payables {
         {
             return Err(PayablesError::InvalidOption);
         }
-        self.ledger.get_book_on(c, s, company).await?;
+        let book = self.ledger.get_book_on(c, s, company).await?;
         let (through, opening_pin, settlement_pin) = crate::settlements::report_pins(
             c,
             s,
@@ -242,7 +275,7 @@ impl Payables {
         )
         .await?;
 
-        let rows=c.query(&format!("SELECT b.id,b.document_number,b.party_key,b.party_name,b.party_document_number,b.document_date::text,b.due_date::text,b.currency_code,b.total,o.owed,b.party_code,b.document_type,b.payable_account_id FROM ({OWED}) o JOIN finance_payables_documents b ON b.id=o.id AND b.tenant_id=$1 AND b.company_id=$2 WHERE o.owed<>0 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=b.id AND (i.batch_id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions own WHERE own.tenant_id=$1 AND own.company_id=$2 AND own.batch_id=i.batch_id AND own.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=i.batch_id AND x.effective_date<=$3::text::date AND x.batch_id<=$5))) ORDER BY b.party_key,b.due_date,b.id"),&[&s.tenant(),&company,&as_of.to_string(),&through,&opening_pin,&settlement_pin]).await?;
+        let rows=c.query(&format!("SELECT b.id,b.document_number,b.party_key,b.party_name,b.party_document_number,b.document_date::text,b.due_date::text,b.currency_code,b.total,o.owed,b.party_code,b.document_type,b.payable_account_id,b.exchange_rate,b.functional_total,o.functional_owed FROM ({OWED}) o JOIN finance_payables_documents b ON b.id=o.id AND b.tenant_id=$1 AND b.company_id=$2 WHERE (o.owed<>0 OR o.functional_owed<>0) AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=b.id AND (i.batch_id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions own WHERE own.tenant_id=$1 AND own.company_id=$2 AND own.batch_id=i.batch_id AND own.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=i.batch_id AND x.effective_date<=$3::text::date AND x.batch_id<=$5))) ORDER BY b.party_key,b.due_date,b.id"),&[&s.tenant(),&company,&as_of.to_string(),&through,&opening_pin,&settlement_pin]).await?;
         let empty = vec![Money::ZERO; q.bucket_days.len() + 2];
         let mut parties: BTreeMap<String, AgedParty> = BTreeMap::new();
         let mut latest: BTreeMap<String, (Date, i64)> = BTreeMap::new();
@@ -281,8 +314,11 @@ impl Payables {
                 document_date,
                 due_date: due,
                 currency_code: r.get(7),
+                exchange_rate: r.get::<_, Decimal>(13).normalize(),
                 total: store::money(r.get(8))?,
                 outstanding: store::money(r.get(9))?,
+                functional_total: store::money(r.get(14))?,
+                functional_outstanding: store::money(r.get(15))?,
                 days_overdue: days,
                 bucket,
             };
@@ -309,13 +345,13 @@ impl Payables {
                 latest.insert(d.party_key.clone(), date);
             }
             if d.kind == "opening_credit" {
-                party.credit_total = party.credit_total + d.outstanding;
-                party.total = party.total - d.outstanding;
+                party.credit_total = party.credit_total + d.functional_outstanding;
+                party.total = party.total - d.functional_outstanding;
                 party.credits.push(d);
                 continue;
             }
-            party.buckets[bucket] = party.buckets[bucket] + d.outstanding;
-            party.total = party.total + d.outstanding;
+            party.buckets[bucket] = party.buckets[bucket] + d.functional_outstanding;
+            party.total = party.total + d.functional_outstanding;
             party.documents.push(d);
         }
         let mut parties: Vec<_> = parties.into_values().collect();
@@ -333,6 +369,7 @@ impl Payables {
             through_opening_batch_id: opening_pin,
             through_settlement_number: settlement_pin,
             company_id: company,
+            currency_code: book.currency_code,
             as_of,
             through_entry_number: through,
             bucket_days: q.bucket_days.clone(),
@@ -341,7 +378,7 @@ impl Payables {
             gross_credits: buckets.iter().copied().sum(),
             parties,
             buckets,
-            exceptions_total: exceptions.iter().map(|e| e.outstanding).sum(),
+            exceptions_total: exceptions.iter().map(|e| e.functional_outstanding).sum(),
             exceptions,
         })
     }
@@ -358,7 +395,7 @@ impl Payables {
         if q.from.zip(q.to).is_some_and(|(f, t)| f > t) {
             return Err(PayablesError::InvalidOption);
         }
-        let rows=c.query("SELECT d.document_type,t.tax_code_id,t.tax_code,t.rate,t.account_id,count(DISTINCT d.id),sum(t.taxable_amount),sum(t.tax_amount) FROM finance_payables_document_tax_lines t JOIN finance_payables_documents d ON d.id=t.document_id AND d.tenant_id=t.tenant_id AND d.company_id=t.company_id WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.status='posted' AND ($3::text IS NULL OR d.document_date>=$3::text::date) AND ($4::text IS NULL OR d.document_date<=$4::text::date) AND ($5::bigint IS NULL OR d.entry_number<=$5) GROUP BY d.document_type,t.tax_code_id,t.tax_code,t.rate,t.account_id ORDER BY t.tax_code,d.document_type,t.rate,t.account_id",&[&s.tenant(),&company,&q.from.map(|d|d.to_string()),&q.to.map(|d|d.to_string()),&q.through_entry_number]).await?;
+        let rows=c.query("SELECT d.document_type,t.tax_code_id,t.tax_code,t.rate,t.account_id,count(DISTINCT d.id),sum(t.functional_taxable_amount),sum(t.functional_tax_amount) FROM finance_payables_document_tax_lines t JOIN finance_payables_documents d ON d.id=t.document_id AND d.tenant_id=t.tenant_id AND d.company_id=t.company_id WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.status='posted' AND ($3::text IS NULL OR d.document_date>=$3::text::date) AND ($4::text IS NULL OR d.document_date<=$4::text::date) AND ($5::bigint IS NULL OR d.entry_number<=$5) GROUP BY d.document_type,t.tax_code_id,t.tax_code,t.rate,t.account_id ORDER BY t.tax_code,d.document_type,t.rate,t.account_id",&[&s.tenant(),&company,&q.from.map(|d|d.to_string()),&q.to.map(|d|d.to_string()),&q.through_entry_number]).await?;
         rows.iter()
             .map(|r| {
                 Ok(TaxTotal {
@@ -434,7 +471,7 @@ impl Payables {
             )
             .await?;
         let chart = self.ledger.list_accounts_on(client, s, company).await?;
-        let rows=client.query(&format!("SELECT b.payable_account_id,sum(CASE WHEN b.document_type='opening_credit' THEN -o.owed ELSE o.owed END) FROM ({OWED}) o JOIN finance_payables_documents b ON b.id=o.id AND b.tenant_id=$1 AND b.company_id=$2 WHERE NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=b.id AND (i.batch_id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions own WHERE own.tenant_id=$1 AND own.company_id=$2 AND own.batch_id=i.batch_id AND own.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=i.batch_id AND x.effective_date<=$3::text::date AND x.batch_id<=$5))) GROUP BY b.payable_account_id"),&[&s.tenant(),&company,&as_of.to_string(),&ledger.through_entry_number,&opening_pin,&settlement_pin]).await?;
+        let rows=client.query(&format!("SELECT b.payable_account_id,sum(CASE WHEN b.document_type='opening_credit' THEN -o.functional_owed ELSE o.functional_owed END) FROM ({OWED}) o JOIN finance_payables_documents b ON b.id=o.id AND b.tenant_id=$1 AND b.company_id=$2 WHERE NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=b.id AND (i.batch_id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions own WHERE own.tenant_id=$1 AND own.company_id=$2 AND own.batch_id=i.batch_id AND own.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=i.batch_id AND x.effective_date<=$3::text::date AND x.batch_id<=$5))) GROUP BY b.payable_account_id"),&[&s.tenant(),&company,&as_of.to_string(),&ledger.through_entry_number,&opening_pin,&settlement_pin]).await?;
         let mut subledger = BTreeMap::new();
         for r in rows {
             subledger.insert(r.get::<_, i64>(0), store::money(r.get(1))?);

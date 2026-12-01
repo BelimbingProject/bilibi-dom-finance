@@ -332,6 +332,47 @@ impl Setup {
             };
             items.push(fact_html(label, render(InlineEdit { field: inline })?));
         }
+        for (key, field_name, label, current, hint) in [
+            (
+                "fx-gain-account",
+                "realized_fx_gain_account_id",
+                "Realized FX gain account",
+                s.and_then(|s| s.realized_fx_gain_account_id),
+                "Income or expense account credited when a foreign bill settles for less in book currency.",
+            ),
+            (
+                "fx-loss-account",
+                "realized_fx_loss_account_id",
+                "Realized FX loss account",
+                s.and_then(|s| s.realized_fx_loss_account_id),
+                "Income or expense account debited when a foreign bill settles for more in book currency.",
+            ),
+        ] {
+            let mut inline = self
+                .inline(
+                    key,
+                    field_name,
+                    label,
+                    current.map(|id| id.to_string()).unwrap_or_default(),
+                    "settings",
+                )
+                .allow_empty();
+            inline = if s.is_some() {
+                inline.hint(hint)
+            } else {
+                inline.readonly().hint("Choose the payable account first.")
+            };
+            items.push(fact_html(
+                label,
+                self.account_editor(
+                    key,
+                    inline,
+                    label,
+                    current,
+                    &[AccountType::Income, AccountType::Expense],
+                )?,
+            ));
+        }
         let mut heading = render(SectionHeading {
             id: "payables-settings-heading",
             title: "Payable account and matching",
@@ -646,6 +687,8 @@ impl Setup {
             "payable_account_id" => ("payable-account", "Payable account"),
             "quantity_tolerance" => ("quantity-tolerance", "Quantity tolerance"),
             "price_tolerance" => ("price-tolerance", "Price tolerance"),
+            "realized_fx_gain_account_id" => ("fx-gain-account", "Realized FX gain account"),
+            "realized_fx_loss_account_id" => ("fx-loss-account", "Realized FX loss account"),
             _ => return Err(Error::Invalid),
         };
         let submitted = v["value"].as_str().ok_or(Error::Invalid)?.trim().to_owned();
@@ -673,6 +716,27 @@ impl Setup {
                 };
                 input["payable_account_id"] = json!(id);
                 self.account_label(id)
+            }
+            "realized_fx_gain_account_id" | "realized_fx_loss_account_id" => {
+                if submitted.is_empty() {
+                    let clear = if field == "realized_fx_gain_account_id" {
+                        "clear_realized_fx_gain_account"
+                    } else {
+                        "clear_realized_fx_loss_account"
+                    };
+                    input[clear] = json!(true);
+                    "Not set".into()
+                } else {
+                    let Ok(id) = submitted.parse::<i64>() else {
+                        self.statuses.put(
+                            key,
+                            CommitStatus::refusal(label, &submitted, &["must be an account"]),
+                        );
+                        return Ok(());
+                    };
+                    input[field] = json!(id);
+                    self.account_label(id)
+                }
             }
             _ => match parse_tolerance(&submitted) {
                 Ok(Some(tolerance)) => {

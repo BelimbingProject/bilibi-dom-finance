@@ -5,10 +5,46 @@ use bilibi_agent_api::OperationClient;
 use bilibi_database::Change;
 use bilibi_database::Db;
 use bilibi_finance_ledger::{
-    Approval, EntryOwner, Money, NewEntry, NewLine, PostOptions, Preparer, Reversal,
+    Approval, EntryOwner, MinorUnits, Money, NewEntry, NewLine, PostOptions, Preparer, Reversal,
 };
 use jiff::civil::Date;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
+
+fn decimal_from_json(value: &Value) -> Result<Decimal> {
+    let text = value
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| value.to_string());
+    Decimal::from_str_exact(text.trim()).map_err(|_| Error::Internal.into())
+}
+
+fn money_from_json(value: &Value, units: MinorUnits) -> Result<Money> {
+    let text = value
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| value.to_string());
+    Ok(Money::parse(text.trim(), units).map_err(|_| Error::Internal)?)
+}
+
+async fn functional_residual_at(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    document: i64,
+    day: Date,
+    units: MinorUnits,
+) -> Result<Money> {
+    let row = c
+        .query_opt(
+            "SELECT finance_payables_functional_residual($1,$2,$3,$4::text::date,9223372036854775807,9223372036854775807)",
+            &[&tenant, &company, &document, &day.to_string()],
+        )
+        .await?
+        .ok_or(Error::Internal)?;
+    let amount: Decimal = row.get(0);
+    Ok(Money::new(amount, units).map_err(|_| Error::Internal)?)
+}
 
 pub(super) struct PreparedSettlement {
     pub review: Value,
@@ -233,26 +269,30 @@ impl Payables {
         let facts:Value=c.query_opt("SELECT to_jsonb(d)||jsonb_build_object('source',i.source_facts,'item_id',i.id,'batch',jsonb_build_object('id',b.id,'source_reference',b.source_reference,'currency_code',b.currency_code,'conversion_date',b.conversion_date,'entry_id',b.entry_id,'entry_number',b.entry_number,'recorded_by_user_id',b.recorded_by_user_id,'recorded_by_impersonator_id',b.recorded_by_impersonator_id,'recorded_at',b.recorded_at)) FROM finance_payables_documents d JOIN finance_payables_opening_items i ON i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3 AND d.document_type='opening_credit'",&[&s.tenant(),&company,&credit]).await?.ok_or_else(||invalid("credit_document_id","must identify a supplier credit of the current company"))?.get(0);
         crate::opening::settlement_date(c, s.tenant(), company, credit, day, "credit_document_id")
             .await?;
+        let credit_currency = facts["currency_code"].as_str().ok_or(Error::Internal)?;
+        let credit_rate = decimal_from_json(&facts["exchange_rate"])?;
+        let credit_units = crate::currency::minor_units_for(c, &book, credit_currency).await?;
+        let is_foreign = credit_currency != book.currency_code;
         let amount = if let Some(event) = &original {
-            Money::parse(
-                &event["amount"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| event["amount"].to_string()),
-                book.minor_units,
-            )
-            .map_err(|_| Error::Internal)?
+            money_from_json(&event["amount"], credit_units)?
         } else {
             Money::parse(
                 input["amount"]
                     .as_str()
                     .ok_or_else(|| invalid("amount", "must be a decimal string"))?,
-                book.minor_units,
+                credit_units,
             )
-            .map_err(|_| invalid("amount", "must be a positive book-precision amount"))?
+            .map_err(|_| invalid("amount", "must be a positive currency-precision amount"))?
         };
         if !amount.is_positive() {
             return Err(invalid("amount", "must be positive"));
+        }
+        let available = lowest(c, s.tenant(), company, credit, day).await?;
+        if original.is_none() && available < amount {
+            return Err(invalid(
+                "amount",
+                "exceeds the credit's available balance at this date or a later recorded date",
+            ));
         }
         let target = if let Some(event) = &original {
             event["target_document_id"].as_i64()
@@ -273,6 +313,69 @@ impl Payables {
                 .ok_or(Error::Internal)?,
             impersonator_id: facts["batch"]["recorded_by_impersonator_id"].as_i64(),
         }];
+        let mut settlement_rate = if let Some(event) = &original {
+            decimal_from_json(&event["exchange_rate"])?
+        } else {
+            credit_rate
+        };
+        let functional_credit_amount = if let Some(event) = &original {
+            money_from_json(&event["functional_credit_amount"], book.minor_units)?
+        } else if !is_foreign {
+            amount
+        } else if amount == available {
+            let rem = functional_residual_at(c, s.tenant(), company, credit, day, book.minor_units)
+                .await?;
+            if rem.is_positive() {
+                rem
+            } else {
+                crate::currency::convert_to_functional(
+                    amount.amount(),
+                    credit_rate,
+                    book.minor_units,
+                    "amount",
+                )?
+            }
+        } else {
+            crate::currency::convert_to_functional(
+                amount.amount(),
+                credit_rate,
+                book.minor_units,
+                "amount",
+            )?
+        };
+        let mut functional_target_amount: Option<Money> = if let Some(event) = &original {
+            if event["functional_target_amount"].is_null() {
+                None
+            } else {
+                Some(money_from_json(
+                    &event["functional_target_amount"],
+                    book.minor_units,
+                )?)
+            }
+        } else {
+            None
+        };
+        let mut functional_cash_amount: Option<Money> = if let Some(event) = &original {
+            if event["functional_cash_amount"].is_null() {
+                None
+            } else {
+                Some(money_from_json(
+                    &event["functional_cash_amount"],
+                    book.minor_units,
+                )?)
+            }
+        } else {
+            None
+        };
+        let mut realized_fx = if let Some(event) = &original {
+            money_from_json(&event["realized_fx_gain_loss"], book.minor_units)?
+        } else {
+            Money::ZERO
+        };
+        let chart = self.ledger.list_accounts_on(c, s, company).await?;
+        let settings = crate::store::settings(c, s.tenant(), company)
+            .await?
+            .map(|(_, st)| st);
         let mut lines = vec![];
         if let Some(target) = target {
             target_facts=c.query_opt("SELECT to_jsonb(d) FROM finance_payables_documents d WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND document_type='bill' AND status='posted'",&[&s.tenant(),&company,&target]).await?.ok_or_else(||invalid("target_document_id","must identify an issued invoice or posted bill of the current company"))?.get(0);
@@ -317,11 +420,60 @@ impl Payables {
                     "exceeds the target's available balance at this date or a later recorded date",
                 ));
             }
-            if control != credit_control {
-                lines = vec![
-                    NewLine::debit(control, amount),
-                    NewLine::credit(credit_control, amount),
-                ];
+            let target_rate = decimal_from_json(&target_facts["exchange_rate"])?;
+            let target_func = if let Some(existing) = functional_target_amount {
+                existing
+            } else if !is_foreign {
+                amount
+            } else if amount == target_capacity {
+                let rem =
+                    functional_residual_at(c, s.tenant(), company, target, day, book.minor_units)
+                        .await?;
+                if rem.is_positive() {
+                    rem
+                } else {
+                    crate::currency::convert_to_functional(
+                        amount.amount(),
+                        target_rate,
+                        book.minor_units,
+                        "amount",
+                    )?
+                }
+            } else {
+                crate::currency::convert_to_functional(
+                    amount.amount(),
+                    target_rate,
+                    book.minor_units,
+                    "amount",
+                )?
+            };
+            if original.is_none() {
+                settlement_rate = target_rate;
+                functional_target_amount = Some(target_func);
+                realized_fx = target_func - functional_credit_amount;
+            }
+            if original.is_none() && (control != credit_control || !realized_fx.is_zero()) {
+                lines = if !is_foreign {
+                    vec![
+                        NewLine::debit(control, amount),
+                        NewLine::credit(credit_control, amount),
+                    ]
+                } else {
+                    crate::fx_posting::credit_settlement_lines(
+                        control,
+                        target_rate,
+                        target_func,
+                        credit_control,
+                        credit_rate,
+                        functional_credit_amount,
+                        credit_currency,
+                        amount,
+                        book.minor_units,
+                        realized_fx,
+                        settings.as_ref(),
+                        &chart,
+                    )?
+                };
             }
         }
         let cash = if let Some(event) = &original {
@@ -331,7 +483,6 @@ impl Payables {
         } else {
             None
         };
-        let chart = self.ledger.list_accounts_on(c, s, company).await?;
         if let Some(cash) = cash {
             if original.is_none()
                 && !chart.iter().any(|a| {
@@ -346,17 +497,63 @@ impl Payables {
                     "must be an active posting asset account other than the settlement's controls",
                 ));
             }
-            lines = vec![
-                NewLine::debit(cash, amount),
-                NewLine::credit(credit_control, amount),
-            ];
-        }
-        let available = lowest(c, s.tenant(), company, credit, day).await?;
-        if original.is_none() && available < amount {
-            return Err(invalid(
-                "amount",
-                "exceeds the credit's available balance at this date or a later recorded date",
-            ));
+            if original.is_none() {
+                let explicit_rate = match input["exchange_rate"].as_str() {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        Some(crate::currency::parse_rate_text(raw, "exchange_rate")?)
+                    }
+                    _ => None,
+                };
+                let spec = crate::currency::CurrencySpec {
+                    code: credit_currency.to_owned(),
+                    minor_units: credit_units,
+                    is_foreign,
+                };
+                settlement_rate = crate::currency::resolve_exchange_rate_on(
+                    &self.ledger,
+                    c,
+                    s,
+                    company,
+                    &book,
+                    &spec,
+                    explicit_rate,
+                    day,
+                )
+                .await?;
+                let cash_func = if !is_foreign {
+                    amount
+                } else {
+                    crate::currency::convert_to_functional(
+                        amount.amount(),
+                        settlement_rate,
+                        book.minor_units,
+                        "amount",
+                    )?
+                };
+                functional_cash_amount = Some(cash_func);
+                realized_fx = cash_func - functional_credit_amount;
+                lines = if !is_foreign {
+                    vec![
+                        NewLine::debit(cash, amount),
+                        NewLine::credit(credit_control, amount),
+                    ]
+                } else {
+                    crate::fx_posting::credit_settlement_lines(
+                        cash,
+                        settlement_rate,
+                        cash_func,
+                        credit_control,
+                        credit_rate,
+                        functional_credit_amount,
+                        credit_currency,
+                        amount,
+                        book.minor_units,
+                        realized_fx,
+                        settings.as_ref(),
+                        &chart,
+                    )?
+                };
+            }
         }
         let approval = Approval {
             subject_id: credit,
@@ -413,8 +610,49 @@ impl Payables {
         } else {
             Value::Null
         };
-        let data = json!({"settlement_number":next,"kind":action,"credit_item_id":facts["item_id"],"credit_document_id":credit,"target_document_id":target,"amount":amount,"effective_date":day.to_string(),"cash_account_id":cash,"reference":reference,"reverses_settlement_id":original.as_ref().map(|e|e["id"].clone())});
-        let review = json!({"input":input,"action":action,"credit":facts,"target":target_facts,"available_credit":available,"available_target":available_target,"amount":amount,"effective_date":day.to_string(),"controls":chart.into_iter().filter(|a|controls.contains(&a.id)||Some(a.id)==cash).collect::<Vec<_>>(),"currency_code":book.currency_code,"minor_units":book.minor_units,"posts":!posting.is_null(),"posting":posting,"approval":approval_facts,"original":original});
+        let data = json!({
+            "settlement_number": next,
+            "kind": action,
+            "credit_item_id": facts["item_id"],
+            "credit_document_id": credit,
+            "target_document_id": target,
+            "amount": amount,
+            "currency_code": credit_currency,
+            "book_currency_code": book.currency_code,
+            "exchange_rate": settlement_rate.to_string(),
+            "functional_credit_amount": functional_credit_amount,
+            "functional_target_amount": functional_target_amount,
+            "functional_cash_amount": functional_cash_amount,
+            "realized_fx_gain_loss": realized_fx,
+            "effective_date": day.to_string(),
+            "cash_account_id": cash,
+            "reference": reference,
+            "reverses_settlement_id": original.as_ref().map(|e| e["id"].clone()),
+        });
+        let review = json!({
+            "input": input,
+            "action": action,
+            "credit": facts,
+            "target": target_facts,
+            "available_credit": available,
+            "available_target": available_target,
+            "amount": amount,
+            "currency_code": credit_currency,
+            "minor_units": credit_units,
+            "book_currency_code": book.currency_code,
+            "book_minor_units": book.minor_units,
+            "exchange_rate": settlement_rate.to_string(),
+            "functional_credit_amount": functional_credit_amount,
+            "functional_target_amount": functional_target_amount,
+            "functional_cash_amount": functional_cash_amount,
+            "realized_fx_gain_loss": realized_fx,
+            "effective_date": day.to_string(),
+            "controls": chart.into_iter().filter(|a| controls.contains(&a.id) || Some(a.id) == cash).collect::<Vec<_>>(),
+            "posts": !posting.is_null(),
+            "posting": posting,
+            "approval": approval_facts,
+            "original": original,
+        });
         Ok(PreparedSettlement {
             review,
             data,
@@ -489,7 +727,7 @@ impl Payables {
         data["audit_action"] = json!(tx.context().action);
         let tenant = s.tenant();
         tx.mutate(move|sql|Box::pin(async move {
-            let row=sql.query_one("INSERT INTO finance_payables_settlements(tenant_id,company_id,settlement_number,kind,credit_item_id,credit_document_id,target_document_id,amount,effective_date,cash_account_id,reference,reverses_settlement_id,entry_id,entry_number,review,actor_user_id,actor_impersonator_id,audit_trace_id,audit_action) SELECT $1,$2,x.settlement_number,x.kind,x.credit_item_id,x.credit_document_id,x.target_document_id,x.amount,x.effective_date,x.cash_account_id,x.reference,x.reverses_settlement_id,x.entry_id,x.entry_number,x.review,x.actor_user_id,x.actor_impersonator_id,x.audit_trace_id,x.audit_action FROM jsonb_populate_record(NULL::finance_payables_settlements,$3) x RETURNING to_jsonb(finance_payables_settlements)",&[&tenant,&company,&data]).await?;
+            let row=sql.query_one("INSERT INTO finance_payables_settlements(tenant_id,company_id,settlement_number,kind,credit_item_id,credit_document_id,target_document_id,amount,currency_code,book_currency_code,exchange_rate,functional_credit_amount,functional_target_amount,functional_cash_amount,realized_fx_gain_loss,effective_date,cash_account_id,reference,reverses_settlement_id,entry_id,entry_number,review,actor_user_id,actor_impersonator_id,audit_trace_id,audit_action) SELECT $1,$2,x.settlement_number,x.kind,x.credit_item_id,x.credit_document_id,x.target_document_id,x.amount,x.currency_code,x.book_currency_code,x.exchange_rate,x.functional_credit_amount,x.functional_target_amount,x.functional_cash_amount,x.realized_fx_gain_loss,x.effective_date,x.cash_account_id,x.reference,x.reverses_settlement_id,x.entry_id,x.entry_number,x.review,x.actor_user_id,x.actor_impersonator_id,x.audit_trace_id,x.audit_action FROM jsonb_populate_record(NULL::finance_payables_settlements,$3) x RETURNING to_jsonb(finance_payables_settlements)",&[&tenant,&company,&data]).await?;
             let new:Value=row.get(0);let id=new["id"].as_i64().ok_or(Error::Internal)?;
             Ok((new.clone(),vec![Change {kind:"finance.payables.settlement".into(),id,old:Value::Null,new}]))
         })).await.map_err(Into::into)
@@ -554,11 +792,7 @@ impl Payables {
         bilibi_company::authorize_work_target(client, s, company, VIEW)
             .await
             .map_err(crate::refusal)?;
-        let units = self
-            .ledger
-            .get_book_on(client, s, company)
-            .await?
-            .minor_units;
+        let book = self.ledger.get_book_on(client, s, company).await?;
         let (entry, batch, settlement) = report_pins(
             client,
             s,
@@ -572,12 +806,18 @@ impl Payables {
         )
         .await?;
         let day_text = day.to_string();
-        let amount:rust_decimal::Decimal=client.query_opt("SELECT CASE WHEN d.document_date<=$3::text::date AND d.entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=b.id AND x.batch_id<=$5 AND x.effective_date<=$3::text::date))) THEN finance_payables_residual($1,$2,d.id,$3::text::date,$4,$6) ELSE 0 END FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$7 AND d.document_type IN ('bill','opening_credit') AND d.status='posted' AND d.document_date<=$3::text::date AND d.entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date)))",&[&s.tenant(),&company,&day_text,&entry,&batch,&settlement,&document]).await.map_err(Error::from)?.ok_or(PayablesError::DocumentNotFound)?.get(0);
+        let residual_row = client.query_opt("SELECT CASE WHEN d.document_date<=$3::text::date AND d.entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=b.id AND x.batch_id<=$5 AND x.effective_date<=$3::text::date))) THEN finance_payables_residual($1,$2,d.id,$3::text::date,$4,$6) ELSE 0 END, CASE WHEN d.document_date<=$3::text::date AND d.entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=b.id AND x.batch_id<=$5 AND x.effective_date<=$3::text::date))) THEN finance_payables_functional_residual($1,$2,d.id,$3::text::date,$4,$6) ELSE 0 END FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$7 AND d.document_type IN ('bill','opening_credit') AND d.status='posted' AND d.document_date<=$3::text::date AND d.entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date)))",&[&s.tenant(),&company,&day_text,&entry,&batch,&settlement,&document]).await.map_err(Error::from)?.ok_or(PayablesError::DocumentNotFound)?;
+        let amount: rust_decimal::Decimal = residual_row.get(0);
+        let functional_amount: rust_decimal::Decimal = residual_row.get(1);
         let mut record = crate::store::document(client, s.tenant(), company, document)
             .await?
             .ok_or(PayablesError::DocumentNotFound)?;
+        let doc_units =
+            crate::currency::minor_units_for_client(client, &book, &record.currency_code).await?;
         let amount =
-            Money::new(amount, units).map_err(|e| invalid("document_id", e.to_string()))?;
+            Money::new(amount, doc_units).map_err(|e| invalid("document_id", e.to_string()))?;
+        let functional_amount = Money::new(functional_amount, book.minor_units)
+            .map_err(|e| invalid("document_id", e.to_string()))?;
         let events:Vec<Value>=client.query("SELECT to_jsonb(e)-'review' FROM finance_payables_settlements e WHERE e.tenant_id=$1 AND e.company_id=$2 AND (e.credit_document_id=$3 OR e.target_document_id=$3) AND e.effective_date<=$4::text::date AND e.settlement_number<=$5 AND (e.entry_number IS NULL OR e.entry_number<=$6) ORDER BY e.settlement_number",&[&s.tenant(),&company,&document,&day_text,&settlement,&entry]).await.map_err(Error::from)?.iter().map(|r|r.get(0)).collect();
         if let Some(opening) = &mut record.opening {
             let opening_batch = opening["batch_id"].as_i64();
@@ -594,6 +834,7 @@ impl Payables {
         record.match_status = None;
         record.settlements = events;
         record.outstanding = Some(amount);
+        record.functional_outstanding = Some(functional_amount);
         Ok((
             record,
             json!({"as_of":day_text,"through_entry_number":entry,"through_opening_batch_id":batch,"through_settlement_number":settlement}),

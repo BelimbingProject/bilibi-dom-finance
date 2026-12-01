@@ -594,6 +594,8 @@ async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services
                 payable_account_id: payables,
                 quantity_tolerance: None,
                 price_tolerance: None,
+                realized_fx_gain_account_id: None,
+                realized_fx_loss_account_id: None,
             },
             reason: Some("SST walkthrough".into()),
         },
@@ -634,6 +636,8 @@ async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services
         party_document_number: Some(format!("S-{day}")),
         document_date: day,
         due_date: None,
+        currency_code: None,
+        exchange_rate: None,
         description: None,
         lines: lines
             .iter()

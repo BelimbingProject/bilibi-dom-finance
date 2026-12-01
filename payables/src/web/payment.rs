@@ -33,6 +33,7 @@ pub(super) struct Request {
     bills: HashMap<i64, Document>,
     accounts: Vec<Account>,
     units: Option<MinorUnits>,
+    pay_units: Option<MinorUnits>,
     can_decide: bool,
     /// The reader requested this payment, so the ledger would refuse their
     /// approval: the page says who it waits for instead of offering Approve.
@@ -63,6 +64,7 @@ impl Request {
             bills: HashMap::new(),
             accounts: vec![],
             units: None,
+            pay_units: None,
             can_decide: false,
             awaits_someone_else: false,
             can_change_approval: false,
@@ -95,7 +97,11 @@ impl Request {
         })
     }
 
-    pub(super) async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    pub(super) async fn reload(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         self.can_decide = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         self.request = None;
         self.payment = None;
@@ -151,13 +157,10 @@ impl Request {
                 self.bills.insert(d.id, d);
             }
         }
-        self.units = self
-            .pages
-            .ledger
-            .get_book(db, scope, company)
-            .await
-            .ok()
-            .map(|b| b.minor_units);
+        let book = self.pages.book_currency(db, scope).await;
+        self.units = book.as_ref().map(|b| b.minor_units);
+        let units_map = self.pages.units_map(db, scope, book.as_ref()).await;
+        self.pay_units = super::fx::minor_units_for(&units_map, self.units, &request.currency_code);
         self.accounts = self
             .pages
             .ledger
@@ -241,24 +244,55 @@ impl Request {
                 || "Account unavailable".into(),
                 |a| format!("{} · {}", a.name, a.code),
             );
-        let amount = format!("{} {}", r.amount.display(self.units), r.currency_code);
+        let pay_units = self.pay_units.or(self.units);
+        let is_foreign = r.currency_code != r.book_currency_code;
+        let amount = super::fx::format_amount_pair(
+            r.amount,
+            pay_units,
+            &r.currency_code,
+            r.functional_amount,
+            self.units,
+            &r.book_currency_code,
+            true,
+        );
+        let mut fact_items = vec![
+            f::fact("Supplier", &r.party_name),
+            f::fact(
+                "Payment date",
+                &bilibi_finance_ledger::dates::display(r.payment_date),
+            ),
+            bilibi_ui::Fact {
+                title: "Paid from",
+                value: bilibi_finance_ledger::AccountName::label(&account)?,
+                ..bilibi_ui::Fact::default()
+            },
+            f::fact("Amount", &amount),
+        ];
+        if is_foreign {
+            fact_items.push(f::fact(
+                "Exchange rate",
+                &super::fx::format_rate_pair(
+                    r.exchange_rate,
+                    &r.currency_code,
+                    &r.book_currency_code,
+                ),
+            ));
+            if let Some(p) = &self.payment {
+                fact_items.push(f::fact(
+                    "Realized FX",
+                    &super::fx::format_fx_gain_loss(
+                        p.realized_fx_gain_loss,
+                        self.units,
+                        &p.book_currency_code,
+                    ),
+                ));
+            }
+        }
+        fact_items.push(f::fact("Reference", f::optional(&r.reference)));
+        fact_items.push(f::fact("Description", f::optional(&r.description)));
         let facts = render(Facts {
             id: "payables-payment-facts",
-            items: vec![
-                f::fact("Supplier", &r.party_name),
-                f::fact(
-                    "Payment date",
-                    &bilibi_finance_ledger::dates::display(r.payment_date),
-                ),
-                bilibi_ui::Fact {
-                    title: "Paid from",
-                    value: bilibi_finance_ledger::AccountName::label(&account)?,
-                    ..bilibi_ui::Fact::default()
-                },
-                f::fact("Amount", &amount),
-                f::fact("Reference", f::optional(&r.reference)),
-                f::fact("Description", f::optional(&r.description)),
-            ],
+            items: fact_items,
         })?;
         let stamp = |title: &'static str,
                      user: i64,
@@ -337,10 +371,46 @@ impl Request {
             }
         }
         let mut rows = Vec::new();
-        for a in &r.allocations {
+        let alloc_source = self
+            .payment
+            .as_ref()
+            .map(|p| p.allocations.as_slice())
+            .unwrap_or(&r.allocations);
+        for a in alloc_source {
             let bill = self.bills.get(&a.document_id);
             let mut row = FlexRow::new(a.line_number.to_string());
             row.dom_id = Some(format!("payables-payment-allocation-{}", a.line_number));
+            let paid_text = if is_foreign {
+                let func_amt = a.functional_settlement_amount.unwrap_or_else(|| {
+                    crate::currency::convert_to_functional(
+                        a.amount.amount(),
+                        r.exchange_rate,
+                        self.units.unwrap_or_else(|| MinorUnits::new(2).unwrap()),
+                        "amount",
+                    )
+                    .unwrap_or(a.amount)
+                });
+                let mut text = super::fx::format_amount_pair(
+                    a.amount,
+                    pay_units,
+                    &r.currency_code,
+                    func_amt,
+                    self.units,
+                    &r.book_currency_code,
+                    true,
+                );
+                if let Some(fx) = a.realized_fx_gain_loss.filter(|m| !m.is_zero()) {
+                    text.push_str(" · FX ");
+                    text.push_str(&super::fx::format_fx_gain_loss(
+                        fx,
+                        self.units,
+                        &r.book_currency_code,
+                    ));
+                }
+                text
+            } else {
+                a.amount.display(pay_units)
+            };
             rows.push(
                 row.cell("number", Cell::text(a.line_number.to_string()))
                     .slot(
@@ -363,7 +433,7 @@ impl Request {
                         "party_number",
                         Cell::text(bill.map_or("—", |d| f::optional(&d.party_document_number))),
                     )
-                    .cell("amount", Cell::text(a.amount.display(self.units))),
+                    .cell("amount", Cell::text(paid_text)),
             );
         }
         let mut table = FlexTable::new(&self.allocations.id, self.allocations.flex_columns(), rows);

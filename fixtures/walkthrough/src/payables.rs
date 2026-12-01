@@ -65,6 +65,8 @@ fn draft(vendor: i64, number: &str, expense: i64, tax: i64, units: MinorUnits) -
         party_document_number: Some(number.into()),
         document_date: date(2026, 12, 15),
         due_date: None,
+        currency_code: None,
+        exchange_rate: None,
         description: Some("Fixture bill".into()),
         lines: vec![DocumentLineInput {
             description: "Supplies".into(),
@@ -188,6 +190,8 @@ pub async fn run(
                 value: Decimal::from(2),
             }),
             price_tolerance: None,
+            realized_fx_gain_account_id: None,
+            realized_fx_loss_account_id: None,
         },
         reason: Some("Initial configuration".into()),
     };

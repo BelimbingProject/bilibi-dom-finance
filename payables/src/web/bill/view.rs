@@ -93,7 +93,8 @@ impl Bill {
             mentioned.push(e.actor_impersonator_id);
         }
         let people = self.pages.people(db, scope, mentioned).await?;
-        let units = self.units;
+        let book_units = self.units;
+        let units = self.doc_units.or(book_units);
         // Where the money is today; a balance read as of an earlier date
         // keeps the plain status, since "overdue" would be about today.
         let replaced = d
@@ -125,7 +126,7 @@ impl Bill {
         };
 
         let mut document = self.document_card(d)?;
-        document.push(&self.lines_card(d, units)?);
+        document.push(&self.lines_card(d, units, book_units)?);
         if let Some(matches) = self.match_card(d)? {
             document.push(&matches);
         }
@@ -138,7 +139,15 @@ impl Bill {
                 .body(&self.pages, d.id, &d.document_type, &d.settlements, units)
                 .await?,
         );
-        let mut summary = self.summary_card(d, status.clone(), owed, units, &display, &people)?;
+        let mut summary = self.summary_card(
+            d,
+            status.clone(),
+            owed,
+            units,
+            book_units,
+            &display,
+            &people,
+        )?;
         summary.push(&render(AttachmentsSlot)?);
 
         let mut parts = Vec::new();
@@ -280,6 +289,17 @@ impl Bill {
                 &bilibi_finance_ledger::dates::display(d.due_date),
             ));
         }
+        if d.currency_code != d.book_currency_code {
+            items.push(f::fact("Currency", &d.currency_code));
+            items.push(f::fact(
+                "Exchange rate",
+                &super::super::fx::format_rate_pair(
+                    d.exchange_rate,
+                    &d.currency_code,
+                    &d.book_currency_code,
+                ),
+            ));
+        }
         if d.description.is_some() {
             items.push(f::fact("Description", f::optional(&d.description)));
         }
@@ -357,7 +377,12 @@ impl Bill {
         items
     }
 
-    fn lines_card(&self, d: &Document, units: Option<MinorUnits>) -> Result<Html> {
+    fn lines_card(
+        &self,
+        d: &Document,
+        units: Option<MinorUnits>,
+        book_units: Option<MinorUnits>,
+    ) -> Result<Html> {
         let mut rows = Vec::new();
         for l in &d.lines {
             let mut row = FlexRow::new(l.id.to_string());
@@ -384,14 +409,21 @@ impl Bill {
             ..SectionHeading::default()
         })?;
         b.push(&table(&self.lines, "lines_grid", "Lines", rows)?);
-        b.push(&DocumentTotals::render(
-            "payables-bill-totals",
-            vec![
-                ("Net", d.total_net.display(units)),
-                ("Tax", d.total_tax.display(units)),
-                ("Total", amount(d.total.display(units), &d.currency_code)),
-            ],
-        )?);
+        let mut totals = vec![
+            ("Net", d.total_net.display(units)),
+            ("Tax", d.total_tax.display(units)),
+            ("Total", amount(d.total.display(units), &d.currency_code)),
+        ];
+        if d.currency_code != d.book_currency_code {
+            totals.push((
+                "Book equivalent",
+                amount(
+                    d.functional_total.display(book_units),
+                    &d.book_currency_code,
+                ),
+            ));
+        }
+        b.push(&DocumentTotals::render("payables-bill-totals", totals)?);
         render(Card {
             id: "payables-bill-lines",
             role: "region",
@@ -546,6 +578,7 @@ impl Bill {
         status: Html,
         owed: Option<Owed>,
         units: Option<MinorUnits>,
+        book_units: Option<MinorUnits>,
         display: &DisplayContext,
         people: &People,
     ) -> Result<Html> {
@@ -575,7 +608,23 @@ impl Bill {
             ));
         }
         if let Some(outstanding) = d.outstanding {
-            let mut due = amount(outstanding.display(units), &d.currency_code);
+            let mut due = if d.currency_code != d.book_currency_code {
+                if let Some(func_owed) = d.functional_outstanding {
+                    super::super::fx::format_amount_pair(
+                        outstanding,
+                        units,
+                        &d.currency_code,
+                        func_owed,
+                        book_units,
+                        &d.book_currency_code,
+                        true,
+                    )
+                } else {
+                    amount(outstanding.display(units), &d.currency_code)
+                }
+            } else {
+                amount(outstanding.display(units), &d.currency_code)
+            };
             if let Some(late) = owed.and_then(|o| o.overdue_by()) {
                 due = format!("{due} · {late}");
             }
@@ -590,7 +639,15 @@ impl Bill {
         }
         items.push(f::fact(
             "Total",
-            &amount(d.total.display(units), &d.currency_code),
+            &super::super::fx::format_amount_pair(
+                d.total,
+                units,
+                &d.currency_code,
+                d.functional_total,
+                book_units,
+                &d.book_currency_code,
+                true,
+            ),
         ));
         if d.entry_id.is_some() {
             items.push(Fact {

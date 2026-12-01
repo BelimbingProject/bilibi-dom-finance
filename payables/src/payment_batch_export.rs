@@ -160,6 +160,7 @@ impl Payables {
             .get(&batch.format_key)
             .ok_or(PayablesError::PaymentFormatUnavailable)?;
         let book = self.ledger.get_book_on(c, s, company).await?;
+        let batch_units = crate::currency::minor_units_for(c, &book, &batch.currency_code).await?;
         let accounts = self.ledger.list_accounts_on(c, s, company).await?;
         let paid_from = accounts
             .iter()
@@ -188,6 +189,8 @@ impl Payables {
                 party_name: item.party_name.clone(),
                 amount: item.amount,
                 currency_code: item.currency_code.clone(),
+                exchange_rate: item.exchange_rate,
+                functional_amount: item.functional_amount,
                 payment_reference: item.payment_reference.clone(),
                 document_numbers: bstore::document_numbers_for_payment(
                     c,
@@ -210,10 +213,11 @@ impl Payables {
             paid_from_account_code: paid_from.code.clone(),
             paid_from_account_name: paid_from.name.clone(),
             currency_code: batch.currency_code.clone(),
-            minor_units: book.minor_units,
+            minor_units: batch_units,
             reference: batch.reference.clone(),
             description: batch.description.clone(),
             total_amount: batch.total_amount,
+            functional_total_amount: batch.functional_total_amount,
             items: export_items,
         };
         let exported = format
@@ -238,7 +242,7 @@ impl Payables {
                 media_type,
                 bytes: exported.bytes,
             },
-            book.minor_units,
+            batch_units,
         ))
     }
 

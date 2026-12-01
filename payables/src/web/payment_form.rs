@@ -25,6 +25,10 @@ struct Draft {
     date: String,
     party: String,
     account: String,
+    exchange_rate: String,
+    rate_note: String,
+    rate_currency: String,
+    rate_date: String,
     reference: String,
     description: String,
     amounts: BTreeMap<i64, String>,
@@ -45,6 +49,7 @@ pub(super) struct PaymentForm {
     owed: Vec<AgedParty>,
     accounts: Vec<Account>,
     units: Option<MinorUnits>,
+    units_map: super::fx::UnitsMap,
     currency: String,
     unavailable: Option<&'static str>,
 }
@@ -64,9 +69,43 @@ impl PaymentForm {
             owed: vec![],
             accounts: vec![],
             units: None,
+            units_map: super::fx::UnitsMap::new(),
             currency: String::new(),
             unavailable: None,
         })
+    }
+
+    fn active_currency(&self) -> Option<String> {
+        let party = self.party()?;
+        for doc in &party.documents {
+            if self
+                .draft
+                .amounts
+                .get(&doc.id)
+                .is_some_and(|a| !a.trim().is_empty())
+            {
+                return Some(doc.currency_code.clone());
+            }
+        }
+        let first = party.documents.first()?;
+        if party
+            .documents
+            .iter()
+            .all(|d| d.currency_code == first.currency_code)
+        {
+            Some(first.currency_code.clone())
+        } else {
+            None
+        }
+    }
+
+    fn is_foreign(&self) -> bool {
+        self.active_currency()
+            .is_some_and(|c| !self.currency.is_empty() && c != self.currency)
+    }
+
+    fn doc_units(&self, code: &str) -> Option<MinorUnits> {
+        super::fx::minor_units_for(&self.units_map, self.units, code)
     }
 
     pub(super) async fn reload(
@@ -85,7 +124,18 @@ impl PaymentForm {
             return Ok(());
         };
         self.units = Some(book.minor_units);
-        self.currency = book.currency_code;
+        self.currency = book.currency_code.clone();
+        self.units_map = self
+            .pages
+            .units_map(
+                db,
+                scope,
+                Some(&super::fx::BookCurrency {
+                    code: book.currency_code,
+                    minor_units: book.minor_units,
+                }),
+            )
+            .await;
         // Accounts linked to a bank account come first, then other asset
         // accounts; the choice itself is as wide as it always was.
         let linked = self
@@ -161,7 +211,55 @@ impl PaymentForm {
         if starting {
             self.prefill_seen();
         }
+        self.sync_spot_rate(db, scope).await;
         Ok(())
+    }
+
+    async fn sync_spot_rate(&mut self, db: &mut bilibi_database::Db, scope: &Scope) {
+        let Some(cur) = self.active_currency() else {
+            self.draft.exchange_rate.clear();
+            self.draft.rate_note.clear();
+            self.draft.rate_currency.clear();
+            return;
+        };
+        if cur == self.currency {
+            self.draft.exchange_rate.clear();
+            self.draft.rate_note.clear();
+            self.draft.rate_currency.clear();
+            return;
+        }
+        let changed = self.draft.rate_currency != cur || self.draft.rate_date != self.draft.date;
+        if !changed
+            && (!self.draft.exchange_rate.trim().is_empty() || !self.draft.rate_note.is_empty())
+        {
+            return;
+        }
+        self.draft.rate_currency = cur.clone();
+        self.draft.rate_date = self.draft.date.clone();
+        if self.draft.date.trim().is_empty() {
+            return;
+        }
+        match self
+            .pages
+            .lookup_spot_rate(db, scope, &cur, &self.currency, &self.draft.date)
+            .await
+        {
+            Some((rate, effective)) => {
+                self.draft.rate_note =
+                    super::fx::spot_rate_hint(&rate, &effective, &cur, &self.currency);
+                self.draft.exchange_rate = rate;
+            }
+            None => {
+                if changed {
+                    self.draft.exchange_rate.clear();
+                }
+                self.draft.rate_note = format!(
+                    "No spot rate on or before {}. Enter an exchange rate (1 {cur} = ? {}).",
+                    bilibi_finance_ledger::dates::display_text(&self.draft.date),
+                    self.currency
+                );
+            }
+        }
     }
 
     /// For money another page saw leave: the supplier it most likely went
@@ -211,7 +309,7 @@ impl PaymentForm {
         if d.document_type != "bill" || d.status != "posted" {
             return;
         }
-        if let (Some(owed), Some(units)) = (d.outstanding, self.units) {
+        if let (Some(owed), Some(units)) = (d.outstanding, self.doc_units(&d.currency_code)) {
             if owed.is_positive() {
                 self.draft.party = d.party.key.clone();
                 self.draft.amounts.insert(d.id, owed.shown(units));
@@ -251,6 +349,7 @@ impl PaymentForm {
         };
         take(&fields, "date", &mut d.date);
         take(&fields, "account", &mut d.account);
+        take(&fields, "exchange_rate", &mut d.exchange_rate);
         take(&fields, "reference", &mut d.reference);
         take(&fields, "description", &mut d.description);
         let before = d.party.clone();
@@ -258,6 +357,9 @@ impl PaymentForm {
         if d.party != before {
             // Amounts belong to one supplier's bills.
             d.amounts.clear();
+            d.exchange_rate.clear();
+            d.rate_note.clear();
+            d.rate_currency.clear();
         } else if !amounts.is_empty() || fields.contains_key("party") {
             d.amounts = amounts;
         }
@@ -267,8 +369,11 @@ impl PaymentForm {
         self.owed.iter().find(|p| p.party_key == self.draft.party)
     }
 
-    fn total(&self) -> Option<(Money, bool)> {
-        let units = self.units?;
+    fn total(&self) -> Option<(Money, MinorUnits, String, bool)> {
+        let cur = self
+            .active_currency()
+            .unwrap_or_else(|| self.currency.clone());
+        let units = self.doc_units(&cur)?;
         let mut total = Money::ZERO;
         let mut complete = true;
         for amount in self.draft.amounts.values().filter(|a| !a.trim().is_empty()) {
@@ -277,7 +382,7 @@ impl PaymentForm {
                 Err(_) => complete = false,
             }
         }
-        Some((total, complete))
+        Some((total, units, cur, complete))
     }
 
     fn locate(&self, path: &str) -> Option<(String, String)> {
@@ -286,6 +391,7 @@ impl PaymentForm {
             "payment_date" => top("date", "Payment date"),
             "supplier_key" | "vendor_id" => top("party", "Supplier"),
             "paid_from_account_id" => top("account", "Paid from"),
+            "exchange_rate" => top("exchange-rate", "Exchange rate"),
             "reference" => top("reference", "Reference"),
             "description" => top("description", "Description"),
             _ => {
@@ -364,6 +470,9 @@ impl PaymentForm {
         }
         if let Ok(id) = d.account.trim().parse::<i64>() {
             input["paid_from_account_id"] = json!(id);
+        }
+        if self.is_foreign() && !d.exchange_rate.trim().is_empty() {
+            input["exchange_rate"] = json!(d.exchange_rate.trim());
         }
         match self
             .pages
@@ -450,7 +559,7 @@ impl PaymentForm {
                 .value(value)
                 .errors(self.errors_for(&format!("payables-pay-{element}")))
         };
-        let details = vec![
+        let mut details = vec![
             field("date", "date", "Payment date", &d.date)
                 .kind(InputKind::Date)
                 .required(),
@@ -478,6 +587,25 @@ impl PaymentForm {
                 .hint("Your bank reference or cheque number, if you have one."),
             field("description", "description", "Description", &d.description),
         ];
+        if let Some(cur) = self.active_currency().filter(|c| *c != self.currency) {
+            let hint = if d.rate_note.is_empty() {
+                format!("1 {cur} = ? {}", self.currency)
+            } else {
+                d.rate_note.clone()
+            };
+            details.insert(
+                2,
+                field(
+                    "exchange_rate",
+                    "exchange-rate",
+                    &format!("Exchange rate ({cur} → {})", self.currency),
+                    &d.exchange_rate,
+                )
+                .attr("inputmode", "decimal")
+                .attr("data-debounce", "400")
+                .hint(hint),
+            );
+        }
         let account = Combobox::new("payables-pay-account", format!("{PREFIX}[account]"))
             .label("Paid from *")
             .attrs(Attrs {
@@ -514,9 +642,16 @@ impl PaymentForm {
                     ),
                     overdue: (doc.days_overdue > 0).then(|| late(doc.days_overdue)),
                     owed: format!(
-                        "Owed {} {}",
-                        doc.outstanding.display(units),
-                        doc.currency_code
+                        "Owed {}",
+                        super::fx::format_amount_pair(
+                            doc.outstanding,
+                            self.doc_units(&doc.currency_code),
+                            &doc.currency_code,
+                            doc.functional_outstanding,
+                            Some(units),
+                            &self.currency,
+                            true,
+                        )
                     ),
                     amount: Field::in_form(PREFIX, &format!("amount_{}", doc.id))
                         .id(element.clone())
@@ -529,17 +664,84 @@ impl PaymentForm {
             }
         }
         let total = match self.total() {
-            Some((total, complete)) if !d.amounts.values().all(|a| a.trim().is_empty()) => {
+            Some((total, pay_units, pay_cur, complete))
+                if !d.amounts.values().all(|a| a.trim().is_empty()) =>
+            {
+                let mut items = vec![f::fact(
+                    if complete {
+                        "Total payment"
+                    } else {
+                        "Total so far"
+                    },
+                    &format!("{} {pay_cur}", total.display(pay_units)),
+                )];
+                if pay_cur != self.currency {
+                    if let Ok(rate) =
+                        crate::currency::parse_rate_text(&d.exchange_rate, "exchange_rate")
+                    {
+                        if let Ok(func_total) = crate::currency::convert_to_functional(
+                            total.amount(),
+                            rate,
+                            units,
+                            "exchange_rate",
+                        ) {
+                            items.push(f::fact(
+                                "Book equivalent",
+                                &format!("{} {}", func_total.display(units), self.currency),
+                            ));
+                            if let Some(party) = self.party() {
+                                let mut booking_sum = Money::ZERO;
+                                let mut all_valid = true;
+                                for doc in &party.documents {
+                                    let Some(raw) =
+                                        d.amounts.get(&doc.id).filter(|s| !s.trim().is_empty())
+                                    else {
+                                        continue;
+                                    };
+                                    if doc.currency_code != pay_cur {
+                                        all_valid = false;
+                                        break;
+                                    }
+                                    let Ok(alloc) = Money::parse(raw, pay_units) else {
+                                        all_valid = false;
+                                        break;
+                                    };
+                                    let book_amt = if alloc == doc.outstanding {
+                                        doc.functional_outstanding
+                                    } else {
+                                        match crate::currency::convert_to_functional(
+                                            alloc.amount(),
+                                            doc.exchange_rate,
+                                            units,
+                                            "amount",
+                                        ) {
+                                            Ok(m) => m,
+                                            Err(_) => {
+                                                all_valid = false;
+                                                break;
+                                            }
+                                        }
+                                    };
+                                    booking_sum = booking_sum + book_amt;
+                                }
+                                if all_valid {
+                                    let est_fx = booking_sum - func_total;
+                                    items.push(f::fact(
+                                        "Estimated realized FX",
+                                        &super::fx::format_fx_gain_loss(
+                                            est_fx,
+                                            Some(units),
+                                            &self.currency,
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
                 Some(render(Facts {
                     id: "payables-pay-total",
-                    items: vec![f::fact(
-                        if complete {
-                            "Total payment"
-                        } else {
-                            "Total so far"
-                        },
-                        &format!("{} {}", total.display(units), self.currency),
-                    )],
+                    items,
                 })?)
             }
             _ => None,
@@ -637,14 +839,23 @@ impl PaymentForm {
             }
             "fill" => {
                 self.errors.clear();
-                if let (Some(party), Some(units)) = (self.party(), self.units) {
-                    let all: BTreeMap<i64, String> = party
-                        .documents
-                        .iter()
-                        .map(|d| (d.id, d.outstanding.shown(units)))
-                        .collect();
-                    self.draft.amounts = all;
+                if let Some(party) = self.party() {
+                    let target_currency = self
+                        .active_currency()
+                        .or_else(|| party.documents.first().map(|d| d.currency_code.clone()));
+                    if let Some(cur) = target_currency {
+                        if let Some(units) = self.doc_units(&cur) {
+                            let all: BTreeMap<i64, String> = party
+                                .documents
+                                .iter()
+                                .filter(|d| d.currency_code == cur)
+                                .map(|d| (d.id, d.outstanding.shown(units)))
+                                .collect();
+                            self.draft.amounts = all;
+                        }
+                    }
                 }
+                self.sync_spot_rate(db, scope).await;
             }
             "clear" => {
                 self.errors.clear();

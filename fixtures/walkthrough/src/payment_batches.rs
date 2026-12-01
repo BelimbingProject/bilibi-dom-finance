@@ -165,6 +165,8 @@ pub async fn post_supplier_bill(
                 party_document_number: Some(number.into()),
                 document_date: date(2026, 11, 2),
                 due_date: Some(date(2026, 11, 30)),
+                currency_code: None,
+                exchange_rate: None,
                 description: Some("Batch proof bill".into()),
                 lines: vec![DocumentLineInput {
                     description: "Supplies".into(),
@@ -210,6 +212,7 @@ pub async fn submit_and_approve_payment(
                 vendor_id: Some(vendor),
                 supplier_key: None,
                 paid_from_account_id: paid_from,
+                exchange_rate: None,
                 reference: Some(reference.into()),
                 description: Some("Approved supplier payment".into()),
                 allocations: vec![AllocationInput {

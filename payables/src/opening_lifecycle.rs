@@ -53,9 +53,7 @@ impl Payables {
             .ok_or_else(|| invalid("csv", "must fit within 128 KiB without null characters"))?;
         let rows = crate::opening_csv::parse(csv.as_bytes(), ",")
             .map_err(|e| invalid("csv", format!("cannot read CSV: {e:?}")))?;
-        if !(2..=501).contains(&rows.len())
-            || rows[0].iter().map(String::as_str).collect::<Vec<_>>() != crate::opening::HEADER
-        {
+        if !(2..=501).contains(&rows.len()) || crate::opening::accepted_header(&rows[0]).is_none() {
             return Err(invalid(
                 "csv",
                 "requires the module's CSV header and 1 to 500 rows per batch",
@@ -198,11 +196,24 @@ impl Payables {
             ));
         }
         let mut combined = String::new();
+        let mut first_header: Option<Vec<String>> = None;
         for (index, stage) in stages.iter().enumerate() {
             let payload: Value = stage.get(1);
             let rows =
                 crate::opening_csv::parse(payload["csv"].as_str().unwrap_or("").as_bytes(), ",")
                     .map_err(|_| invalid("csv", "cannot read retained batch"))?;
+            if let Some(header) = rows.first() {
+                if let Some(expected) = &first_header {
+                    if header != expected {
+                        return Err(invalid(
+                            "csv",
+                            "all staged batches for one source_reference must use the same CSV header",
+                        ));
+                    }
+                } else {
+                    first_header = Some(header.clone());
+                }
+            }
             for row in rows.iter().skip(usize::from(index > 0)) {
                 combined.push_str(
                     &row.iter()

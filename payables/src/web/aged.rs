@@ -23,6 +23,7 @@ pub(super) struct Aged {
     bucket: Option<usize>,
     aged: Option<AgedPayables>,
     units: Option<MinorUnits>,
+    units_map: super::fx::UnitsMap,
     parties: ListColumns,
     bills: ListColumns,
     credits: ListColumns,
@@ -95,6 +96,7 @@ impl Aged {
             bucket,
             aged: None,
             units: None,
+            units_map: super::fx::UnitsMap::new(),
             // The buckets are known only once the report is read, so the
             // supplier table is mounted for the default boundaries.
             parties: ListColumns::mount(
@@ -137,7 +139,9 @@ impl Aged {
             Some(date) => date,
             None => self.pages.today(db, scope).await?,
         };
-        self.units = self.pages.units(db, scope).await;
+        let book = self.pages.book_currency(db, scope).await;
+        self.units = book.as_ref().map(|b| b.minor_units);
+        self.units_map = self.pages.units_map(db, scope, book.as_ref()).await;
         let answer = self
             .pages
             .contracts
@@ -221,7 +225,29 @@ impl Aged {
                         "—".into()
                     }),
                 )
-                .cell("outstanding", Cell::text(d.outstanding.display(self.units))),
+                .cell(
+                    "outstanding",
+                    Cell::text({
+                        let book_cur = self
+                            .aged
+                            .as_ref()
+                            .map_or("", |r| r.currency_code.as_str());
+                        let doc_units = super::fx::minor_units_for(
+                            &self.units_map,
+                            self.units,
+                            &d.currency_code,
+                        );
+                        super::fx::format_amount_pair(
+                            d.outstanding,
+                            doc_units,
+                            &d.currency_code,
+                            d.functional_outstanding,
+                            self.units,
+                            book_cur,
+                            false,
+                        )
+                    }),
+                ),
             );
         }
         Ok(rows)
@@ -322,14 +348,7 @@ impl Aged {
                 .slot(
                     "total",
                     render(Strong {
-                        text: format!(
-                            "{} {}",
-                            aged.total.display(self.units),
-                            aged.parties
-                                .first()
-                                .and_then(|p| p.documents.first().or(p.credits.first()))
-                                .map_or("", |d| d.currency_code.as_str())
-                        ),
+                        text: format!("{} {}", aged.total.display(self.units), aged.currency_code),
                     })?,
                 ),
             );

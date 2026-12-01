@@ -213,6 +213,7 @@ pub async fn prove(
                 vendor_id: config["vendor_id"].as_i64(),
                 supplier_key: None,
                 paid_from_account_id: config["bank"].as_i64().unwrap(),
+                exchange_rate: None,
                 reference: None,
                 description: None,
                 allocations: vec![AllocationInput {

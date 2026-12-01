@@ -245,6 +245,8 @@ async fn main() -> Outcome<()> {
                     payable_account_id: accounts[1],
                     quantity_tolerance: None,
                     price_tolerance: None,
+                    realized_fx_gain_account_id: None,
+                    realized_fx_loss_account_id: None,
                 },
                 reason: Some("H4 disposable source setup".into()),
             },
@@ -306,6 +308,8 @@ async fn main() -> Outcome<()> {
                             party_document_number: Some(format!("H4-{index}")),
                             document_date: date(2026, 1, 10),
                             due_date: None,
+                            currency_code: None,
+                            exchange_rate: None,
                             description: None,
                             tax_lines: None,
                             lines: vec![DocumentLineInput {

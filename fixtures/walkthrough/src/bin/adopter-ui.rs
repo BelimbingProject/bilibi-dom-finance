@@ -95,6 +95,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         payable_account_id: payable,
                         quantity_tolerance: None,
                         price_tolerance: None,
+                        realized_fx_gain_account_id: None,
+                        realized_fx_loss_account_id: None,
                     },
                     reason: Some("First-adopter walkthrough".into()),
                 },
@@ -119,6 +121,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     party_document_number: Some("INV-2026-0042".into()),
                     document_date: date(2026, 9, 5),
                     due_date: Some(date(2026, 10, 5)),
+                    currency_code: None,
+                    exchange_rate: None,
                     description: Some("Paper and toner".into()),
                     lines: vec![DocumentLineInput {
                         description: "Paper and toner".into(),

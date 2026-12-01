@@ -512,6 +512,8 @@ async fn main() -> Outcome<()> {
                     payable_account_id: account("2000")?,
                     quantity_tolerance: None,
                     price_tolerance: None,
+                    realized_fx_gain_account_id: None,
+                    realized_fx_loss_account_id: None,
                 },
                 reason: None,
             },
@@ -537,6 +539,8 @@ async fn main() -> Outcome<()> {
                     party_document_number: Some(format!("BROWSER-{n}")),
                     document_date: date(2026, 10, 1),
                     due_date: Some(date(2026, 10, 31)),
+                    currency_code: None,
+                    exchange_rate: None,
                     description: Some("Browser walkthrough".into()),
                     lines: vec![DocumentLineInput {
                         description: "Office supplies".into(),
@@ -618,6 +622,8 @@ async fn main() -> Outcome<()> {
                 party_document_number: Some("BROWSER-LAPTOP".into()),
                 document_date: date(2026, 10, 15),
                 due_date: Some(date(2026, 11, 14)),
+                currency_code: None,
+                exchange_rate: None,
                 description: Some("Office laptop".into()),
                 lines: vec![DocumentLineInput {
                     description: "Laptop for the accounts team".into(),

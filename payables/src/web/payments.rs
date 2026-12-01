@@ -73,6 +73,8 @@ pub(super) struct Payments {
     batches: Vec<PaymentBatchSummary>,
     accounts: Vec<Account>,
     units: Option<MinorUnits>,
+    units_map: super::fx::UnitsMap,
+    book_currency: String,
     total: u64,
     can_submit: bool,
     can_batch: bool,
@@ -137,6 +139,8 @@ impl Payments {
             batches: Vec::new(),
             accounts: Vec::new(),
             units: None,
+            units_map: super::fx::UnitsMap::new(),
+            book_currency: String::new(),
             total: 0,
             can_submit: false,
             can_batch: false,
@@ -208,7 +212,10 @@ impl Payments {
             return Ok(());
         };
         self.unavailable = false;
-        self.units = self.pages.units(db, scope).await;
+        let book = self.pages.book_currency(db, scope).await;
+        self.units = book.as_ref().map(|b| b.minor_units);
+        self.book_currency = book.as_ref().map(|b| b.code.clone()).unwrap_or_default();
+        self.units_map = self.pages.units_map(db, scope, book.as_ref()).await;
         self.accounts = self
             .pages
             .ledger
@@ -401,7 +408,17 @@ impl Payments {
         let mut rows = Vec::with_capacity(self.requests.len());
         for r in &self.requests {
             let account = self.account_label(r.paid_from_account_id);
-            let amount = r.amount.display(self.units);
+            let req_units =
+                super::fx::minor_units_for(&self.units_map, self.units, &r.currency_code);
+            let amount = super::fx::format_amount_pair(
+                r.amount,
+                req_units,
+                &r.currency_code,
+                r.functional_amount,
+                self.units,
+                &r.book_currency_code,
+                true,
+            );
             let payment = r
                 .decision
                 .as_ref()
@@ -436,12 +453,7 @@ impl Payments {
                 .cell("payment_date", Cell::text(dates::display(r.payment_date)))
                 .cell("party", Cell::text(&r.party_name))
                 .slot("paid_from", AccountName::label(&account)?)
-                .slot(
-                    "amount",
-                    render(Tabular {
-                        text: format!("{amount} {}", r.currency_code),
-                    })?,
-                )
+                .slot("amount", render(Tabular { text: amount })?)
                 .slot("status", f::request_status(&r.status)?)
                 .slot(
                     "payment",

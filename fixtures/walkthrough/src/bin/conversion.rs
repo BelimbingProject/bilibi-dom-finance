@@ -198,6 +198,8 @@ async fn setup(db: &mut Db, services: &Services, company: i64) -> Outcome<Value>
                 payable_account_id: account("2000"),
                 quantity_tolerance: None,
                 price_tolerance: None,
+                realized_fx_gain_account_id: None,
+                realized_fx_loss_account_id: None,
             },
             reason: Some("Conversion setup".into()),
         },
@@ -1183,6 +1185,8 @@ async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Servic
         party_document_number: Some("DEBIT-PROOF".into()),
         document_date: day,
         due_date: None,
+        currency_code: None,
+        exchange_rate: None,
         description: Some("Debit note conversion-date proof".into()),
         lines: vec![DocumentLineInput {
             description: "Supplier credit".into(),
@@ -1230,6 +1234,7 @@ async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Servic
                 vendor_id: config["vendor_id"].as_i64(),
                 supplier_key: None,
                 paid_from_account_id: config["bank"].as_i64().unwrap(),
+                exchange_rate: None,
                 reference: Some("Opening settlement proof".into()),
                 description: None,
                 allocations: vec![bilibi_finance_payables::AllocationInput {
@@ -1516,6 +1521,7 @@ async fn prove_historical_controls(db: &mut Db, services: &Services) -> Outcome<
                 vendor_id: config["vendor_id"].as_i64(),
                 supplier_key: None,
                 paid_from_account_id: config["bank"].as_i64().unwrap(),
+                exchange_rate: None,
                 reference: None,
                 description: None,
                 allocations: vec![bilibi_finance_payables::AllocationInput {
