@@ -74,7 +74,7 @@ impl Receivables {
             return Err(ReceivableError::NotIssued);
         }
         let letterhead = self.get_setup(db, scope, company).await?.invoice_layout;
-        let client = db.get_mut().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
         let company_id =
             OrganisationId::new(company).map_err(|_| ReceivableError::CompanyNotFound)?;
@@ -102,7 +102,7 @@ impl Receivables {
         let compiled = contract
             .compile(&resolved.language, &resolved.layout)
             .map_err(|_| ReceivableError::Pdf("invalid_print_layout"))?;
-        let logo = if let Some(id) = self
+        let logo_token = if let Some(id) = self
             .settings
             .get(
                 &**client,
@@ -122,16 +122,23 @@ impl Receivables {
             let token = url
                 .split_once("?token=")
                 .ok_or(ReceivableError::Pdf("invoice_logo_unavailable"))?
-                .1;
+                .1
+                .to_owned();
+            Some((id, token))
+        } else {
+            None
+        };
+        let logo = if let Some((id, token)) = logo_token {
             Some(
                 self.media
-                    .read_signed_asset(&**client, id, token)
+                    .read_signed_asset(db, id, &token)
                     .await
                     .map_err(|_| ReceivableError::Pdf("invoice_logo_unavailable"))?,
             )
         } else {
             None
         };
+        let client = db.get().await.map_err(Error::from)?;
         let validation = self
             .ledger
             .fiscal_validation_url_on(
