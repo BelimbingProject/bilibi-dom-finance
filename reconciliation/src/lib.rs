@@ -1494,6 +1494,12 @@ impl Reconciliation {
             .await?
             .filter(|account| account.active)
             .ok_or(ReconciliationError::BankAccountInactive)?;
+        if locked.currency_code != account.currency_code {
+            return Err(ReconciliationError::Invalid(vec![FieldError::new(
+                "bank_account_id",
+                "currency changed while importing; reload the page and try again",
+            )]));
+        }
         // Someone may have mapped the columns meanwhile: replacing theirs is
         // a bank account change.
         if keep

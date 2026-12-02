@@ -11,14 +11,6 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 pub(super) const HEADER: &[&str] = &["source_id", "item_date", "description", "amount"];
-pub(super) const FX_HEADER: &[&str] = &[
-    "source_id",
-    "item_date",
-    "description",
-    "amount",
-    "exchange_rate",
-    "functional_amount",
-];
 
 pub(super) fn invalid(field: &'static str, message: impl Into<String>) -> ReconciliationError {
     ReconciliationError::Invalid(vec![FieldError::new(field, message)])
@@ -274,35 +266,27 @@ impl Reconciliation {
         }
         let parsed = csv::parse(csv.as_bytes(), ",")
             .map_err(|e| invalid("csv", format!("cannot read CSV: {e:?}")))?;
-        let header_cols: Option<Vec<&str>> = parsed
+        if parsed
             .first()
-            .map(|r| r.iter().map(String::as_str).collect());
-        let has_fx_cols = if header_cols.as_deref() == Some(HEADER) {
-            false
-        } else if header_cols.as_deref() == Some(FX_HEADER) {
-            true
-        } else {
+            .map(|r| r.iter().map(String::as_str).collect::<Vec<_>>())
+            != Some(HEADER.to_vec())
+        {
             return Err(invalid(
                 "csv",
-                "requires header source_id,item_date,description,amount (or with exchange_rate,functional_amount) and at most 500 rows",
+                "requires header source_id,item_date,description,amount and at most 500 rows",
             ));
-        };
+        }
         if parsed.len() > 501 {
             return Err(invalid("csv", "must contain at most 500 rows"));
         }
-        let expected_cols = if has_fx_cols { 6 } else { 4 };
         let mut seen = BTreeSet::new();
         let mut rows = Vec::new();
         let mut total = Money::ZERO;
         let mut functional_total = Money::ZERO;
         for (n, row) in parsed.iter().enumerate().skip(1) {
             let err = |text: &str| invalid("csv", format!("row {}: {text}", n + 1));
-            if row.len() != expected_cols {
-                return Err(err(if has_fx_cols {
-                    "must contain six columns"
-                } else {
-                    "must contain four columns"
-                }));
+            if row.len() != 4 {
+                return Err(err("must contain four columns"));
             }
             let id = row[0].trim();
             let description = row[2].trim();
@@ -326,76 +310,22 @@ impl Reconciliation {
             if amount.is_zero() {
                 return Err(err("amount must not be zero"));
             }
-            let (item_rate, item_func) = if !has_fx_cols {
-                if !is_foreign {
-                    (Decimal::ONE, amount)
-                } else {
-                    let converted = currency::convert_to_functional(
-                        amount.amount(),
-                        exchange_rate,
-                        book.minor_units,
-                        "csv",
-                    )
-                    .map_err(|_| err("amount is out of range when converted to book currency"))?;
-                    if converted.is_zero() {
-                        return Err(err(
-                            "amount converts to zero in the book currency at this exchange rate",
-                        ));
-                    }
-                    (exchange_rate, converted)
-                }
+            let (item_rate, item_func) = if !is_foreign {
+                (Decimal::ONE, amount)
             } else {
-                let raw_rate = row[4].trim();
-                let raw_func = row[5].trim();
-                let item_rate = if !is_foreign {
-                    if raw_rate.is_empty() {
-                        Decimal::ONE
-                    } else {
-                        let parsed_rate = currency::parse_rate_text(raw_rate, "exchange_rate")
-                            .map_err(|_| err("exchange_rate must be 1 for book currency"))?;
-                        if parsed_rate != Decimal::ONE {
-                            return Err(err("exchange_rate must be 1 for book currency"));
-                        }
-                        Decimal::ONE
-                    }
-                } else if raw_rate.is_empty() {
-                    exchange_rate
-                } else {
-                    currency::parse_rate_text(raw_rate, "exchange_rate")
-                        .map_err(|_| err("exchange_rate must be a positive decimal"))?
-                };
-                let expected_func = if is_foreign {
-                    let converted = currency::convert_to_functional(
-                        amount.amount(),
-                        item_rate,
-                        book.minor_units,
-                        "csv",
-                    )
-                    .map_err(|_| err("functional_amount is out of range"))?;
-                    if converted.is_zero() {
-                        return Err(err(
-                            "amount converts to zero in the book currency at this exchange rate",
-                        ));
-                    }
-                    converted
-                } else {
-                    amount
-                };
-                let item_func = if raw_func.is_empty() {
-                    expected_func
-                } else {
-                    let supplied = Money::parse(raw_func, book.minor_units).map_err(|_| {
-                        err("functional_amount must use the book's currency precision")
-                    })?;
-                    if supplied != expected_func {
-                        return Err(err(&format!(
-                            "functional_amount must equal amount at the exchange rate ({})",
-                            expected_func.display(book.minor_units)
-                        )));
-                    }
-                    supplied
-                };
-                (item_rate, item_func)
+                let converted = currency::convert_to_functional(
+                    amount.amount(),
+                    exchange_rate,
+                    book.minor_units,
+                    "csv",
+                )
+                .map_err(|_| err("amount is out of range when converted to book currency"))?;
+                if converted.is_zero() {
+                    return Err(err(
+                        "amount converts to zero in the book currency at this exchange rate",
+                    ));
+                }
+                (exchange_rate, converted)
             };
             total = total + amount;
             functional_total = functional_total + item_func;

@@ -126,10 +126,11 @@ async fn opening_items(
 
 /// A ledger entry with at least one line on the bank's ledger account in a
 /// currency other than `account.currency_code`, tracked with its per-currency
-/// `(transaction, functional)` nets so exact reversals cancel cleanly.
+/// `(transaction, functional)` nets and Ledger reversal link.
 struct MismatchedEntry {
     item: CurrencyMismatchItem,
     by_currency: BTreeMap<String, (Money, Money)>,
+    reverses_entry_id: Option<i64>,
 }
 
 fn mismatched_entry(entry: &Entry, account: &BankAccount) -> Option<MismatchedEntry> {
@@ -168,15 +169,28 @@ fn mismatched_entry(entry: &Entry, account: &BankAccount) -> Option<MismatchedEn
             functional_amount: func_total,
         },
         by_currency,
+        reverses_entry_id: entry.reverses_entry_id,
     })
+}
+
+fn linked_reversal_clears(original: &MismatchedEntry, reversal: &MismatchedEntry) -> bool {
+    original.by_currency.len() == reversal.by_currency.len()
+        && original.by_currency.iter().all(|(code, (txn, func))| {
+            reversal
+                .by_currency
+                .get(code)
+                .is_some_and(|(other_txn, other_func)| {
+                    (*txn + *other_txn).is_zero() && (*func + *other_func).is_zero()
+                })
+        })
 }
 
 /// Every entry with a posting on the bank account's ledger account, within
 /// `bounds`' date and entry number, split into matchable items in the bank
 /// account's currency and unresolved currency-mismatch entries (entries with
-/// any line in another currency whose per-currency or functional net across
-/// `bounds` does not cancel to zero). `skip_entry` excludes the approved
-/// opening journal entry when a valid opening bridge substitutes for it.
+/// any line in another currency unless it is one half of an exact Ledger-linked
+/// reversal pair within `bounds`). `skip_entry` excludes the approved opening
+/// journal entry when a valid opening bridge substitutes for it.
 pub(crate) async fn ledger_items(
     ledger: &Ledger,
     client: &(impl GenericClient + Sync),
@@ -216,24 +230,28 @@ pub(crate) async fn ledger_items(
             _ => break,
         }
     }
-    let mut totals: BTreeMap<String, (Money, Money)> = BTreeMap::new();
-    for entry in &mismatched {
-        for (code, (txn, func)) in &entry.by_currency {
-            let slot = totals
-                .entry(code.clone())
-                .or_insert((Money::ZERO, Money::ZERO));
-            slot.0 = slot.0 + *txn;
-            slot.1 = slot.1 + *func;
+    let by_id: HashMap<i64, usize> = mismatched
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| (entry.item.entry_id, index))
+        .collect();
+    let mut resolved = HashSet::new();
+    for reversal in &mismatched {
+        let Some(original) = reversal
+            .reverses_entry_id
+            .and_then(|id| by_id.get(&id))
+            .map(|index| &mismatched[*index])
+        else {
+            continue;
+        };
+        if linked_reversal_clears(original, reversal) {
+            resolved.insert(original.item.entry_id);
+            resolved.insert(reversal.item.entry_id);
         }
     }
-    let unresolved: HashSet<String> = totals
-        .into_iter()
-        .filter(|(_, (txn, func))| !txn.is_zero() || !func.is_zero())
-        .map(|(code, _)| code)
-        .collect();
     let currency_mismatches = mismatched
         .into_iter()
-        .filter(|entry| entry.by_currency.keys().any(|c| unresolved.contains(c)))
+        .filter(|entry| !resolved.contains(&entry.item.entry_id))
         .map(|entry| entry.item)
         .collect();
     Ok((items, currency_mismatches))

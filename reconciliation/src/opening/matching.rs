@@ -1,5 +1,5 @@
 //! Opening bank bridge context reads and opening-item matching/unmatching.
-use super::{invalid, FX_HEADER, HEADER};
+use super::{invalid, HEADER};
 use crate::*;
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Change;
@@ -89,7 +89,6 @@ impl Reconciliation {
             "bridge": bridge,
             "items": items,
             "header": HEADER,
-            "fx_header": FX_HEADER,
         }))
     }
 

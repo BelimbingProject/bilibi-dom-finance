@@ -26,7 +26,7 @@ use bilibi_database::Db;
 use bilibi_finance_attachments::NewFile;
 use bilibi_finance_ledger::{
     AccountType, Ledger, MinorUnits, NewAccount, NewBook, NewEntry, NewExchangeRate,
-    NewExchangeRateType, NewFiscalYear, NewLine, OpeningBalances, PostOptions,
+    NewExchangeRateType, NewFiscalYear, NewLine, OpeningBalances, PostOptions, Reversal,
 };
 use bilibi_finance_reconciliation::{
     BankAccountEdit, NewBankAccount, NewMatch, NewReconciliation, PageOptions, Pins, PostLine,
@@ -352,7 +352,14 @@ async fn main() -> Outcome<()> {
             "currency_code": "EUR",
             "charges_account_id": charges_gl,
             "interest_account_id": interest_gl,
-            "import_mapping": std_mapping,
+            "import_mapping": {
+                "header_rows": 1,
+                "date": 1,
+                "description": 2,
+                "reference": 3,
+                "amount": 4,
+                "balance": 5
+            },
         }),
     )
     .await?;
@@ -380,6 +387,8 @@ async fn main() -> Outcome<()> {
             "company_id": COMPANY,
             "bank_account_id": eur_bank_id,
             "currency_code": "SGD",
+            "charges_account_id": null,
+            "interest_account_id": null,
             "reason": "Switched treasury account before first import",
         }),
     )
@@ -387,6 +396,14 @@ async fn main() -> Outcome<()> {
     assert_eq!(
         updated_sgd["results"][0]["result"]["result"]["record"]["currency_code"],
         "SGD"
+    );
+    assert_eq!(
+        updated_sgd["results"][0]["result"]["result"]["record"]["charges_account_id"],
+        Value::Null
+    );
+    assert_eq!(
+        updated_sgd["results"][0]["result"]["result"]["record"]["interest_account_id"],
+        Value::Null
     );
     let changes = reconciliation
         .list_bank_account_changes(db, &manager, COMPANY, eur_bank_id, &PageOptions::default())
@@ -686,20 +703,19 @@ async fn main() -> Outcome<()> {
             &manager,
             COMPANY,
             blocked_usd_recon.id,
-            Some("Blocked by misposted MYR entry; reversing before month-end"),
+            Some("Blocked by misposted MYR entry"),
         )
         .await?;
 
-    // Reverse the MYR misposting so USD GL functional balance reflects only genuine USD transactions.
-    ledger
+    let myr_offset_entry = ledger
         .post_entry(
             db,
             &manager,
             COMPANY,
             &NewEntry {
                 entry_date: date(2026, 3, 6),
-                description: "Reverse misposted MYR entry".into(),
-                reference: Some("MYR-REV".into()),
+                description: "Independent MYR offset on USD account".into(),
+                reference: Some("MYR-OFFSET".into()),
                 lines: vec![
                     NewLine::debit(ar, myr("1000.00")),
                     NewLine::credit(usd_gl, myr("1000.00")),
@@ -708,10 +724,83 @@ async fn main() -> Outcome<()> {
             &PostOptions::default(),
         )
         .await?;
-    let usd_after_rev = reconciliation
+    let usd_after_offset = reconciliation
         .unmatched_items(db, &manager, COMPANY, usd_bank.id, None)
         .await?;
-    assert!(usd_after_rev.currency_mismatches.is_empty());
+    let mut offset_mismatches = usd_after_offset
+        .currency_mismatches
+        .iter()
+        .map(|entry| entry.entry_number)
+        .collect::<Vec<_>>();
+    offset_mismatches.sort_unstable();
+    let mut offset_entries = vec![myr_on_usd_entry.entry_number, myr_offset_entry.entry_number];
+    offset_entries.sort_unstable();
+    assert_eq!(offset_mismatches, offset_entries);
+    let offset_blocked_recon = reconciliation
+        .open_reconciliation(
+            db,
+            &manager,
+            COMPANY,
+            usd_bank.id,
+            &NewReconciliation {
+                end_date: Some(date(2026, 3, 6)),
+                statement_balance: "1000.00".into(),
+            },
+        )
+        .await?;
+    let err = reconciliation
+        .finalise_reconciliation(db, &approver, COMPANY, offset_blocked_recon.id, None)
+        .await
+        .expect_err("independent offsetting entries must remain unresolved");
+    let ReconciliationError::UnresolvedCurrencyMismatch {
+        bank_currency,
+        mut entry_numbers,
+    } = err
+    else {
+        panic!("expected offsetting entries to block finalisation");
+    };
+    entry_numbers.sort_unstable();
+    assert_eq!(bank_currency, "USD");
+    assert_eq!(entry_numbers, offset_entries);
+    reconciliation
+        .abandon_reconciliation(
+            db,
+            &manager,
+            COMPANY,
+            offset_blocked_recon.id,
+            Some("Independent offsets do not correct wrong-currency postings"),
+        )
+        .await?;
+    for (entry, description, reference) in [
+        (
+            &myr_on_usd_entry,
+            "Correct MYR posting on USD account",
+            "MYR-MISPOST-REV",
+        ),
+        (
+            &myr_offset_entry,
+            "Correct independent MYR offset on USD account",
+            "MYR-OFFSET-REV",
+        ),
+    ] {
+        ledger
+            .reverse_entry(
+                db,
+                &manager,
+                COMPANY,
+                entry.id,
+                &Reversal {
+                    entry_date: date(2026, 3, 7),
+                    description: description.into(),
+                    reference: Some(reference.into()),
+                },
+            )
+            .await?;
+    }
+    let usd_after_linked_reversals = reconciliation
+        .unmatched_items(db, &manager, COMPANY, usd_bank.id, None)
+        .await?;
+    assert!(usd_after_linked_reversals.currency_mismatches.is_empty());
 
     // === 3b. Currency-mismatch refusal: book-currency bank with foreign line & mixed-currency entry ===
     println!("== 3b. Book-currency bank foreign line & mixed-currency entry refusal");
@@ -869,26 +958,16 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     ledger
-        .post_entry(
+        .reverse_entry(
             db,
             &manager,
             COMPANY,
-            &NewEntry {
+            usd_on_myr_entry.id,
+            &Reversal {
                 entry_date: date(2026, 3, 7),
                 description: "Reverse misposted USD line on MYR bank".into(),
                 reference: Some("USD-ON-MYR-REV".into()),
-                lines: vec![
-                    NewLine::foreign_debit(ar, "USD", dec("4.50"), dec("100.00"), myr("450.00")),
-                    NewLine::foreign_credit(
-                        myr_gl,
-                        "USD",
-                        dec("4.50"),
-                        dec("100.00"),
-                        myr("450.00"),
-                    ),
-                ],
             },
-            &PostOptions::default(),
         )
         .await?;
     let clean_myr_recon = reconciliation
@@ -1048,37 +1127,24 @@ async fn main() -> Outcome<()> {
             ref entry_numbers,
         } if bank_currency == "SGD" && entry_numbers == &vec![mixed_entry.entry_number]
     ));
-    // Reversing the full mixed-currency entry resolves both currencies and allows finalisation.
+    // A Ledger-linked reversal resolves both currencies and allows finalisation.
     ledger
-        .post_entry(
+        .reverse_entry(
             db,
             &manager,
             COMPANY,
-            &NewEntry {
+            mixed_entry.id,
+            &Reversal {
                 entry_date: date(2026, 3, 9),
                 description: "Reverse mixed SGD+USD entry on SGD bank".into(),
                 reference: Some("MIXED-1-REV".into()),
-                lines: vec![
-                    NewLine::debit(ar, myr("555.00")),
-                    NewLine::foreign_credit(
-                        eur_gl,
-                        "SGD",
-                        dec("3.30"),
-                        dec("100.00"),
-                        myr("330.00"),
-                    ),
-                    NewLine::foreign_credit(
-                        eur_gl,
-                        "USD",
-                        dec("4.50"),
-                        dec("50.00"),
-                        myr("225.00"),
-                    ),
-                ],
             },
-            &PostOptions::default(),
         )
         .await?;
+    let sgd_after_reversal = reconciliation
+        .unmatched_items(db, &manager, COMPANY, eur_bank_id, None)
+        .await?;
+    assert!(sgd_after_reversal.currency_mismatches.is_empty());
     let clean_sgd_fin = reconciliation
         .finalise_reconciliation(db, &approver, COMPANY, blocked_sgd_recon.id, None)
         .await?;

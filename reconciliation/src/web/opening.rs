@@ -221,11 +221,7 @@ impl Opening {
             } else {
                 format!("Conversion-date rate (1 {acct_ccy} = ? {book_ccy}).")
             };
-            let csv_hint = if is_foreign {
-                "Header: source_id,item_date,description,amount (or with exchange_rate,functional_amount). At most 500 rows."
-            } else {
-                "Header: source_id,item_date,description,amount. At most 500 rows."
-            };
+            let csv_hint = "Header: source_id,item_date,description,amount. At most 500 rows.";
             let mut specs: Vec<(&str, String, InputKind, bool, String)> = vec![
                 (
                     "source_reference",

@@ -168,8 +168,7 @@ impl Pages {
         code: &str,
     ) -> MinorUnits {
         let map = self.units_map(db, scope, book).await;
-        minor_units_for(&map, book.map(|b| b.minor_units), code)
-            .unwrap_or_else(|| MinorUnits::new(2).unwrap())
+        minor_units_for(&map, book, code)
     }
 
     /// Looks up the Ledger spot exchange rate for `from_currency -> to_currency`
@@ -213,13 +212,20 @@ pub(super) fn currency_choices(options: &[CurrencyOption]) -> Vec<Choice> {
     options.iter().map(CurrencyOption::choice).collect()
 }
 
-/// Resolves minor units for a currency code from a loaded map, falling back to book units.
+/// Resolves minor units for a currency code from a loaded map.
 pub(super) fn minor_units_for(
     units_map: &UnitsMap,
-    book_units: Option<MinorUnits>,
+    book: Option<&BookCurrency>,
     code: &str,
-) -> Option<MinorUnits> {
-    units_map.get(code).copied().or(book_units)
+) -> MinorUnits {
+    units_map
+        .get(code)
+        .copied()
+        .or_else(|| {
+            book.filter(|book| book.code == code)
+                .map(|book| book.minor_units)
+        })
+        .unwrap_or_else(|| MinorUnits::new(i64::from(MinorUnits::MAX)).unwrap())
 }
 
 /// Formats a `Money` value with its currency's decimal places and currency code.
