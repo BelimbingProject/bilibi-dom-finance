@@ -2225,6 +2225,8 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
                     party_document_number: Some("EQ-731".into()),
                     document_date: bill_date,
                     due_date: Some(pay_date),
+                    currency_code: None,
+                    exchange_rate: None,
                     description: Some("Probe 1 equipment bill".into()),
                     lines: vec![DocumentLineInput {
                         description: "Office workstation".into(),
@@ -2255,6 +2257,7 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
                     vendor_id: Some(vendor.id),
                     supplier_key: None,
                     paid_from_account_id: cash,
+                    exchange_rate: None,
                     reference: None,
                     description: Some("Probe 1 equipment payment".into()),
                     allocations: vec![AllocationInput {
@@ -2323,6 +2326,8 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
                     party_document_number: Some("SUP-732".into()),
                     document_date: ord_bill_date,
                     due_date: Some(ord_pay_date),
+                    currency_code: None,
+                    exchange_rate: None,
                     description: Some("Probe 1 ordinary supplier bill".into()),
                     lines: vec![DocumentLineInput {
                         description: "Supplier goods".into(),
@@ -2350,6 +2355,7 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
                     vendor_id: Some(vendor.id),
                     supplier_key: None,
                     paid_from_account_id: cash,
+                    exchange_rate: None,
                     reference: None,
                     description: Some("Probe 1 ordinary payment".into()),
                     allocations: vec![AllocationInput {
