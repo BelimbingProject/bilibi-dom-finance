@@ -2,10 +2,11 @@
 //! options (through `finance.ledger.book.currencies`), spot-rate lookups,
 //! currency badges, and transaction/functional amount formatting.
 use super::{render, Pages};
+use crate::CurrencyMismatchItem;
 use bilibi_database::{Db, Result};
 use bilibi_finance_ledger::{dates, MinorUnits, Money};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{Badge, BadgeKind, Choice, Html};
+use bilibi_ui::{Alert, Badge, BadgeKind, Choice, Html, StatusKind};
 use rust_decimal::Decimal;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -302,5 +303,50 @@ pub(super) fn currency_badge(code: &str, foreign: bool) -> Result<Html> {
         dot: false,
         class: "",
         body: Html::text(code),
+    })
+}
+
+/// Renders an error alert naming unresolved ledger entries posted in another
+/// currency on this bank account's ledger account, or empty HTML when none.
+pub(super) fn currency_mismatch_alert(
+    id: &str,
+    bank_currency: &str,
+    mismatches: &[CurrencyMismatchItem],
+) -> Result<Html> {
+    if mismatches.is_empty() {
+        return Ok(Html::EMPTY);
+    }
+    let shown: String = mismatches
+        .iter()
+        .take(5)
+        .map(|item| {
+            format!(
+                "Entry {} ({})",
+                item.entry_number,
+                item.currencies.join(", ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = if mismatches.len() > 5 {
+        format!(" and {} more", mismatches.len() - 5)
+    } else {
+        String::new()
+    };
+    let text = format!(
+        "{} on this bank account's ledger account {} posted in a currency other than {bank_currency}: {shown}{more}. Reverse or correct {} before finalising.",
+        if mismatches.len() == 1 {
+            "1 ledger entry"
+        } else {
+            "Ledger entries"
+        },
+        if mismatches.len() == 1 { "is" } else { "are" },
+        if mismatches.len() == 1 { "it" } else { "them" },
+    );
+    render(Alert {
+        kind: StatusKind::Error,
+        id,
+        body: Html::text(&text),
+        ..Alert::default()
     })
 }

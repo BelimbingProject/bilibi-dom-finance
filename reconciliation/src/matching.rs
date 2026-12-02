@@ -6,8 +6,9 @@
 //! holds the company lock for writes; the ledger is read only through its
 //! facade, on the connection the caller hands in.
 use crate::{
-    statements::stored, BankAccount, FieldError, LedgerItem, Match, MatchEvent, MatchStatus,
-    OpeningItem, ReconciliationError, Result, StatementLine, StatementLineItem,
+    statements::stored, BankAccount, CurrencyMismatchItem, FieldError, LedgerItem, Match,
+    MatchEvent, MatchStatus, OpeningItem, ReconciliationError, Result, StatementLine,
+    StatementLineItem,
 };
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_finance_ledger::{Entry, EntryQuery, Ledger, LedgerError, Money};
@@ -47,11 +48,13 @@ pub(crate) struct Bounds {
 }
 
 /// What stands unmatched on the statement and book sides, including opening
-/// items that stand in for the opening entry.
+/// items that stand in for the opening entry and any unresolved entries posted
+/// in a currency other than the bank account's currency.
 pub(crate) struct Sides {
     pub lines: Vec<StatementLineItem>,
     pub entries: Vec<LedgerItem>,
     pub opening_items: Vec<OpeningItem>,
+    pub currency_mismatches: Vec<CurrencyMismatchItem>,
     /// Total bank-currency book balance across all matching ledger entries
     /// (plus the active opening bridge's bank-currency book balance in place
     /// of the opening entry) within the reading's bounds.
@@ -121,10 +124,59 @@ async fn opening_items(
 
 // Ledger side
 
+/// A ledger entry with at least one line on the bank's ledger account in a
+/// currency other than `account.currency_code`, tracked with its per-currency
+/// `(transaction, functional)` nets so exact reversals cancel cleanly.
+struct MismatchedEntry {
+    item: CurrencyMismatchItem,
+    by_currency: BTreeMap<String, (Money, Money)>,
+}
+
+fn mismatched_entry(entry: &Entry, account: &BankAccount) -> Option<MismatchedEntry> {
+    let mut by_currency: BTreeMap<String, (Money, Money)> = BTreeMap::new();
+    let mut func_total = Money::ZERO;
+    let mut has_mismatch = false;
+    for line in entry
+        .lines
+        .iter()
+        .filter(|line| line.account_id == account.ledger_account_id)
+    {
+        if line.transaction_currency_code != account.currency_code {
+            has_mismatch = true;
+        }
+        let txn = line.transaction_debit - line.transaction_credit;
+        let func = line.debit - line.credit;
+        func_total = func_total + func;
+        let slot = by_currency
+            .entry(line.transaction_currency_code.clone())
+            .or_insert((Money::ZERO, Money::ZERO));
+        slot.0 = slot.0 + txn;
+        slot.1 = slot.1 + func;
+    }
+    if !has_mismatch {
+        return None;
+    }
+    let currencies = by_currency.keys().cloned().collect();
+    Some(MismatchedEntry {
+        item: CurrencyMismatchItem {
+            entry_id: entry.id,
+            entry_number: entry.entry_number,
+            entry_date: entry.entry_date,
+            description: entry.description.clone(),
+            reference: entry.reference.clone(),
+            currencies,
+            functional_amount: func_total,
+        },
+        by_currency,
+    })
+}
+
 /// Every entry with a posting on the bank account's ledger account, within
-/// `bounds`' date and entry number, as its side of that account; an entry
-/// whose postings there cancel is left out. Read through the ledger facade
-/// page by page, on `client`.
+/// `bounds`' date and entry number, split into matchable items in the bank
+/// account's currency and unresolved currency-mismatch entries (entries with
+/// any line in another currency whose per-currency or functional net across
+/// `bounds` does not cancel to zero). `skip_entry` excludes the approved
+/// opening journal entry when a valid opening bridge substitutes for it.
 pub(crate) async fn ledger_items(
     ledger: &Ledger,
     client: &(impl GenericClient + Sync),
@@ -132,7 +184,8 @@ pub(crate) async fn ledger_items(
     company_id: i64,
     account: &BankAccount,
     bounds: Bounds,
-) -> Result<Vec<LedgerItem>> {
+    skip_entry: Option<i64>,
+) -> Result<(Vec<LedgerItem>, Vec<CurrencyMismatchItem>)> {
     let mut query = EntryQuery {
         to: bounds.to,
         limit: Some(PAGE),
@@ -141,22 +194,49 @@ pub(crate) async fn ledger_items(
         ..EntryQuery::default()
     };
     let mut items = Vec::new();
+    let mut mismatched = Vec::new();
     loop {
         let entries = ledger
             .list_entries_on(client, scope, company_id, &query)
             .await?;
-        items.extend(
-            entries
-                .iter()
-                .filter_map(|entry| ledger_item_checked(entry, account).ok().flatten()),
-        );
+        for entry in &entries {
+            if Some(entry.id) == skip_entry {
+                continue;
+            }
+            if let Some(bad) = mismatched_entry(entry, account) {
+                mismatched.push(bad);
+            } else if let Some(item) = ledger_item_checked(entry, account)? {
+                items.push(item);
+            }
+        }
         match entries.last() {
             Some(last) if entries.len() == PAGE as usize => {
                 query.after = Some((last.entry_date, last.id));
             }
-            _ => return Ok(items),
+            _ => break,
         }
     }
+    let mut totals: BTreeMap<String, (Money, Money)> = BTreeMap::new();
+    for entry in &mismatched {
+        for (code, (txn, func)) in &entry.by_currency {
+            let slot = totals
+                .entry(code.clone())
+                .or_insert((Money::ZERO, Money::ZERO));
+            slot.0 = slot.0 + *txn;
+            slot.1 = slot.1 + *func;
+        }
+    }
+    let unresolved: HashSet<String> = totals
+        .into_iter()
+        .filter(|(_, (txn, func))| !txn.is_zero() || !func.is_zero())
+        .map(|(code, _)| code)
+        .collect();
+    let currency_mismatches = mismatched
+        .into_iter()
+        .filter(|entry| entry.by_currency.keys().any(|c| unresolved.contains(c)))
+        .map(|entry| entry.item)
+        .collect();
+    Ok((items, currency_mismatches))
 }
 
 /// One entry's side of the bank account in the bank account's currency: its
@@ -414,7 +494,26 @@ pub(crate) async fn unmatched(
     bounds: Bounds,
 ) -> Result<Sides> {
     let tenant = scope.tenant();
-    let items = ledger_items(ledger, client, scope, company_id, account, bounds).await?;
+    let opening_bridge = bridge(
+        client,
+        tenant,
+        company_id,
+        account.id,
+        bounds.through_opening_id,
+        bounds.through_entry_number,
+    )
+    .await?;
+    let opening_entry = opening_bridge.map(|(_, entry, _, _)| entry);
+    let (items, currency_mismatches) = ledger_items(
+        ledger,
+        client,
+        scope,
+        company_id,
+        account,
+        bounds,
+        opening_entry,
+    )
+    .await?;
     let (lines_taken, entries_taken) = taken(
         client,
         tenant,
@@ -428,16 +527,6 @@ pub(crate) async fn unmatched(
         .into_iter()
         .filter(|item| !lines_taken.contains(&item.line.id))
         .collect();
-    let opening_bridge = bridge(
-        client,
-        tenant,
-        company_id,
-        account.id,
-        bounds.through_opening_id,
-        bounds.through_entry_number,
-    )
-    .await?;
-    let opening_entry = opening_bridge.map(|(_, entry, _, _)| entry);
     let opening_balance = match opening_bridge {
         Some((_, _, conversion, balance)) if !bounds.to.is_some_and(|end| end < conversion) => {
             balance
@@ -461,6 +550,7 @@ pub(crate) async fn unmatched(
         lines,
         entries,
         opening_items,
+        currency_mismatches,
         book_balance_txn,
     })
 }

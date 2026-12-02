@@ -179,6 +179,7 @@ pub(crate) async fn compute(
             through_match_event_number: through_event,
             through_opening_id: through_opening,
             items,
+            currency_mismatches: sides.currency_mismatches,
         },
     })
 }

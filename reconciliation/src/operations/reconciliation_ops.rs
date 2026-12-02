@@ -71,6 +71,7 @@ impl ReadHandler for ListUnmatched {
                 "lines": sides.lines,
                 "entries": sides.entries,
                 "opening_items": sides.opening_items,
+                "currency_mismatches": sides.currency_mismatches,
                 "suggestions": suggestions,
             })
             .into())

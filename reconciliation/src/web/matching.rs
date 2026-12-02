@@ -10,8 +10,8 @@ use super::{
     Pages, DENIED,
 };
 use crate::{
-    BankAccount, LedgerItem, Match, MatchStatus, NewMatch, OpeningItem, PageOptions,
-    StatementLineItem, IMPORT_STATEMENTS, MANAGE_MATCHES,
+    BankAccount, CurrencyMismatchItem, LedgerItem, Match, MatchStatus, NewMatch, OpeningItem,
+    PageOptions, StatementLineItem, IMPORT_STATEMENTS, MANAGE_MATCHES,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -34,6 +34,7 @@ struct Loaded {
     lines: Vec<StatementLineItem>,
     entries: Vec<LedgerItem>,
     opening_items: Vec<OpeningItem>,
+    currency_mismatches: Vec<CurrencyMismatchItem>,
     suggestions: BTreeMap<i64, LedgerItem>,
     /// Standing matches, newest first.
     matches: Vec<Match>,
@@ -91,6 +92,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     can_match: bool,
     forbidden: Html,
+    currency_mismatches: Html,
     line_count: Option<usize>,
     entry_count: Option<usize>,
     match_count: Option<usize>,
@@ -333,6 +335,7 @@ impl Matching {
             lines: unmatched.lines,
             entries: unmatched.entries,
             opening_items: unmatched.opening_items,
+            currency_mismatches: unmatched.currency_mismatches,
             suggestions: unmatched.suggestions,
             matches,
             account_units,
@@ -872,6 +875,11 @@ impl Matching {
             } else {
                 render(EmptyState::forbidden("match statement lines").id("matching-forbidden"))?
             },
+            currency_mismatches: fx::currency_mismatch_alert(
+                "matching-currency-mismatches",
+                &l.account.currency_code,
+                &l.currency_mismatches,
+            )?,
             line_count: Some(l.lines.len()),
             entry_count: Some(l.entries.len()),
             match_count: Some(l.matches.len()),

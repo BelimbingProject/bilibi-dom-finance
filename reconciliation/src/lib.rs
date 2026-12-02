@@ -220,6 +220,20 @@ pub enum ReconciliationError {
         bank_currency: String,
         entry_currency: String,
     },
+    /// One or more unresolved ledger entries on this bank account's ledger
+    /// account carry a transaction currency other than the bank account's
+    /// currency (or mix currencies on the bank line).
+    #[error(
+        "Cannot finalise while {} on this bank account's ledger account {} posted in a currency other than {bank_currency} ({}). Reverse or correct {} first.",
+        if entry_numbers.len() == 1 { "1 ledger entry" } else { "ledger entries" },
+        if entry_numbers.len() == 1 { "is" } else { "are" },
+        entry_numbers_text(entry_numbers),
+        if entry_numbers.len() == 1 { "it" } else { "them" },
+    )]
+    UnresolvedCurrencyMismatch {
+        bank_currency: String,
+        entry_numbers: Vec<i64>,
+    },
     #[error("That ledger entry is already matched on this account.")]
     EntryMatched,
     /// The two sides of a match differ.
@@ -293,6 +307,21 @@ fn lines_text(count: usize) -> String {
         "1 statement line is".into()
     } else {
         format!("{count} statement lines are")
+    }
+}
+
+/// "Entry 12" or "Entry 12, Entry 15 and 2 more".
+fn entry_numbers_text(numbers: &[i64]) -> String {
+    let shown: String = numbers
+        .iter()
+        .take(5)
+        .map(|n| format!("Entry {n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if numbers.len() > 5 {
+        format!("{shown} and {} more", numbers.len() - 5)
+    } else {
+        shown
     }
 }
 
@@ -565,6 +594,26 @@ pub struct OpeningItem {
     pub functional_amount: Money,
 }
 
+/// A ledger entry on a bank account's ledger account that carries one or more
+/// lines in a transaction currency other than the bank account's currency
+/// (including mixed-currency entries). Such entries cannot be matched and
+/// block reconciliation finalisation until reversed or corrected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CurrencyMismatchItem {
+    pub entry_id: i64,
+    pub entry_number: i64,
+    #[serde(serialize_with = "as_text")]
+    pub entry_date: Date,
+    pub description: String,
+    pub reference: Option<String>,
+    /// Distinct transaction currencies posted to this bank account's ledger
+    /// account in this entry, in sorted order.
+    pub currencies: Vec<String>,
+    /// Net functional-currency impact (debits less credits) of this entry on
+    /// the bank account's ledger account.
+    pub functional_amount: Money,
+}
+
 /// What stands unmatched on a bank account, from
 /// [`Reconciliation::unmatched_items`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -575,6 +624,10 @@ pub struct Unmatched {
     pub entries: Vec<LedgerItem>,
     /// Source items included in the opening balance but not yet cleared.
     pub opening_items: Vec<OpeningItem>,
+    /// Unresolved entries on the ledger account with lines in another
+    /// transaction currency (including mixed-currency entries), which cannot
+    /// be matched and block reconciliation finalisation until reversed.
+    pub currency_mismatches: Vec<CurrencyMismatchItem>,
     /// A statement line's id to the entry suggested for it: the same amount
     /// within the account's match window, by reference and then the nearest
     /// date, each entry suggested once.
@@ -731,6 +784,10 @@ pub struct Figures {
     pub through_match_event_number: i64,
     pub through_opening_id: i64,
     pub items: Vec<ReconciliationItem>,
+    /// Unresolved entries on the bank's ledger account carrying a transaction
+    /// currency other than `currency_code` (always empty on finalised
+    /// reconciliations).
+    pub currency_mismatches: Vec<CurrencyMismatchItem>,
 }
 
 impl Figures {
@@ -1578,6 +1635,7 @@ impl Reconciliation {
             lines: sides.lines,
             entries: sides.entries,
             opening_items: sides.opening_items,
+            currency_mismatches: sides.currency_mismatches,
             suggestions,
         })
     }
@@ -1959,6 +2017,17 @@ impl Reconciliation {
             Pins::default(),
         )
         .await?;
+        if !read.figures.currency_mismatches.is_empty() {
+            return Err(ReconciliationError::UnresolvedCurrencyMismatch {
+                bank_currency: read.figures.currency_code.clone(),
+                entry_numbers: read
+                    .figures
+                    .currency_mismatches
+                    .iter()
+                    .map(|item| item.entry_number)
+                    .collect(),
+            });
+        }
         if !read.figures.difference.is_zero() {
             return Err(ReconciliationError::Difference(read.figures.difference));
         }
@@ -2105,6 +2174,7 @@ impl Reconciliation {
                         .ok_or(Error::Internal)?,
                     through_opening_id: event.through_opening_id.ok_or(Error::Internal)?,
                     items: reconciliations::items(client, tenant, company_id, found.id).await?,
+                    currency_mismatches: Vec::new(),
                 })
             }
             ReconciliationStatus::Abandoned => None,

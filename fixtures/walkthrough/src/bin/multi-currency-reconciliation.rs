@@ -533,7 +533,8 @@ async fn main() -> Outcome<()> {
             &PostOptions::default(),
         )
         .await?;
-    // Also post a MYR book-currency entry on `usd_gl` to verify cross-currency filtering & refusal.
+    // Also post a MYR book-currency entry on `usd_gl` to verify cross-currency
+    // surfacing, match refusal, and finalisation refusal on a foreign bank.
     let myr_on_usd_entry = ledger
         .post_entry(
             db,
@@ -551,7 +552,6 @@ async fn main() -> Outcome<()> {
             &PostOptions::default(),
         )
         .await?;
-    // Reverse that MYR misposting right after testing mismatch so the USD GL stays clean in MYR functional balance!
     let usd_unmatched = reconciliation
         .unmatched_items(db, &manager, COMPANY, usd_bank.id, None)
         .await?;
@@ -561,6 +561,31 @@ async fn main() -> Outcome<()> {
     assert_eq!(usd_unmatched.entries[0].amount, usd("1000.00"));
     assert_eq!(usd_unmatched.entries[0].functional_amount, myr("4500.00"));
     assert_eq!(usd_unmatched.entries[0].exchange_rate, dec("4.50"));
+    assert_eq!(usd_unmatched.currency_mismatches.len(), 1);
+    assert_eq!(
+        usd_unmatched.currency_mismatches[0].entry_number,
+        myr_on_usd_entry.entry_number
+    );
+    assert_eq!(
+        usd_unmatched.currency_mismatches[0].currencies,
+        vec!["MYR".to_owned()]
+    );
+    assert_eq!(
+        usd_unmatched.currency_mismatches[0].functional_amount,
+        myr("1000.00")
+    );
+    let unmatched_contract = contracts
+        .read(
+            db,
+            &manager,
+            "finance.reconciliation.unmatched.list",
+            &json!({ "company_id": COMPANY, "bank_account_id": usd_bank.id }),
+        )
+        .await?;
+    assert_eq!(
+        unmatched_contract["result"]["currency_mismatches"][0]["entry_number"],
+        myr_on_usd_entry.entry_number
+    );
 
     let usd_dep_line = usd_stmt.statement.lines[0].id;
     let usd_fee_line = usd_stmt.statement.lines[1].id;
@@ -581,6 +606,90 @@ async fn main() -> Outcome<()> {
         .expect_err("cross-currency match must be refused");
     assert!(matches!(err, ReconciliationError::CurrencyMismatch { .. }));
 
+    // Ordinary matching still works while a mismatched-currency entry is present.
+    let usd_match = reconciliation
+        .record_match(
+            db,
+            &manager,
+            COMPANY,
+            usd_bank.id,
+            &NewMatch {
+                statement_line_ids: vec![usd_dep_line],
+                entry_ids: vec![usd_receipt_entry.id],
+                note: Some("Matched USD customer receipt".into()),
+            },
+        )
+        .await?;
+    assert_eq!(usd_match.entries[0].currency_code, "USD");
+    assert_eq!(usd_match.entries[0].amount, usd("1000.00"));
+    assert_eq!(usd_match.entries[0].functional_amount, myr("4500.00"));
+
+    // Foreign-currency bank with unresolved book-currency posting cannot silently
+    // finalise even when USD statement balance equals USD book balance (diff = 0).
+    let blocked_usd_recon = reconciliation
+        .open_reconciliation(
+            db,
+            &manager,
+            COMPANY,
+            usd_bank.id,
+            &NewReconciliation {
+                end_date: Some(date(2026, 3, 6)),
+                statement_balance: "1000.00".into(),
+            },
+        )
+        .await?;
+    let blocked_usd_read = reconciliation
+        .get_reconciliation(db, &manager, COMPANY, blocked_usd_recon.id)
+        .await?;
+    let blocked_usd_fig = blocked_usd_read
+        .figures
+        .as_ref()
+        .expect("blocked USD figures");
+    assert_eq!(blocked_usd_fig.difference, usd("0.00"));
+    assert_eq!(blocked_usd_fig.currency_mismatches.len(), 1);
+    assert_eq!(
+        blocked_usd_fig.currency_mismatches[0].entry_number,
+        myr_on_usd_entry.entry_number
+    );
+    let blocked_recon_html = render_page(
+        db,
+        services,
+        &manager,
+        "reconciliation",
+        HashMap::from([("id".into(), blocked_usd_recon.id.to_string())]),
+    )
+    .await?;
+    assert!(blocked_recon_html.contains("reconciliation-currency-mismatches"));
+    let blocked_matching_html = render_page(
+        db,
+        services,
+        &manager,
+        "matching",
+        HashMap::from([("id".into(), usd_bank.id.to_string())]),
+    )
+    .await?;
+    assert!(blocked_matching_html.contains("matching-currency-mismatches"));
+    let err = reconciliation
+        .finalise_reconciliation(db, &approver, COMPANY, blocked_usd_recon.id, None)
+        .await
+        .expect_err("foreign bank with unresolved book-currency entry must not finalise");
+    assert!(matches!(
+        err,
+        ReconciliationError::UnresolvedCurrencyMismatch {
+            ref bank_currency,
+            ref entry_numbers,
+        } if bank_currency == "USD" && entry_numbers == &vec![myr_on_usd_entry.entry_number]
+    ));
+    reconciliation
+        .abandon_reconciliation(
+            db,
+            &manager,
+            COMPANY,
+            blocked_usd_recon.id,
+            Some("Blocked by misposted MYR entry; reversing before month-end"),
+        )
+        .await?;
+
     // Reverse the MYR misposting so USD GL functional balance reflects only genuine USD transactions.
     ledger
         .post_entry(
@@ -599,23 +708,381 @@ async fn main() -> Outcome<()> {
             &PostOptions::default(),
         )
         .await?;
+    let usd_after_rev = reconciliation
+        .unmatched_items(db, &manager, COMPANY, usd_bank.id, None)
+        .await?;
+    assert!(usd_after_rev.currency_mismatches.is_empty());
 
-    let usd_match = reconciliation
+    // === 3b. Currency-mismatch refusal: book-currency bank with foreign line & mixed-currency entry ===
+    println!("== 3b. Book-currency bank foreign line & mixed-currency entry refusal");
+    let myr_gl = ledger
+        .create_account(
+            db,
+            &manager,
+            COMPANY,
+            &NewAccount::new("1040", "MYR Checking Bank", AccountType::Asset),
+        )
+        .await?
+        .id;
+    let myr_bank = reconciliation
+        .create_bank_account(
+            db,
+            &manager,
+            COMPANY,
+            &NewBankAccount {
+                name: "MYR Checking Account".into(),
+                ledger_account_id: myr_gl,
+                currency_code: None,
+                import_mapping: std_mapping.clone(),
+                charges_account_id: Some(charges_gl),
+                interest_account_id: Some(interest_gl),
+                match_window_days: Some(5),
+                active: Some(true),
+                reason: Some("Open MYR checking bank account".into()),
+            },
+        )
+        .await?;
+    assert_eq!(myr_bank.currency_code, "MYR");
+    let myr_stmt = reconciliation
+        .import_statement(
+            db,
+            &manager,
+            COMPANY,
+            myr_bank.id,
+            &NewFile {
+                file_name: "myr-march-2026.csv".into(),
+                content:
+                    b"Date,Details,Ref,Amount,Balance\n2026-03-05,Local deposit,MYR-DEP-1,500.00,500.00\n"
+                        .to_vec(),
+                content_type: Some("text/csv".into()),
+            },
+        )
+        .await?;
+    let myr_valid_entry = ledger
+        .post_entry(
+            db,
+            &manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: date(2026, 3, 5),
+                description: "Local MYR receipt".into(),
+                reference: Some("MYR-DEP-1".into()),
+                lines: vec![
+                    NewLine::debit(myr_gl, myr("500.00")),
+                    NewLine::credit(ar, myr("500.00")),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let usd_on_myr_entry = ledger
+        .post_entry(
+            db,
+            &manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: date(2026, 3, 6),
+                description: "Misposted USD line on MYR bank".into(),
+                reference: Some("USD-ON-MYR".into()),
+                lines: vec![
+                    NewLine::foreign_debit(
+                        myr_gl,
+                        "USD",
+                        dec("4.50"),
+                        dec("100.00"),
+                        myr("450.00"),
+                    ),
+                    NewLine::foreign_credit(ar, "USD", dec("4.50"), dec("100.00"), myr("450.00")),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let myr_unmatched = reconciliation
+        .unmatched_items(db, &manager, COMPANY, myr_bank.id, None)
+        .await?;
+    assert_eq!(myr_unmatched.entries.len(), 1);
+    assert_eq!(myr_unmatched.entries[0].entry_id, myr_valid_entry.id);
+    assert_eq!(myr_unmatched.currency_mismatches.len(), 1);
+    assert_eq!(
+        myr_unmatched.currency_mismatches[0].entry_number,
+        usd_on_myr_entry.entry_number
+    );
+    assert_eq!(
+        myr_unmatched.currency_mismatches[0].currencies,
+        vec!["USD".to_owned()]
+    );
+    // Ordinary matching still works on the book-currency bank while the USD line is unresolved.
+    reconciliation
         .record_match(
             db,
             &manager,
             COMPANY,
-            usd_bank.id,
+            myr_bank.id,
             &NewMatch {
-                statement_line_ids: vec![usd_dep_line],
-                entry_ids: vec![usd_receipt_entry.id],
-                note: Some("Matched USD customer receipt".into()),
+                statement_line_ids: vec![myr_stmt.statement.lines[0].id],
+                entry_ids: vec![myr_valid_entry.id],
+                note: Some("Matched local MYR receipt".into()),
             },
         )
         .await?;
-    assert_eq!(usd_match.entries[0].currency_code, "USD");
-    assert_eq!(usd_match.entries[0].amount, usd("1000.00"));
-    assert_eq!(usd_match.entries[0].functional_amount, myr("4500.00"));
+    // Even if statement_balance equals the 950.00 MYR functional GL balance (difference == 0),
+    // finalisation MUST refuse while the foreign-currency line is unresolved.
+    let blocked_myr_recon = reconciliation
+        .open_reconciliation(
+            db,
+            &manager,
+            COMPANY,
+            myr_bank.id,
+            &NewReconciliation {
+                end_date: Some(date(2026, 3, 31)),
+                statement_balance: "950.00".into(),
+            },
+        )
+        .await?;
+    let blocked_myr_fig = reconciliation
+        .get_reconciliation(db, &manager, COMPANY, blocked_myr_recon.id)
+        .await?
+        .figures
+        .expect("blocked MYR figures");
+    assert_eq!(blocked_myr_fig.book_balance, myr("950.00"));
+    assert_eq!(blocked_myr_fig.difference, myr("0.00"));
+    assert_eq!(blocked_myr_fig.currency_mismatches.len(), 1);
+    let err = reconciliation
+        .finalise_reconciliation(db, &approver, COMPANY, blocked_myr_recon.id, None)
+        .await
+        .expect_err("book-currency bank with unresolved foreign entry must not finalise");
+    assert!(matches!(
+        err,
+        ReconciliationError::UnresolvedCurrencyMismatch {
+            ref bank_currency,
+            ref entry_numbers,
+        } if bank_currency == "MYR" && entry_numbers == &vec![usd_on_myr_entry.entry_number]
+    ));
+    reconciliation
+        .abandon_reconciliation(
+            db,
+            &manager,
+            COMPANY,
+            blocked_myr_recon.id,
+            Some("Reversing misposted USD line"),
+        )
+        .await?;
+    ledger
+        .post_entry(
+            db,
+            &manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: date(2026, 3, 7),
+                description: "Reverse misposted USD line on MYR bank".into(),
+                reference: Some("USD-ON-MYR-REV".into()),
+                lines: vec![
+                    NewLine::foreign_debit(ar, "USD", dec("4.50"), dec("100.00"), myr("450.00")),
+                    NewLine::foreign_credit(
+                        myr_gl,
+                        "USD",
+                        dec("4.50"),
+                        dec("100.00"),
+                        myr("450.00"),
+                    ),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let clean_myr_recon = reconciliation
+        .open_reconciliation(
+            db,
+            &manager,
+            COMPANY,
+            myr_bank.id,
+            &NewReconciliation {
+                end_date: Some(date(2026, 3, 31)),
+                statement_balance: "500.00".into(),
+            },
+        )
+        .await?;
+    let clean_myr_fin = reconciliation
+        .finalise_reconciliation(db, &approver, COMPANY, clean_myr_recon.id, None)
+        .await?;
+    assert_eq!(clean_myr_fin.status, ReconciliationStatus::Finalised);
+
+    // Mixed-currency entry on the SGD treasury account (`eur_bank_id` on `eur_gl`):
+    // one entry carries both a matching SGD line and a mismatching USD line on `eur_gl`.
+    let sgd_stmt = reconciliation
+        .import_statement(
+            db,
+            &manager,
+            COMPANY,
+            eur_bank_id,
+            &NewFile {
+                file_name: "sgd-march-2026.csv".into(),
+                content:
+                    b"Date,Details,Ref,Amount,Balance\n2026-03-05,SGD wire in,SGD-DEP-1,200.00,200.00\n"
+                        .to_vec(),
+                content_type: Some("text/csv".into()),
+            },
+        )
+        .await?;
+    let sgd_valid_entry = ledger
+        .post_entry(
+            db,
+            &manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: date(2026, 3, 5),
+                description: "Valid SGD receipt".into(),
+                reference: Some("SGD-DEP-1".into()),
+                lines: vec![
+                    NewLine::foreign_debit(
+                        eur_gl,
+                        "SGD",
+                        dec("3.30"),
+                        dec("200.00"),
+                        myr("660.00"),
+                    ),
+                    NewLine::foreign_credit(ar, "SGD", dec("3.30"), dec("200.00"), myr("660.00")),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let mixed_entry = ledger
+        .post_entry(
+            db,
+            &manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: date(2026, 3, 8),
+                description: "Mixed SGD+USD entry on SGD bank".into(),
+                reference: Some("MIXED-1".into()),
+                lines: vec![
+                    NewLine::foreign_debit(
+                        eur_gl,
+                        "SGD",
+                        dec("3.30"),
+                        dec("100.00"),
+                        myr("330.00"),
+                    ),
+                    NewLine::foreign_debit(eur_gl, "USD", dec("4.50"), dec("50.00"), myr("225.00")),
+                    NewLine::credit(ar, myr("555.00")),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let sgd_unmatched = reconciliation
+        .unmatched_items(db, &manager, COMPANY, eur_bank_id, None)
+        .await?;
+    assert_eq!(sgd_unmatched.entries.len(), 1);
+    assert_eq!(sgd_unmatched.entries[0].entry_id, sgd_valid_entry.id);
+    assert_eq!(sgd_unmatched.currency_mismatches.len(), 1);
+    assert_eq!(
+        sgd_unmatched.currency_mismatches[0].entry_number,
+        mixed_entry.entry_number
+    );
+    assert_eq!(
+        sgd_unmatched.currency_mismatches[0].currencies,
+        vec!["SGD".to_owned(), "USD".to_owned()]
+    );
+    // Ordinary matching still works while the mixed-currency entry is present,
+    // and matching the mixed-currency entry directly is refused.
+    let err = reconciliation
+        .record_match(
+            db,
+            &manager,
+            COMPANY,
+            eur_bank_id,
+            &NewMatch {
+                statement_line_ids: vec![sgd_stmt.statement.lines[0].id],
+                entry_ids: vec![mixed_entry.id],
+                note: Some("Attempt to match mixed-currency entry".into()),
+            },
+        )
+        .await
+        .expect_err("mixed-currency entry match must be refused");
+    assert!(matches!(err, ReconciliationError::CurrencyMismatch { .. }));
+    reconciliation
+        .record_match(
+            db,
+            &manager,
+            COMPANY,
+            eur_bank_id,
+            &NewMatch {
+                statement_line_ids: vec![sgd_stmt.statement.lines[0].id],
+                entry_ids: vec![sgd_valid_entry.id],
+                note: Some("Matched valid SGD receipt".into()),
+            },
+        )
+        .await?;
+    // Opening an SGD reconciliation with statement_balance = 200.00 gives difference = 0.00,
+    // yet finalisation MUST refuse while the mixed-currency entry is unresolved.
+    let blocked_sgd_recon = reconciliation
+        .open_reconciliation(
+            db,
+            &manager,
+            COMPANY,
+            eur_bank_id,
+            &NewReconciliation {
+                end_date: Some(date(2026, 3, 31)),
+                statement_balance: "200.00".into(),
+            },
+        )
+        .await?;
+    let blocked_sgd_fig = reconciliation
+        .get_reconciliation(db, &manager, COMPANY, blocked_sgd_recon.id)
+        .await?
+        .figures
+        .expect("blocked SGD figures");
+    assert_eq!(blocked_sgd_fig.difference, usd("0.00"));
+    assert_eq!(blocked_sgd_fig.currency_mismatches.len(), 1);
+    let err = reconciliation
+        .finalise_reconciliation(db, &approver, COMPANY, blocked_sgd_recon.id, None)
+        .await
+        .expect_err("mixed-currency entry must block finalisation");
+    assert!(matches!(
+        err,
+        ReconciliationError::UnresolvedCurrencyMismatch {
+            ref bank_currency,
+            ref entry_numbers,
+        } if bank_currency == "SGD" && entry_numbers == &vec![mixed_entry.entry_number]
+    ));
+    // Reversing the full mixed-currency entry resolves both currencies and allows finalisation.
+    ledger
+        .post_entry(
+            db,
+            &manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: date(2026, 3, 9),
+                description: "Reverse mixed SGD+USD entry on SGD bank".into(),
+                reference: Some("MIXED-1-REV".into()),
+                lines: vec![
+                    NewLine::debit(ar, myr("555.00")),
+                    NewLine::foreign_credit(
+                        eur_gl,
+                        "SGD",
+                        dec("3.30"),
+                        dec("100.00"),
+                        myr("330.00"),
+                    ),
+                    NewLine::foreign_credit(
+                        eur_gl,
+                        "USD",
+                        dec("4.50"),
+                        dec("50.00"),
+                        myr("225.00"),
+                    ),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let clean_sgd_fin = reconciliation
+        .finalise_reconciliation(db, &approver, COMPANY, blocked_sgd_recon.id, None)
+        .await?;
+    assert_eq!(clean_sgd_fin.status, ReconciliationStatus::Finalised);
 
     // Post & match JPY 50,000 receipt.
     let jpy_receipt_entry = ledger
@@ -1083,6 +1550,10 @@ DEP-1,2025-12-30,Customer deposit in transit,150.00\n";
         .unmatched_items(db, &manager, company2, c2_usd_bank.id, None)
         .await?;
     assert_eq!(c2_unmatched.opening_items.len(), 2);
+    assert!(
+        c2_unmatched.currency_mismatches.is_empty(),
+        "approved MYR opening entry substituted by USD opening bridge must not be flagged as a currency mismatch"
+    );
     let chq1_item = c2_unmatched
         .opening_items
         .iter()
@@ -1129,6 +1600,7 @@ DEP-1,2025-12-30,Customer deposit in transit,150.00\n";
     assert_eq!(c2_fig.book_balance, usd("1000.00"));
     assert_eq!(c2_fig.functional_book_balance, myr("4500.00"));
     assert_eq!(c2_fig.difference, usd("0.00"));
+    assert!(c2_fig.currency_mismatches.is_empty());
     assert_eq!(c2_fig.items.len(), 1);
     assert_eq!(c2_fig.items[0].amount, usd("150.00"));
     assert_eq!(c2_fig.items[0].functional_amount, Some(myr("675.00")));

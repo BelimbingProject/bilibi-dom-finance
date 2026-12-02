@@ -98,10 +98,11 @@ struct Figure {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% if let Some(forbidden) = forbidden %}<div class="mt-4">{{ forbidden|safe }}</div>{% endif %}"#,
+    source = r#"{% if !mismatch.is_empty() %}<div class="mt-4">{{ mismatch|safe }}</div>{% endif %}{% if let Some(forbidden) = forbidden %}<div class="mt-4">{{ forbidden|safe }}</div>{% endif %}"#,
     ext = "html"
 )]
 struct Controls {
+    mismatch: Html,
     forbidden: Option<Html>,
 }
 
@@ -673,9 +674,18 @@ impl Detail {
             id: "reconciliation-facts",
             items: facts,
         })?;
+        let has_mismatches = figures.is_some_and(|f| !f.currency_mismatches.is_empty());
         let unexplained = figures.is_none_or(|f| !f.difference.is_zero());
         let waiting = figures.map_or(0, Figures::lines_not_in_books);
         let controls = render(Controls {
+            mismatch: match figures {
+                Some(f) => fx::currency_mismatch_alert(
+                    "reconciliation-currency-mismatches",
+                    &f.currency_code,
+                    &f.currency_mismatches,
+                )?,
+                None => Html::EMPTY,
+            },
             forbidden: if open && !self.can_finalise {
                 Some(render(
                     EmptyState::forbidden("finalise reconciliations")
@@ -865,7 +875,7 @@ impl Detail {
                     } else {
                         "finalise"
                     },
-                    disabled: unexplained,
+                    disabled: unexplained || has_mismatches,
                     working: "Finalising…",
                     body: Html::text("Finalise"),
                     ..Button::default()
@@ -876,7 +886,9 @@ impl Detail {
             id: report.id,
             header: render(Header {
                 title: Html::text(&title),
-                subtitle: if open && unexplained {
+                subtitle: if open && has_mismatches {
+                    "Reverse or correct entries posted in another currency before finalising."
+                } else if open && unexplained {
                     "Finalise once the difference is explained: match or post what is left."
                 } else {
                     ""
