@@ -6,15 +6,17 @@
 //! transaction, and its refusal rolls the whole write back, so nothing is
 //! recorded then.
 use crate::{
-    matching, BankAccount, Match, PostedStatementLine, ReconciliationError, Result,
-    ReversedStatementLine, StatementLine, MODULE,
+    currency, matching, BankAccount, FieldError, Match, PostedStatementLine, ReconciliationError,
+    Result, ReversedStatementLine, StatementLine, MODULE,
 };
-use bilibi_database::MutationTransaction;
+use bilibi_database::{Change, MutationTransaction};
 use bilibi_finance_ledger::{
     EntryOwner, Ledger, LedgerError, NewEntry, NewLine, PostOptions, Reversal,
 };
 use bilibi_tenancy::Scope;
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
+use rust_decimal::Decimal;
+use serde_json::{json, Value};
 
 /// The kinds of statement line this module posts.
 pub const KINDS: [&str; 2] = ["charge", "interest"];
@@ -31,6 +33,7 @@ pub(crate) fn owner(line: &StatementLine) -> EntryOwner {
 
 /// Posts `line`, an unmatched statement line of the bank account, as `kind`
 /// and matches the line to the new entry, on `tx`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn post(
     tx: &mut MutationTransaction<'_>,
     ledger: &Ledger,
@@ -40,6 +43,7 @@ pub(crate) async fn post(
     line: &StatementLine,
     kind: &str,
     description: Option<&str>,
+    explicit_rate: Option<Decimal>,
 ) -> Result<PostedStatementLine> {
     let counter_account_id = match kind {
         "charge" => account
@@ -61,23 +65,88 @@ pub(crate) async fn post(
     if lines_taken.contains(&line.id) {
         return Err(ReconciliationError::StatementLineMatched);
     }
+    let book = ledger.get_book_on(tx.sql(), scope, company_id).await?;
+    let rate = currency::resolve_exchange_rate_on(
+        ledger,
+        tx.sql(),
+        scope,
+        company_id,
+        &book,
+        &account.currency_code,
+        explicit_rate,
+        line.line_date,
+    )
+    .await?;
     let description = description
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .unwrap_or(&line.description)
         .to_owned();
     let absolute = line.amount.abs();
+    let functional = if account.is_foreign() {
+        let converted = currency::convert_to_functional(
+            absolute.amount(),
+            rate,
+            book.minor_units,
+            "exchange_rate",
+        )?;
+        if !converted.is_positive() {
+            return Err(ReconciliationError::Invalid(vec![FieldError::new(
+                "exchange_rate",
+                "converts this amount to zero in the book currency",
+            )]));
+        }
+        converted
+    } else {
+        absolute
+    };
     // Money out: debit the counter account, credit the bank; money in: the
-    // reverse.
-    let lines = if line.amount.is_positive() {
+    // reverse. Foreign accounts post with transaction-currency provenance.
+    let lines = if !account.is_foreign() {
+        if line.amount.is_positive() {
+            vec![
+                NewLine::debit(account.ledger_account_id, absolute),
+                NewLine::credit(counter_account_id, absolute),
+            ]
+        } else {
+            vec![
+                NewLine::debit(counter_account_id, absolute),
+                NewLine::credit(account.ledger_account_id, absolute),
+            ]
+        }
+    } else if line.amount.is_positive() {
         vec![
-            NewLine::debit(account.ledger_account_id, absolute),
-            NewLine::credit(counter_account_id, absolute),
+            NewLine::foreign_debit(
+                account.ledger_account_id,
+                &account.currency_code,
+                rate,
+                absolute.amount(),
+                functional,
+            ),
+            NewLine::foreign_credit(
+                counter_account_id,
+                &account.currency_code,
+                rate,
+                absolute.amount(),
+                functional,
+            ),
         ]
     } else {
         vec![
-            NewLine::debit(counter_account_id, absolute),
-            NewLine::credit(account.ledger_account_id, absolute),
+            NewLine::foreign_debit(
+                counter_account_id,
+                &account.currency_code,
+                rate,
+                absolute.amount(),
+                functional,
+            ),
+            NewLine::foreign_credit(
+                account.ledger_account_id,
+                &account.currency_code,
+                rate,
+                absolute.amount(),
+                functional,
+            ),
         ]
     };
     let new = NewEntry {
@@ -104,7 +173,69 @@ pub(crate) async fn post(
         }
         other => other?,
     };
-    let item = matching::ledger_item(&entry, account.ledger_account_id).ok_or(
+    let (actor, impersonator) = crate::people(scope);
+    let (bank_account_id, line_id, entry_id, entry_number) =
+        (account.id, line.id, entry.id, entry.entry_number);
+    let kind_owned = kind.to_owned();
+    let currency_code = account.currency_code.clone();
+    let book_currency_code = account.book_currency_code.clone();
+    let txn_amount = absolute.amount();
+    let func_amount = functional.amount();
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let row = sql
+                .query_one(
+                    "INSERT INTO finance_reconciliation_statement_line_postings\
+                     (tenant_id,company_id,bank_account_id,statement_line_id,entry_id,entry_number,\
+                      kind,currency_code,book_currency_code,exchange_rate,transaction_amount,\
+                      functional_amount,posted_by_user_id,posted_by_impersonator_id,posted_at) \
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL) RETURNING id",
+                    &[
+                        &tenant,
+                        &company_id,
+                        &bank_account_id,
+                        &line_id,
+                        &entry_id,
+                        &entry_number,
+                        &kind_owned,
+                        &currency_code,
+                        &book_currency_code,
+                        &rate,
+                        &txn_amount,
+                        &func_amount,
+                        &actor,
+                        &impersonator,
+                    ],
+                )
+                .await?;
+            let id: i64 = row.get(0);
+            Ok((
+                (),
+                vec![Change {
+                    kind: "finance.reconciliation.statement_line_posting".into(),
+                    id,
+                    old: Value::Null,
+                    new: json!({
+                        "company_id": company_id,
+                        "bank_account_id": bank_account_id,
+                        "statement_line_id": line_id,
+                        "entry_id": entry_id,
+                        "entry_number": entry_number,
+                        "kind": kind_owned,
+                        "currency_code": currency_code,
+                        "book_currency_code": book_currency_code,
+                        "exchange_rate": rate.normalize().to_string(),
+                        "transaction_amount": txn_amount.to_string(),
+                        "functional_amount": func_amount.to_string(),
+                        "posted_by_user_id": actor,
+                        "posted_by_impersonator_id": impersonator,
+                    }),
+                }],
+            ))
+        })
+    })
+    .await?;
+    let item = matching::ledger_item_checked(&entry, account)?.ok_or(
         ReconciliationError::Failed(bilibi_database::Error::Internal),
     )?;
     let match_id = matching::insert(

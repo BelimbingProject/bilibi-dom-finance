@@ -315,14 +315,21 @@ impl Import {
                     "Next"
                 },
             })?;
+            let description = if mapped {
+                format!(
+                    "Choose the CSV file from the bank in {}. A line cannot be imported twice.",
+                    account.currency_code
+                )
+            } else {
+                format!(
+                    "Choose the CSV file from the bank in {}. Next, you check which column is which.",
+                    account.currency_code
+                )
+            };
             return render(Modal {
                 id: "statement-import-modal",
                 title: "Import statement",
-                description: if mapped {
-                    "Choose the CSV file from the bank. A line cannot be imported twice."
-                } else {
-                    "Choose the CSV file from the bank. Next, you check which column is which."
-                },
+                description: &description,
                 cancel_event: "close_import",
                 body,
                 ..Modal::default()
@@ -353,7 +360,7 @@ impl Import {
                 return self.columns_modal(file, body, false);
             }
         };
-        let body = self.columns_body(&preview, alert, units)?;
+        let body = self.columns_body(&preview, alert, units, &account.currency_code)?;
         self.columns_modal(file, body, preview.refusal.is_none())
     }
 
@@ -400,6 +407,7 @@ impl Import {
         preview: &StatementPreview,
         alert: Html,
         units: MinorUnits,
+        currency_code: &str,
     ) -> Result<Html> {
         let mut alert = alert;
         if let Some(refusal) = &preview.refusal {
@@ -481,7 +489,14 @@ impl Import {
                         super::nowrap(&bilibi_finance_ledger::dates::display_text(&date))?,
                     )
                     .cell("description", Cell::text(&line.description))
-                    .cell("amount", Cell::text(line.amount.display(units)));
+                    .cell(
+                        "amount",
+                        Cell::text(super::fx::format_amount(
+                            line.amount,
+                            Some(units),
+                            currency_code,
+                        )),
+                    );
                 row.dom_id = Some(format!("statement-preview-line-{}", n + 1));
                 Ok(row)
             })

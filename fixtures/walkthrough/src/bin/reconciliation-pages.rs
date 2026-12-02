@@ -201,6 +201,7 @@ async fn setup(
             &NewBankAccount {
                 name: name.into(),
                 ledger_account_id: bank,
+                currency_code: None,
                 import_mapping: json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount"}),
                 charges_account_id: Some(id("6000")?),
                 interest_account_id: Some(id("7000")?),

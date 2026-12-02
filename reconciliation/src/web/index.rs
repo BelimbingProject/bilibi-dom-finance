@@ -5,8 +5,8 @@
 //! buttons and its Active is a toggle; the row's Non-local actions menu holds
 //! only what opens another module (its ledger account).
 use super::{
-    clear_flash, company, event_type, flash_map, format::told, index_dialogs as dialogs, record_id,
-    render, Pages, DENIED,
+    clear_flash, company, event_type, flash_map, format::told, fx, index_dialogs as dialogs,
+    record_id, render, Pages, DENIED,
 };
 use crate::{
     BankAccount, BankAccountEdit, FieldError, NewBankAccount, ReconciliationError,
@@ -38,6 +38,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 fn columns() -> Vec<BuiltinColumn> {
     [
         ("name", "Name"),
+        ("currency", "Currency"),
         ("ledger", "Ledger account"),
         ("charges", "Bank charges to"),
         ("interest", "Interest to"),
@@ -54,11 +55,14 @@ enum Dialog {
     New {
         name: String,
         ledger: String,
+        currency: String,
         errors: Vec<FieldError>,
     },
     Edit {
         account: Box<BankAccount>,
         name: String,
+        currency: String,
+        currency_locked: bool,
         charges: String,
         interest: String,
         window: String,
@@ -163,6 +167,11 @@ impl Index {
         let mut row = FlexRow::new(key.clone())
             .cell("name", Cell::text(&a.name))
             .slot("name", link)
+            .cell("currency", Cell::text(&a.currency_code))
+            .slot(
+                "currency",
+                fx::currency_badge(&a.currency_code, a.is_foreign())?,
+            )
             .cell("ledger", Cell::text(ledger_text))
             .slot("ledger", ledger)
             .cell("charges", Cell::text(charges_text))
@@ -218,7 +227,7 @@ impl Index {
         Ok(row)
     }
 
-    async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
+    async fn body(&self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<String> {
         let company = company(scope)?;
         let accounts = told(
             self.pages
@@ -301,26 +310,50 @@ impl Index {
             })?;
         }
         if let (Some(dialog), Some(chart), true) = (&self.dialog, &chart, manage) {
+            let book = self.pages.book_currency(db, scope).await;
+            let currencies = self.pages.currency_options(db, scope, book.as_ref()).await;
             view.dialog = match dialog {
                 Dialog::New {
                     name,
                     ledger,
+                    currency,
                     errors,
                 } => {
                     let taken: Vec<i64> = accounts.iter().map(|a| a.ledger_account_id).collect();
                     let company_name = self.pages.company_name(db, scope).await?;
-                    dialogs::new_dialog(&company_name, chart, &taken, name, ledger, errors)?
+                    dialogs::new_dialog(
+                        &company_name,
+                        chart,
+                        &taken,
+                        &currencies,
+                        name,
+                        ledger,
+                        currency,
+                        errors,
+                    )?
                 }
                 Dialog::Edit {
                     account,
                     name,
+                    currency,
+                    currency_locked,
                     charges,
                     interest,
                     window,
                     reason,
                     errors,
                 } => dialogs::edit_dialog(
-                    chart, account, name, charges, interest, window, reason, errors,
+                    chart,
+                    &currencies,
+                    account,
+                    name,
+                    currency,
+                    *currency_locked,
+                    charges,
+                    interest,
+                    window,
+                    reason,
+                    errors,
                 )?,
             };
         }
@@ -333,12 +366,22 @@ impl Index {
             .map_err(bilibi_database::Error::refused)?;
         let get = |key: &str| form.get(key).cloned().unwrap_or_default();
         match &mut self.dialog {
-            Some(Dialog::New { name, ledger, .. }) => {
+            Some(Dialog::New {
+                name,
+                ledger,
+                currency,
+                ..
+            }) => {
                 *name = get("name");
                 *ledger = get("ledger_account_id");
+                if let Some(c) = form.get("currency_code") {
+                    *currency = c.clone();
+                }
             }
             Some(Dialog::Edit {
                 name,
+                currency,
+                currency_locked,
                 charges,
                 interest,
                 window,
@@ -346,6 +389,11 @@ impl Index {
                 ..
             }) => {
                 *name = get("name");
+                if !*currency_locked {
+                    if let Some(c) = form.get("currency_code") {
+                        *currency = c.clone();
+                    }
+                }
                 *charges = get("charges_account_id");
                 *interest = get("interest_account_id");
                 *window = get("match_window_days");
@@ -360,6 +408,7 @@ impl Index {
         let Some(Dialog::New {
             name,
             ledger,
+            currency,
             errors,
         }) = &mut self.dialog
         else {
@@ -372,6 +421,10 @@ impl Index {
             }];
             return Ok(());
         };
+        let currency_code = {
+            let trimmed = currency.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
         let result = self
             .pages
             .reconciliation
@@ -382,6 +435,7 @@ impl Index {
                 &NewBankAccount {
                     name: name.clone(),
                     ledger_account_id,
+                    currency_code,
                     import_mapping: serde_json::Value::Null,
                     charges_account_id: None,
                     interest_account_id: None,
@@ -419,6 +473,8 @@ impl Index {
         let Some(Dialog::Edit {
             account,
             name,
+            currency,
+            currency_locked,
             charges,
             interest,
             window,
@@ -428,6 +484,8 @@ impl Index {
         else {
             return Ok(());
         };
+        let currency_code =
+            (!*currency_locked && !currency.trim().is_empty()).then(|| currency.trim().to_owned());
         let result = self
             .pages
             .reconciliation
@@ -438,6 +496,7 @@ impl Index {
                 account.id,
                 &BankAccountEdit {
                     name: Some(name.clone()),
+                    currency_code,
                     charges_account_id: Some(dialogs::optional_id(charges)),
                     interest_account_id: Some(dialogs::optional_id(interest)),
                     match_window_days: Some(window.trim().parse().unwrap_or(-1)),
@@ -489,9 +548,16 @@ impl Index {
             "close_dialog" => self.dialog = None,
             "new_change" | "edit_change" => self.keep(value)?,
             "new" => {
+                let default_currency = self
+                    .pages
+                    .book_currency(db, scope)
+                    .await
+                    .map(|b| b.code)
+                    .unwrap_or_default();
                 self.dialog = Some(Dialog::New {
                     name: String::new(),
                     ledger: String::new(),
+                    currency: default_currency,
                     errors: vec![],
                 })
             }
@@ -514,9 +580,17 @@ impl Index {
                         .await,
                 )? {
                     Ok(a) => {
+                        let locked = self
+                            .pages
+                            .reconciliation
+                            .bank_account_currency_locked(db, scope, company(scope)?, a.id)
+                            .await
+                            .unwrap_or(true);
                         let id = |id: Option<i64>| id.map(|id| id.to_string()).unwrap_or_default();
                         self.dialog = Some(Dialog::Edit {
                             name: a.name.clone(),
+                            currency: a.currency_code.clone(),
+                            currency_locked: locked,
                             charges: id(a.charges_account_id),
                             interest: id(a.interest_account_id),
                             window: a.match_window_days.to_string(),

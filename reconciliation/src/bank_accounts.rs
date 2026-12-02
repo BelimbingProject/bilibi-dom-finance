@@ -3,15 +3,16 @@
 //! `BankAccountChange`). The facade authorizes and holds the company lock;
 //! these run inside it.
 use crate::{
-    BankAccount, BankAccountChange, BankAccountEdit, FieldError, ImportMapping, NewBankAccount,
+    currency, BankAccount, BankAccountChange, BankAccountEdit, FieldError, ImportMapping,
+    NewBankAccount, ReconciliationError,
 };
 use bilibi_database::{Change, Result};
-use bilibi_finance_ledger::{Account, AccountType};
+use bilibi_finance_ledger::{Account, AccountType, Book};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,name,ledger_account_id,charges_account_id,interest_account_id,match_window_days,import_mapping,active";
+const COLUMNS: &str = "id,name,ledger_account_id,currency_code,book_currency_code,charges_account_id,interest_account_id,match_window_days,import_mapping,active";
 const NAME_LIMIT: usize = 200;
 const REASON_LIMIT: usize = 500;
 const DEFAULT_WINDOW: i32 = 5;
@@ -95,6 +96,8 @@ pub(crate) async fn log(
 pub(crate) struct ValidNew {
     name: String,
     ledger_account_id: i64,
+    pub currency_code: String,
+    book_currency_code: String,
     charges_account_id: Option<i64>,
     interest_account_id: Option<i64>,
     match_window_days: i32,
@@ -103,15 +106,56 @@ pub(crate) struct ValidNew {
     reason: Option<String>,
 }
 
+/// Whether this bank account already has any statements, matches,
+/// reconciliations or opening bridges (locking its currency).
+pub(crate) async fn has_reconciliation_activity(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    bank_account_id: i64,
+) -> Result<bool> {
+    let row = client
+        .query_one(
+            "SELECT \
+             EXISTS (SELECT 1 FROM finance_reconciliation_statements WHERE tenant_id=$1 AND company_id=$2 AND bank_account_id=$3) \
+             OR EXISTS (SELECT 1 FROM finance_reconciliation_matches WHERE tenant_id=$1 AND company_id=$2 AND bank_account_id=$3) \
+             OR EXISTS (SELECT 1 FROM finance_reconciliation_reconciliations WHERE tenant_id=$1 AND company_id=$2 AND bank_account_id=$3) \
+             OR EXISTS (SELECT 1 FROM finance_reconciliation_opening_bridges WHERE tenant_id=$1 AND company_id=$2 AND bank_account_id=$3)",
+            &[&tenant, &company_id, &bank_account_id],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
 pub(crate) async fn validate_new(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
+    book: &Book,
     chart: &HashMap<i64, Account>,
     new: &NewBankAccount,
 ) -> Result<std::result::Result<ValidNew, Vec<FieldError>>> {
     let mut errors = Vec::new();
     let name = name(&new.name, &mut errors);
+    let currency_code = match currency::resolve_currency(
+        client,
+        book,
+        new.currency_code.as_deref(),
+        "currency_code",
+    )
+    .await
+    {
+        Ok(spec) => spec.code,
+        Err(ReconciliationError::Invalid(more)) => {
+            errors.extend(more);
+            book.currency_code.clone()
+        }
+        Err(ReconciliationError::Failed(e)) => return Err(e),
+        Err(other) => {
+            errors.push(FieldError::new("currency_code", other.to_string()));
+            book.currency_code.clone()
+        }
+    };
     let window = new.match_window_days.unwrap_or(DEFAULT_WINDOW);
     window_in_range(window, &mut errors);
     // A new account may leave its columns to its first import.
@@ -158,6 +202,8 @@ pub(crate) async fn validate_new(
         Some(import_mapping) if errors.is_empty() => Ok(ValidNew {
             name,
             ledger_account_id: new.ledger_account_id,
+            currency_code,
+            book_currency_code: book.currency_code.clone(),
             charges_account_id: new.charges_account_id,
             interest_account_id: new.interest_account_id,
             match_window_days: window,
@@ -180,13 +226,15 @@ pub(crate) async fn insert(
 ) -> Result<(BankAccount, Vec<Change>)> {
     let row = sql
         .query_one(
-            "INSERT INTO finance_reconciliation_bank_accounts(tenant_id,company_id,name,ledger_account_id,charges_account_id,interest_account_id,match_window_days,import_mapping,active,inserted_at,updated_at) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING id",
+            "INSERT INTO finance_reconciliation_bank_accounts(tenant_id,company_id,name,ledger_account_id,currency_code,book_currency_code,charges_account_id,interest_account_id,match_window_days,import_mapping,active,inserted_at,updated_at) \
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING id",
             &[
                 &tenant,
                 &company_id,
                 &valid.name,
                 &valid.ledger_account_id,
+                &valid.currency_code,
+                &valid.book_currency_code,
                 &valid.charges_account_id,
                 &valid.interest_account_id,
                 &(valid.match_window_days as i16),
@@ -199,6 +247,8 @@ pub(crate) async fn insert(
         id: row.get(0),
         name: valid.name.clone(),
         ledger_account_id: valid.ledger_account_id,
+        currency_code: valid.currency_code.clone(),
+        book_currency_code: valid.book_currency_code.clone(),
         charges_account_id: valid.charges_account_id,
         interest_account_id: valid.interest_account_id,
         match_window_days: valid.match_window_days,
@@ -213,8 +263,9 @@ pub(crate) async fn insert(
     }];
     // A new account's first values are logged with no old value, the unset
     // counter accounts left out.
-    let first: [(&str, Option<String>); 6] = [
+    let first: [(&str, Option<String>); 7] = [
         ("name", Some(account.name.clone())),
+        ("currency_code", Some(account.currency_code.clone())),
         (
             "charges_account_id",
             account.charges_account_id.map(|id| id.to_string()),
@@ -251,19 +302,22 @@ pub(crate) async fn insert(
 
 /// A bank account after a change, and what changed in it.
 pub(crate) struct Next {
-    account: BankAccount,
+    pub account: BankAccount,
     fields: Vec<&'static str>,
     reason: Option<String>,
 }
 
 /// `None` when the change changes nothing.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn validate_change(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
+    book: &Book,
     chart: &HashMap<i64, Account>,
     current: &BankAccount,
     change: &BankAccountEdit,
+    has_ledger_entries: bool,
 ) -> Result<std::result::Result<Option<Next>, Vec<FieldError>>> {
     let mut errors = Vec::new();
     let mut next = current.clone();
@@ -273,6 +327,29 @@ pub(crate) async fn validate_change(
         if requested != current.name {
             next.name = requested;
             fields.push("name");
+        }
+    }
+    if let Some(requested) = &change.currency_code {
+        match currency::resolve_currency(client, book, Some(requested), "currency_code").await {
+            Ok(spec) => {
+                if spec.code != current.currency_code {
+                    let locked = has_ledger_entries
+                        || has_reconciliation_activity(client, tenant, company_id, current.id)
+                            .await?;
+                    if locked {
+                        errors.push(FieldError::new(
+                            "currency_code",
+                            "cannot be changed once statements, reconciliations, opening bridges, or ledger postings exist",
+                        ));
+                    } else {
+                        next.currency_code = spec.code;
+                        fields.push("currency_code");
+                    }
+                }
+            }
+            Err(ReconciliationError::Invalid(more)) => errors.extend(more),
+            Err(ReconciliationError::Failed(e)) => return Err(e),
+            Err(other) => errors.push(FieldError::new("currency_code", other.to_string())),
         }
     }
     if let Some(charges) = change.charges_account_id {
@@ -335,6 +412,7 @@ pub(crate) async fn validate_change(
     fields.sort_by_key(|field| {
         [
             "name",
+            "currency_code",
             "charges_account_id",
             "interest_account_id",
             "match_window_days",
@@ -379,13 +457,14 @@ pub(crate) async fn update(
 ) -> Result<(BankAccount, Vec<Change>)> {
     let saved = &next.account;
     sql.execute(
-        "UPDATE finance_reconciliation_bank_accounts SET name=$4,charges_account_id=$5,interest_account_id=$6,match_window_days=$7,import_mapping=$8,active=$9,updated_at=now() AT TIME ZONE 'UTC' \
+        "UPDATE finance_reconciliation_bank_accounts SET name=$4,currency_code=$5,charges_account_id=$6,interest_account_id=$7,match_window_days=$8,import_mapping=$9,active=$10,updated_at=now() AT TIME ZONE 'UTC' \
          WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
         &[
             &tenant,
             &company_id,
             &saved.id,
             &saved.name,
+            &saved.currency_code,
             &saved.charges_account_id,
             &saved.interest_account_id,
             &(saved.match_window_days as i16),
@@ -573,6 +652,7 @@ fn reason(requested: Option<&str>) -> Option<String> {
 fn text(account: &BankAccount, field: &str) -> Option<String> {
     match field {
         "name" => Some(account.name.clone()),
+        "currency_code" => Some(account.currency_code.clone()),
         "charges_account_id" => account.charges_account_id.map(|id| id.to_string()),
         "interest_account_id" => account.interest_account_id.map(|id| id.to_string()),
         "match_window_days" => Some(account.match_window_days.to_string()),
@@ -606,6 +686,8 @@ pub(crate) fn to_json(company_id: i64, account: &BankAccount) -> Value {
         "company_id": company_id,
         "name": account.name,
         "ledger_account_id": account.ledger_account_id,
+        "currency_code": account.currency_code,
+        "book_currency_code": account.book_currency_code,
         "charges_account_id": account.charges_account_id,
         "interest_account_id": account.interest_account_id,
         "match_window_days": account.match_window_days,
@@ -619,15 +701,17 @@ fn from_row(row: &Row) -> Result<BankAccount> {
         id: row.get(0),
         name: row.get(1),
         ledger_account_id: row.get(2),
-        charges_account_id: row.get(3),
-        interest_account_id: row.get(4),
-        match_window_days: i32::from(row.get::<_, i16>(5)),
+        currency_code: row.get(3),
+        book_currency_code: row.get(4),
+        charges_account_id: row.get(5),
+        interest_account_id: row.get(6),
+        match_window_days: i32::from(row.get::<_, i16>(7)),
         import_mapping: row
-            .get::<_, Option<Value>>(6)
+            .get::<_, Option<Value>>(8)
             .map(serde_json::from_value)
             .transpose()
             .map_err(|_| bilibi_database::Error::Internal)?,
-        active: row.get(7),
+        active: row.get(9),
     })
 }
 

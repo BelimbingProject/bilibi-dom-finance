@@ -149,6 +149,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &NewBankAccount {
                     name: "Main bank account".into(),
                     ledger_account_id: cash,
+                    currency_code: None,
                     charges_account_id: Some(account("6000")?),
                     interest_account_id: None,
                     match_window_days: Some(3),

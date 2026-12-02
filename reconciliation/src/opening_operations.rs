@@ -51,7 +51,24 @@ fn context_schema() -> Value {
     json!({"type":"object","required":["company_id","bank_account_id"],"properties":{"company_id":{"type":"integer","minimum":1},"bank_account_id":{"type":"integer","minimum":1}}})
 }
 fn schema() -> Value {
-    json!({"type":"object","required":["company_id","bank_account_id","source_reference","statement_source","statement_balance","currency_code","csv"],"properties":{"company_id":{"type":"integer","minimum":1},"bank_account_id":{"type":"integer","minimum":1},"source_reference":{"type":"string","maxLength":100},"statement_source":{"type":"string","maxLength":500},"statement_balance":{"type":"string"},"currency_code":{"type":"string","maxLength":3},"csv":{"type":"string","maxLength":131072},"replaces_bridge_id":{"type":"integer","minimum":1},"reason":{"type":"string","maxLength":500},"override_reason":{"type":"string","maxLength":500}}})
+    json!({
+        "type": "object",
+        "required": ["company_id", "bank_account_id", "source_reference", "statement_source", "statement_balance", "currency_code", "csv"],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1},
+            "bank_account_id": {"type": "integer", "minimum": 1},
+            "source_reference": {"type": "string", "maxLength": 100},
+            "statement_source": {"type": "string", "maxLength": 500},
+            "statement_balance": {"type": "string"},
+            "opening_book_balance": {"type": "string"},
+            "currency_code": {"type": "string", "maxLength": 3},
+            "exchange_rate": {"type": "string"},
+            "csv": {"type": "string", "maxLength": 131072},
+            "replaces_bridge_id": {"type": "integer", "minimum": 1},
+            "reason": {"type": "string", "maxLength": 500},
+            "override_reason": {"type": "string", "maxLength": 500}
+        }
+    })
 }
 fn match_schema() -> Value {
     json!({"type":"object","required":["company_id","bank_account_id","opening_item_id","statement_line_id"],"properties":{"company_id":{"type":"integer","minimum":1},"bank_account_id":{"type":"integer","minimum":1},"opening_item_id":{"type":"integer","minimum":1},"statement_line_id":{"type":"integer","minimum":1}}})

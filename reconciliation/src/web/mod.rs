@@ -2,6 +2,7 @@
 //! matching, and one reconciliation.
 mod account;
 mod format;
+mod fx;
 mod import;
 mod index;
 mod index_dialogs;
@@ -394,6 +395,13 @@ fn flash_map(flash: &Option<(bilibi_ui::StatusKind, String)>) -> bilibi_ui::Flas
 // the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, PAGES, bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: PAGES,
-    contracts: &[("preview_opening", "finance.reconciliation.opening.import"), ("import_opening", "finance.reconciliation.opening.import"), ("preview_opening_match", "finance.reconciliation.opening.match"), ("commit_opening_match", "finance.reconciliation.opening.match"), ("unmatch", "finance.reconciliation.opening.unmatch")],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Bank accounts, statement imports, matching, finalising and abandoning write through the Reconciliation facade; no contract yet." },
+    contracts: &[
+        ("confirm_post_line", "finance.reconciliation.statement_line.post"),
+        ("preview_opening", "finance.reconciliation.opening.import"),
+        ("import_opening", "finance.reconciliation.opening.import"),
+        ("preview_opening_match", "finance.reconciliation.opening.match"),
+        ("commit_opening_match", "finance.reconciliation.opening.match"),
+        ("unmatch", "finance.reconciliation.opening.unmatch"),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Bank accounts, statement imports, matching, finalising and abandoning still write through the Reconciliation facade; no page-write contract migration yet." },
 }) }

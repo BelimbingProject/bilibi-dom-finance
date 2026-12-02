@@ -242,7 +242,7 @@ fn parse_row(
     let amount = Money::new(amount, units).map_err(|error| {
         fail(match error {
             MoneyError::TooLarge => "amount is too large".into(),
-            _ => "amount has more decimal places than the book's currency".into(),
+            _ => "amount has more decimal places than the bank account's currency".into(),
         })
     })?;
     let balance = match &mapping.balance {
@@ -257,7 +257,8 @@ fn parse_row(
             Some(Money::new(balance, units).map_err(|error| {
                 fail(match error {
                     MoneyError::TooLarge => "running balance is too large".into(),
-                    _ => "running balance has more decimal places than the book's currency".into(),
+                    _ => "running balance has more decimal places than the bank account's currency"
+                        .into(),
                 })
             })?)
         }
@@ -447,6 +448,7 @@ pub(crate) async fn insert(
     };
     let statement = Statement {
         bank_account_id: account.id,
+        currency_code: account.currency_code.clone(),
         file_name: prepared.file.file_name.clone(),
         file_sha256: prepared.sha256.clone(),
         import_mapping: prepared.mapping.to_json(),
@@ -493,12 +495,13 @@ pub(crate) async fn insert(
         Box::pin(async move {
             let row = sql
                 .query_one(
-                    "INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,file_name,file_sha256,import_mapping,line_count,start_date,end_date,opening_balance,closing_balance,imported_by_user_id,imported_by_impersonator_id,imported_at) \
-                     VALUES($1,$2,$3,NULL,$4,$5,$6,$7,$8::text::date,$9::text::date,$10,$11,$12,$13,NULL) RETURNING id,statement_number",
+                    "INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,currency_code,file_name,file_sha256,import_mapping,line_count,start_date,end_date,opening_balance,closing_balance,imported_by_user_id,imported_by_impersonator_id,imported_at) \
+                     VALUES($1,$2,$3,NULL,$4,$5,$6,$7,$8,$9::text::date,$10::text::date,$11,$12,$13,$14,NULL) RETURNING id,statement_number",
                     &[
                         &tenant,
                         &company_id,
                         &statement.bank_account_id,
+                        &statement.currency_code,
                         &statement.file_name,
                         &statement.file_sha256,
                         &statement.import_mapping,
@@ -522,6 +525,7 @@ pub(crate) async fn insert(
                     "company_id": company_id,
                     "bank_account_id": statement.bank_account_id,
                     "statement_number": statement_number,
+                    "currency_code": statement.currency_code,
                     "file_name": statement.file_name,
                     "file_sha256": statement.file_sha256,
                     "import_mapping": statement.import_mapping,
@@ -587,6 +591,7 @@ pub(crate) async fn insert(
 /// The statement's own columns, owned so the audited write can move them.
 struct Statement {
     bank_account_id: i64,
+    currency_code: String,
     file_name: String,
     file_sha256: String,
     import_mapping: Value,

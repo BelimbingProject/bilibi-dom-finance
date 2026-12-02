@@ -110,3 +110,8 @@ path = "src/bin/payment-batches.rs"
 [[bin]]
 name = "multi-currency-payables"
 path = "src/bin/multi-currency-payables.rs"
+
+# Multi-currency bank reconciliation: foreign bank accounts, statements, matching, FX charges/interest, opening bridges and browser proof.
+[[bin]]
+name = "multi-currency-reconciliation"
+path = "src/bin/multi-currency-reconciliation.rs"
