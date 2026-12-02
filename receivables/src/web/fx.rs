@@ -15,17 +15,12 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-fn default_currency_units() -> u8 {
-    2
-}
-
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct CurrencyOption {
     pub code: String,
     pub name: String,
     #[serde(default)]
     pub common_names: Vec<String>,
-    #[serde(default = "default_currency_units")]
     pub minor_units: u8,
 }
 
@@ -94,7 +89,7 @@ impl FxCatalog {
         db: &mut Db,
         pages: &Pages,
         scope: &Scope,
-        book_currency: &str,
+        book_figures: &Figures,
     ) -> Self {
         let mut catalog = Self::default();
         if let Ok(v) = pages
@@ -119,12 +114,12 @@ impl FxCatalog {
                 catalog.rate_types = types;
             }
         }
-        if catalog.currencies.is_empty() && !book_currency.is_empty() {
+        if catalog.currencies.is_empty() && !book_figures.currency.is_empty() {
             catalog.currencies.push(CurrencyOption {
-                code: book_currency.to_owned(),
-                name: book_currency.to_owned(),
+                code: book_figures.currency.clone(),
+                name: book_figures.currency.clone(),
                 common_names: vec![],
-                minor_units: 2,
+                minor_units: book_figures.units().map_or(0, |units| units.get()),
             });
         }
         catalog
@@ -175,18 +170,26 @@ impl FxCatalog {
             .map_or(code, |t| t.name.as_str())
     }
 
-    pub(super) fn figures(&self, currency_code: &str, book_figures: &Figures) -> Figures {
+    pub(super) fn figures(
+        &self,
+        currency_code: &str,
+        saved_units: Option<i16>,
+        book_figures: &Figures,
+    ) -> Figures {
         let trimmed = currency_code.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(&book_figures.currency) {
             return book_figures.clone();
         }
-        let units = self
-            .currencies
-            .iter()
-            .find(|c| c.code.eq_ignore_ascii_case(trimmed))
-            .map(|c| i16::from(c.minor_units))
-            .unwrap_or(2);
-        Figures::for_currency(&trimmed.to_ascii_uppercase(), units)
+        let units = saved_units.or_else(|| {
+            self.currencies
+                .iter()
+                .find(|c| c.code.eq_ignore_ascii_case(trimmed))
+                .map(|c| i16::from(c.minor_units))
+        });
+        units.map_or_else(
+            || book_figures.clone(),
+            |units| Figures::for_currency(&trimmed.to_ascii_uppercase(), units),
+        )
     }
 }
 
@@ -410,16 +413,18 @@ impl FxFormState {
             }
             render(combo)
         } else {
+            let unavailable = "Foreign currencies need the Core Currency catalog. Only the book currency is available.";
             let mut field = Field::in_form(form_prefix, "currency_code")
                 .id(id)
                 .label(label)
+                .kind(InputKind::Select)
+                .options(catalog.choices())
                 .value(code)
                 .required()
                 .errors(errors)
-                .attr("maxlength", "3")
-                .attr("data-debounce", "300");
+                .hint(unavailable);
             if let Some(h) = hint.filter(|s| !s.is_empty()) {
-                field = field.hint(h);
+                field = field.hint(format!("{unavailable} {h}"));
             }
             render(field)
         }

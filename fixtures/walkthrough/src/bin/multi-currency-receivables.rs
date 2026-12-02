@@ -765,8 +765,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             plans: &plans,
             checker_auth: &checker_auth,
             manager: &manager,
+            checker: &checker,
             inv_series_id,
             open_series_id,
+            cn_series_id,
             rct_series_id,
             cust_us_id: cust_us.id,
             cust_us_code: &cust_us.code,
@@ -777,6 +779,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tax6_id: tax6.id,
             term_2_10_id: term_2_10.id,
             bank,
+            write_off_account: fx_loss_id,
             open_usd_cr_id: open_usd_cr.id,
         },
     )

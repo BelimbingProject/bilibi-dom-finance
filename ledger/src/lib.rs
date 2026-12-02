@@ -4227,6 +4227,11 @@ async fn prepare_post(
     let book = books::find(client, tenant, company_id)
         .await?
         .ok_or(LedgerError::BookNotOpen)?;
+    let currency_policy = if options.settlement_account_ids.is_empty() {
+        line_currency::CurrencyPolicy::CurrentOnly
+    } else {
+        line_currency::CurrencyPolicy::AllowWithdrawn
+    };
     let valid = entries::validate(
         client,
         scope,
@@ -4235,7 +4240,7 @@ async fn prepare_post(
         new,
         options.owner.as_ref(),
         entries::Inactive::Listed(&options.settlement_account_ids),
-        line_currency::CurrencyPolicy::CurrentOnly,
+        currency_policy,
     )
     .await?
     .map_err(LedgerError::Invalid)?;

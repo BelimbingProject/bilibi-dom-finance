@@ -242,7 +242,9 @@ impl Receivables {
         let credit_currency = facts["currency_code"].as_str().ok_or(Error::Internal)?;
         let is_book = credit_currency == book.currency_code;
         let txn_units = bilibi_finance_ledger::MinorUnits::new(
-            facts["currency_minor_units"].as_i64().unwrap_or(2),
+            facts["currency_minor_units"]
+                .as_i64()
+                .ok_or(Error::Internal)?,
         )
         .ok_or(Error::Internal)?;
         let credit_rate: rust_decimal::Decimal = if is_book {

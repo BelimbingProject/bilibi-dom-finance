@@ -219,7 +219,7 @@ impl Payments {
             self.flash.set(StatusKind::Error, DENIED);
             return Ok(());
         }
-        self.fx_catalog = fx::FxCatalog::load(db, &self.pages, scope, &self.figures.currency).await;
+        self.fx_catalog = fx::FxCatalog::load(db, &self.pages, scope, &self.figures).await;
         let today = self.pages.today(db, scope).await;
         let mut values = HashMap::from([("payment_date".to_owned(), today.clone())]);
         let mut fx_state =
@@ -261,9 +261,8 @@ impl Payments {
                             &today,
                         )
                         .await;
-                    let txn_figures = self
-                        .fx_catalog
-                        .figures(&fx_state.currency_code, &self.figures);
+                    let txn_figures =
+                        f::Figures::for_currency(&fx_state.currency_code, d.currency_minor_units);
                     let customer_rec = self.customers.iter().find(|c| c.id == customer_id);
                     let net_cash = discounts::prefill_for_invoice(
                         &mut values,
@@ -740,10 +739,7 @@ impl Payments {
                             .await;
                     }
                     let open_cur = draft.open_for_currency(&self.figures.currency);
-                    let txn_figures = self.fx_catalog.figures(
-                        draft.fx.effective_currency(&self.figures.currency),
-                        &self.figures,
-                    );
+                    let txn_figures = draft.txn_figures(&self.fx_catalog, &self.figures);
                     let customer = after
                         .parse::<i64>()
                         .ok()
@@ -763,10 +759,7 @@ impl Payments {
             "apply_oldest" => {
                 if let Some(draft) = &mut self.draft {
                     let open_cur = draft.open_for_currency(&self.figures.currency);
-                    let txn_figures = self.fx_catalog.figures(
-                        draft.fx.effective_currency(&self.figures.currency),
-                        &self.figures,
-                    );
+                    let txn_figures = draft.txn_figures(&self.fx_catalog, &self.figures);
                     let customer = draft
                         .values
                         .get("customer_id")

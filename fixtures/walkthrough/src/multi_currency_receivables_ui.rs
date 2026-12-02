@@ -109,6 +109,71 @@ pub(crate) async fn verify_refusals_reports_and_ui(
         )
         .await?;
     let open_ui_inv = ar.issue_document(db, manager, 1, open_ui_draft.id).await?;
+    let priced_draft = ar
+        .create_draft(
+            db,
+            manager,
+            1,
+            &json!({
+                "kind": "invoice",
+                "series_id": inv_series_id,
+                "customer_id": cust_us_id,
+                "currency_code": "MYR",
+                "issue_date": "2026-10-15",
+                "clear_cash_discount_term": true,
+                "lines": [{"description": "Priced draft", "quantity": "1", "unit_price": "90.00"}]
+            }),
+        )
+        .await?;
+    let unpriced_draft = ar
+        .create_draft(
+            db,
+            manager,
+            1,
+            &json!({
+                "kind": "invoice",
+                "series_id": inv_series_id,
+                "customer_id": cust_us_id,
+                "currency_code": "SGD",
+                "issue_date": "2026-10-15",
+                "clear_cash_discount_term": true,
+                "lines": [{"description": "Unpriced foreign draft", "quantity": "1", "unit_price": "100.00"}]
+            }),
+        )
+        .await?;
+    let summary = contracts
+        .read(
+            db,
+            manager,
+            "finance.receivables.document.summary",
+            &json!({"company_id": 1, "as_of": "2026-10-31"}),
+        )
+        .await?;
+    assert_eq!(summary["result"]["not_posted"]["count"], 1);
+    assert_eq!(
+        summary["result"]["not_posted"]["amount"].as_str().map(dec),
+        Some(dec("90.00"))
+    );
+    assert_eq!(summary["result"]["not_priced"], 1);
+    let sorted = contracts
+        .read(
+            db,
+            manager,
+            "finance.receivables.document.page",
+            &json!({
+                "company_id": 1,
+                "kind": "invoice",
+                "status": "draft",
+                "sort": "total",
+                "direction": "desc",
+                "page_size": 25,
+                "as_of": "2026-10-31"
+            }),
+        )
+        .await?;
+    let drafts = sorted["result"]["documents"].as_array().unwrap();
+    assert_eq!(drafts[0]["id"], priced_draft.id);
+    assert_eq!(drafts[1]["id"], unpriced_draft.id);
 
     println!("== 5. Refusals & PostgreSQL CHECK constraints");
     expect_field(
@@ -397,6 +462,91 @@ pub(crate) async fn verify_refusals_reports_and_ui(
         changed.html.contains("900.00"),
         "expected live book total 900.00 in modal"
     );
+
+    let (catalog_rows, used_rows): (serde_json::Value, serde_json::Value) = {
+        let raw = db.get().await?;
+        (
+            raw.query_one(
+                "SELECT COALESCE(jsonb_agg(to_jsonb(c)),'[]'::jsonb) FROM currencies c",
+                &[],
+            )
+            .await?
+            .get(0),
+            raw.query_one(
+                "SELECT COALESCE(jsonb_agg(to_jsonb(u)),'[]'::jsonb) FROM currency_tenant_used u",
+                &[],
+            )
+            .await?
+            .get(0),
+        )
+    };
+    db.get()
+        .await?
+        .batch_execute("DELETE FROM currency_tenant_used; DELETE FROM currencies")
+        .await?;
+    expect_field(
+        ar.create_draft(
+            db,
+            manager,
+            1,
+            &json!({
+                "kind": "invoice",
+                "series_id": inv_series_id,
+                "customer_id": cust_us_id,
+                "currency_code": "USD"
+            }),
+        )
+        .await,
+        "currency_code",
+        "needs the Core Currency catalog",
+    );
+    let mut catalogless = pages
+        .0
+        .mount(PageRequest {
+            db,
+            scope: Some(manager),
+            operation: "invoices",
+            path: &HashMap::new(),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .expect("catalogless invoices list");
+    let _ = catalogless
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: "fixture",
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let catalogless_dialog = catalogless
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: "fixture",
+            input: LiveInput::Event(&json!({"type": "show_create_invoice"})),
+        })
+        .await?;
+    assert!(catalogless_dialog.html.contains(
+        "Foreign currencies need the Core Currency catalog. Only the book currency is available."
+    ));
+    {
+        let mut raw = db.get_mut().await?;
+        let tx = raw.transaction().await?;
+        tx.execute(
+            "INSERT INTO currencies SELECT * FROM jsonb_populate_recordset(NULL::currencies,$1)",
+            &[&catalog_rows],
+        )
+        .await?;
+        tx.execute(
+            "INSERT INTO currency_tenant_used SELECT * FROM jsonb_populate_recordset(NULL::currency_tenant_used,$1)",
+            &[&used_rows],
+        )
+        .await?;
+        tx.commit().await?;
+    }
 
     Ok(())
 }

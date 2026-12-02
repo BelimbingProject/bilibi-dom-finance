@@ -16,7 +16,7 @@ use crate::{
     VIEW,
 };
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{Owed, OwedSummary};
+use bilibi_finance_ledger::Owed;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
@@ -110,7 +110,7 @@ pub(super) struct Documents {
     series: Vec<Series>,
     figures: f::Figures,
     /// The three figures above the list; absent when they cannot be read.
-    summary: Option<OwedSummary>,
+    summary: Option<crate::document_page::InvoiceSummary>,
     /// Whether this person may read e-invoices here; the column shows only
     /// then.
     fiscal: bool,

@@ -66,7 +66,7 @@ impl Documents {
             self.figures = self.pages.figures(db, scope).await;
         }
         self.fx_catalog =
-            crate::web::fx::FxCatalog::load(db, &self.pages, scope, &self.figures.currency).await;
+            crate::web::fx::FxCatalog::load(db, &self.pages, scope, &self.figures).await;
         let default_rate_type = self.fx_catalog.default_rate_type();
         let mut open = self.series.iter().filter(|s| s.kind == kind && s.active);
         let only = match (open.next(), open.next()) {

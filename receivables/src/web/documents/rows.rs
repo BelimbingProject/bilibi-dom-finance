@@ -85,7 +85,10 @@ impl Documents {
     /// the list narrowed to it. Nothing while there are no invoices.
     pub(super) fn strips(&self) -> Result<Html> {
         let Some(s) = self.summary.as_ref().filter(|s| {
-            s.not_posted.count > 0 || s.awaiting_payment.count > 0 || s.overdue.count > 0
+            s.not_posted.count > 0
+                || s.not_priced > 0
+                || s.awaiting_payment.count > 0
+                || s.overdue.count > 0
         }) else {
             return Ok(Html::EMPTY);
         };
@@ -110,14 +113,37 @@ impl Documents {
                 },
                 OwedFigure {
                     title: "Overdue",
-                    detail: s.overdue_detail("invoice", "invoices"),
+                    detail: match s.oldest_days_overdue {
+                        Some(days) => format!(
+                            "{} · oldest {} {}",
+                            count(&s.overdue),
+                            days,
+                            if days == 1 { "day" } else { "days" }
+                        ),
+                        None => count(&s.overdue),
+                    },
                     amount: amount(&s.overdue),
                     href: format!("{INVOICES}?status=overdue"),
                 },
                 OwedFigure {
                     title: "Drafts",
-                    detail: format!("{} not issued yet", count(&s.not_posted)),
-                    amount: amount(&s.not_posted),
+                    detail: match (s.not_posted.count, s.not_priced) {
+                        (0, unpriced) => format!(
+                            "{} not priced yet",
+                            OwedSummary::counted(unpriced, "invoice", "invoices")
+                        ),
+                        (_, 0) => format!("{} not issued yet", count(&s.not_posted)),
+                        (_, unpriced) => format!(
+                            "{} not issued yet · {} not priced yet",
+                            count(&s.not_posted),
+                            OwedSummary::counted(unpriced, "invoice", "invoices")
+                        ),
+                    },
+                    amount: if s.not_posted.count > 0 {
+                        amount(&s.not_posted)
+                    } else {
+                        String::new()
+                    },
                     href: format!("{INVOICES}?status=draft"),
                 },
             ],

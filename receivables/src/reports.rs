@@ -353,7 +353,7 @@ impl Receivables {
                 due_date: row.get("due_day"),
                 currency_code: row.get("currency_code"),
                 currency_minor_units: row.get("currency_minor_units"),
-                exchange_rate: exchange_rate.unwrap_or(Decimal::ONE),
+                exchange_rate: exchange_rate.ok_or(Error::Internal)?,
                 total: row.get("total"),
                 outstanding,
                 functional_total: row.get("functional_total"),

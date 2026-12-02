@@ -61,7 +61,6 @@ pub struct CashDiscountTerm {
 pub struct CashDiscountAllocationFact {
     pub document_id: i64,
     pub document_reference: Option<String>,
-    #[serde(default = "default_one")]
     pub invoice_exchange_rate: Decimal,
     #[serde(deserialize_with = "crate::records::money")]
     pub settled_amount: Money,
@@ -69,20 +68,16 @@ pub struct CashDiscountAllocationFact {
     pub cash_received: Money,
     #[serde(deserialize_with = "crate::records::money")]
     pub discount_amount: Money,
-    #[serde(default, deserialize_with = "crate::records::money")]
+    #[serde(deserialize_with = "crate::records::money")]
     pub functional_settled_amount: Money,
-    #[serde(default, deserialize_with = "crate::records::money")]
+    #[serde(deserialize_with = "crate::records::money")]
     pub functional_cash_received: Money,
-    #[serde(default, deserialize_with = "crate::records::money")]
+    #[serde(deserialize_with = "crate::records::money")]
     pub functional_discount_amount: Money,
-    #[serde(default, deserialize_with = "crate::records::money")]
+    #[serde(deserialize_with = "crate::records::money")]
     pub realized_fx_gain_loss: Money,
     pub cash_discount_term_id: Option<i64>,
     pub discount_account_id: i64,
-}
-
-fn default_one() -> Decimal {
-    Decimal::ONE
 }
 
 /// Immutable settlement fact for a receipt that granted an early-payment cash
@@ -94,19 +89,17 @@ pub struct CashDiscountSettlement {
     pub payment_date: String,
     pub customer_id: i64,
     pub currency_code: String,
-    #[serde(default)]
     pub functional_currency_code: String,
-    #[serde(default = "default_one")]
     pub exchange_rate: Decimal,
     #[serde(deserialize_with = "crate::records::money")]
     pub cash_received: Money,
     #[serde(deserialize_with = "crate::records::money")]
     pub discount_total: Money,
-    #[serde(default, deserialize_with = "crate::records::money")]
+    #[serde(deserialize_with = "crate::records::money")]
     pub functional_cash_received: Money,
-    #[serde(default, deserialize_with = "crate::records::money")]
+    #[serde(deserialize_with = "crate::records::money")]
     pub functional_discount_total: Money,
-    #[serde(default, deserialize_with = "crate::records::money")]
+    #[serde(deserialize_with = "crate::records::money")]
     pub realized_fx_gain_loss: Money,
     pub ledger_entry_id: i64,
     pub ledger_entry_number: i64,

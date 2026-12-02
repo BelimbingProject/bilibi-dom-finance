@@ -20,6 +20,20 @@ impl Draft {
             .cloned()
             .collect()
     }
+
+    pub(super) fn txn_figures(
+        &self,
+        catalog: &fx::FxCatalog,
+        book_figures: &f::Figures,
+    ) -> f::Figures {
+        let code = self.fx.effective_currency(&book_figures.currency);
+        let saved_units = self
+            .open
+            .iter()
+            .find(|document| document.currency_code.eq_ignore_ascii_case(code))
+            .map(|document| document.currency_minor_units);
+        catalog.figures(code, saved_units, book_figures)
+    }
 }
 
 impl Payments {
@@ -30,7 +44,7 @@ impl Payments {
             .effective_currency(&self.figures.currency)
             .to_ascii_uppercase();
         let is_foreign = draft.fx.is_foreign(&self.figures.currency);
-        let txn_figures = self.fx_catalog.figures(&cur_code, &self.figures);
+        let txn_figures = draft.txn_figures(&self.fx_catalog, &self.figures);
         let open_cur = draft.open_for_currency(&self.figures.currency);
 
         let mut labels = vec![

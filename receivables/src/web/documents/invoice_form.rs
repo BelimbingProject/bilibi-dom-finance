@@ -592,8 +592,20 @@ impl Documents {
             title: "Lines",
             ..SectionHeading::default()
         })?);
+        let saved_units = form
+            .credit()
+            .then(|| {
+                form.credited
+                    .trim()
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|id| self.credit_invoices.iter().find(|d| d.id == id))
+                    .map(|d| d.currency_minor_units)
+            })
+            .flatten();
         let txn_figures = self.fx_catalog.figures(
             form.fx.effective_currency(&self.figures.currency),
+            saved_units,
             &self.figures,
         );
         body.push(&form.lines.body_with_fx(

@@ -428,7 +428,7 @@ fn map_lookup_error(
 
 impl Receivables {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn resolve_currency(
+    pub(crate) async fn resolve_currency_with_saved(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
@@ -437,7 +437,7 @@ impl Receivables {
         book_code: &str,
         book_units: MinorUnits,
         field: &str,
-        allow_withdrawn: bool,
+        saved: Option<(&str, i64)>,
     ) -> Result<ResolvedCurrency> {
         let candidate = match raw {
             None | Some(Value::Null) => default_code.to_owned(),
@@ -457,16 +457,16 @@ impl Receivables {
                 minor_units: book_units,
             });
         }
+        if let Some((saved_code, saved_units)) = saved.filter(|(code, _)| *code == candidate) {
+            let minor_units = MinorUnits::new(saved_units).ok_or(Error::Internal)?;
+            return Ok(ResolvedCurrency {
+                code: saved_code.to_owned(),
+                minor_units,
+            });
+        }
         let has_catalog = catalog_installed(client).await?;
-        self.resolve_foreign_currency_code(
-            client,
-            scope,
-            &candidate,
-            field,
-            allow_withdrawn,
-            has_catalog,
-        )
-        .await
+        self.resolve_foreign_currency_code(client, scope, &candidate, field, false, has_catalog)
+            .await
     }
 
     pub(crate) async fn resolve_foreign_currency_code(
@@ -479,10 +479,10 @@ impl Receivables {
         has_catalog: bool,
     ) -> Result<ResolvedCurrency> {
         if !has_catalog {
-            return Ok(ResolvedCurrency {
-                code: candidate.to_owned(),
-                minor_units: MinorUnits::new(2).expect("2 minor units"),
-            });
+            return Err(invalid(
+                field,
+                "needs the Core Currency catalog; choose the book's currency",
+            ));
         }
         let Some(currency) = find_currency(client, scope, candidate).await? else {
             return Err(invalid(field, Unusable::Unknown.message()));

@@ -384,7 +384,7 @@ impl Receivables {
         let mut fx_account_fact: Option<Account> = None;
         if credit {
             let inv = credited.as_ref().expect("credited invoice");
-            let inv_rate = inv.exchange_rate.unwrap_or(Decimal::ONE);
+            let inv_rate = inv.exchange_rate.ok_or(Error::Internal)?;
             let rem_row = client
                 .query_opt(
                     "SELECT finance_receivables_outstanding($1), finance_receivables_functional_outstanding($1)",
@@ -554,13 +554,6 @@ impl Receivables {
             options,
             ..
         } = prepared;
-        let currency_code = data["currency_code"].as_str().unwrap_or("").to_owned();
-        let book_currency = data["functional_currency_code"]
-            .as_str()
-            .unwrap_or("")
-            .to_owned();
-        self.mark_currency_used(tx, scope, &currency_code, &book_currency)
-            .await?;
         let tenant = scope.tenant();
         let entry = self
             .ledger

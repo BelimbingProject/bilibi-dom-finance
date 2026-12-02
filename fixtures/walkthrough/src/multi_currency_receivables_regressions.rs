@@ -20,8 +20,10 @@ pub(crate) struct RegressionCtx<'a> {
     pub plans: &'a Plans,
     pub checker_auth: &'a dyn PlanAuthority,
     pub manager: &'a Scope,
+    pub checker: &'a Scope,
     pub inv_series_id: i64,
     pub open_series_id: i64,
+    pub cn_series_id: i64,
     pub rct_series_id: i64,
     pub cust_us_id: i64,
     pub cust_us_code: &'a str,
@@ -32,6 +34,7 @@ pub(crate) struct RegressionCtx<'a> {
     pub tax6_id: i64,
     pub term_2_10_id: i64,
     pub bank: i64,
+    pub write_off_account: i64,
     pub open_usd_cr_id: i64,
 }
 
@@ -732,6 +735,235 @@ pub(crate) async fn verify_review_regressions(
         "zero remaining early-payment discount",
     );
     settle_usd(db, ctx, "2026-10-12", None, cap_inv.id, "0.26").await?;
+
+    let write_off_draft = ar
+        .create_draft(
+            db,
+            manager,
+            1,
+            &json!({
+                "kind": "invoice",
+                "series_id": ctx.inv_series_id,
+                "customer_id": ctx.cust_us_id,
+                "currency_code": "USD",
+                "exchange_rate": "0.04",
+                "issue_date": "2026-10-16",
+                "due_date": "2026-10-17",
+                "clear_cash_discount_term": true,
+                "lines": [{"description": "Write-off rounding proof", "quantity": "1", "unit_price": "1.00"}]
+            }),
+        )
+        .await?;
+    let write_off_invoice = ar
+        .issue_document(db, manager, 1, write_off_draft.id)
+        .await?;
+    let proposed = ar
+        .submit_write_off(
+            db,
+            manager,
+            1,
+            &json!({
+                "document_id": write_off_invoice.id,
+                "entry_date": "2026-10-20",
+                "amount": "0.40",
+                "offset_account_id": ctx.write_off_account,
+                "reason": "Rounded foreign balance is unlikely to be collected",
+                "evidence": "Walkthrough collection assessment"
+            }),
+        )
+        .await?;
+    assert_eq!(proposed.functional_amount.amount(), dec("0.02"));
+    settle_usd(
+        db,
+        ctx,
+        "2026-10-18",
+        Some("0.04"),
+        write_off_invoice.id,
+        "0.20",
+    )
+    .await?;
+    settle_usd(
+        db,
+        ctx,
+        "2026-10-19",
+        Some("0.04"),
+        write_off_invoice.id,
+        "0.20",
+    )
+    .await?;
+    let approved = ar
+        .approve_write_off(
+            db,
+            ctx.checker,
+            1,
+            &json!({"write_off_id": proposed.id, "reason": "Independent review completed"}),
+        )
+        .await?;
+    assert_eq!(approved.functional_amount.amount(), dec("0.01"));
+    assert_eq!(
+        approved.events[0].functional_amount.unwrap().amount(),
+        dec("0.01")
+    );
+    let approved_document = ar
+        .get_document(db, manager, 1, write_off_invoice.id)
+        .await?;
+    assert_eq!(
+        approved_document.write_offs[0].functional_amount.amount(),
+        dec("0.01")
+    );
+    let reversed = ar
+        .reverse_write_off(
+            db,
+            ctx.checker,
+            1,
+            &json!({
+                "write_off_id": proposed.id,
+                "reversal_date": "2026-10-21",
+                "reason": "Customer resumed payment"
+            }),
+        )
+        .await?;
+    assert_eq!(reversed.functional_amount.amount(), dec("0.01"));
+    settle_usd(
+        db,
+        ctx,
+        "2026-10-22",
+        Some("0.04"),
+        write_off_invoice.id,
+        "0.60",
+    )
+    .await?;
+
+    let saved_jpy_draft = ar
+        .create_draft(
+            db,
+            manager,
+            1,
+            &json!({
+                "kind": "invoice",
+                "series_id": ctx.inv_series_id,
+                "customer_id": ctx.cust_us_id,
+                "currency_code": "JPY",
+                "exchange_rate": "0.03",
+                "issue_date": "2026-10-18",
+                "clear_cash_discount_term": true,
+                "lines": [{"description": "Saved historical JPY draft", "quantity": "1", "unit_price": "10"}]
+            }),
+        )
+        .await?;
+    let credited_jpy_draft = ar
+        .create_draft(
+            db,
+            manager,
+            1,
+            &json!({
+                "kind": "invoice",
+                "series_id": ctx.inv_series_id,
+                "customer_id": ctx.cust_us_id,
+                "currency_code": "JPY",
+                "exchange_rate": "0.03",
+                "issue_date": "2026-10-18",
+                "clear_cash_discount_term": true,
+                "lines": [{"description": "Historical JPY credit source", "quantity": "1", "unit_price": "10"}]
+            }),
+        )
+        .await?;
+    let credited_jpy = ar
+        .issue_document(db, manager, 1, credited_jpy_draft.id)
+        .await?;
+    let receipt_jpy_draft = ar
+        .create_draft(
+            db,
+            manager,
+            1,
+            &json!({
+                "kind": "invoice",
+                "series_id": ctx.inv_series_id,
+                "customer_id": ctx.cust_us_id,
+                "currency_code": "JPY",
+                "exchange_rate": "0.03",
+                "issue_date": "2026-10-18",
+                "clear_cash_discount_term": true,
+                "lines": [{"description": "Historical JPY receipt source", "quantity": "1", "unit_price": "10"}]
+            }),
+        )
+        .await?;
+    let receipt_jpy = ar
+        .issue_document(db, manager, 1, receipt_jpy_draft.id)
+        .await?;
+    db.get()
+        .await?
+        .execute("UPDATE currencies SET withdrawn=true WHERE code='JPY'", &[])
+        .await?;
+    expect_field(
+        ar.create_draft(
+            db,
+            manager,
+            1,
+            &json!({
+                "kind": "invoice",
+                "series_id": ctx.inv_series_id,
+                "customer_id": ctx.cust_us_id,
+                "currency_code": "JPY"
+            }),
+        )
+        .await,
+        "currency_code",
+        "withdrawn",
+    );
+    let saved_jpy = ar
+        .update_draft(
+            db,
+            manager,
+            1,
+            saved_jpy_draft.id,
+            &json!({"description": "Historical JPY draft remains editable"}),
+        )
+        .await?;
+    assert_eq!(saved_jpy.currency_minor_units, 0);
+    let historical_credit = ar
+        .create_draft(
+            db,
+            manager,
+            1,
+            &json!({
+                "kind": "credit_note",
+                "series_id": ctx.cn_series_id,
+                "customer_id": ctx.cust_us_id,
+                "credited_document_id": credited_jpy.id,
+                "issue_date": "2026-10-19",
+                "lines": [{"description": "Historical JPY credit", "quantity": "1", "unit_price": "10"}]
+            }),
+        )
+        .await?;
+    assert_eq!(historical_credit.currency_minor_units, 0);
+    ar.issue_document(db, manager, 1, historical_credit.id)
+        .await?;
+    let historical_receipt = ar
+        .record_payment(
+            db,
+            manager,
+            1,
+            &json!({
+                "series_id": ctx.rct_series_id,
+                "customer_id": ctx.cust_us_id,
+                "exchange_rate": "0.03",
+                "payment_date": "2026-10-20",
+                "amount": "10",
+                "deposit_account_id": ctx.bank,
+                "allocations": [{"document_id": receipt_jpy.id, "amount": "10"}]
+            }),
+        )
+        .await?;
+    assert_eq!(historical_receipt.currency_code, "JPY");
+    assert_eq!(historical_receipt.currency_minor_units, 0);
+    db.get()
+        .await?
+        .execute(
+            "UPDATE currencies SET withdrawn=false WHERE code='JPY'",
+            &[],
+        )
+        .await?;
 
     let aged_end = ar
         .aged_receivables(db, manager, 1, date(2026, 10, 31), &AgingOptions::default())

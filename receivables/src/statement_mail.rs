@@ -367,11 +367,9 @@ impl Receivables {
                     let item_units = item["currency_minor_units"]
                         .as_i64()
                         .and_then(MinorUnits::new)
-                        .unwrap_or(units);
+                        .ok_or(Error::Invalid)?;
                     let txn_text = decimal(&item["outstanding"], item_units)?;
-                    let func_val = item
-                        .get("functional_outstanding")
-                        .unwrap_or(&item["outstanding"]);
+                    let func_val = item.get("functional_outstanding").ok_or(Error::Invalid)?;
                     let func_text = decimal(func_val, units)?;
                     format!("{sign}{txn_text} {item_currency} ({sign}{func_text} {book_currency})")
                 };

@@ -23,7 +23,7 @@ pub struct WriteOff {
     pub entry_date: String,
     #[serde(deserialize_with = "crate::records::money")]
     pub amount: Money,
-    #[serde(default, deserialize_with = "crate::records::money")]
+    #[serde(deserialize_with = "crate::records::money")]
     pub functional_amount: Money,
     pub offset_account_id: i64,
     pub reason: String,
@@ -39,7 +39,7 @@ pub struct WriteOffEvent {
     pub event: String,
     pub effective_date: String,
     pub reason: String,
-    #[serde(default, deserialize_with = "crate::records::optional_money")]
+    #[serde(deserialize_with = "crate::records::optional_money")]
     pub functional_amount: Option<Money>,
     pub ledger_entry_id: Option<i64>,
     pub ledger_entry_number: Option<i64>,
@@ -136,7 +136,7 @@ pub(super) async fn read(
     company: i64,
     write_off: i64,
 ) -> Result<WriteOff> {
-    let row=client.query_opt("SELECT to_jsonb(w) || jsonb_build_object('events', COALESCE((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM finance_receivables_write_off_events e WHERE e.write_off_id=w.id AND e.tenant_id=$1 AND e.company_id=$2),'[]'::jsonb)) FROM finance_receivables_write_offs w WHERE w.tenant_id=$1 AND w.company_id=$2 AND w.id=$3", &[&scope.tenant(), &company, &write_off]).await?.ok_or_else(|| invalid("write_off_id","was not found"))?;
+    let row=client.query_opt("SELECT to_jsonb(w) || jsonb_build_object('functional_amount',COALESCE((SELECT e.functional_amount FROM finance_receivables_write_off_events e WHERE e.write_off_id=w.id AND e.tenant_id=$1 AND e.company_id=$2 AND e.event='approved' ORDER BY e.id DESC LIMIT 1),w.functional_amount),'events', COALESCE((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM finance_receivables_write_off_events e WHERE e.write_off_id=w.id AND e.tenant_id=$1 AND e.company_id=$2),'[]'::jsonb)) FROM finance_receivables_write_offs w WHERE w.tenant_id=$1 AND w.company_id=$2 AND w.id=$3", &[&scope.tenant(), &company, &write_off]).await?.ok_or_else(|| invalid("write_off_id","was not found"))?;
     Ok(store::decode(row.get(0))?)
 }
 /// Refuse backdating across a write-off or restoration. This keeps dated
@@ -240,7 +240,7 @@ async fn validate(
         ));
     }
     let is_book = invoice.currency_code == book.currency_code;
-    let inv_rate = invoice.exchange_rate.unwrap_or(Decimal::ONE);
+    let inv_rate = invoice.exchange_rate.ok_or(Error::Internal)?;
     let rem_row = client
         .query_opt(
             "SELECT finance_receivables_outstanding($1), finance_receivables_functional_outstanding($1)",

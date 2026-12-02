@@ -292,8 +292,7 @@ impl Document {
         let is_draft = d.status == "draft";
         self.figures = self.pages.figures(db, scope).await;
         if is_draft {
-            self.fx_catalog =
-                fx::FxCatalog::load(db, &self.pages, scope, &self.figures.currency).await;
+            self.fx_catalog = fx::FxCatalog::load(db, &self.pages, scope, &self.figures).await;
         }
         self.customer = self
             .pages

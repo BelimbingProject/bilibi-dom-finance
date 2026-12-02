@@ -80,7 +80,7 @@ impl Issue {
         let doc_units = after["currency_minor_units"]
             .as_i64()
             .and_then(|u| i16::try_from(u).ok())
-            .unwrap_or(2);
+            .ok_or(Error::Internal)?;
         let doc_figures = if super::fx::is_foreign_code(doc_currency, &figures.currency) {
             f::Figures::for_currency(doc_currency, doc_units)
         } else {

@@ -98,7 +98,7 @@ impl Opening {
             let row_units = r["currency_minor_units"]
                 .as_i64()
                 .and_then(MinorUnits::new)
-                .unwrap_or(units);
+                .ok_or(Error::Internal)?;
             let row_money = |v: &Value| {
                 v.as_str()
                     .and_then(|s| Money::parse(s, row_units).ok())

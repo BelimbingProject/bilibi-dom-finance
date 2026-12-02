@@ -322,7 +322,7 @@ pub(crate) async fn mark_used_on(
         .collect();
     for code in foreign {
         if let Err(err) =
-            currency::choose_on_field(tx, scope, code, "transaction_currency_code").await?
+            currency::mark_used_on_field(tx, scope, code, "transaction_currency_code").await?
         {
             return Err(LedgerError::Invalid(vec![err]));
         }

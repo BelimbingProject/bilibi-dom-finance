@@ -155,17 +155,53 @@ impl Receivables {
         for field in ["series_id", "customer_id", "deposit_account_id"] {
             v::integer(&mut data, field, true)?;
         }
+        let customer_id = data["customer_id"].as_i64().ok_or(Error::Internal)?;
         let date = required_date(&mut data, "payment_date")?;
+        let inputs = match &attrs["allocations"] {
+            Value::Null => &[][..],
+            Value::Array(rows) => rows.as_slice(),
+            singleton => std::slice::from_ref(singleton),
+        };
+        if inputs.is_empty() {
+            return Err(invalid("allocations", "needs at least one invoice"));
+        }
+        let requested_doc_ids: Vec<i64> = inputs
+            .iter()
+            .filter_map(|input| {
+                input.get("document_id").and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                })
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let saved_currency = if let Some(document_id) = requested_doc_ids.first() {
+            client
+                .query_opt(
+                    "SELECT currency_code,currency_minor_units FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND kind='invoice' AND status='issued' AND customer_id=$4",
+                    &[&tenant, &company, document_id, &customer_id],
+                )
+                .await?
+                .map(|row| (row.get::<_, String>(0), row.get::<_, i16>(1)))
+        } else {
+            None
+        };
+        let default_currency = saved_currency
+            .as_ref()
+            .map_or(book.currency_code.as_str(), |(code, _)| code.as_str());
         let resolved_currency = self
-            .resolve_currency(
+            .resolve_currency_with_saved(
                 client,
                 scope,
                 attrs.get("currency_code"),
-                &book.currency_code,
+                default_currency,
                 &book.currency_code,
                 book.minor_units,
                 "currency_code",
-                false,
+                saved_currency
+                    .as_ref()
+                    .map(|(code, units)| (code.as_str(), i64::from(*units))),
             )
             .await?;
         let txn_units = resolved_currency.minor_units;
@@ -215,14 +251,6 @@ impl Receivables {
         if series["active"] != true {
             return Err(invalid("series_id", "is an inactive series"));
         }
-        let inputs = match &attrs["allocations"] {
-            Value::Null => &[][..],
-            Value::Array(rows) => rows.as_slice(),
-            singleton => std::slice::from_ref(singleton),
-        };
-        if inputs.is_empty() {
-            return Err(invalid("allocations", "needs at least one invoice"));
-        }
         let requests_discount = |input: &Value| {
             let apply = matches!(
                 input.get("apply_cash_discount"),
@@ -268,17 +296,6 @@ impl Receivables {
         )
         .await?;
 
-        let requested_doc_ids: Vec<i64> = inputs
-            .iter()
-            .filter_map(|input| {
-                input.get("document_id").and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
-                })
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
         let mut outstanding_by_doc: std::collections::HashMap<i64, (Decimal, Decimal)> =
             std::collections::HashMap::with_capacity(requested_doc_ids.len());
         if !requested_doc_ids.is_empty() {
@@ -374,7 +391,7 @@ impl Receivables {
                     &discount_terms,
                     prior_allocations.get(&id).map(Vec::as_slice).unwrap_or(&[]),
                 )?;
-                let inv_rate = invoice.exchange_rate.unwrap_or(Decimal::ONE);
+                let inv_rate = invoice.exchange_rate.ok_or(Error::Internal)?;
                 let &(rem_txn, rem_func) = outstanding_by_doc.get(&id).ok_or(Error::Internal)?;
                 let func_settled = if is_book {
                     resolved.settled_amount
@@ -702,13 +719,6 @@ impl Receivables {
             ..
         } = self
             .prepare_payment(tx.sql(), scope, company, attrs)
-            .await?;
-        let currency_code = data["currency_code"].as_str().unwrap_or("").to_owned();
-        let book_currency = data["functional_currency_code"]
-            .as_str()
-            .unwrap_or("")
-            .to_owned();
-        self.mark_currency_used(tx, scope, &currency_code, &book_currency)
             .await?;
         let tenant = scope.tenant();
         let id: i64 = tx
