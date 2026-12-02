@@ -269,20 +269,19 @@ impl Receivables {
                 .to_string());
         }
 
-        let has_override_in_attrs =
-            attrs.get("exchange_rate").is_some() || attrs.get("rate_type").is_some();
-        let (explicit_rate, explicit_rate_type) = if has_override_in_attrs {
-            (
-                crate::fx::parse_exchange_rate(attrs.get("exchange_rate"), "exchange_rate")?,
-                crate::fx::parse_rate_type(attrs.get("rate_type"), "rate_type")?,
-            )
-        } else if draft.currency_code == book.currency_code {
-            (Some(Decimal::ONE), None)
-        } else if draft.rate_type.is_none() && draft.exchange_rate.is_some() {
-            (draft.exchange_rate, None)
-        } else {
-            (None, draft.rate_type.clone())
-        };
+        let parsed_rate =
+            crate::fx::parse_exchange_rate(attrs.get("exchange_rate"), "exchange_rate")?;
+        let parsed_rate_type = crate::fx::parse_rate_type(attrs.get("rate_type"), "rate_type")?;
+        let (explicit_rate, explicit_rate_type) =
+            if parsed_rate.is_some() || parsed_rate_type.is_some() {
+                (parsed_rate, parsed_rate_type)
+            } else if draft.currency_code == book.currency_code {
+                (Some(Decimal::ONE), None)
+            } else if draft.rate_type.is_none() && draft.exchange_rate.is_some() {
+                (draft.exchange_rate, None)
+            } else {
+                (None, draft.rate_type.clone())
+            };
         let posting_rate = self
             .resolve_posting_rate(
                 client,
@@ -297,19 +296,10 @@ impl Receivables {
             .await?;
         let rate = posting_rate.exchange_rate;
         let is_book = draft.currency_code == book.currency_code;
-        let (func_sub, func_tax, func_tot) = if is_book {
-            (draft.subtotal, draft.tax_total, draft.total)
-        } else {
-            crate::fx::convert_document_totals(
-                draft.subtotal,
-                draft.tax_total,
-                draft.total,
-                rate,
-                book.minor_units,
-            )?
-        };
 
         let mut tax_updates = Vec::new();
+        let mut func_tax_sum = Money::ZERO;
+        let mut print_doc = draft.clone();
         if !is_book && !draft.tax_lines.is_empty() {
             let existing_taxes = client
                 .query(
@@ -317,7 +307,7 @@ impl Receivables {
                     &[&tenant, &company, &id],
                 )
                 .await?;
-            for row in existing_taxes {
+            for (idx, row) in existing_taxes.into_iter().enumerate() {
                 let before_tax: Value = row.get(0);
                 let taxable: Decimal = store::decode(before_tax["taxable_amount"].clone())?;
                 let tax_amt: Decimal = store::decode(before_tax["tax_amount"].clone())?;
@@ -325,6 +315,11 @@ impl Receivables {
                     .map_err(|e| invalid("exchange_rate", e.to_string()))?;
                 let f_tax = Money::convert(tax_amt, rate, book.minor_units)
                     .map_err(|e| invalid("exchange_rate", e.to_string()))?;
+                func_tax_sum = func_tax_sum + f_tax;
+                if let Some(tl) = print_doc.tax_lines.get_mut(idx) {
+                    tl.functional_taxable_amount = f_taxable;
+                    tl.functional_tax_amount = f_tax;
+                }
                 let mut after_tax = before_tax.clone();
                 after_tax["functional_taxable_amount"] = json!(f_taxable);
                 after_tax["functional_tax_amount"] = json!(f_tax);
@@ -333,8 +328,18 @@ impl Receivables {
                 }
             }
         }
+        let (func_sub, func_tax, func_tot) = if is_book {
+            (draft.subtotal, draft.tax_total, draft.total)
+        } else {
+            crate::fx::convert_document_totals(
+                draft.subtotal,
+                draft.total,
+                func_tax_sum,
+                rate,
+                book.minor_units,
+            )?
+        };
 
-        let mut print_doc = draft.clone();
         print_doc.exchange_rate = Some(rate);
         print_doc.rate_type = posting_rate.rate_type.clone();
         print_doc.functional_subtotal = func_sub;
@@ -414,7 +419,7 @@ impl Receivables {
                 ar_cleared,
                 book.minor_units,
             )?);
-            build_revenue_tax_lines(
+            crate::fx::build_revenue_tax_lines(
                 &mut lines,
                 &draft,
                 true,
@@ -448,7 +453,7 @@ impl Receivables {
                     func_tot,
                 )
             });
-            build_revenue_tax_lines(
+            crate::fx::build_revenue_tax_lines(
                 &mut lines,
                 &draft,
                 false,
@@ -630,78 +635,6 @@ impl Receivables {
     }
 }
 
-fn build_revenue_tax_lines(
-    lines: &mut Vec<NewLine>,
-    draft: &Document,
-    credit: bool,
-    is_book: bool,
-    rate: Decimal,
-    func_tot: Money,
-    book_units: MinorUnits,
-) -> Result<()> {
-    let mut sum_func = Decimal::ZERO;
-    for amounts in [
-        group(draft.lines.iter().map(|l| (l.account_id, l.amount))),
-        group(draft.tax_lines.iter().map(|l| (l.account_id, l.tax_amount))),
-    ] {
-        for (account, amount) in amounts {
-            if amount.is_zero() {
-                continue;
-            }
-            if is_book {
-                sum_func += amount.amount();
-                lines.push(if credit {
-                    NewLine::debit(account, amount)
-                } else {
-                    NewLine::credit(account, amount)
-                });
-            } else {
-                let func_amount =
-                    crate::fx::convert_positive(amount, rate, book_units, "exchange_rate")?;
-                sum_func += func_amount.amount();
-                lines.push(if credit {
-                    NewLine::foreign_debit(
-                        account,
-                        &draft.currency_code,
-                        rate,
-                        amount.amount(),
-                        func_amount,
-                    )
-                } else {
-                    NewLine::foreign_credit(
-                        account,
-                        &draft.currency_code,
-                        rate,
-                        amount.amount(),
-                        func_amount,
-                    )
-                });
-            }
-        }
-    }
-    if !is_book {
-        let diff = func_tot.amount() - sum_func;
-        if !diff.is_zero() {
-            let primary_income = draft.lines[0].account_id;
-            let adj = Money::new(diff.abs(), book_units).map_err(|_| Error::Internal)?;
-            if diff > Decimal::ZERO {
-                lines.push(if credit {
-                    NewLine::debit(primary_income, adj)
-                } else {
-                    NewLine::credit(primary_income, adj)
-                });
-            } else {
-                lines.push(if credit {
-                    NewLine::credit(primary_income, adj)
-                } else {
-                    NewLine::debit(primary_income, adj)
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn owner(kind: &str, id: i64) -> EntryOwner {
     EntryOwner {
         module: MODULE.into(),
@@ -709,7 +642,7 @@ pub(super) fn owner(kind: &str, id: i64) -> EntryOwner {
     }
 }
 
-pub(super) fn group(rows: impl IntoIterator<Item = (i64, Money)>) -> BTreeMap<i64, Money> {
+pub(crate) fn group(rows: impl IntoIterator<Item = (i64, Money)>) -> BTreeMap<i64, Money> {
     let mut totals = BTreeMap::new();
     for (id, amount) in rows {
         let total = totals.entry(id).or_insert(Money::ZERO);

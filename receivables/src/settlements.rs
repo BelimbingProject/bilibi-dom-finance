@@ -483,7 +483,7 @@ impl Receivables {
                     crate::fx::parse_rate_type(input.get("rate_type"), "rate_type")?;
                 let refund_rate = if is_book {
                     rust_decimal::Decimal::ONE
-                } else if explicit_rate.is_some() || explicit_rate_type.is_some() {
+                } else {
                     self.resolve_posting_rate(
                         c,
                         s,
@@ -496,23 +496,6 @@ impl Receivables {
                     )
                     .await?
                     .exchange_rate
-                } else {
-                    match self
-                        .resolve_posting_rate(
-                            c,
-                            s,
-                            company,
-                            credit_currency,
-                            &book.currency_code,
-                            None,
-                            None,
-                            day,
-                        )
-                        .await
-                    {
-                        Ok(r) => r.exchange_rate,
-                        Err(_) => credit_rate,
-                    }
                 };
                 settlement_rate = refund_rate;
                 let cash_func = if is_book {

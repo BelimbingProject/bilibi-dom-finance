@@ -36,7 +36,9 @@ const CURRENCY_COLUMNS: &str =
 const CURRENCY_FROM: &str =
     "FROM currencies c LEFT JOIN currency_tenant_used u ON u.tenant_id=$1 AND u.code=c.code";
 
-async fn catalog_installed(client: &dyn OperationClient) -> std::result::Result<bool, Error> {
+pub(crate) async fn catalog_installed(
+    client: &dyn OperationClient,
+) -> std::result::Result<bool, Error> {
     Ok(client
         .query_opt("SELECT 1 FROM currencies LIMIT 1", &[])
         .await?
@@ -100,10 +102,11 @@ pub(crate) fn parse_exchange_rate(raw: Option<&Value>, field: &str) -> Result<Op
         )
     })?;
     let normalized = rate.normalize();
-    if normalized <= Decimal::ZERO || normalized.scale() > 12 {
+    let max_rate = Decimal::from(1_000_000_000_000_000_000_i64);
+    if normalized <= Decimal::ZERO || normalized >= max_rate || normalized.scale() > 12 {
         return Err(invalid(
             field,
-            "must be greater than zero with at most 12 decimal places",
+            "must be greater than zero, less than 1E+18, and have at most 12 decimal places",
         ));
     }
     Ok(Some(normalized))
@@ -212,19 +215,81 @@ pub(crate) fn convert_positive(
     Ok(converted)
 }
 
+/// Derives consistent `(functional_subtotal, functional_tax_total, functional_total)`
+/// where `func_tax` is the sum of per-tax-line converted functional tax amounts and
+/// `func_sub = func_tot - func_tax`, guaranteeing `func_sub + func_tax == func_tot`.
 pub(crate) fn convert_document_totals(
     subtotal: Money,
-    tax_total: Money,
     total: Money,
+    func_tax: Money,
     rate: Decimal,
     book_units: MinorUnits,
 ) -> Result<(Money, Money, Money)> {
-    let func_sub = Money::convert(subtotal.amount(), rate, book_units)
-        .map_err(|e| invalid("exchange_rate", e.to_string()))?;
-    let func_tax = Money::convert(tax_total.amount(), rate, book_units)
-        .map_err(|e| invalid("exchange_rate", e.to_string()))?;
-    let func_total = convert_positive(total, rate, book_units, "exchange_rate")?;
-    Ok((func_sub, func_tax, func_total))
+    let func_tot = convert_positive(total, rate, book_units, "exchange_rate")?;
+    let sub_dec = func_tot.amount() - func_tax.amount();
+    if sub_dec < Decimal::ZERO || (subtotal.is_positive() && sub_dec <= Decimal::ZERO) {
+        return Err(invalid(
+            "exchange_rate",
+            "subtotal converts to zero in the book's currency; enter a larger amount or verify the exchange rate",
+        ));
+    }
+    let func_sub =
+        Money::new(sub_dec, book_units).map_err(|e| invalid("exchange_rate", e.to_string()))?;
+    Ok((func_sub, func_tax, func_tot))
+}
+
+/// Distributes `target - sum(current)` in 1-minor-unit steps across `current`,
+/// keeping every element `>= min_allowed` and preferring elements with the
+/// largest rounding discrepancy against `exact`.
+pub(crate) fn distribute_rounding_residual(
+    current: &mut [Decimal],
+    exact: &[Decimal],
+    target: Decimal,
+    min_allowed: Decimal,
+    book_units: MinorUnits,
+    field: &str,
+    min_error_msg: &'static str,
+) -> Result<()> {
+    if current.is_empty() {
+        return Ok(());
+    }
+    let step = Decimal::new(1, u32::from(book_units.get()));
+    let sum: Decimal = current.iter().copied().sum();
+    let mut diff = target - sum;
+    if diff.is_zero() {
+        return Ok(());
+    }
+    if diff > Decimal::ZERO {
+        let mut order: Vec<usize> = (0..current.len()).collect();
+        order.sort_by(|&a, &b| {
+            (exact[b] - current[b])
+                .cmp(&(exact[a] - current[a]))
+                .then_with(|| current[b].cmp(&current[a]))
+                .then_with(|| a.cmp(&b))
+        });
+        let mut idx = 0;
+        while diff > Decimal::ZERO {
+            let pos = order[idx % order.len()];
+            current[pos] += step;
+            diff -= step;
+            idx += 1;
+        }
+    } else {
+        while diff < Decimal::ZERO {
+            let best = (0..current.len())
+                .filter(|&i| current[i] - step >= min_allowed)
+                .max_by(|&a, &b| {
+                    (current[a] - exact[a])
+                        .cmp(&(current[b] - exact[b]))
+                        .then_with(|| current[a].cmp(&current[b]))
+                        .then_with(|| a.cmp(&b))
+                })
+                .ok_or_else(|| invalid(field, min_error_msg))?;
+            current[best] -= step;
+            diff += step;
+        }
+    }
+    Ok(())
 }
 
 /// Computes the functional-currency amount cleared on a document's AR control
@@ -250,7 +315,13 @@ pub(crate) fn cleared_functional_amount(
     let converted = convert_positive(settled_txn, doc_rate, book_units, field)?;
     let step = Decimal::new(1, u32::from(book_units.get()));
     if converted.amount() >= rem_func {
-        let clamped = (rem_func - step).max(step);
+        let clamped = rem_func - step;
+        if clamped <= Decimal::ZERO {
+            return Err(invalid(
+                field,
+                "remaining book-currency balance is too small for a partial settlement; settle the full remaining balance",
+            ));
+        }
         return Money::new(clamped, book_units).map_err(|e| invalid(field, e.to_string()));
     }
     Ok(converted)
@@ -258,9 +329,8 @@ pub(crate) fn cleared_functional_amount(
 
 /// Builds the AR control line(s) for clearing `settled_txn` (`cleared_func` in
 /// book currency) at `doc_rate`. Emits a foreign line matching
-/// `Money::convert(settled_txn, doc_rate, book_units)` plus, when final
-/// settlement clears a 1-unit carrying rounding residual, a book-currency
-/// balancing line on the same control account so both currencies clear to zero.
+/// `Money::convert(settled_txn, doc_rate, book_units)` when positive, plus a
+/// book-currency balancing line when `cleared_func != converted`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ar_control_lines(
     account_id: i64,
@@ -281,23 +351,26 @@ pub(crate) fn ar_control_lines(
     }
     let converted = Money::convert(settled_txn.amount(), doc_rate, book_units)
         .map_err(|e| invalid("exchange_rate", e.to_string()))?;
-    let mut lines = vec![if is_credit {
-        NewLine::foreign_credit(
-            account_id,
-            currency_code,
-            doc_rate,
-            settled_txn.amount(),
-            converted,
-        )
-    } else {
-        NewLine::foreign_debit(
-            account_id,
-            currency_code,
-            doc_rate,
-            settled_txn.amount(),
-            converted,
-        )
-    }];
+    let mut lines = Vec::new();
+    if converted.is_positive() {
+        lines.push(if is_credit {
+            NewLine::foreign_credit(
+                account_id,
+                currency_code,
+                doc_rate,
+                settled_txn.amount(),
+                converted,
+            )
+        } else {
+            NewLine::foreign_debit(
+                account_id,
+                currency_code,
+                doc_rate,
+                settled_txn.amount(),
+                converted,
+            )
+        });
+    }
     let diff = cleared_func.amount() - converted.amount();
     if diff > Decimal::ZERO {
         let adj = Money::new(diff, book_units).map_err(|_| Error::Internal)?;
@@ -384,13 +457,34 @@ impl Receivables {
                 minor_units: book_units,
             });
         }
-        if !catalog_installed(client).await? {
+        let has_catalog = catalog_installed(client).await?;
+        self.resolve_foreign_currency_code(
+            client,
+            scope,
+            &candidate,
+            field,
+            allow_withdrawn,
+            has_catalog,
+        )
+        .await
+    }
+
+    pub(crate) async fn resolve_foreign_currency_code(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        candidate: &str,
+        field: &str,
+        allow_withdrawn: bool,
+        has_catalog: bool,
+    ) -> Result<ResolvedCurrency> {
+        if !has_catalog {
             return Ok(ResolvedCurrency {
-                code: candidate,
+                code: candidate.to_owned(),
                 minor_units: MinorUnits::new(2).expect("2 minor units"),
             });
         }
-        let Some(currency) = find_currency(client, scope, &candidate).await? else {
+        let Some(currency) = find_currency(client, scope, candidate).await? else {
             return Err(invalid(field, Unusable::Unknown.message()));
         };
         if currency.withdrawn && !allow_withdrawn {
@@ -573,4 +667,126 @@ impl Receivables {
             effective_rate_id: found.rate_id,
         })
     }
+}
+
+pub(crate) fn build_revenue_tax_lines(
+    lines: &mut Vec<NewLine>,
+    draft: &crate::Document,
+    credit: bool,
+    is_book: bool,
+    rate: Decimal,
+    func_tot: Money,
+    book_units: MinorUnits,
+) -> Result<()> {
+    let mut sum_func = Decimal::ZERO;
+    let mut primary_income: Option<(i64, Decimal, Decimal)> = None;
+    for (account, amount) in
+        crate::posting::group(draft.lines.iter().map(|l| (l.account_id, l.amount)))
+    {
+        if amount.is_zero() {
+            continue;
+        }
+        if is_book {
+            sum_func += amount.amount();
+            lines.push(if credit {
+                NewLine::debit(account, amount)
+            } else {
+                NewLine::credit(account, amount)
+            });
+        } else {
+            let func_amount = Money::convert(amount.amount(), rate, book_units)
+                .map_err(|e| invalid("exchange_rate", e.to_string()))?;
+            let candidate = (account, func_amount.amount(), amount.amount());
+            if primary_income
+                .is_none_or(|(_, best_f, best_t)| (candidate.1, candidate.2) > (best_f, best_t))
+            {
+                primary_income = Some(candidate);
+            }
+            if !func_amount.is_zero() {
+                sum_func += func_amount.amount();
+                lines.push(if credit {
+                    NewLine::foreign_debit(
+                        account,
+                        &draft.currency_code,
+                        rate,
+                        amount.amount(),
+                        func_amount,
+                    )
+                } else {
+                    NewLine::foreign_credit(
+                        account,
+                        &draft.currency_code,
+                        rate,
+                        amount.amount(),
+                        func_amount,
+                    )
+                });
+            }
+        }
+    }
+    if is_book {
+        for (account, amount) in
+            crate::posting::group(draft.tax_lines.iter().map(|l| (l.account_id, l.tax_amount)))
+        {
+            if amount.is_zero() {
+                continue;
+            }
+            sum_func += amount.amount();
+            lines.push(if credit {
+                NewLine::debit(account, amount)
+            } else {
+                NewLine::credit(account, amount)
+            });
+        }
+    } else {
+        for tax_line in &draft.tax_lines {
+            if tax_line.tax_amount.is_zero() {
+                continue;
+            }
+            let func_amount = Money::convert(tax_line.tax_amount.amount(), rate, book_units)
+                .map_err(|e| invalid("exchange_rate", e.to_string()))?;
+            if func_amount.is_zero() {
+                continue;
+            }
+            sum_func += func_amount.amount();
+            lines.push(if credit {
+                NewLine::foreign_debit(
+                    tax_line.account_id,
+                    &draft.currency_code,
+                    rate,
+                    tax_line.tax_amount.amount(),
+                    func_amount,
+                )
+            } else {
+                NewLine::foreign_credit(
+                    tax_line.account_id,
+                    &draft.currency_code,
+                    rate,
+                    tax_line.tax_amount.amount(),
+                    func_amount,
+                )
+            });
+        }
+        let diff = func_tot.amount() - sum_func;
+        if !diff.is_zero() {
+            let income_acct = primary_income
+                .map(|(id, _, _)| id)
+                .unwrap_or(draft.lines[0].account_id);
+            let adj = Money::new(diff.abs(), book_units).map_err(|_| Error::Internal)?;
+            if diff > Decimal::ZERO {
+                lines.push(if credit {
+                    NewLine::debit(income_acct, adj)
+                } else {
+                    NewLine::credit(income_acct, adj)
+                });
+            } else {
+                lines.push(if credit {
+                    NewLine::credit(income_acct, adj)
+                } else {
+                    NewLine::debit(income_acct, adj)
+                });
+            }
+        }
+    }
+    Ok(())
 }

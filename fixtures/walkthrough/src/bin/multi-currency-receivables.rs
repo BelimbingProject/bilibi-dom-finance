@@ -16,6 +16,8 @@ use rust_decimal::Decimal;
 use serde_json::json;
 use std::sync::Arc;
 
+#[path = "../multi_currency_receivables_regressions.rs"]
+mod regressions;
 #[path = "../multi_currency_receivables_ui.rs"]
 mod ui;
 use ui::expect_field;
@@ -156,44 +158,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         new.retained_earnings = retained;
         ledger.create_account(db, &manager, 1, &new).await?;
     }
-    let fx_gain_acct = ledger
-        .create_account(
-            db,
-            &manager,
-            1,
-            &NewAccount::new("4800", "Realized FX Gain", AccountType::Income),
-        )
-        .await?;
-    let fx_loss_acct = ledger
-        .create_account(
-            db,
-            &manager,
-            1,
-            &NewAccount::new("5800", "Realized FX Loss", AccountType::Expense),
-        )
-        .await?;
-    let disc_acct = ledger
-        .create_account(
-            db,
-            &manager,
-            1,
-            &NewAccount::new("4900", "Cash Discounts Allowed", AccountType::Income),
-        )
-        .await?;
-    let inactive_exp = ledger
-        .create_account(
-            db,
-            &manager,
-            1,
-            &NewAccount::new("5899", "Retired FX Account", AccountType::Expense),
-        )
-        .await?;
+    let mut extra_ids = Vec::new();
+    for (code, name, kind) in [
+        ("4800", "Realized FX Gain", AccountType::Income),
+        ("5800", "Realized FX Loss", AccountType::Expense),
+        ("4900", "Cash Discounts Allowed", AccountType::Income),
+        ("5899", "Retired FX Account", AccountType::Expense),
+    ] {
+        extra_ids.push(
+            ledger
+                .create_account(db, &manager, 1, &NewAccount::new(code, name, kind))
+                .await?
+                .id,
+        );
+    }
+    let [fx_gain_id, fx_loss_id, disc_acct_id, inactive_exp_id] =
+        extra_ids.try_into().expect("four extra accounts");
     ledger
         .update_account(
             db,
             &manager,
             1,
-            inactive_exp.id,
+            inactive_exp_id,
             &AccountChange {
                 active: Some(false),
                 ..Default::default()
@@ -236,7 +222,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     for (from, eff, rate) in [
-        ("USD", date(2026, 10, 1), "4.4000"),
+        ("USD", date(2026, 10, 3), "4.4000"),
         ("USD", date(2026, 10, 5), "4.4200"),
         ("USD", date(2026, 10, 12), "4.5000"),
         ("USD", date(2026, 10, 20), "4.3500"),
@@ -293,7 +279,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &json!({
                 "receivable_account_id": control,
                 "income_account_id": revenue,
-                "cash_discount_account_id": disc_acct.id,
+                "cash_discount_account_id": disc_acct_id,
                 "invoice_layout": {"address": "12 Market Way, Kuala Lumpur"}
             }),
         )
@@ -317,45 +303,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             db,
             &manager,
             1,
-            &json!({"realized_fx_loss_account_id": inactive_exp.id}),
+            &json!({"realized_fx_loss_account_id": inactive_exp_id}),
         )
         .await,
         "realized_fx_loss_account_id",
         "inactive",
     );
 
-    let inv_series = ar
-        .create_series(
-            db,
-            &manager,
-            1,
-            &json!({"code": "INV", "name": "Invoices", "kind": "invoice", "prefix": "INV-", "number_width": 4}),
-        )
-        .await?;
-    let open_series = ar
-        .create_series(
-            db,
-            &manager,
-            1,
-            &json!({"code": "OPN", "name": "Opening AR", "kind": "invoice", "prefix": "OPN-", "number_width": 4}),
-        )
-        .await?;
-    let cn_series = ar
-        .create_series(
-            db,
-            &manager,
-            1,
-            &json!({"code": "CN", "name": "Credit notes", "kind": "credit_note", "prefix": "CN-", "number_width": 4}),
-        )
-        .await?;
-    let rct_series = ar
-        .create_series(
-            db,
-            &manager,
-            1,
-            &json!({"code": "RCT", "name": "Receipts", "kind": "payment", "prefix": "RCT-", "number_width": 4}),
-        )
-        .await?;
+    let mut series_ids = Vec::new();
+    for (code, name, kind, prefix) in [
+        ("INV", "Invoices", "invoice", "INV-"),
+        ("OPN", "Opening AR", "invoice", "OPN-"),
+        ("CN", "Credit notes", "credit_note", "CN-"),
+        ("RCT", "Receipts", "payment", "RCT-"),
+    ] {
+        series_ids.push(
+            ar.create_series(
+                db,
+                &manager,
+                1,
+                &json!({"code": code, "name": name, "kind": kind, "prefix": prefix, "number_width": 4}),
+            )
+            .await?
+            .id,
+        );
+    }
+    let [inv_series_id, open_series_id, cn_series_id, rct_series_id] =
+        series_ids.try_into().expect("four series");
     let tax6 = ar
         .create_tax_code(
             db,
@@ -430,7 +404,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "company_id": 1,
                     "source_reference": "BAD-FX-OPEN",
                     "currency_code": "MYR",
-                    "series_id": open_series.id,
+                    "series_id": open_series_id,
                     "opening_account_classifications": classifications,
                     "csv": format!("{fx_hdr}\nS1,{},OLD-1,2026-09-15,2026-10-15,1000.00,1000.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,4.4000,6520.00\n", cust_us.code)
                 }),
@@ -454,7 +428,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "company_id": 1,
                 "source_reference": "FX-OPEN-2026",
                 "currency_code": "MYR",
-                "series_id": open_series.id,
+                "series_id": open_series_id,
                 "part": part,
                 "part_count": 2,
                 "opening_account_classifications": classifications,
@@ -474,7 +448,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "company_id": 1,
             "source_reference": "FX-OPEN-2026",
             "currency_code": "MYR",
-            "series_id": open_series.id,
+            "series_id": open_series_id,
             "staged": true,
             "opening_account_classifications": classifications,
             "csv": ""
@@ -511,7 +485,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &manager,
             1,
             &json!({
-                "series_id": rct_series.id,
+                "series_id": rct_series_id,
                 "customer_id": cust_us.id,
                 "currency_code": "USD",
                 "exchange_rate": "4.5000",
@@ -532,13 +506,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &manager,
             1,
             &json!({
-                "realized_fx_gain_account_id": fx_gain_acct.id,
-                "realized_fx_loss_account_id": fx_loss_acct.id
+                "realized_fx_gain_account_id": fx_gain_id,
+                "realized_fx_loss_account_id": fx_loss_id
             }),
         )
         .await?;
-    assert_eq!(setup.realized_fx_gain_account_id, Some(fx_gain_acct.id));
-    assert_eq!(setup.realized_fx_loss_account_id, Some(fx_loss_acct.id));
+    assert_eq!(setup.realized_fx_gain_account_id, Some(fx_gain_id));
+    assert_eq!(setup.realized_fx_loss_account_id, Some(fx_loss_id));
     let changes = ar
         .list_setup_changes(db, &manager, 1, &Default::default())
         .await?;
@@ -572,7 +546,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "cash_account_id": bank,
                 "effective_date": "2026-10-12",
                 "exchange_rate": "4.5000",
-                "amount": "100.00",
+                "amount": "80.00",
                 "reference": "REFUND-OPEN-USD-1"
             }),
         )
@@ -582,7 +556,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|n| dec(&n.to_string()))
         .or_else(|| refund_ev["realized_fx_gain_loss"].as_str().map(dec))
         .expect("refund realized_fx_gain_loss");
-    assert_eq!(refund_fx, dec("-10.00"));
+    assert_eq!(refund_fx, dec("-8.00"));
     let refund_id = refund_ev["id"].as_i64().expect("refund settlement id");
     ar.reverse_settlement(
         db,
@@ -602,7 +576,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &manager,
             1,
             &json!({
-                "series_id": rct_series.id,
+                "series_id": rct_series_id,
                 "customer_id": cust_us.id,
                 "currency_code": "USD",
                 "rate_type": "spot",
@@ -633,7 +607,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             1,
             &json!({
                 "kind": "invoice",
-                "series_id": inv_series.id,
+                "series_id": inv_series_id,
                 "customer_id": cust_us.id,
                 "currency_code": "USD",
                 "issue_date": "2026-10-05",
@@ -662,7 +636,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &manager,
             1,
             &json!({
-                "series_id": rct_series.id,
+                "series_id": rct_series_id,
                 "customer_id": cust_us.id,
                 "currency_code": "USD",
                 "rate_type": "spot",
@@ -681,7 +655,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &manager,
             1,
             &json!({
-                "series_id": rct_series.id,
+                "series_id": rct_series_id,
                 "customer_id": cust_us.id,
                 "currency_code": "USD",
                 "rate_type": "spot",
@@ -715,7 +689,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &manager,
         1,
         &json!({
-            "series_id": rct_series.id,
+            "series_id": rct_series_id,
             "customer_id": cust_us.id,
             "currency_code": "USD",
             "exchange_rate": "4.3500",
@@ -734,7 +708,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             1,
             &json!({
                 "kind": "invoice",
-                "series_id": inv_series.id,
+                "series_id": inv_series_id,
                 "customer_id": cust_us.id,
                 "currency_code": "JPY",
                 "exchange_rate": "0.0310",
@@ -756,7 +730,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             1,
             &json!({
                 "kind": "credit_note",
-                "series_id": cn_series.id,
+                "series_id": cn_series_id,
                 "customer_id": cust_us.id,
                 "credited_document_id": jpy_inv.id,
                 "issue_date": "2026-10-08",
@@ -775,12 +749,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &manager,
         &ar,
         &contracts,
-        inv_series.id,
-        rct_series.id,
+        inv_series_id,
+        rct_series_id,
         cust_us.id,
         term_2_10.id,
         bank,
         &jpy_inv,
+    )
+    .await?;
+    regressions::verify_review_regressions(
+        db,
+        &regressions::RegressionCtx {
+            ledger: &ledger,
+            ar: &ar,
+            plans: &plans,
+            checker_auth: &checker_auth,
+            manager: &manager,
+            inv_series_id,
+            open_series_id,
+            rct_series_id,
+            cust_us_id: cust_us.id,
+            cust_us_code: &cust_us.code,
+            cust_jp_code: &cust_jp.code,
+            control,
+            revenue,
+            tax_payable,
+            tax6_id: tax6.id,
+            term_2_10_id: term_2_10.id,
+            bank,
+            open_usd_cr_id: open_usd_cr.id,
+        },
     )
     .await?;
 

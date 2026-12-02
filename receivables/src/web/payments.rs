@@ -413,7 +413,7 @@ impl Payments {
             .collect();
         match self.list.sort_by.as_deref() {
             Some("payment_date") => rows.sort_by(|a, b| a.payment_date.cmp(&b.payment_date)),
-            Some("amount") => rows.sort_by_key(|p| p.amount.amount()),
+            Some("amount") => rows.sort_by_key(|p| p.functional_amount.amount()),
             _ => rows.sort_by_key(|p| p.id),
         }
         if self.list.sort_dir == Some(SortDir::Desc) {

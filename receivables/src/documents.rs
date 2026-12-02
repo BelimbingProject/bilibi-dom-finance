@@ -20,6 +20,7 @@ pub(super) struct Prepared {
     pub before: Option<Value>,
     pub after: Value,
     pub replacement: Option<(Vec<Value>, Vec<Value>)>,
+    pub tax_updates: Vec<(Value, Value)>,
     pub facts: Value,
 }
 
@@ -401,26 +402,25 @@ impl Receivables {
             .as_ref()
             .and_then(|o| o["currency_code"].as_str())
             .is_some_and(|c| c == resolved_currency.code);
-        let has_rate_attr =
-            attrs.get("exchange_rate").is_some() || attrs.get("rate_type").is_some();
-        let (explicit_rate, explicit_rate_type) = if has_rate_attr {
-            (
-                crate::fx::parse_exchange_rate(attrs.get("exchange_rate"), "exchange_rate")?,
-                crate::fx::parse_rate_type(attrs.get("rate_type"), "rate_type")?,
-            )
-        } else if currency_unchanged {
-            let old_ref = old.as_ref().expect("existing draft");
-            if old_ref["rate_type"].is_null() && !old_ref["exchange_rate"].is_null() {
-                (
-                    Some(store::decode::<Decimal>(old_ref["exchange_rate"].clone())?),
-                    None,
-                )
+        let parsed_rate =
+            crate::fx::parse_exchange_rate(attrs.get("exchange_rate"), "exchange_rate")?;
+        let parsed_rate_type = crate::fx::parse_rate_type(attrs.get("rate_type"), "rate_type")?;
+        let (explicit_rate, explicit_rate_type) =
+            if parsed_rate.is_some() || parsed_rate_type.is_some() {
+                (parsed_rate, parsed_rate_type)
+            } else if currency_unchanged {
+                let old_ref = old.as_ref().expect("existing draft");
+                if old_ref["rate_type"].is_null() && !old_ref["exchange_rate"].is_null() {
+                    (
+                        Some(store::decode::<Decimal>(old_ref["exchange_rate"].clone())?),
+                        None,
+                    )
+                } else {
+                    (None, old_ref["rate_type"].as_str().map(str::to_owned))
+                }
             } else {
-                (None, old_ref["rate_type"].as_str().map(str::to_owned))
-            }
-        } else {
-            (None, None)
-        };
+                (None, None)
+            };
         let issue_date_parsed = data["issue_date"]
             .as_str()
             .and_then(|d| d.parse::<jiff::civil::Date>().ok());
@@ -441,12 +441,14 @@ impl Receivables {
         } else {
             None
         };
+        let mut tax_updates = Vec::new();
+        let mut computed_func_tax = Money::ZERO;
         // None preserves the stored lines AND their frozen tax/account snapshots.
         let replacement = if !attrs["lines"].is_null() || id.is_none() {
             let tax_codes = store::list(client, TAX, tenant, company).await?;
             let (lines, mut taxes, subtotal, tax_total, total) =
                 calculate(&attrs["lines"], &setup, &chart, &tax_codes, txn_units)?;
-            apply_functional_taxes(
+            computed_func_tax = apply_functional_taxes(
                 &mut taxes,
                 &resolved_currency.code,
                 &book.currency_code,
@@ -481,7 +483,7 @@ impl Receivables {
                 &tax_codes,
                 txn_units,
             )?;
-            apply_functional_taxes(
+            computed_func_tax = apply_functional_taxes(
                 &mut taxes,
                 &resolved_currency.code,
                 &book.currency_code,
@@ -498,6 +500,30 @@ impl Receivables {
             data["subtotal"] = old_ref["subtotal"].clone();
             data["tax_total"] = old_ref["tax_total"].clone();
             data["total"] = old_ref["total"].clone();
+            if let Some(doc_id) = id {
+                let existing_rows = client
+                    .query(
+                        "SELECT to_jsonb(t) FROM finance_receivables_document_tax_lines t WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY id",
+                        &[&tenant, &company, &doc_id],
+                    )
+                    .await?;
+                let before_taxes: Vec<Value> =
+                    existing_rows.into_iter().map(|r| r.get(0)).collect();
+                let mut after_taxes = before_taxes.clone();
+                computed_func_tax = apply_functional_taxes(
+                    &mut after_taxes,
+                    &resolved_currency.code,
+                    &book.currency_code,
+                    resolved_rate.exchange_rate,
+                    txn_units,
+                    book.minor_units,
+                )?;
+                for (b, a) in before_taxes.into_iter().zip(after_taxes) {
+                    if a != b {
+                        tax_updates.push((b, a));
+                    }
+                }
+            }
             None
         };
         let subtotal = stored_money(&data["subtotal"], txn_units)?;
@@ -511,8 +537,8 @@ impl Receivables {
             } else {
                 crate::fx::convert_document_totals(
                     subtotal,
-                    tax_total,
                     total,
+                    computed_func_tax,
                     rate,
                     book.minor_units,
                 )?
@@ -543,6 +569,7 @@ impl Receivables {
             before: old,
             after: data,
             replacement,
+            tax_updates,
             // Normalized replacement lines already bind any defaults used.
             // Header-only edits never depend on the setup's account choices.
             facts: json!({"book":book,"accounts":accounts,"series":series,"customer":customer,"document":before}),
@@ -561,6 +588,7 @@ impl Receivables {
             before: old,
             after: data,
             replacement,
+            tax_updates,
             ..
         } = self
             .prepare_draft(tx.sql(), scope, company, id, attrs)
@@ -591,6 +619,19 @@ impl Receivables {
                                 store::save(sql, table, tenant, company, None, row, &mut changes)
                                     .await?;
                             }
+                        }
+                    } else {
+                        for (old_tax, new_tax) in tax_updates {
+                            store::save(
+                                sql,
+                                TAX_LINES,
+                                tenant,
+                                company,
+                                Some(old_tax),
+                                new_tax,
+                                &mut changes,
+                            )
+                            .await?;
                         }
                     }
                     Ok((id, changes))

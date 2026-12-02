@@ -14,7 +14,8 @@ pub(super) fn apply_functional_taxes(
     rate: Option<Decimal>,
     txn_units: MinorUnits,
     book_units: MinorUnits,
-) -> Result<()> {
+) -> Result<Money> {
+    let mut func_tax_sum = Decimal::ZERO;
     for row in taxes {
         let taxable = stored_money(&row["taxable_amount"], txn_units)?;
         let tax = stored_money(&row["tax_amount"], txn_units)?;
@@ -30,10 +31,13 @@ pub(super) fn apply_functional_taxes(
         } else {
             (Money::ZERO, Money::ZERO)
         };
+        func_tax_sum = func_tax_sum
+            .checked_add(func_tax.amount())
+            .ok_or_else(|| invalid("exchange_rate", "must be less than 1E+16"))?;
         row["functional_taxable_amount"] = json!(func_taxable);
         row["functional_tax_amount"] = json!(func_tax);
     }
-    Ok(())
+    Money::new(func_tax_sum, book_units).map_err(|e| invalid("exchange_rate", e.to_string()))
 }
 
 pub(super) type Calculation = (Vec<Value>, Vec<Value>, Money, Money, Money);

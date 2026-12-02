@@ -356,7 +356,7 @@ impl Credits {
                             ))
                             .id("credit-exchange_rate")
                             .attr("inputmode", "decimal")
-                            .hint("Optional override; leave empty to use the recorded spot rate or the credit's booking rate.")
+                            .hint("Optional override; leave empty to use the recorded spot rate for the refund date.")
                             .value(d.values.get("exchange_rate").cloned().unwrap_or_default())
                             .errors(d.fields.get("exchange_rate").cloned().unwrap_or_default()),
                     )?);

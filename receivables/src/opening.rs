@@ -354,6 +354,11 @@ impl Receivables {
                 );
             }
         }
+        let has_catalog = crate::fx::catalog_installed(c).await?;
+        let mut currency_cache: std::collections::HashMap<String, crate::fx::ResolvedCurrency> =
+            std::collections::HashMap::new();
+        let mut spot_rate_cache: std::collections::HashMap<(String, jiff::civil::Date), Decimal> =
+            std::collections::HashMap::new();
         let mut seen = BTreeSet::new();
         let mut documents = BTreeSet::new();
         let mut rows = vec![];
@@ -408,24 +413,29 @@ impl Receivables {
             if row[12].is_empty() {
                 return Err(fail("currency_code is required"));
             }
-            let resolved_currency = self
-                .resolve_currency(
-                    c,
-                    s,
-                    Some(&json!(row[12])),
-                    "",
-                    &book.currency_code,
-                    book.minor_units,
-                    "csv",
-                    false,
-                )
-                .await
-                .map_err(|e| match e {
-                    ReceivableError::Invalid(fields) => {
-                        fail(&format!("currency_code {}", fields[0].message))
-                    }
-                    other => other,
-                })?;
+            let norm_code = bilibi_currency::normalize(row[12]).ok_or_else(|| {
+                fail("currency_code must be a three-letter ISO 4217 currency code")
+            })?;
+            let resolved_currency = if norm_code == book.currency_code {
+                crate::fx::ResolvedCurrency {
+                    code: book.currency_code.clone(),
+                    minor_units: book.minor_units,
+                }
+            } else if let Some(cached) = currency_cache.get(&norm_code) {
+                cached.clone()
+            } else {
+                let resolved = self
+                    .resolve_foreign_currency_code(c, s, &norm_code, "csv", false, has_catalog)
+                    .await
+                    .map_err(|e| match e {
+                        ReceivableError::Invalid(fields) => {
+                            fail(&format!("currency_code {}", fields[0].message))
+                        }
+                        other => other,
+                    })?;
+                currency_cache.insert(norm_code, resolved.clone());
+                resolved
+            };
             let is_book = resolved_currency.code == book.currency_code;
             if !is_book && !is_fx_header {
                 return Err(fail(
@@ -516,24 +526,32 @@ impl Receivables {
                 let rate = match explicit_rate {
                     Some(r) => r,
                     None => {
-                        self.resolve_posting_rate(
-                            c,
-                            s,
-                            company,
-                            &resolved_currency.code,
-                            &book.currency_code,
-                            None,
-                            None,
-                            date,
-                        )
-                        .await
-                        .map_err(|e| match e {
-                            ReceivableError::Invalid(fields) => {
-                                fail(&format!("exchange_rate {}", fields[0].message))
-                            }
-                            other => other,
-                        })?
-                        .exchange_rate
+                        let key = (resolved_currency.code.clone(), date);
+                        if let Some(&cached_rate) = spot_rate_cache.get(&key) {
+                            cached_rate
+                        } else {
+                            let r = self
+                                .resolve_posting_rate(
+                                    c,
+                                    s,
+                                    company,
+                                    &resolved_currency.code,
+                                    &book.currency_code,
+                                    None,
+                                    None,
+                                    date,
+                                )
+                                .await
+                                .map_err(|e| match e {
+                                    ReceivableError::Invalid(fields) => {
+                                        fail(&format!("exchange_rate {}", fields[0].message))
+                                    }
+                                    other => other,
+                                })?
+                                .exchange_rate;
+                            spot_rate_cache.insert(key, r);
+                            r
+                        }
                     }
                 };
                 let expected_func_residual = crate::fx::convert_positive(

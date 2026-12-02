@@ -39,32 +39,35 @@ ALTER TABLE finance_receivables_documents
     ),
   ADD CONSTRAINT finance_receivables_documents_exchange_rate
     CHECK (
-      (
-        currency_code = functional_currency_code
-        AND exchange_rate IS NOT NULL
-        AND exchange_rate = 1
-        AND rate_type IS NULL
-        AND functional_subtotal = subtotal
-        AND functional_tax_total = tax_total
-        AND functional_total = total
-      )
-      OR (
-        currency_code <> functional_currency_code
-        AND (
-          (
-            status <> 'issued'
-            AND exchange_rate IS NULL
-            AND functional_subtotal = 0
-            AND functional_tax_total = 0
-            AND functional_total = 0
-          )
-          OR (
-            exchange_rate IS NOT NULL
-            AND exchange_rate > 0
-            AND functional_subtotal >= 0
-            AND functional_tax_total >= 0
-            AND functional_total >= 0
-            AND (status <> 'issued' OR (total > 0 AND functional_total > 0))
+      functional_subtotal + functional_tax_total = functional_total
+      AND (
+        (
+          currency_code = functional_currency_code
+          AND exchange_rate IS NOT NULL
+          AND exchange_rate = 1
+          AND rate_type IS NULL
+          AND functional_subtotal = subtotal
+          AND functional_tax_total = tax_total
+          AND functional_total = total
+        )
+        OR (
+          currency_code <> functional_currency_code
+          AND (
+            (
+              status <> 'issued'
+              AND exchange_rate IS NULL
+              AND functional_subtotal = 0
+              AND functional_tax_total = 0
+              AND functional_total = 0
+            )
+            OR (
+              exchange_rate IS NOT NULL
+              AND exchange_rate > 0
+              AND functional_subtotal >= 0
+              AND functional_tax_total >= 0
+              AND functional_total >= 0
+              AND (status <> 'issued' OR (total > 0 AND functional_total > 0))
+            )
           )
         )
       )
@@ -308,7 +311,10 @@ BEGIN
                            WHERE document_id = NEW.id)
       OR NEW.tax_total <> COALESCE((SELECT sum(tax_amount)
                                     FROM finance_receivables_document_tax_lines
-                                    WHERE document_id = NEW.id), 0) THEN
+                                    WHERE document_id = NEW.id), 0)
+      OR NEW.functional_tax_total <> COALESCE((SELECT sum(functional_tax_amount)
+                                               FROM finance_receivables_document_tax_lines
+                                               WHERE document_id = NEW.id), 0) THEN
       RAISE EXCEPTION 'document % totals do not equal its lines', NEW.id
         USING ERRCODE = 'check_violation';
     END IF;

@@ -223,6 +223,77 @@ impl Receivables {
         if inputs.is_empty() {
             return Err(invalid("allocations", "needs at least one invoice"));
         }
+        let requests_discount = |input: &Value| {
+            let apply = matches!(
+                input.get("apply_cash_discount"),
+                Some(Value::Bool(true)) | Some(Value::String(_))
+            );
+            let has_term = input
+                .get("cash_discount_term_id")
+                .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()));
+            let has_amount = input
+                .get("discount_amount")
+                .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()));
+            apply || has_term || has_amount
+        };
+        let any_discount = inputs.iter().any(requests_discount);
+        let discount_terms = if any_discount {
+            crate::cash_discounts::load_terms_map(client, tenant, company).await?
+        } else {
+            std::collections::HashMap::new()
+        };
+        let discounted_doc_ids: Vec<i64> = if any_discount {
+            inputs
+                .iter()
+                .filter(|input| requests_discount(input))
+                .filter_map(|input| {
+                    input.get("document_id").and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                    })
+                })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let prior_allocations = crate::cash_discounts::load_prior_allocations(
+            client,
+            tenant,
+            company,
+            &discounted_doc_ids,
+            &resolved_currency.code,
+            txn_units,
+        )
+        .await?;
+
+        let requested_doc_ids: Vec<i64> = inputs
+            .iter()
+            .filter_map(|input| {
+                input.get("document_id").and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                })
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut outstanding_by_doc: std::collections::HashMap<i64, (Decimal, Decimal)> =
+            std::collections::HashMap::with_capacity(requested_doc_ids.len());
+        if !requested_doc_ids.is_empty() {
+            for row in client
+                .query(
+                    "SELECT d.id, finance_receivables_outstanding(d.id), finance_receivables_functional_outstanding(d.id) \
+                     FROM finance_receivables_documents d \
+                     WHERE d.tenant_id = $1 AND d.company_id = $2 AND d.id = ANY($3)",
+                    &[&tenant, &company, &requested_doc_ids],
+                )
+                .await?
+            {
+                outstanding_by_doc.insert(row.get(0), (row.get(1), row.get(2)));
+            }
+        }
 
         let mut seen = BTreeSet::new();
         let mut drafted: Vec<DraftedAllocation> = Vec::new();
@@ -292,9 +363,6 @@ impl Receivables {
                     )
                 })?;
                 let resolved = crate::cash_discounts::resolve_allocation_discount(
-                    client,
-                    tenant,
-                    company,
                     input,
                     allocated,
                     &invoice,
@@ -303,18 +371,11 @@ impl Receivables {
                     &chart,
                     date,
                     txn_units,
-                )
-                .await?;
+                    &discount_terms,
+                    prior_allocations.get(&id).map(Vec::as_slice).unwrap_or(&[]),
+                )?;
                 let inv_rate = invoice.exchange_rate.unwrap_or(Decimal::ONE);
-                let rem_row = client
-                    .query_opt(
-                        "SELECT finance_receivables_outstanding($1), finance_receivables_functional_outstanding($1)",
-                        &[&id],
-                    )
-                    .await?
-                    .ok_or(Error::Internal)?;
-                let rem_txn: Decimal = rem_row.get(0);
-                let rem_func: Decimal = rem_row.get(1);
+                let &(rem_txn, rem_func) = outstanding_by_doc.get(&id).ok_or(Error::Internal)?;
                 let func_settled = if is_book {
                     resolved.settled_amount
                 } else {
@@ -340,12 +401,8 @@ impl Receivables {
                 let func_disc = if is_book || resolved.discount_amount.is_zero() {
                     resolved.discount_amount
                 } else {
-                    crate::fx::convert_positive(
-                        resolved.discount_amount,
-                        rate,
-                        book.minor_units,
-                        "discount_amount",
-                    )?
+                    Money::convert(resolved.discount_amount.amount(), rate, book.minor_units)
+                        .map_err(|e| invalid("discount_amount", e.to_string()))?
                 };
                 a["settled_amount"] = json!(resolved.settled_amount);
                 a["cash_received"] = json!(resolved.cash_received);
@@ -400,19 +457,30 @@ impl Receivables {
         }
 
         if !is_book {
-            let sum_cash: Decimal = drafted.iter().map(|d| d.func_cash.amount()).sum();
-            let cash_diff = payment_func_amount.amount() - sum_cash;
-            if !cash_diff.is_zero() {
-                let last = drafted.last_mut().expect("non-empty allocations");
-                let adjusted = last.func_cash.amount() + cash_diff;
-                last.func_cash = Money::new(adjusted, book.minor_units)
+            let step = Decimal::new(1, u32::from(book.minor_units.get()));
+            let mut cash_vals: Vec<Decimal> =
+                drafted.iter().map(|d| d.func_cash.amount()).collect();
+            let cash_exact: Vec<Decimal> = drafted
+                .iter()
+                .map(|d| {
+                    d.cash_txn
+                        .amount()
+                        .checked_mul(rate)
+                        .ok_or_else(|| invalid("exchange_rate", "converted amount overflows"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            crate::fx::distribute_rounding_residual(
+                &mut cash_vals,
+                &cash_exact,
+                payment_func_amount.amount(),
+                step,
+                book.minor_units,
+                "exchange_rate",
+                "converts an allocation's cash amount to zero in the book's currency",
+            )?;
+            for (d, val) in drafted.iter_mut().zip(cash_vals) {
+                d.func_cash = Money::new(val, book.minor_units)
                     .map_err(|e| invalid("exchange_rate", e.to_string()))?;
-                if !last.func_cash.is_positive() {
-                    return Err(invalid(
-                        "exchange_rate",
-                        "converts an allocation's cash amount to zero in the book's currency",
-                    ));
-                }
             }
 
             let disc_groups = group(
@@ -424,26 +492,38 @@ impl Receivables {
                 if group_disc_txn.is_zero() {
                     continue;
                 }
-                let target_func = crate::fx::convert_positive(
-                    *group_disc_txn,
-                    rate,
+                let target_func = Money::convert(group_disc_txn.amount(), rate, book.minor_units)
+                    .map_err(|e| invalid("discount_amount", e.to_string()))?;
+                let member_indices: Vec<usize> = drafted
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, d)| (d.disc_account == Some(*disc_acct)).then_some(i))
+                    .collect();
+                let mut group_vals: Vec<Decimal> = member_indices
+                    .iter()
+                    .map(|&i| drafted[i].func_disc.amount())
+                    .collect();
+                let group_exact: Vec<Decimal> = member_indices
+                    .iter()
+                    .map(|&i| {
+                        drafted[i]
+                            .disc_txn
+                            .amount()
+                            .checked_mul(rate)
+                            .ok_or_else(|| invalid("discount_amount", "converted amount overflows"))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                crate::fx::distribute_rounding_residual(
+                    &mut group_vals,
+                    &group_exact,
+                    target_func.amount(),
+                    Decimal::ZERO,
                     book.minor_units,
                     "discount_amount",
+                    "discount converts below zero in the book's currency",
                 )?;
-                let sum_disc: Decimal = drafted
-                    .iter()
-                    .filter(|d| d.disc_account == Some(*disc_acct))
-                    .map(|d| d.func_disc.amount())
-                    .sum();
-                let disc_diff = target_func.amount() - sum_disc;
-                if !disc_diff.is_zero() {
-                    let last = drafted
-                        .iter_mut()
-                        .rev()
-                        .find(|d| d.disc_account == Some(*disc_acct))
-                        .expect("discount group member");
-                    let adjusted = last.func_disc.amount() + disc_diff;
-                    last.func_disc = Money::new(adjusted, book.minor_units)
+                for (idx, val) in member_indices.into_iter().zip(group_vals) {
+                    drafted[idx].func_disc = Money::new(val, book.minor_units)
                         .map_err(|e| invalid("discount_amount", e.to_string()))?;
                 }
             }
@@ -531,7 +611,7 @@ impl Receivables {
             entry.1 = entry.1 + func_amt;
         }
         for (acct, (txn_amt, func_amt)) in grouped_discounts {
-            if txn_amt.is_zero() {
+            if txn_amt.is_zero() || (!is_book && func_amt.is_zero()) {
                 continue;
             }
             lines.push(if is_book {
