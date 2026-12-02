@@ -618,7 +618,8 @@ impl ReadHandler for Read {
                         let dimensions = store::list_dimensions(client, tenant, company, false)
                             .await
                             .map_err(invalid)?;
-                        let values = store::list_all_values(client, tenant, company)
+                        let value_ids = tags.iter().map(|tag| tag.value_id).collect::<Vec<_>>();
+                        let values = store::list_values_by_ids(client, tenant, company, &value_ids)
                             .await
                             .map_err(invalid)?;
                         let rules = store::list_rules(client, tenant, company, None)

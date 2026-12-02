@@ -248,11 +248,8 @@ pub(crate) async fn validate_line_dimensions_on(
     if tags.is_empty() && !dimensions.iter().any(|d| d.is_active) {
         return Ok(());
     }
-    let values = if tags.is_empty() {
-        Vec::new()
-    } else {
-        store::list_all_values(client, tenant, company_id).await?
-    };
+    let value_ids = tags.iter().map(|tag| tag.value_id).collect::<Vec<_>>();
+    let values = store::list_values_by_ids(client, tenant, company_id, &value_ids).await?;
     validate_line_dimensions_pure(
         &dimensions,
         &values,

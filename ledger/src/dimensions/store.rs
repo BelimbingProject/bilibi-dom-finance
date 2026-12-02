@@ -294,20 +294,27 @@ pub(crate) async fn list_values(
     rows.iter().map(value_from_row).collect()
 }
 
-pub(crate) async fn list_all_values(
+pub(crate) async fn list_values_by_ids(
     client: &dyn OperationClient,
     tenant: i64,
     company_id: i64,
+    value_ids: &[i64],
 ) -> Result<Vec<DimensionValue>> {
+    let mut value_ids = value_ids.to_vec();
+    value_ids.sort_unstable();
+    value_ids.dedup();
+    if value_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let rows = client
         .query(
             &format!(
                 "SELECT {} FROM finance_ledger_dimension_values \
-                 WHERE tenant_id=$1 AND company_id=$2 \
+                 WHERE tenant_id=$1 AND company_id=$2 AND id = ANY($3) \
                  ORDER BY dimension_id ASC, code ASC",
                 value_select()
             ),
-            &[&tenant, &company_id],
+            &[&tenant, &company_id, &value_ids],
         )
         .await?;
     rows.iter().map(value_from_row).collect()
