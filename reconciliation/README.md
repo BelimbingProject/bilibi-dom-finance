@@ -46,7 +46,7 @@ Resolve the `Reconciliation` service (`finance/reconciliation.reconciliation`) a
 | `post_statement_line` | `finance.reconciliation.statement-lines.post` | Posts an unmatched line as a `charge` or `interest` entry the line owns (using Ledger's spot exchange rate or an explicit `exchange_rate` for foreign-currency accounts), matched to it |
 | `reverse_statement_line` | `finance.reconciliation.statement-lines.manage` | Unmatches a posted line and reverses its entry through the owner path, with a needed reason |
 
-Agent contracts (`src/operations.rs` and `src/opening_operations.rs`) expose the reviewed operations for agents and pages: `finance.reconciliation.bank_account.{list,get,create,update}`, `finance.reconciliation.unmatched.list`, `finance.reconciliation.reconciliation.{preview,get}`, `finance.reconciliation.statement_line.post`, and `finance.reconciliation.opening.{import,match,unmatch}`.
+Agent contracts (`src/operations/` and `src/opening_operations.rs`) expose the reviewed operations for agents and pages: `finance.reconciliation.bank_account.{list,get,create,update}`, `finance.reconciliation.unmatched.list`, `finance.reconciliation.reconciliation.{preview,get}`, `finance.reconciliation.statement_line.post`, and `finance.reconciliation.opening.{import,match,unmatch}`.
 
 Lists page by `PageOptions` (`limit` 1 to 500, 100 by default; `after`, the last id read); anything else is `InvalidOption`.
 
