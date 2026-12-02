@@ -27,6 +27,22 @@ pub(super) struct CurrencyOption {
     pub minor_units: MinorUnits,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct CurrencyOptions {
+    reference: String,
+    currencies: Vec<CurrencyOption>,
+}
+
+impl CurrencyOptions {
+    pub(super) fn unavailable(&self) -> bool {
+        self.reference == "unavailable"
+    }
+
+    pub(super) fn choices(&self) -> Vec<Choice> {
+        self.currencies.iter().map(CurrencyOption::choice).collect()
+    }
+}
+
 impl CurrencyOption {
     /// Mirrors Core Currency's `Currency::choice`: ISO code and name with the
     /// primary common name in the label and extra common names in the muted
@@ -89,11 +105,11 @@ impl Pages {
         db: &mut Db,
         scope: &Scope,
         book: Option<&BookCurrency>,
-    ) -> Vec<CurrencyOption> {
+    ) -> CurrencyOptions {
         let Some(company) = scope.current_company().map(|c| c.get()) else {
-            return Vec::new();
+            return CurrencyOptions::default();
         };
-        let mut out = Vec::new();
+        let mut options = CurrencyOptions::default();
         if let Ok(value) = self
             .contracts
             .read(
@@ -104,6 +120,10 @@ impl Pages {
             )
             .await
         {
+            options.reference = value["result"]["reference"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
             for item in value["result"]["currencies"]
                 .as_array()
                 .into_iter()
@@ -120,7 +140,7 @@ impl Pages {
                         .flatten()
                         .filter_map(|v| v.as_str().map(str::to_owned))
                         .collect();
-                    out.push(CurrencyOption {
+                    options.currencies.push(CurrencyOption {
                         code: code.to_owned(),
                         name: name.to_owned(),
                         common_names,
@@ -129,9 +149,9 @@ impl Pages {
                 }
             }
         }
-        if out.is_empty() {
+        if !options.unavailable() && options.currencies.is_empty() {
             if let Some(b) = book {
-                out.push(CurrencyOption {
+                options.currencies.push(CurrencyOption {
                     code: b.code.clone(),
                     name: b.code.clone(),
                     common_names: vec![],
@@ -139,7 +159,7 @@ impl Pages {
                 });
             }
         }
-        out
+        options
     }
 
     /// Builds a currency-code -> minor-units map for formatting amounts.
@@ -150,7 +170,7 @@ impl Pages {
         book: Option<&BookCurrency>,
     ) -> UnitsMap {
         let mut map = UnitsMap::new();
-        for opt in self.currency_options(db, scope, book).await {
+        for opt in self.currency_options(db, scope, book).await.currencies {
             map.insert(opt.code, opt.minor_units);
         }
         if let Some(b) = book {
@@ -205,11 +225,6 @@ impl Pages {
             .to_owned();
         Some((rate, effective))
     }
-}
-
-/// Searchable Combobox choices for currencies.
-pub(super) fn currency_choices(options: &[CurrencyOption]) -> Vec<Choice> {
-    options.iter().map(CurrencyOption::choice).collect()
 }
 
 /// Resolves minor units for a currency code from a loaded map.

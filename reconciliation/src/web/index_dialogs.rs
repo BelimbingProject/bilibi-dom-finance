@@ -66,12 +66,47 @@ fn account_label(chart: &[Account], id: i64) -> String {
     )
 }
 
+fn currency_control(
+    id: &str,
+    currencies: &fx::CurrencyOptions,
+    value: &str,
+    field_errors: Vec<String>,
+) -> Result<Html> {
+    if currencies.unavailable() {
+        render(
+            Field::in_form("bank_account", "currency_code")
+                .id(id)
+                .label("Currency code")
+                .value(value)
+                .required()
+                .hint("The currency list is not installed, so Bilibi cannot check this code. Enter three letters, like USD. Fixed once statements or postings exist.")
+                .errors(field_errors)
+                .attr("maxlength", "3"),
+        )
+    } else {
+        render(
+            Combobox::new(id, "bank_account[currency_code]")
+                .label("Currency *")
+                .aria_label("Currency")
+                .placeholder("Search currencies")
+                .value(value)
+                .options(currencies.choices())
+                .hint("Fixed once statements or postings exist.")
+                .errors(field_errors)
+                .attrs(Attrs {
+                    required: true,
+                    ..Attrs::default()
+                }),
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn new_dialog(
     company_name: &str,
     chart: &[Account],
     taken: &[i64],
-    currencies: &[fx::CurrencyOption],
+    currencies: &fx::CurrencyOptions,
     name: &str,
     ledger: &str,
     currency: &str,
@@ -120,19 +155,11 @@ pub(super) fn new_dialog(
             ..Attrs::default()
         }),
     )?);
-    body.push(&render(
-        Combobox::new("bank-account-currency", "bank_account[currency_code]")
-            .label("Currency *")
-            .aria_label("Currency")
-            .placeholder("Choose a currency")
-            .value(currency)
-            .options(fx::currency_choices(currencies))
-            .hint("Fixed once statements or postings exist.")
-            .errors(errors(errors_list, "currency_code"))
-            .attrs(Attrs {
-                required: true,
-                ..Attrs::default()
-            }),
+    body.push(&currency_control(
+        "bank-account-currency",
+        currencies,
+        currency,
+        errors(errors_list, "currency_code"),
     )?);
     let form = Form {
         id: "bank-account-new-form",
@@ -159,7 +186,7 @@ pub(super) fn new_dialog(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn edit_dialog(
     chart: &[Account],
-    currencies: &[fx::CurrencyOption],
+    currencies: &fx::CurrencyOptions,
     account: &BankAccount,
     name: &str,
     currency: &str,
@@ -198,19 +225,11 @@ pub(super) fn edit_dialog(
             .errors(errors(errors_list, "name")),
     )?);
     if !currency_locked {
-        body.push(&render(
-            Combobox::new("bank-account-edit-currency", "bank_account[currency_code]")
-                .label("Currency *")
-                .aria_label("Currency")
-                .placeholder("Choose a currency")
-                .value(currency)
-                .options(fx::currency_choices(currencies))
-                .hint("Fixed once statements or postings exist.")
-                .errors(errors(errors_list, "currency_code"))
-                .attrs(Attrs {
-                    required: true,
-                    ..Attrs::default()
-                }),
+        body.push(&currency_control(
+            "bank-account-edit-currency",
+            currencies,
+            currency,
+            errors(errors_list, "currency_code"),
         )?);
     }
     for (key, dom, title, kind, value, hint) in [

@@ -54,7 +54,7 @@ The eight capability keys are Bilimbi's, verbatim, all granted to `tenant_owner`
 
 ## Multi-currency bank accounts
 
-Each bank account stores an active ISO 4217 `currency_code` from Core Currency (defaulting to the company's book currency) alongside `book_currency_code`. Choosing a currency marks it used in Core Currency on the same write; once statements, matches, reconciliations, opening bridges, or ledger postings exist for a bank account, its currency is locked by both the facade and PostgreSQL triggers.
+Each bank account stores an active ISO 4217 `currency_code` from Core Currency (defaulting to the company's book currency) alongside `book_currency_code`. Choosing a currency marks it used in Core Currency on the same write. Once a statement, match, reconciliation, opening bridge, or ledger posting exists, the facade refuses a currency change. PostgreSQL triggers also refuse a change once Reconciliation activity exists, but they do not inspect Ledger postings.
 
 Statement amounts, matching balances, and reconciliation figures are held as `Money` in the bank account's currency minor units (for example, 2 decimal places for USD/SGD/EUR/CNY and 0 decimal places for JPY). Functional-currency equivalents are held in the company's book currency minor units and stored alongside transaction amounts on match entries, statement-line postings, reconciliations, and opening bridges. A stored amount is read back with `Money::new(value, MinorUnits::new(4))` (the columns are `numeric(20,4)`), since the ledger keeps `Money::stored` private.
 
@@ -141,7 +141,7 @@ The migration `finance-reconciliation-001-reconciliation` creates `finance_recon
   difference; an `abandoned` one its reason; items are inserted only in the
   transaction that finalises.
 
-A statement's `import_mapping` is NOT NULL here: a fresh Bilibi schema has no statement imported before the mapping was kept (Bilimbi's column is nullable for those). A bank account's is nullable (`003-mapping-on-first-import`): an account added without one has its columns mapped on its first import. `finance-reconciliation-004-multi-currency` adds `currency_code` and `book_currency_code` to bank accounts, statements, match entries, reconciliations, and opening bridges; adds `exchange_rate` and `functional_amount` / `functional_book_balance` provenance columns with `CHECK` constraints (`exchange_rate > 0`, book-currency `exchange_rate = 1`, currency-match triggers, and currency immutability once activity exists); and creates the append-only `finance_reconciliation_statement_line_postings` provenance table.
+A statement's `import_mapping` is NOT NULL here: a fresh Bilibi schema has no statement imported before the mapping was kept (Bilimbi's column is nullable for those). A bank account's is nullable (`003-mapping-on-first-import`): an account added without one has its columns mapped on its first import. `finance-reconciliation-004-multi-currency` adds `currency_code` and `book_currency_code` to bank accounts, statements, match entries, reconciliations, and opening bridges; adds `exchange_rate` and `functional_amount` / `functional_book_balance` provenance columns with `CHECK` constraints (`exchange_rate > 0`, book-currency `exchange_rate = 1`, currency-match triggers, and currency immutability once Reconciliation activity exists); and creates the append-only `finance_reconciliation_statement_line_postings` provenance table.
 
 ## Bank account pages (NC3)
 

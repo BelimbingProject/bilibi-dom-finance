@@ -1,8 +1,9 @@
 //! End-to-end disposable walkthrough proof for multi-currency Bank Reconciliation:
 //! - Creating USD (2 dp), JPY (0 dp), and EUR->SGD foreign-currency bank accounts
 //!   via facade and agent contracts; refusing invalid/withdrawn currency codes
-//! - Allowing currency updates before activity; refusing currency updates after
-//!   statement import or postings (both facade and PostgreSQL triggers)
+//! - Allowing currency updates before activity; refusing updates after Reconciliation
+//!   activity through the facade and PostgreSQL triggers, and after ledger postings
+//!   through the facade
 //! - Importing foreign-currency CSV statements with currency-specific minor units
 //!   (including 0-decimal JPY refusing fractional decimals)
 //! - Matching statement lines against foreign-currency ledger entries by transaction

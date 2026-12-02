@@ -401,6 +401,49 @@ async fn main() -> Outcome<()> {
     let pages = services.get::<PageService<Scope, Error>>("finance/reconciliation.pages")?;
     let units = ledger.get_book(db, &manager, COMPANY).await?.minor_units;
 
+    println!("\n== Bank account currency without the Core Currency list");
+    let foreign_ledger = ledger
+        .create_account(
+            db,
+            &manager,
+            COMPANY,
+            &NewAccount::new("1840", "Foreign bank", AccountType::Asset),
+        )
+        .await?
+        .id;
+    let (mut index, _) = mount(db, &pages, &manager, "index", 0).await?;
+    let html = event(db, &mut index, &manager, json!({"type":"new"})).await?;
+    shows(
+        "new bank account without the Core Currency list",
+        &html,
+        &[
+            "id=\"bank-account-currency\"",
+            "name=\"bank_account[currency_code]\"",
+            "Enter three letters, like USD.",
+            "maxlength=\"3\"",
+        ],
+    )?;
+    event(
+        db,
+        &mut index,
+        &manager,
+        json!({
+            "type":"create",
+            "bank_account[name]":"Foreign account",
+            "bank_account[ledger_account_id]":foreign_ledger.to_string(),
+            "bank_account[currency_code]":"usd",
+        }),
+    )
+    .await?;
+    let foreign = facade
+        .list_bank_accounts(db, &manager, COMPANY)
+        .await?
+        .into_iter()
+        .find(|account| account.name == "Foreign account")
+        .ok_or("foreign bank account created through page")?;
+    assert_eq!(foreign.currency_code, "USD");
+    println!("bank account page accepted an unchecked three-letter currency through its signed-in contract flow");
+
     println!("\n== Matching page");
     let Setup { account, entries } = setup(
         db,
