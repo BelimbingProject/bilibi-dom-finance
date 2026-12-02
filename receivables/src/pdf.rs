@@ -171,7 +171,7 @@ impl Receivables {
             let row = client
                 .query_one(
                     "SELECT COALESCE((
-                       SELECT sum(a.amount) FROM finance_receivables_allocations a
+                       SELECT sum(a.cash_received) FROM finance_receivables_allocations a
                        JOIN finance_receivables_payments p ON p.id=a.payment_id
                          AND p.tenant_id=$1 AND p.company_id=$2
                        WHERE a.tenant_id=$1 AND a.company_id=$2 AND a.document_id=$3

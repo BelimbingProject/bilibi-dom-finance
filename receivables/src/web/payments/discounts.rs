@@ -34,15 +34,24 @@ pub(super) fn read_receipt_form(v: &Value) -> HashMap<String, String> {
     out
 }
 
-/// Default active term for `invoice` (its own term, else the customer's default).
+/// Eligible active agreed term for `invoice`: ordinary invoices use only their
+/// own issued term, opening invoices may fall back to the customer's default,
+/// and taxable invoices are not eligible for receipt cash discounts.
 pub(super) fn default_term<'a>(
     invoice: &Document,
     customer: Option<&Customer>,
     terms: &'a [CashDiscountTerm],
 ) -> Option<&'a CashDiscountTerm> {
-    let id = invoice
-        .cash_discount_term_id
-        .or_else(|| customer.and_then(|c| c.cash_discount_term_id))?;
+    if !invoice.tax_lines.is_empty() || invoice.tax_total.is_positive() {
+        return None;
+    }
+    let id = if invoice.opening.is_some() {
+        invoice
+            .cash_discount_term_id
+            .or_else(|| customer.and_then(|c| c.cash_discount_term_id))?
+    } else {
+        invoice.cash_discount_term_id?
+    };
     terms.iter().find(|t| t.id == id && t.active)
 }
 
@@ -191,8 +200,9 @@ pub(super) fn render_invoice_row(
     let payment_date = values
         .get("payment_date")
         .and_then(|s| s.trim().parse::<Date>().ok());
-    let active_terms: Vec<&CashDiscountTerm> = terms.iter().filter(|t| t.active).collect();
-    let show_discounts = !active_terms.is_empty() || default_discount_account.is_some();
+    let agreed = default_term(d, customer, terms);
+    let show_discounts =
+        agreed.is_some_and(|t| t.account_id.or(default_discount_account).is_some());
     let alloc_field = Field::in_form("receipt", &format!("alloc_{}", d.id))
         .id(format!("receivables-receipt-alloc-{}", d.id))
         .label(format!(
@@ -210,7 +220,7 @@ pub(super) fn render_invoice_row(
 
     let mut row = render(alloc_field)?;
     let mut term_options = vec![Choice::new("No cash discount", "")];
-    for t in &active_terms {
+    if let Some(t) = agreed {
         term_options.push(Choice::new(&t.name, t.id.to_string()).detail(format!(
             "{} · {}% / {}d",
             t.code,
@@ -218,7 +228,7 @@ pub(super) fn render_invoice_row(
             t.discount_days
         )));
     }
-    let hint = match default_term(d, customer, terms) {
+    let hint = match agreed {
         Some(t) => match window_for(d, t, payment_date) {
             Some((cutoff, true)) => format!(
                 "{} ({}%) available until {}.",
@@ -236,7 +246,7 @@ pub(super) fn render_invoice_row(
         None => String::new(),
     };
     let mut disc_row = Html::EMPTY;
-    if !active_terms.is_empty() {
+    if agreed.is_some() {
         let mut combo = Combobox::new(
             format!("receivables-receipt-term-{}", d.id),
             format!("receipt[term_{}]", d.id),

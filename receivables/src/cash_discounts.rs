@@ -20,6 +20,7 @@ use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 /// Domain event recorded in the payment transaction when a receipt settles one
 /// or more invoices with an early-payment cash discount.
@@ -106,6 +107,86 @@ pub(crate) struct ResolvedDiscount {
     pub discount_account_id: Option<i64>,
 }
 
+/// Dated, unreversed allocation history row for cumulative discount capping.
+pub(crate) struct PriorAllocation {
+    pub payment_date: Date,
+    pub settled_amount: Money,
+    pub discount_amount: Money,
+}
+
+/// Agreed cash-discount term ID for `invoice`: ordinary invoices use only the
+/// term saved when the invoice was issued; opening invoices may fall back to
+/// the customer's default term.
+pub(crate) fn agreed_term_id(invoice: &Document, customer: &Customer) -> Option<i64> {
+    if invoice.opening.is_some() {
+        invoice
+            .cash_discount_term_id
+            .or(customer.cash_discount_term_id)
+    } else {
+        invoice.cash_discount_term_id
+    }
+}
+
+/// Batch-loads all cash-discount terms of `(tenant, company)` in one query.
+pub(crate) async fn load_terms_map(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+) -> Result<HashMap<i64, CashDiscountTerm>> {
+    let mut map = HashMap::new();
+    for row in store::list(client, CASH_DISCOUNT_TERMS, tenant, company).await? {
+        let term: CashDiscountTerm = store::decode(row)?;
+        map.insert(term.id, term);
+    }
+    Ok(map)
+}
+
+/// Batch-loads dated, unreversed allocation history for `document_ids` in one query.
+pub(crate) async fn load_prior_allocations(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    document_ids: &[i64],
+    units: MinorUnits,
+) -> Result<HashMap<i64, Vec<PriorAllocation>>> {
+    let mut map: HashMap<i64, Vec<PriorAllocation>> = HashMap::new();
+    if document_ids.is_empty() {
+        return Ok(map);
+    }
+    let rows = client
+        .query(
+            "SELECT a.document_id, p.payment_date::text, a.settled_amount::text, a.discount_amount::text
+             FROM finance_receivables_allocations a
+             JOIN finance_receivables_payments p
+               ON p.id = a.payment_id AND p.tenant_id = $1 AND p.company_id = $2
+             WHERE a.tenant_id = $1 AND a.company_id = $2
+               AND a.document_id = ANY($3::bigint[])
+               AND NOT EXISTS (
+                 SELECT 1 FROM finance_receivables_payment_reversals r
+                 WHERE r.tenant_id = $1 AND r.company_id = $2 AND r.payment_id = p.id
+               )",
+            &[&tenant, &company, &document_ids],
+        )
+        .await?;
+    for row in rows {
+        let doc_id: i64 = row.get(0);
+        let payment_date: Date = row
+            .get::<_, String>(1)
+            .parse()
+            .map_err(|_| Error::Internal)?;
+        let settled_amount =
+            Money::parse(row.get::<_, &str>(2), units).map_err(|_| Error::Internal)?;
+        let discount_amount =
+            Money::parse(row.get::<_, &str>(3), units).map_err(|_| Error::Internal)?;
+        map.entry(doc_id).or_default().push(PriorAllocation {
+            payment_date,
+            settled_amount,
+            discount_amount,
+        });
+    }
+    Ok(map)
+}
+
 /// Last date (inclusive) on which an early-payment discount term applies.
 pub(crate) fn cutoff_date(issue_date: Date, discount_days: i32) -> Option<Date> {
     issue_date
@@ -170,11 +251,22 @@ pub(crate) async fn validate_active_term(
     Ok(term)
 }
 
+fn lookup_active_term<'a>(
+    terms: &'a HashMap<i64, CashDiscountTerm>,
+    term_id: i64,
+    field: &str,
+) -> Result<&'a CashDiscountTerm> {
+    let term = terms
+        .get(&term_id)
+        .ok_or_else(|| invalid(field, "is not a cash discount term of this company"))?;
+    if !term.active {
+        return Err(invalid(field, "is an inactive cash discount term"));
+    }
+    Ok(term)
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn resolve_allocation_discount(
-    client: &dyn OperationClient,
-    tenant: i64,
-    company: i64,
+pub(crate) fn resolve_allocation_discount(
     input: &Value,
     settled: Money,
     invoice: &Document,
@@ -183,6 +275,8 @@ pub(crate) async fn resolve_allocation_discount(
     chart: &[Account],
     payment_date: Date,
     units: MinorUnits,
+    terms: &HashMap<i64, CashDiscountTerm>,
+    prior_allocations: &[PriorAllocation],
 ) -> Result<ResolvedDiscount> {
     let apply_cash_discount = match input.get("apply_cash_discount") {
         None | Some(Value::Null) => false,
@@ -208,24 +302,49 @@ pub(crate) async fn resolve_allocation_discount(
         }
     };
 
+    let requested = explicit_term_id.is_some()
+        || apply_cash_discount
+        || explicit_discount.is_some_and(|d| d.is_positive());
+    if requested && (!invoice.tax_lines.is_empty() || invoice.tax_total.is_positive()) {
+        let field = if explicit_term_id.is_some() || apply_cash_discount {
+            "cash_discount_term_id"
+        } else {
+            "discount_amount"
+        };
+        return Err(invalid(
+            field,
+            "early-payment cash discounts are not supported on taxable invoices; issue a tax-adjusting credit note instead",
+        ));
+    }
+
+    let agreed_id = agreed_term_id(invoice, customer);
     let term = if let Some(tid) = explicit_term_id {
-        Some(validate_active_term(client, tenant, company, tid, "cash_discount_term_id").await?)
+        let expected = agreed_id.ok_or_else(|| {
+            invalid(
+                "cash_discount_term_id",
+                "this invoice was issued without an early-payment cash discount term",
+            )
+        })?;
+        if expected != tid {
+            return Err(invalid(
+                "cash_discount_term_id",
+                "must match the early-payment cash discount term agreed on this invoice",
+            ));
+        }
+        Some(lookup_active_term(terms, tid, "cash_discount_term_id")?)
     } else if apply_cash_discount {
-        let tid = invoice
-            .cash_discount_term_id
-            .or(customer.cash_discount_term_id)
-            .ok_or_else(|| {
-                invalid(
-                    "apply_cash_discount",
-                    "no early-payment cash discount term is configured for this invoice or customer",
-                )
-            })?;
-        Some(validate_active_term(client, tenant, company, tid, "cash_discount_term_id").await?)
+        let tid = agreed_id.ok_or_else(|| {
+            invalid(
+                "apply_cash_discount",
+                "no early-payment cash discount term is configured for this invoice",
+            )
+        })?;
+        Some(lookup_active_term(terms, tid, "cash_discount_term_id")?)
     } else {
         None
     };
 
-    let discount_amount = if let Some(ref t) = term {
+    let discount_amount = if let Some(t) = term {
         let issue_date: Date = invoice
             .issue_date
             .as_deref()
@@ -243,7 +362,26 @@ pub(crate) async fn resolve_allocation_discount(
                 ),
             ));
         }
-        let max_discount = compute_discount(settled, t.rate, units)?;
+        let mut prior_gross = Money::ZERO;
+        let mut prior_discount = Money::ZERO;
+        for prior in prior_allocations {
+            if prior.payment_date <= cutoff {
+                prior_gross = prior_gross + prior.settled_amount;
+            }
+            prior_discount = prior_discount + prior.discount_amount;
+        }
+        let single_max = compute_discount(settled, t.rate, units)?;
+        let cumulative_max = compute_discount(prior_gross + settled, t.rate, units)?;
+        let remaining_cumulative = if cumulative_max > prior_discount {
+            cumulative_max - prior_discount
+        } else {
+            Money::ZERO
+        };
+        let max_discount = if single_max < remaining_cumulative {
+            single_max
+        } else {
+            remaining_cumulative
+        };
         if let Some(explicit) = explicit_discount {
             if !explicit.is_positive() {
                 return Err(invalid(
@@ -265,7 +403,7 @@ pub(crate) async fn resolve_allocation_discount(
             if !max_discount.is_positive() {
                 return Err(invalid(
                     "cash_discount_term_id",
-                    "produces a zero discount for this settled amount",
+                    "produces a zero remaining early-payment discount for this settled amount",
                 ));
             }
             max_discount
@@ -296,7 +434,6 @@ pub(crate) async fn resolve_allocation_discount(
         ));
     }
     let account_id = term
-        .as_ref()
         .and_then(|t| t.account_id)
         .or_else(|| setup["cash_discount_account_id"].as_i64())
         .ok_or_else(|| {

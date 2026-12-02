@@ -542,6 +542,49 @@ impl Receivables {
         if inputs.is_empty() {
             return Err(invalid("allocations", "needs at least one invoice"));
         }
+        let requests_discount = |input: &Value| {
+            let apply = matches!(
+                input.get("apply_cash_discount"),
+                Some(Value::Bool(true)) | Some(Value::String(_))
+            );
+            let has_term = input
+                .get("cash_discount_term_id")
+                .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()));
+            let has_amount = input
+                .get("discount_amount")
+                .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()));
+            apply || has_term || has_amount
+        };
+        let any_discount = inputs.iter().any(requests_discount);
+        let discount_terms = if any_discount {
+            crate::cash_discounts::load_terms_map(client, tenant, company).await?
+        } else {
+            std::collections::HashMap::new()
+        };
+        let discounted_doc_ids: Vec<i64> = if any_discount {
+            inputs
+                .iter()
+                .filter(|input| requests_discount(input))
+                .filter_map(|input| {
+                    input.get("document_id").and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                    })
+                })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let prior_allocations = crate::cash_discounts::load_prior_allocations(
+            client,
+            tenant,
+            company,
+            &discounted_doc_ids,
+            book.minor_units,
+        )
+        .await?;
         let mut seen = BTreeSet::new();
         let mut allocations = Vec::new();
         let mut credits = Vec::new();
@@ -603,9 +646,6 @@ impl Receivables {
                     )
                 })?;
                 let resolved = crate::cash_discounts::resolve_allocation_discount(
-                    client,
-                    tenant,
-                    company,
                     input,
                     allocated,
                     &invoice,
@@ -614,8 +654,9 @@ impl Receivables {
                     &chart,
                     date,
                     book.minor_units,
-                )
-                .await?;
+                    &discount_terms,
+                    prior_allocations.get(&id).map(Vec::as_slice).unwrap_or(&[]),
+                )?;
                 a["settled_amount"] = json!(resolved.settled_amount);
                 a["cash_received"] = json!(resolved.cash_received);
                 a["discount_amount"] = json!(resolved.discount_amount);
