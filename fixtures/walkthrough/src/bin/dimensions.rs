@@ -773,7 +773,10 @@ async fn main() -> Outcome<()> {
     assert!(list_html.html.contains("Cost center"));
     assert!(list_html.html.contains("Department"));
     assert!(list_html.html.contains("Region"));
-    assert!(list_html.html.contains("Check account requirements"));
+    assert!(list_html.html.contains("Preview account rules"));
+    assert!(list_html
+        .html
+        .contains("not yet applied to, enforced on or stored on postings"));
 
     let checked = list_state
         .update(LiveRequest {
@@ -814,6 +817,9 @@ async fn main() -> Outcome<()> {
     assert!(detail_html.html.contains("CC-100"));
     assert!(detail_html.html.contains("6000 – 6099"));
     assert!(detail_html.html.contains("Account type: Expense"));
+    assert!(detail_html
+        .html
+        .contains("not yet applied to, enforced on or stored on postings"));
 
     println!("Analytical dimensions walkthrough proof passed.");
 

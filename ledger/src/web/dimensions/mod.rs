@@ -18,10 +18,10 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, BadgeKind, BuiltinColumn, Card, Cell, Choice, ColumnsOutcome, Combobox,
+    params, Alert, Badge, BadgeKind, BuiltinColumn, Card, Cell, Choice, ColumnsOutcome, Combobox,
     CreateButton, EmptyState, Filter, FilterToolbar, FlexRow, FlexTable, Form, Header, Html,
-    ListColumns, ListSpec, ListState, PageVariant, RowMode, SectionHeading, TableEmpty, Toggle,
-    ToolbarControl,
+    ListColumns, ListSpec, ListState, PageVariant, RowMode, SectionHeading, StatusKind, TableEmpty,
+    Toggle, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -179,8 +179,8 @@ impl Dimensions {
         options.extend(self.accounts.iter().map(view::account_choice));
         let mut card_body = render(SectionHeading {
             id: "ledger-dimensions-check-heading",
-            title: "Check account requirements",
-            description: "Pick an account to see which active dimensions are required, optional or forbidden on postings.",
+            title: "Preview account rules",
+            description: "Pick an account to preview the configured requirement for each active dimension. Rules are catalog configuration only and are not yet enforced on or stored on postings.",
             ..SectionHeading::default()
         })?;
         card_body.push(&render(EvalPickerWrap {
@@ -299,6 +299,15 @@ impl Dimensions {
             ..Header::default()
         })?;
 
+        page.push(&render(Alert {
+            id: "ledger-dimensions-catalog-notice",
+            kind: StatusKind::Info,
+            class: "mb-3",
+            body: Html::text(
+                "Configuration catalog only: dimensions, values and account rules are not yet applied to, enforced on or stored on postings.",
+            ),
+        })?);
+
         if self.dimensions.is_empty() {
             let action = if can_manage {
                 render(CreateButton {
@@ -313,7 +322,7 @@ impl Dimensions {
             page.push(&render(
                 EmptyState::missing(
                     "No analytical dimensions yet",
-                    "Create a dimension such as Cost center, Department or Project to classify postings.",
+                    "Create a dimension such as Cost center, Department or Project to build the company catalog.",
                 )
                 .id("ledger-dimensions-empty")
                 .action(action),

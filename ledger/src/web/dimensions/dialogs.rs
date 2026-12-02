@@ -362,7 +362,7 @@ pub(super) fn value_modal(
         title: &format!("Add value to {dimension_name}"),
         description: &modal_description(
             company_name,
-            "Values can be deactivated later without deleting history.",
+            "Codes are permanent. Values can be deactivated later in the catalog and are not yet stored on postings.",
         ),
         cancel_event: "close_modal",
         body: form,
@@ -496,7 +496,7 @@ pub(super) fn rule_modal(
         description: &modal_description(
             company_name,
             &format!(
-                "Set whether {dimension_name} is required, optional or forbidden on matching accounts."
+                "Configure whether {dimension_name} is marked required, optional or forbidden for matching accounts (configuration only; not yet enforced on postings)."
             ),
         ),
         cancel_event: "close_modal",
@@ -517,7 +517,7 @@ pub(super) fn delete_rule_confirm(
         detail: &modal_description(
             company_name,
             &format!(
-                "{target} ({}) will be removed. Accounts no longer matched by another rule will treat {dimension_name} as optional.",
+                "{target} ({}) will be removed. Accounts no longer matched by another rule default to optional in rule previews.",
                 rule.requirement
             ),
         ),

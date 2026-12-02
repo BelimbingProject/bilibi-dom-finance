@@ -114,7 +114,9 @@ pub struct DimensionValueChange {
     pub is_active: Option<bool>,
 }
 
-/// Whether a dimension must, may, or must not be supplied on a posting line.
+/// Configured requirement level (`required`, `optional`, or `forbidden`) in a
+/// dimension rule. Catalog configuration only; posting paths do not yet enforce
+/// dimension rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DimensionRequirement {

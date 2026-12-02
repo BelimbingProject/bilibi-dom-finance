@@ -14,9 +14,10 @@ use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Badge, BadgeKind, BuiltinColumn, Card, Cell, CommitStates, CreateButton,
-    EmptyState, Fact, Facts, FlexRow, FlexTable, Header, Html, IconButton, IconKind, InlineEdit,
-    InlineField, ListColumns, PageVariant, RowMode, SectionHeading, TableEmpty, Toggle,
+    params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Card, Cell, CommitStates,
+    CreateButton, EmptyState, Fact, Facts, FlexRow, FlexTable, Header, Html, IconButton, IconKind,
+    InlineEdit, InlineField, ListColumns, PageVariant, RowMode, SectionHeading, StatusKind,
+    TableEmpty, Toggle,
 };
 use serde_json::{json, Value};
 
@@ -199,7 +200,14 @@ impl DimensionDetail {
             record_id: &format!("dimension:{}", dim.id),
         })?);
 
-        let mut sections = Html::EMPTY;
+        let mut sections = render(Alert {
+            id: "ledger-dimension-catalog-notice",
+            kind: StatusKind::Info,
+            body: Html::text(
+                "Configuration catalog only: dimensions, values and account rules are not yet applied to, enforced on or stored on postings.",
+            ),
+            ..Alert::default()
+        })?;
 
         // 1. Overview card
         let mut name_field = InlineField::new("ledger-dimension-name", "name", "Label", &dim.name)
@@ -308,13 +316,13 @@ impl DimensionDetail {
             id: "ledger-dimension-values-heading",
             title: "Values",
             count: Some(data.values.len()),
-            description: "Codes are permanent. Deactivate a value to stop new postings without removing history.",
+            description: "Codes are permanent and never deleted. Deactivating marks a value inactive in the catalog; values are not yet applied to or stored on postings.",
             actions: add_value_btn,
             ..SectionHeading::default()
         })?;
         if data.values.is_empty() {
             let empty_hint = if dim.is_active {
-                "Add codes under this dimension to tag journal and subledger lines."
+                "Add codes under this dimension to build the company catalog. Values are not yet stored on postings."
             } else {
                 "Activate this dimension before adding values."
             };
@@ -448,13 +456,13 @@ impl DimensionDetail {
             id: "ledger-dimension-rules-heading",
             title: "Account rules",
             count: Some(data.rules.len()),
-            description: "Set where this dimension is required, optional or forbidden on postings. Higher priority wins.",
+            description: "Configure required, optional or forbidden rules by account type or code range. Higher priority wins. Rules are configuration only and are not yet enforced on postings.",
             actions: add_rule_btn,
             ..SectionHeading::default()
         })?;
         if data.rules.is_empty() {
             let empty_hint = if dim.is_active {
-                "Without a rule, this dimension is optional on every account."
+                "Without a rule, this dimension defaults to optional in account rule previews."
             } else {
                 "Activate this dimension before adding account rules."
             };

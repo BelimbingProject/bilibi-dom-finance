@@ -1,14 +1,16 @@
 //! Company-scoped analytical dimensions, dimension values, and account-range or
-//! account-kind requirement rules.
+//! account-kind requirement rules (configuration catalog and rule evaluator).
 //!
 //! Dimensions (such as `cost_center`, `department`, or `project`) and their
 //! values are permanent company configuration: codes never change and rows are
-//! deactivated rather than deleted so historical postings keep valid
-//! references. Rules declare whether an active dimension is `required`,
-//! `optional`, or `forbidden` for matching accounts (either by `AccountType` or
-//! by an inclusive account code range). All three tables are exported in
-//! [`crate::Ledger::evidence_page`], and [`Ledger::validate_line_dimensions`]
-//! exposes the rule evaluator for posting paths.
+//! deactivated rather than deleted. Rules configure whether an active dimension
+//! is `required`, `optional`, or `forbidden` for matching accounts (either by
+//! `AccountType` or by an inclusive account code range). All three tables are
+//! exported in [`crate::Ledger::evidence_page`], and
+//! [`Ledger::validate_line_dimensions`] exposes a standalone catalog validator.
+//!
+//! Configuration catalog only: journal, entry, and subledger posting paths do
+//! not yet accept, enforce, or persist analytical dimension tags.
 mod evaluator;
 mod operations;
 mod schemas;
@@ -377,8 +379,9 @@ impl Ledger {
         Ok(updated)
     }
 
-    /// Deactivates a dimension value (`finance.ledger.dimensions.manage`),
-    /// preventing new postings while preserving historical references.
+    /// Deactivates a dimension value (`finance.ledger.dimensions.manage`) in
+    /// the catalog without deleting the row. Posting paths do not yet enforce
+    /// or store dimension values.
     pub async fn deactivate_dimension_value(
         &self,
         db: &mut Db,
@@ -596,8 +599,9 @@ impl Ledger {
         .await
     }
 
-    /// Returns the active analytical dimensions required for postings to
-    /// `account_id` (`finance.ledger.view`).
+    /// Returns the active analytical dimensions configured as required for
+    /// `account_id` (`finance.ledger.view`). Catalog evaluation only; posting
+    /// paths do not yet enforce dimension rules.
     pub async fn required_dimensions_for_account(
         &self,
         db: &Db,
@@ -613,9 +617,10 @@ impl Ledger {
             .collect())
     }
 
-    /// Validates a posting line's analytical dimension tags against the
-    /// company's active dimensions, active values, and account rules
-    /// (`finance.ledger.view`). Ready for Slice 2 posting paths to call.
+    /// Evaluates candidate analytical dimension tags against the company's
+    /// active dimensions, active values, and account rules
+    /// (`finance.ledger.view`). Standalone catalog validator only; journal,
+    /// entry, and subledger posting paths do not yet call it or persist tags.
     pub async fn validate_line_dimensions(
         &self,
         db: &Db,

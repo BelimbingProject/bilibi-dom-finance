@@ -1,18 +1,18 @@
-//! Rule evaluation and posting-line dimension validation.
+//! Catalog rule evaluation and candidate dimension-tag validation.
 //!
 //! Pure helpers (`evaluate_account_rules`, `validate_line_dimensions_pure`)
 //! evaluate account-kind and account-code-range rules deterministically; the
 //! DB-backed helpers (`evaluate_for_account_on`, `validate_line_dimensions_on`)
-//! load the company's catalog on a supplied `OperationClient` so journal,
-//! entry, and subledger posting paths can validate lines inside their own
-//! transaction.
+//! load the company's catalog on a supplied `OperationClient`. These are
+//! standalone catalog helpers; posting paths do not yet accept, enforce, or
+//! persist analytical dimension tags.
 use super::{store, Dimension, DimensionRequirement, DimensionRule, DimensionValue};
 use crate::{Account, AccountType, FieldError, LedgerError, Result};
 use bilibi_agent_api::OperationClient;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// One analytical dimension tag supplied on a posting line.
+/// One candidate analytical dimension tag passed to the catalog validator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LineDimensionTag {
     pub dimension_id: i64,
@@ -55,7 +55,7 @@ fn specificity(rule: &DimensionRule) -> u8 {
 /// Evaluates every active dimension's effective requirement for an account
 /// given a company's dimensions and rules.
 ///
-/// Inactive dimensions are omitted (they are never required on new postings).
+/// Inactive dimensions are omitted from evaluated requirements.
 /// When both an account-kind rule and an account-code-range rule match the
 /// same account for a dimension, the higher priority wins; at equal priority,
 /// the more specific account-code-range rule wins. When no rule matches, the
