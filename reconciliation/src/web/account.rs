@@ -221,11 +221,7 @@ impl Account {
     }
     async fn body(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<String> {
         self.opening.clear_bridge();
-        let account = self
-            .pages
-            .bank_account(db, scope, self.id)
-            .await?
-            .map(|(account, _)| account);
+        let account = self.pages.bank_account(db, scope, self.id).await?;
         let mut view = View {
             flash: flash_map(&self.flash),
             account: None,
@@ -239,8 +235,8 @@ impl Account {
             reconciliations: Html::EMPTY,
             dialog: Html::EMPTY,
         };
-        let account = match account {
-            Ok(a) => a,
+        let (account, minor) = match account {
+            Ok((a, _, minor)) => (a, minor),
             Err(e) => {
                 view.refusal = render(
                     EmptyState::missing("Bank account unavailable", &e).id("bank-account-refusal"),
@@ -251,11 +247,6 @@ impl Account {
         let (statements, reconciliations, files) = self.data(db, scope).await?;
         view.statement_count = Some(statements.len());
         view.reconciliation_count = Some(reconciliations.len());
-        let book = self.pages.book_currency(db, scope).await;
-        let minor = self
-            .pages
-            .account_minor_units(db, scope, book.as_ref(), &account.currency_code)
-            .await;
         let can_import = account.active && self.pages.allowed(db, scope, IMPORT_STATEMENTS).await?;
         let can_reconcile = account.active
             && self

@@ -171,7 +171,7 @@ impl Import {
                 let mapped = pages
                     .bank_account(db, scope, account)
                     .await?
-                    .map(|(a, _)| a.import_mapping.is_some());
+                    .map(|(a, _, _)| a.import_mapping.is_some());
                 if mapped == Ok(true) && !self.check {
                     let result = r
                         .import_statement(db, scope, company, account, &new_file(&held))

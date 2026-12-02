@@ -1718,6 +1718,26 @@ DEP-1,2025-12-30,Customer deposit in transit,150.00\n";
     )
     .await?;
 
+    assert_eq!(
+        db.get()
+            .await?
+            .execute(
+                "UPDATE currencies SET withdrawn = true WHERE code = 'JPY'",
+                &[]
+            )
+            .await?,
+        1
+    );
+    let jpy_get = contracts
+        .read(
+            db,
+            &manager,
+            "finance.reconciliation.bank_account.get",
+            &json!({ "company_id": COMPANY, "bank_account_id": jpy_bank.id }),
+        )
+        .await?;
+    assert_eq!(jpy_get["result"]["minor_units"], 0);
+
     // Verify all 4 Reconciliation pages render cleanly with multi-currency values.
     let index_html = render_page(db, services, &manager, "index", HashMap::new()).await?;
     assert!(index_html.contains("USD Operating Account"));
@@ -1735,6 +1755,16 @@ DEP-1,2025-12-30,Customer deposit in transit,150.00\n";
     .await?;
     assert!(account_html.contains("USD Operating Account"));
     assert!(account_html.contains("787.50 USD"));
+
+    let jpy_account_html = render_page(
+        db,
+        services,
+        &manager,
+        "account",
+        HashMap::from([("id".into(), jpy_bank.id.to_string())]),
+    )
+    .await?;
+    assert!(jpy_account_html.contains("49,570 JPY"));
 
     let matching_html = render_page(
         db,

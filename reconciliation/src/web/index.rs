@@ -586,7 +586,7 @@ impl Index {
                     return Ok(());
                 };
                 match self.pages.bank_account(db, scope, id).await? {
-                    Ok((a, locked)) => {
+                    Ok((a, locked, _)) => {
                         let id = |id: Option<i64>| id.map(|id| id.to_string()).unwrap_or_default();
                         self.dialog = Some(Dialog::Edit {
                             name: a.name.clone(),
@@ -608,7 +608,7 @@ impl Index {
                     return Ok(());
                 };
                 let toggled = match self.pages.bank_account(db, scope, id).await? {
-                    Ok((a, _)) => match self
+                    Ok((a, _, _)) => match self
                         .pages
                         .write(
                             db,

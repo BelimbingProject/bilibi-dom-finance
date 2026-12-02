@@ -442,6 +442,49 @@ async fn main() -> Outcome<()> {
         .find(|account| account.name == "Foreign account")
         .ok_or("foreign bank account created through page")?;
     assert_eq!(foreign.currency_code, "USD");
+    let contracts =
+        services.get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let foreign_read = contracts
+        .read(
+            db,
+            &manager,
+            "finance.reconciliation.bank_account.get",
+            &json!({"company_id": COMPANY, "bank_account_id": foreign.id}),
+        )
+        .await?;
+    assert_eq!(foreign_read["result"]["minor_units"], 4);
+    facade
+        .import_statement_mapped(
+            db,
+            &manager,
+            COMPANY,
+            foreign.id,
+            &NewFile {
+                file_name: "foreign-four-places.csv".into(),
+                content: b"Date,Details,Ref,Amount,Balance\n2026-09-01,Foreign deposit,FX-1,1.2345,1.2345\n".to_vec(),
+                content_type: Some("text/csv".into()),
+            },
+            &json!({
+                "date":"Date",
+                "description":"Details",
+                "reference":"Ref",
+                "amount":"Amount",
+                "balance":"Balance"
+            }),
+        )
+        .await?;
+    let (_, foreign_account) = mount(db, &pages, &manager, "account", foreign.id).await?;
+    shows(
+        "account page without the Core Currency list",
+        &foreign_account.html,
+        &["1.2345 USD"],
+    )?;
+    let (_, foreign_matching) = mount(db, &pages, &manager, "matching", foreign.id).await?;
+    shows(
+        "matching page without the Core Currency list",
+        &foreign_matching.html,
+        &["1.2345 USD"],
+    )?;
     println!("bank account page accepted an unchecked three-letter currency through its signed-in contract flow");
 
     println!("\n== Matching page");

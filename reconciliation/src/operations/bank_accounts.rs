@@ -1,7 +1,7 @@
 //! Bank account list, get, create, and update agent operations.
 use super::{authorize_op, company, failure, fence, owner, positive_id, require_writable_op};
 use crate::{
-    bank_accounts, BankAccountEdit, NewBankAccount, ReconciliationError, Result,
+    bank_accounts, currency, BankAccountEdit, NewBankAccount, ReconciliationError, Result,
     MANAGE_BANK_ACCOUNTS, MODULE, VIEW,
 };
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler, WriteHandler};
@@ -103,6 +103,7 @@ impl ReadHandler for GetBankAccount {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let owner = owner().map_err(failure)?;
             let company_id = company(input).map_err(failure)?;
             let id = positive_id(input, "bank_account_id").map_err(failure)?;
             authorize_op(c, s, company_id, VIEW)
@@ -115,12 +116,26 @@ impl ReadHandler for GetBankAccount {
                 .map_err(failure)?
                 .ok_or(ReconciliationError::BankAccountNotFound)
                 .map_err(failure)?;
-            let locked = owner()
-                .map_err(failure)?
+            let locked = owner
                 .currency_locked_on(sql, s, company_id, &account)
                 .await
                 .map_err(failure)?;
-            Ok(json!({ "record": account, "currency_locked": locked }).into())
+            let book = owner
+                .ledger
+                .get_book_on(c, s, company_id)
+                .await
+                .map_err(ReconciliationError::from)
+                .map_err(failure)?;
+            let minor_units = currency::minor_units_for_op(c, &book, &account.currency_code)
+                .await
+                .map_err(ReconciliationError::Failed)
+                .map_err(failure)?;
+            Ok(json!({
+                "record": account,
+                "currency_locked": locked,
+                "minor_units": minor_units.get(),
+            })
+            .into())
         })
     }
 }

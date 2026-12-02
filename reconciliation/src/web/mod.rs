@@ -16,7 +16,7 @@ use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
 use bilibi_finance_attachments::Attachments;
-use bilibi_finance_ledger::{Ledger, PostingSubscription};
+use bilibi_finance_ledger::{Ledger, MinorUnits, PostingSubscription};
 use bilibi_locale::Locales;
 use bilibi_module_registry::{
     contributions::{Access, Contribution, Method, Route, ROUTES},
@@ -164,7 +164,7 @@ impl Pages {
         db: &mut Db,
         scope: &Scope,
         id: i64,
-    ) -> Result<std::result::Result<(BankAccount, bool), String>> {
+    ) -> Result<std::result::Result<(BankAccount, bool, MinorUnits), String>> {
         match self
             .read(
                 db,
@@ -177,6 +177,10 @@ impl Pages {
             Ok(result) => Ok(Ok((
                 Self::decoded(result["record"].clone())?,
                 result["currency_locked"].as_bool().ok_or(Error::Internal)?,
+                result["minor_units"]
+                    .as_i64()
+                    .and_then(MinorUnits::new)
+                    .ok_or(Error::Internal)?,
             ))),
             Err(error) => Ok(Err(error)),
         }
@@ -186,7 +190,7 @@ impl Pages {
         db: &mut Db,
         scope: &Scope,
         id: i64,
-    ) -> Result<std::result::Result<(BankAccount, Unmatched), String>> {
+    ) -> Result<std::result::Result<Unmatched, String>> {
         match self
             .read(
                 db,
@@ -196,10 +200,7 @@ impl Pages {
             )
             .await?
         {
-            Ok(result) => Ok(Ok((
-                Self::decoded(result["bank_account"].clone())?,
-                Self::decoded(result)?,
-            ))),
+            Ok(result) => Ok(Ok(Self::decoded(result)?)),
             Err(error) => Ok(Err(error)),
         }
     }
@@ -343,18 +344,18 @@ impl Pages {
                 .bank_account(db, scope, id)
                 .await?
                 .ok()
-                .map(|(a, _)| a.name),
+                .map(|(a, _, _)| a.name),
             "matching" => self
                 .bank_account(db, scope, id)
                 .await?
                 .ok()
-                .map(|(a, _)| format!("{}: matching", a.name)),
+                .map(|(a, _, _)| format!("{}: matching", a.name)),
             "reconciliation" => match self.reconciliation(db, scope, id).await? {
                 Ok(r) => self
                     .bank_account(db, scope, r.bank_account_id)
                     .await?
                     .ok()
-                    .map(|(a, _)| {
+                    .map(|(a, _, _)| {
                         format!("{}: reconciliation {}", a.name, r.reconciliation_number)
                     }),
                 Err(_) => None,

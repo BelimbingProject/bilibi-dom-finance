@@ -251,8 +251,16 @@ impl Matching {
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         let company = company(scope)?;
         let r = &self.pages.reconciliation;
+        let (account, _, account_units) = match self.pages.bank_account(db, scope, self.id).await? {
+            Ok(read) => read,
+            Err(e) => {
+                self.flash = Some((StatusKind::Error, e));
+                self.redirect = Some(INDEX.into());
+                return Ok(());
+            }
+        };
         let read = self.pages.unmatched(db, scope, self.id).await?;
-        let (account, unmatched) = match read {
+        let unmatched = match read {
             Ok(read) => read,
             Err(e) => {
                 self.flash = Some((StatusKind::Error, e));
@@ -296,10 +304,6 @@ impl Matching {
             .as_ref()
             .map(|b| b.minor_units)
             .unwrap_or_else(|| MinorUnits::new(2).unwrap());
-        let account_units = self
-            .pages
-            .account_minor_units(db, scope, book.as_ref(), &account.currency_code)
-            .await;
         let has_statements = !unmatched.lines.is_empty()
             || match told(
                 r.list_statements(

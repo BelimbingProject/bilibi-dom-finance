@@ -9,7 +9,6 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{Alert, Badge, BadgeKind, Choice, Html, StatusKind};
 use rust_decimal::Decimal;
 use serde_json::json;
-use std::collections::BTreeMap;
 
 /// The company's functional (book) currency and minor units.
 #[derive(Clone, Debug)]
@@ -24,7 +23,6 @@ pub(super) struct CurrencyOption {
     pub code: String,
     pub name: String,
     pub common_names: Vec<String>,
-    pub minor_units: MinorUnits,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -84,9 +82,6 @@ impl CurrencyOption {
     }
 }
 
-/// Minor-unit lookup map keyed by ISO 4217 currency code.
-pub(super) type UnitsMap = BTreeMap<String, MinorUnits>;
-
 impl Pages {
     /// Reads the company's book currency and decimal places from Ledger.
     pub(super) async fn book_currency(&self, db: &Db, scope: &Scope) -> Option<BookCurrency> {
@@ -129,11 +124,7 @@ impl Pages {
                 .into_iter()
                 .flatten()
             {
-                if let (Some(code), Some(name), Some(units)) = (
-                    item["code"].as_str(),
-                    item["name"].as_str(),
-                    item["minor_units"].as_i64().and_then(MinorUnits::new),
-                ) {
+                if let (Some(code), Some(name)) = (item["code"].as_str(), item["name"].as_str()) {
                     let common_names = item["common_names"]
                         .as_array()
                         .into_iter()
@@ -144,7 +135,6 @@ impl Pages {
                         code: code.to_owned(),
                         name: name.to_owned(),
                         common_names,
-                        minor_units: units,
                     });
                 }
             }
@@ -155,40 +145,10 @@ impl Pages {
                     code: b.code.clone(),
                     name: b.code.clone(),
                     common_names: vec![],
-                    minor_units: b.minor_units,
                 });
             }
         }
         options
-    }
-
-    /// Builds a currency-code -> minor-units map for formatting amounts.
-    pub(super) async fn units_map(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        book: Option<&BookCurrency>,
-    ) -> UnitsMap {
-        let mut map = UnitsMap::new();
-        for opt in self.currency_options(db, scope, book).await.currencies {
-            map.insert(opt.code, opt.minor_units);
-        }
-        if let Some(b) = book {
-            map.entry(b.code.clone()).or_insert(b.minor_units);
-        }
-        map
-    }
-
-    /// Resolves the minor units for a bank account's currency code.
-    pub(super) async fn account_minor_units(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        book: Option<&BookCurrency>,
-        code: &str,
-    ) -> MinorUnits {
-        let map = self.units_map(db, scope, book).await;
-        minor_units_for(&map, book, code)
     }
 
     /// Looks up the Ledger spot exchange rate for `from_currency -> to_currency`
@@ -225,22 +185,6 @@ impl Pages {
             .to_owned();
         Some((rate, effective))
     }
-}
-
-/// Resolves minor units for a currency code from a loaded map.
-pub(super) fn minor_units_for(
-    units_map: &UnitsMap,
-    book: Option<&BookCurrency>,
-    code: &str,
-) -> MinorUnits {
-    units_map
-        .get(code)
-        .copied()
-        .or_else(|| {
-            book.filter(|book| book.code == code)
-                .map(|book| book.minor_units)
-        })
-        .unwrap_or_else(|| MinorUnits::new(i64::from(MinorUnits::MAX)).unwrap())
 }
 
 /// Formats a `Money` value with its currency's decimal places and currency code.

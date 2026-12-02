@@ -233,7 +233,7 @@ impl Detail {
                 .bank_account(db, scope, report.bank_account_id)
                 .await?
             {
-                Ok((account, _)) => Ok((report, account)),
+                Ok((account, _, _)) => Ok((report, account)),
                 Err(e) => Err(e),
             },
             Err(e) => Err(e),
