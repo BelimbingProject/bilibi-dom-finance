@@ -57,13 +57,9 @@ pub(super) fn parse_optional_rate(input: &Value) -> Result<Option<Decimal>> {
         Value::Null => Ok(None),
         Value::String(s) if s.trim().is_empty() => Ok(None),
         Value::String(s) => Ok(Some(currency::parse_rate_text(s, "exchange_rate")?)),
-        Value::Number(n) => Ok(Some(currency::parse_rate_text(
-            &n.to_string(),
-            "exchange_rate",
-        )?)),
         _ => Err(ReconciliationError::Invalid(vec![FieldError::new(
             "exchange_rate",
-            "must be a positive number, like 4.50",
+            "must be a positive decimal, like 4.50",
         )])),
     }
 }
@@ -181,14 +177,28 @@ fn bank_account_get_schema() -> Value {
 fn import_mapping_schema() -> Value {
     json!({
         "type": "object",
-        "additionalProperties": true,
         "properties": {
             "delimiter": { "type": "string" },
             "header_rows": { "type": "integer", "minimum": 0, "maximum": 20 },
+            "date": column_schema(),
+            "description": column_schema(),
+            "reference": column_schema(),
+            "amount": column_schema(),
+            "debit": column_schema(),
+            "credit": column_schema(),
+            "balance": column_schema(),
             "date_format": { "type": "string" },
             "amount_sign": { "type": "string" },
             "decimal_separator": { "type": "string" }
         }
+    })
+}
+
+fn column_schema() -> Value {
+    json!({
+        "type": "string",
+        "nullable": true,
+        "description": "Column header, or a 1-based position written as digits; null leaves an optional column unmapped."
     })
 }
 
@@ -275,7 +285,7 @@ fn statement_line_post_schema() -> Value {
             "statement_line_id": { "type": "integer", "minimum": 1 },
             "kind": { "type": "string", "enum": ["charge", "interest"] },
             "description": { "type": "string", "maxLength": 500 },
-            "exchange_rate": { "type": "string" }
+            "exchange_rate": { "type": "string", "nullable": true }
         }
     })
 }

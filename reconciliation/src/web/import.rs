@@ -168,8 +168,10 @@ impl Import {
                     bytes: file.bytes,
                 };
                 self.refusal = None;
-                let mapped = r.get_bank_account(db, scope, company, account).await;
-                let mapped = told(mapped)?.map(|a| a.import_mapping.is_some());
+                let mapped = pages
+                    .bank_account(db, scope, account)
+                    .await?
+                    .map(|(a, _)| a.import_mapping.is_some());
                 if mapped == Ok(true) && !self.check {
                     let result = r
                         .import_statement(db, scope, company, account, &new_file(&held))

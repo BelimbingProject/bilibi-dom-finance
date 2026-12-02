@@ -91,7 +91,7 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::page::PageService;
 use jiff::{civil::Date, Timestamp};
 use rust_decimal::Decimal;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -384,7 +384,7 @@ pub struct DuplicateLine {
 }
 
 /// One bank account, as the facade shows it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BankAccount {
     pub id: i64,
     pub name: String,
@@ -425,8 +425,8 @@ pub struct UnmatchedStatementCount {
 /// `ledger_account_id` (an active asset account of the company no other bank
 /// account maps), optional `currency_code` (active Core Currency, defaulting
 /// to the company's book currency), the `import_mapping` (see
-/// [`ImportMapping::parse`]; `null` leaves the columns to be mapped on the
-/// first import), and optionally a `charges_account_id` (an expense account),
+/// [`ImportMapping::parse`]; `null` maps the columns on the first import), and
+/// optionally a `charges_account_id` (an expense account),
 /// an `interest_account_id` (an income account), `match_window_days` (0 to 90,
 /// 5 when absent), `active` (true when absent) and a `reason` for the change
 /// log.
@@ -505,7 +505,7 @@ pub struct Statement {
 /// One line of a statement. `amount` is signed from the account holder's
 /// side: money in positive and money out negative, which is the sign of a
 /// debit less a credit on the asset account it is matched against.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementLine {
     pub id: i64,
     pub statement_id: i64,
@@ -548,7 +548,7 @@ impl PageOptions {
 
 /// A statement line with its statement's number, as the matching and
 /// reconciliation reads list it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementLineItem {
     #[serde(flatten)]
     pub line: StatementLine,
@@ -559,7 +559,7 @@ pub struct StatementLineItem {
 /// credits there (the sign of a statement line's amount), with its number,
 /// date, description and reference. A match keeps these as they were when
 /// it was made, which never changes, because a posted entry never does.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerItem {
     pub entry_id: i64,
     pub entry_number: i64,
@@ -578,7 +578,7 @@ pub struct LedgerItem {
 }
 
 /// One outstanding source item already included in the opening ledger entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpeningItem {
     pub id: i64,
     pub bridge_id: i64,
@@ -598,7 +598,7 @@ pub struct OpeningItem {
 /// lines in a transaction currency other than the bank account's currency
 /// (including mixed-currency entries). Such entries cannot be matched and
 /// block reconciliation finalisation until reversed or corrected.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CurrencyMismatchItem {
     pub entry_id: i64,
     pub entry_number: i64,
@@ -616,7 +616,7 @@ pub struct CurrencyMismatchItem {
 
 /// What stands unmatched on a bank account, from
 /// [`Reconciliation::unmatched_items`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unmatched {
     /// Statement lines with no standing match, by date, statement and line.
     pub lines: Vec<StatementLineItem>,
@@ -712,7 +712,7 @@ pub struct NewReconciliation {
 }
 
 /// What explains a reconciliation's difference.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemKind {
     /// On the statement, not in the books.
@@ -748,7 +748,7 @@ impl ItemKind {
 /// One item of a reconciliation: the statement line, entry, opening item or
 /// match (`timing`) it is about, dated, described and signed as the difference
 /// counts it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconciliationItem {
     pub kind: ItemKind,
     pub statement_line_id: Option<i64>,
@@ -770,7 +770,7 @@ pub struct ReconciliationItem {
 /// difference (zero once explained), the bank and book currencies, the entry,
 /// statement, match-event and opening-bridge boundaries they were read at,
 /// and the items.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Figures {
     pub book_balance: Money,
     pub functional_book_balance: Money,
@@ -815,7 +815,7 @@ pub struct ReconciliationPreview {
 }
 
 /// A reconciliation's status, its closing event's (open with none).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReconciliationStatus {
     Open,
@@ -834,7 +834,7 @@ impl ReconciliationStatus {
 
 /// One event of a reconciliation: `opened`; `finalised`, with the figures
 /// and the numbers they were read at; or `abandoned`, with the reason.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconciliationEvent {
     pub event_number: i64,
     pub action: String,
@@ -857,7 +857,7 @@ pub struct ReconciliationEvent {
 /// [`Reconciliation::get_reconciliation`] (read now while open, the stored
 /// snapshot once finalised, none once abandoned) and by finalising; a list
 /// leaves it out.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BankReconciliation {
     pub id: i64,
     pub bank_account_id: i64,

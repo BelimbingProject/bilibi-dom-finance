@@ -62,7 +62,7 @@ fn schema() -> Value {
             "statement_balance": {"type": "string"},
             "opening_book_balance": {"type": "string"},
             "currency_code": {"type": "string", "maxLength": 3},
-            "exchange_rate": {"type": "string"},
+            "exchange_rate": {"type": "string", "nullable": true},
             "csv": {"type": "string", "maxLength": 131072},
             "replaces_bridge_id": {"type": "integer", "minimum": 1},
             "reason": {"type": "string", "maxLength": 500},

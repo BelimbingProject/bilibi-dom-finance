@@ -21,8 +21,7 @@ fn parse_optional_rate(input: &Value, field: &'static str) -> Result<Option<Deci
         Value::Null => Ok(None),
         Value::String(s) if s.trim().is_empty() => Ok(None),
         Value::String(s) => Ok(Some(currency::parse_rate_text(s, field)?)),
-        Value::Number(n) => Ok(Some(currency::parse_rate_text(&n.to_string(), field)?)),
-        _ => Err(invalid(field, "must be a positive number, like 4.50")),
+        _ => Err(invalid(field, "must be a positive decimal, like 4.50")),
     }
 }
 

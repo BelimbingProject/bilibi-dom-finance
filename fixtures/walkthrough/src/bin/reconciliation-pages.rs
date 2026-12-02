@@ -35,6 +35,15 @@ bilibi_finance_walkthrough_fixture::walkthrough_reconciliation_roles!();
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 type State = Box<dyn LiveState<Scope, Error>>;
+static CREDENTIALS: std::sync::OnceLock<HashMap<i64, String>> = std::sync::OnceLock::new();
+
+fn credential(scope: &Scope) -> &str {
+    CREDENTIALS
+        .get()
+        .and_then(|tokens| tokens.get(&scope.user()))
+        .map(String::as_str)
+        .unwrap_or("")
+}
 
 async fn mount(
     db: &mut bilibi_database::Db,
@@ -82,7 +91,7 @@ async fn refresh(
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: credential(scope),
             input: LiveInput::Refresh,
         })
         .await?)
@@ -98,7 +107,7 @@ async fn event(
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: credential(scope),
             input: LiveInput::Event(&value),
         })
         .await?
@@ -371,6 +380,22 @@ async fn main() -> Outcome<()> {
             .await?;
     }
     let staff = sign_in(db, services, 1, 3).await?;
+    let users = services.get::<bilibi_core::user::UserService>("core/user.accounts")?;
+    let mut credentials = HashMap::new();
+    for (user, email) in [
+        (1, "manager@example.test"),
+        (2, "viewer@example.test"),
+        (3, "staff@example.test"),
+    ] {
+        let login = users
+            .login(db, email, bilibi_finance_walkthrough_fixture::PASSWORD)
+            .await?;
+        assert!(!login.pending);
+        credentials.insert(user, login.token);
+    }
+    CREDENTIALS
+        .set(credentials)
+        .map_err(|_| "duplicate credentials")?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let facade = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;
     let pages = services.get::<PageService<Scope, Error>>("finance/reconciliation.pages")?;

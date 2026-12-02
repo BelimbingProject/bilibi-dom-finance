@@ -11,9 +11,8 @@
 //! that re-asks its capability.
 use super::{clear_flash, company, event_type, flash_map, format::told, fx, render, Follow, Pages};
 use crate::{
-    BankAccount, BankReconciliation, Figures, ItemKind, PostLine, ReconciliationError,
-    ReconciliationStatus, FINALISE_RECONCILIATIONS, MANAGE_MATCHES, MANAGE_RECONCILIATIONS,
-    POST_STATEMENT_LINES,
+    BankAccount, BankReconciliation, Figures, ItemKind, ReconciliationError, ReconciliationStatus,
+    FINALISE_RECONCILIATIONS, MANAGE_MATCHES, MANAGE_RECONCILIATIONS, POST_STATEMENT_LINES,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -227,15 +226,14 @@ impl Detail {
     }
     /// Bilimbi `load`: the reconciliation and its bank account, or the
     /// refusal the page shows in their place.
-    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        let company = company(scope)?;
-        let r = &self.pages.reconciliation;
-        let read = match told(r.get_reconciliation(db, scope, company, self.id).await)? {
-            Ok(report) => match told(
-                r.get_bank_account(db, scope, company, report.bank_account_id)
-                    .await,
-            )? {
-                Ok(account) => Ok((report, account)),
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        let read = match self.pages.reconciliation(db, scope, self.id).await? {
+            Ok(report) => match self
+                .pages
+                .bank_account(db, scope, report.bank_account_id)
+                .await?
+            {
+                Ok((account, _)) => Ok((report, account)),
                 Err(e) => Err(e),
             },
             Err(e) => Err(e),
@@ -398,20 +396,41 @@ impl Detail {
                         return Ok(false);
                     }
                 }
-                let post = PostLine {
-                    kind: post_kind.into(),
-                    description: None,
-                    exchange_rate: None,
-                };
-                let result = r
-                    .post_statement_line(db, scope, company(scope)?, line, &post)
-                    .await;
-                self.flash = Some(match told(result)? {
-                    Ok(posted) => (
+                let result = self
+                    .pages
+                    .write(
+                        db,
+                        scope,
+                        credential,
+                        kind,
+                        "finance.reconciliation.statement_line.post",
+                        serde_json::json!({
+                            "statement_line_id": line,
+                            "kind": post_kind,
+                        }),
+                    )
+                    .await?;
+                self.flash = Some(match result {
+                    super::Written::Done(record) => (
                         StatusKind::Success,
-                        format!("Posted as entry {} and matched.", posted.entry.entry_number),
+                        record["entry"]["entry_number"]
+                            .as_i64()
+                            .map(|number| format!("Posted as entry {number} and matched."))
+                            .unwrap_or_else(|| "Posted and matched.".into()),
                     ),
-                    Err(e) => (StatusKind::Error, e),
+                    super::Written::Invalid(errors) => (
+                        StatusKind::Error,
+                        errors
+                            .into_iter()
+                            .map(|error| error.message)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                    super::Written::Missing => (
+                        StatusKind::Error,
+                        "The statement line no longer exists.".into(),
+                    ),
+                    super::Written::Refused(message) => (StatusKind::Error, message),
                 });
                 Ok(true)
             }
@@ -461,19 +480,14 @@ impl Detail {
                 };
                 let result = self
                     .pages
-                    .contracts
-                    .submit(
+                    .write(
                         db,
-                        &bilibi_agent_api::page::Call {
-                            scope,
-                            credential,
-                            service: super::PAGES,
-                            event: "confirm_post_line",
-                            contract: "finance.reconciliation.statement_line.post",
-                        },
+                        scope,
+                        credential,
+                        "confirm_post_line",
+                        "finance.reconciliation.statement_line.post",
                         {
                             let mut input = serde_json::json!({
-                                "company_id": company(scope)?,
                                 "statement_line_id": line_id,
                                 "kind": post.kind,
                             });
@@ -487,10 +501,10 @@ impl Detail {
                             input
                         },
                     )
-                    .await;
+                    .await?;
                 match result {
-                    Ok(answer) => {
-                        let entry_num = answer["result"]["record"]["entry"]["entry_number"]
+                    super::Written::Done(record) => {
+                        let entry_num = record["entry"]["entry_number"]
                             .as_i64()
                             .map(|n| format!("entry {n}"))
                             .unwrap_or_else(|| "a ledger entry".into());
@@ -501,17 +515,24 @@ impl Detail {
                         ));
                         Ok(true)
                     }
-                    Err(err) => {
-                        let msg = match err {
-                            bilibi_agent_api::Error::InvalidInput(fields) => fields
-                                .values()
-                                .flatten()
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join(" "),
-                            bilibi_agent_api::Error::Forbidden => super::DENIED.into(),
-                            _ => "Nothing was changed. Reload the page and try again.".into(),
-                        };
+                    super::Written::Invalid(fields) => {
+                        let msg = fields
+                            .into_iter()
+                            .map(|error| error.message)
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if let Some(d) = &mut self.post_dialog {
+                            d.error = Some(msg);
+                        }
+                        Ok(false)
+                    }
+                    super::Written::Missing => {
+                        if let Some(d) = &mut self.post_dialog {
+                            d.error = Some("The statement line no longer exists.".into());
+                        }
+                        Ok(false)
+                    }
+                    super::Written::Refused(msg) => {
                         if let Some(d) = &mut self.post_dialog {
                             d.error = Some(msg);
                         }

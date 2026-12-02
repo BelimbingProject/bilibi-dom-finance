@@ -251,15 +251,7 @@ impl Matching {
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         let company = company(scope)?;
         let r = &self.pages.reconciliation;
-        let read = match told(r.get_bank_account(db, scope, company, self.id).await)? {
-            Ok(account) => {
-                match told(r.unmatched_items(db, scope, company, self.id, None).await)? {
-                    Ok(unmatched) => Ok((account, unmatched)),
-                    Err(e) => Err(e),
-                }
-            }
-            Err(e) => Err(e),
-        };
+        let read = self.pages.unmatched(db, scope, self.id).await?;
         let (account, unmatched) = match read {
             Ok(read) => read,
             Err(e) => {

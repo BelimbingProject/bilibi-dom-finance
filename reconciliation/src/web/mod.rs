@@ -11,7 +11,7 @@ mod opening;
 mod opening_match;
 mod reconciliation;
 
-use crate::{Reconciliation, MODULE};
+use crate::{BankAccount, BankReconciliation, FieldError, Reconciliation, Unmatched, MODULE};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
@@ -24,6 +24,8 @@ use bilibi_module_registry::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{page::*, Html};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -108,6 +110,164 @@ fn render(template: impl Template) -> Result<Html> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
 impl Pages {
+    async fn read(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        key: &str,
+        mut input: Value,
+    ) -> Result<std::result::Result<Value, String>> {
+        input["company_id"] = json!(company(scope)?);
+        match self.contracts.read(db, scope, key, &input).await {
+            Ok(mut answer) => Ok(Ok(answer["result"].take())),
+            Err(
+                bilibi_agent_api::Error::Forbidden
+                | bilibi_agent_api::Error::Backend(Error::Forbidden),
+            ) => Ok(Err(DENIED.into())),
+            Err(
+                bilibi_agent_api::Error::NotFound
+                | bilibi_agent_api::Error::Backend(Error::NotFound),
+            ) => Ok(Err("That record is no longer available.".into())),
+            Err(bilibi_agent_api::Error::InvalidInput(fields)) => Ok(Err(fields
+                .values()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" "))),
+            Err(bilibi_agent_api::Error::Backend(error)) => Err(error),
+            Err(_) => Err(Error::Internal),
+        }
+    }
+    fn decoded<T: DeserializeOwned>(value: Value) -> Result<T> {
+        serde_json::from_value(value).map_err(|_| Error::Internal)
+    }
+    async fn bank_accounts(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+    ) -> Result<std::result::Result<Vec<BankAccount>, String>> {
+        match self
+            .read(
+                db,
+                scope,
+                "finance.reconciliation.bank_account.list",
+                json!({}),
+            )
+            .await?
+        {
+            Ok(result) => Ok(Ok(Self::decoded(result["records"].clone())?)),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+    async fn bank_account(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<std::result::Result<(BankAccount, bool), String>> {
+        match self
+            .read(
+                db,
+                scope,
+                "finance.reconciliation.bank_account.get",
+                json!({"bank_account_id": id}),
+            )
+            .await?
+        {
+            Ok(result) => Ok(Ok((
+                Self::decoded(result["record"].clone())?,
+                result["currency_locked"].as_bool().ok_or(Error::Internal)?,
+            ))),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+    async fn unmatched(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<std::result::Result<(BankAccount, Unmatched), String>> {
+        match self
+            .read(
+                db,
+                scope,
+                "finance.reconciliation.unmatched.list",
+                json!({"bank_account_id": id}),
+            )
+            .await?
+        {
+            Ok(result) => Ok(Ok((
+                Self::decoded(result["bank_account"].clone())?,
+                Self::decoded(result)?,
+            ))),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+    async fn reconciliation(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<std::result::Result<BankReconciliation, String>> {
+        match self
+            .read(
+                db,
+                scope,
+                "finance.reconciliation.reconciliation.get",
+                json!({"reconciliation_id": id}),
+            )
+            .await?
+        {
+            Ok(result) => Ok(Ok(Self::decoded(result["record"].clone())?)),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+    async fn write(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        mut input: Value,
+    ) -> Result<Written> {
+        input["company_id"] = json!(company(scope)?);
+        let call = bilibi_agent_api::page::Call {
+            scope,
+            credential,
+            service: PAGES,
+            event,
+            contract,
+        };
+        match self.contracts.submit(db, &call, input).await {
+            Ok(mut answer) => Ok(Written::Done(answer["result"]["record"].take())),
+            Err(bilibi_agent_api::Error::InvalidInput(fields)) => Ok(Written::Invalid(
+                fields
+                    .into_iter()
+                    .flat_map(|(field, messages)| {
+                        let field = error_field(&field);
+                        messages
+                            .into_iter()
+                            .map(move |message| FieldError { field, message })
+                    })
+                    .collect(),
+            )),
+            Err(
+                bilibi_agent_api::Error::Forbidden
+                | bilibi_agent_api::Error::Backend(Error::Forbidden),
+            ) => Ok(Written::Refused(DENIED.into())),
+            Err(
+                bilibi_agent_api::Error::NotFound
+                | bilibi_agent_api::Error::Backend(Error::NotFound),
+            ) => Ok(Written::Missing),
+            Err(bilibi_agent_api::Error::Backend(
+                error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+            )) => Err(error),
+            Err(_) => Ok(Written::Refused(
+                "Nothing was changed. Reload the page and try again.".into(),
+            )),
+        }
+    }
     async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
         let client = db.get().await?;
         match bilibi_company::authorize_work_target(&**client, scope, company(scope)?, capability)
@@ -173,32 +333,58 @@ impl Pages {
     /// `page_title`, or `None` when the record is out of reach.
     async fn record_title(
         &self,
-        db: &bilibi_database::Db,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         operation: &str,
         id: i64,
     ) -> Result<Option<String>> {
-        let company = company(scope)?;
-        let account = |id| self.reconciliation.get_bank_account(db, scope, company, id);
         Ok(match operation {
-            "account" => format::told(account(id).await)?.ok().map(|a| a.name),
-            "matching" => format::told(account(id).await)?
+            "account" => self
+                .bank_account(db, scope, id)
+                .await?
                 .ok()
-                .map(|a| format!("{}: matching", a.name)),
-            "reconciliation" => {
-                match format::told(
-                    self.reconciliation
-                        .get_reconciliation(db, scope, company, id)
-                        .await,
-                )? {
-                    Ok(r) => format::told(account(r.bank_account_id).await)?
-                        .ok()
-                        .map(|a| format!("{}: reconciliation {}", a.name, r.reconciliation_number)),
-                    Err(_) => None,
-                }
-            }
+                .map(|(a, _)| a.name),
+            "matching" => self
+                .bank_account(db, scope, id)
+                .await?
+                .ok()
+                .map(|(a, _)| format!("{}: matching", a.name)),
+            "reconciliation" => match self.reconciliation(db, scope, id).await? {
+                Ok(r) => self
+                    .bank_account(db, scope, r.bank_account_id)
+                    .await?
+                    .ok()
+                    .map(|(a, _)| {
+                        format!("{}: reconciliation {}", a.name, r.reconciliation_number)
+                    }),
+                Err(_) => None,
+            },
             _ => None,
         })
+    }
+}
+enum Written {
+    Done(Value),
+    Invalid(Vec<FieldError>),
+    Missing,
+    Refused(String),
+}
+fn error_field(field: &str) -> &'static str {
+    match field {
+        "name" => "name",
+        "ledger_account_id" => "ledger_account_id",
+        "currency_code" => "currency_code",
+        "charges_account_id" => "charges_account_id",
+        "interest_account_id" => "interest_account_id",
+        "match_window_days" => "match_window_days",
+        "import_mapping" => "import_mapping",
+        "active" => "active",
+        "reason" => "reason",
+        "statement_line_id" => "statement_line_id",
+        "kind" => "kind",
+        "description" => "description",
+        "exchange_rate" => "exchange_rate",
+        _ => "base",
     }
 }
 /// A dialog's buttons at the end of its row: Cancel, then the one primary
@@ -391,11 +577,15 @@ fn flash_map(flash: &Option<(bilibi_ui::StatusKind, String)>) -> bilibi_ui::Flas
     map
 }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, PAGES, bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: PAGES,
     contracts: &[
+        ("create", "finance.reconciliation.bank_account.create"),
+        ("save", "finance.reconciliation.bank_account.update"),
+        ("toggle_active", "finance.reconciliation.bank_account.update"),
+        ("activate", "finance.reconciliation.bank_account.update"),
+        ("post_charge", "finance.reconciliation.statement_line.post"),
+        ("post_interest", "finance.reconciliation.statement_line.post"),
         ("confirm_post_line", "finance.reconciliation.statement_line.post"),
         ("preview_opening", "finance.reconciliation.opening.import"),
         ("import_opening", "finance.reconciliation.opening.import"),
@@ -403,5 +593,8 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("commit_opening_match", "finance.reconciliation.opening.match"),
         ("unmatch", "finance.reconciliation.opening.unmatch"),
     ],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Bank accounts, statement imports, matching, finalising and abandoning still write through the Reconciliation facade; no page-write contract migration yet." },
+    pending: bilibi_module_registry::contributions::Pending::Events {
+        events: &["import", "import_mapped", "open_reconciliation", "match", "accept", "unmatch", "finalise", "abandon"],
+        reason: "Statement imports, ordinary matching, opening, finalising and abandoning have no operation contracts yet.",
+    },
 }) }

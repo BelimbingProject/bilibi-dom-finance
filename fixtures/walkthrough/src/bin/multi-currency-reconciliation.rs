@@ -354,11 +354,11 @@ async fn main() -> Outcome<()> {
             "interest_account_id": interest_gl,
             "import_mapping": {
                 "header_rows": 1,
-                "date": 1,
-                "description": 2,
-                "reference": 3,
-                "amount": 4,
-                "balance": 5
+                "date": "1",
+                "description": "2",
+                "reference": "3",
+                "amount": "4",
+                "balance": "5"
             },
         }),
     )

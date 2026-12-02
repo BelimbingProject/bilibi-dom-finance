@@ -8,9 +8,8 @@ use super::{
     clear_flash, company, event_type, flash_map, format::told, fx, import, render, Pages, DENIED,
 };
 use crate::{
-    BankAccount, BankAccountEdit, BankReconciliation, NewReconciliation, PageOptions,
-    ReconciliationStatus, Statement, IMPORT_STATEMENTS, MANAGE_BANK_ACCOUNTS,
-    MANAGE_RECONCILIATIONS, STATEMENT_SOURCE,
+    BankAccount, BankReconciliation, NewReconciliation, PageOptions, ReconciliationStatus,
+    Statement, IMPORT_STATEMENTS, MANAGE_BANK_ACCOUNTS, MANAGE_RECONCILIATIONS, STATEMENT_SOURCE,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -222,12 +221,11 @@ impl Account {
     }
     async fn body(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<String> {
         self.opening.clear_bridge();
-        let account = told(
-            self.pages
-                .reconciliation
-                .get_bank_account(db, scope, company(scope)?, self.id)
-                .await,
-        )?;
+        let account = self
+            .pages
+            .bank_account(db, scope, self.id)
+            .await?
+            .map(|(account, _)| account);
         let mut view = View {
             flash: flash_map(&self.flash),
             account: None,
@@ -707,18 +705,35 @@ impl Account {
                     self.flash = Some((StatusKind::Error, DENIED.into()));
                     return Ok(None);
                 }
-                let edit = BankAccountEdit {
-                    active: Some(true),
-                    ..Default::default()
-                };
                 let result = self
                     .pages
-                    .reconciliation
-                    .update_bank_account(db, scope, company(scope)?, self.id, &edit)
-                    .await;
-                self.flash = Some(match told(result)? {
-                    Ok(a) => (StatusKind::Success, format!("{} is active.", a.name)),
-                    Err(e) => (StatusKind::Error, e),
+                    .write(
+                        db,
+                        scope,
+                        credential,
+                        "activate",
+                        "finance.reconciliation.bank_account.update",
+                        serde_json::json!({"bank_account_id": self.id, "active": true}),
+                    )
+                    .await?;
+                self.flash = Some(match result {
+                    super::Written::Done(record) => {
+                        let account: crate::BankAccount = Pages::decoded(record)?;
+                        (StatusKind::Success, format!("{} is active.", account.name))
+                    }
+                    super::Written::Invalid(errors) => (
+                        StatusKind::Error,
+                        errors
+                            .into_iter()
+                            .map(|error| error.message)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                    super::Written::Missing => (
+                        StatusKind::Error,
+                        "That record is no longer available.".into(),
+                    ),
+                    super::Written::Refused(message) => (StatusKind::Error, message),
                 });
             }
             "reconcile" => {
