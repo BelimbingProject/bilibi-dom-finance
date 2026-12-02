@@ -481,6 +481,7 @@ impl WriteHandler for ExportWrite {
         db: &'a mut bilibi_database::Db,
         s: &'a bilibi_tenancy::Scope,
         input: &'a Value,
+        _authority: &'a dyn bilibi_agent_api::plans::PlanAuthority,
     ) -> PrepareFuture<'a> {
         Box::pin(async move {
             let company = id_field(input, "company_id").map_err(failure)?;
@@ -577,6 +578,7 @@ impl WriteHandler for ConfirmWrite {
         db: &'a mut bilibi_database::Db,
         s: &'a bilibi_tenancy::Scope,
         input: &'a Value,
+        _authority: &'a dyn bilibi_agent_api::plans::PlanAuthority,
     ) -> PrepareFuture<'a> {
         Box::pin(async move {
             let company = id_field(input, "company_id").map_err(failure)?;
