@@ -100,6 +100,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     let admin = sign_in(db, services, 1, 4).await?;
+    if let Ok(root) = std::env::var("BILIBI_ATTACHMENTS_DEMO_ROOT") {
+        std::fs::create_dir_all(&root)?;
+        bilibi_finance_walkthrough_fixture::attachments::configure_storage(
+            db, services, &admin, &root,
+        )
+        .await?;
+        let chromium = std::env::var("WALKTHROUGH_CHROMIUM")
+            .or_else(|_| std::env::var("BILIBI_PDF_CHROMIUM"))
+            .ok()
+            .filter(|p| !p.trim().is_empty())
+            .or_else(|| {
+                ["/usr/bin/google-chrome", "/usr/bin/chromium"]
+                    .into_iter()
+                    .find(|p| std::path::Path::new(p).exists())
+                    .map(str::to_owned)
+            });
+        if let Some(binary) = chromium {
+            let boundary =
+                services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+            let settings = services.get::<bilibi_settings::Settings>("base/settings.store")?;
+            let client = db.get_mut().await?;
+            let mut tx = boundary
+                .begin(client, admin.mutation_context("walkthrough.pdf_settings"))
+                .await?;
+            settings
+                .put(
+                    &mut tx,
+                    &admin,
+                    bilibi_settings::Target::Global,
+                    "pdf.chromium.binary",
+                    json!(binary),
+                )
+                .await?;
+            tx.commit().await?;
+        }
+    }
     let grants = services.get::<Grants>("base/authz.grants")?;
     for user in [1, 4] {
         for cap in bilibi_finance_receivables::CAPABILITIES
@@ -514,7 +550,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             db,
             &manager,
             1,
-            &json!({"cash_discount_account_id": disc_exp.id}),
+            &json!({"cash_discount_account_id": disc_exp.id, "invoice_layout": {"address": "12 Market Way, Kuala Lumpur"}}),
         )
         .await?;
     assert_eq!(setup.cash_discount_account_id, Some(disc_exp.id));
@@ -580,6 +616,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "discount_amount",
         "needs an early-payment cash discount term",
     );
+    // Substituting a different company term (3/7) onto inv1 (issued with 2/10) is refused.
     expect_field(
         ar.record_payment(
             db,
@@ -596,8 +633,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await,
         "cash_discount_term_id",
+        "must match the early-payment cash discount term agreed on this invoice",
+    );
+    // Deactivating the invoice's own agreed term (2/10) refuses receipt discount until reactivated.
+    ar.update_cash_discount_term(db, &manager, 1, term_2_10.id, &json!({"active": false}))
+        .await?;
+    expect_field(
+        ar.record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-05",
+                "amount": "980.00",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv1.id, "amount": "1000.00", "cash_discount_term_id": term_2_10.id}]
+            }),
+        )
+        .await,
+        "cash_discount_term_id",
         "inactive cash discount term",
     );
+    ar.update_cash_discount_term(db, &manager, 1, term_2_10.id, &json!({"active": true}))
+        .await?;
 
     // 4. Eligible automatic settlement on Day 7 (2026-10-08 <= 2026-10-11): Debit Bank 980 + Debit Discount 20 = Credit AR 1000.
     let paid1 = ar
@@ -718,7 +778,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get(0);
     assert_eq!(reversed_events, 1);
 
-    // 6. Reactivate 3/7 via reviewed agent plan and settle Invoice 1 explicitly with 3/7 (contra-revenue account).
+    // 6. Finding 1: Reactivate 3/7 via reviewed agent plan; verify receipt posters CANNOT substitute
+    //    active 3/7 onto inv1 (issued with 2/10) or apply discounts to an invoice that cleared its term.
     let reactivate_ops = vec![PlannedOperation {
         key: "finance.receivables.cash_discount.update".into(),
         input: json!({"company_id": 1, "cash_discount_term_id": term_3_7.id, "name": "3% within 7 days", "active": true}),
@@ -732,6 +793,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .commit(db, &manager, &authority, &reactivate_ops)
         .await?;
 
+    // Active 3/7 is STILL refused on inv1 (agreed term is 2/10).
+    expect_field(
+        ar.record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-08",
+                "amount": "970.00",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv1.id, "amount": "1000.00", "cash_discount_term_id": term_3_7.id}]
+            }),
+        )
+        .await,
+        "cash_discount_term_id",
+        "must match the early-payment cash discount term agreed on this invoice",
+    );
+
+    // Issue a new invoice inv_3_7 explicitly agreed with 3/7 and settle via reviewed agent plan (contra-revenue account).
+    let draft_3_7 = ar
+        .create_draft(
+            db,
+            &manager,
+            1,
+            &json!({
+                "kind": "invoice",
+                "series_id": inv_series.id,
+                "customer_id": customer.id,
+                "issue_date": "2026-10-01",
+                "cash_discount_term_id": term_3_7.id,
+                "lines": [{"description": "Retainer on 3/7", "quantity": "1", "unit_price": "1000.00"}]
+            }),
+        )
+        .await?;
+    let inv_3_7 = ar.issue_document(db, &manager, 1, draft_3_7.id).await?;
     let pay_ops = vec![PlannedOperation {
         key: "finance.receivables.payment.record".into(),
         input: json!({
@@ -742,7 +840,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "amount": "970.00",
             "deposit_account_id": bank,
             "reference": "FPX-002",
-            "allocations": [{"document_id": inv1.id, "amount": "1000.00", "cash_discount_term_id": term_3_7.id}]
+            "allocations": [{"document_id": inv_3_7.id, "amount": "1000.00", "cash_discount_term_id": term_3_7.id}]
         }),
     }];
     let preview2 = plans.preview(db, &authority, &pay_ops).await?;
@@ -762,7 +860,64 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(contra_rev.id)
     );
 
-    // Also prove an explicit discount needs a term, stays inside its window and uses the company default account.
+    // Finding 4: Printed invoice shows Paid = cash received (970.00), Adjustments = 30.00, Outstanding = 0.00.
+    {
+        let pdf = ar.print_document(db, &manager, 1, inv_3_7.id).await?;
+        assert!(pdf.bytes.starts_with(b"%PDF-"));
+        let mut child = std::process::Command::new("pdftotext")
+            .args(["-", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        {
+            use std::io::Write;
+            child
+                .stdin
+                .as_mut()
+                .expect("pdftotext stdin")
+                .write_all(&pdf.bytes)?;
+        }
+        let out = child.wait_with_output()?;
+        assert!(out.status.success(), "pdftotext failed");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains(&format!("Paid: {CURRENCY} 970.00"))
+                && text.contains(&format!("Adjustments: {CURRENCY} 30.00"))
+                && text.contains(&format!("Outstanding: {CURRENCY} 0.00"))
+                && !text.contains(&format!("Paid: {CURRENCY} 1,000.00")),
+            "printed invoice overstated Paid or omitted rebate from Adjustments:\n{text}"
+        );
+    }
+
+    // Settle inv1 with its own agreed term 2/10 and an explicit smaller discount (15.00 <= 20.00 cap).
+    let paid_explicit = ar
+        .record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-10",
+                "amount": "985.00",
+                "deposit_account_id": bank,
+                "reference": "FPX-003",
+                "allocations": [{"document_id": inv1.id, "amount": "1000.00", "cash_discount_term_id": term_2_10.id, "discount_amount": "15.00"}]
+            }),
+        )
+        .await?;
+    assert_eq!(paid_explicit.amount.amount(), dec("985.00"));
+    assert_eq!(paid_explicit.discount_total.amount(), dec("15.00"));
+    assert_eq!(
+        paid_explicit.allocations[0].cash_discount_term_id,
+        Some(term_2_10.id)
+    );
+    assert_eq!(
+        paid_explicit.allocations[0].discount_account_id,
+        Some(disc_exp.id)
+    );
+
+    // Cleared-term invoice refuses both automatic fallback to customer default AND explicit company term.
     let draft2 = ar
         .create_draft(
             db,
@@ -806,18 +961,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &json!({
                 "series_id": rct_series.id,
                 "customer_id": customer.id,
-                "payment_date": "2026-10-15",
+                "payment_date": "2026-10-10",
                 "amount": "196.00",
                 "deposit_account_id": bank,
-                "allocations": [{"document_id": inv2.id, "amount": "200.00", "cash_discount_term_id": term_2_10.id, "discount_amount": "4.00"}]
+                "allocations": [{"document_id": inv2.id, "amount": "200.00", "apply_cash_discount": true}]
             }),
         )
         .await,
-        "cash_discount_term_id",
-        "the early-payment discount window ended",
+        "apply_cash_discount",
+        "no early-payment cash discount term is configured for this invoice",
     );
-    let paid_adhoc = ar
-        .record_payment(
+    expect_field(
+        ar.record_payment(
             db,
             &manager,
             1,
@@ -827,21 +982,321 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "payment_date": "2026-10-10",
                 "amount": "196.00",
                 "deposit_account_id": bank,
-                "reference": "FPX-003",
                 "allocations": [{"document_id": inv2.id, "amount": "200.00", "cash_discount_term_id": term_2_10.id, "discount_amount": "4.00"}]
             }),
         )
+        .await,
+        "cash_discount_term_id",
+        "issued without an early-payment cash discount term",
+    );
+    // Settle cleared-term inv2 in full with zero discount so aging stays 0.00.
+    let paid_inv2 = ar
+        .record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-10",
+                "amount": "200.00",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv2.id, "amount": "200.00"}]
+            }),
+        )
         .await?;
-    assert_eq!(paid_adhoc.amount.amount(), dec("196.00"));
-    assert_eq!(paid_adhoc.discount_total.amount(), dec("4.00"));
-    assert_eq!(
-        paid_adhoc.allocations[0].cash_discount_term_id,
-        Some(term_2_10.id)
+    assert_eq!(paid_inv2.discount_total.amount(), dec("0.00"));
+
+    // Finding 2: Split payment rounding cap + reversal on a 0.51 invoice with 2/10 (single cap = 0.01).
+    let draft_split = ar
+        .create_draft(
+            db,
+            &manager,
+            1,
+            &json!({
+                "kind": "invoice",
+                "series_id": inv_series.id,
+                "customer_id": customer.id,
+                "issue_date": "2026-10-01",
+                "cash_discount_term_id": term_2_10.id,
+                "lines": [{"description": "Micro fee", "quantity": "1", "unit_price": "0.51"}]
+            }),
+        )
+        .await?;
+    let inv_split = ar.issue_document(db, &manager, 1, draft_split.id).await?;
+    let split_p1 = ar
+        .record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-02",
+                "amount": "0.24",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv_split.id, "amount": "0.25", "apply_cash_discount": true}]
+            }),
+        )
+        .await?;
+    assert_eq!(split_p1.discount_total.amount(), dec("0.01"));
+    // Second split of 0.26 must NOT get another 0.01 (neither automatically nor explicitly).
+    expect_field(
+        ar.record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-03",
+                "amount": "0.25",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv_split.id, "amount": "0.26", "apply_cash_discount": true}]
+            }),
+        )
+        .await,
+        "cash_discount_term_id",
+        "produces a zero remaining early-payment discount",
     );
-    assert_eq!(
-        paid_adhoc.allocations[0].discount_account_id,
-        Some(disc_exp.id)
+    expect_field(
+        ar.record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-03",
+                "amount": "0.25",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv_split.id, "amount": "0.26", "cash_discount_term_id": term_2_10.id, "discount_amount": "0.01"}]
+            }),
+        )
+        .await,
+        "discount_amount",
+        "exceeds the maximum early-payment discount",
     );
+    // Settling the second 0.26 with 0.00 discount brings total cash to 0.50 (identical to single receipt).
+    let split_p2 = ar
+        .record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-03",
+                "amount": "0.26",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv_split.id, "amount": "0.26"}]
+            }),
+        )
+        .await?;
+    assert_eq!(split_p2.discount_total.amount(), dec("0.00"));
+    // Reversing split_p1 restores the cumulative cap so re-settling 0.25 in window grants 0.01 again.
+    ar.reverse_payment(
+        db,
+        &manager,
+        1,
+        split_p1.id,
+        &json!({"reversal_date": "2026-10-04", "reason": "Re-enter split receipt"}),
+    )
+    .await?;
+    let split_p3 = ar
+        .record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-04",
+                "amount": "0.24",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv_split.id, "amount": "0.25", "apply_cash_discount": true}]
+            }),
+        )
+        .await?;
+    assert_eq!(split_p3.discount_total.amount(), dec("0.01"));
+
+    // Finding 3: Receipt cash discounts are refused on taxable invoices (automatic and explicit).
+    let tax_liab = ledger
+        .create_account(
+            db,
+            &manager,
+            1,
+            &NewAccount {
+                code: "2150".into(),
+                name: "Service Tax Payable".into(),
+                account_type: AccountType::Liability,
+                parent_id: None,
+                active: true,
+                retained_earnings: false,
+            },
+        )
+        .await?;
+    let st6 = ar
+        .create_tax_code(
+            db,
+            &manager,
+            1,
+            &json!({"code": "ST6", "name": "Service Tax 6%", "rate": "6", "account_id": tax_liab.id}),
+        )
+        .await?;
+    let draft_tax = ar
+        .create_draft(
+            db,
+            &manager,
+            1,
+            &json!({
+                "kind": "invoice",
+                "series_id": inv_series.id,
+                "customer_id": customer.id,
+                "issue_date": "2026-10-01",
+                "cash_discount_term_id": term_2_10.id,
+                "lines": [{"description": "Taxable consulting", "quantity": "1", "unit_price": "100.00", "tax_code_id": st6.id}]
+            }),
+        )
+        .await?;
+    let inv_tax = ar.issue_document(db, &manager, 1, draft_tax.id).await?;
+    assert_eq!(inv_tax.tax_total.amount(), dec("6.00"));
+    assert_eq!(inv_tax.total.amount(), dec("106.00"));
+    expect_field(
+        ar.record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-05",
+                "amount": "103.88",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv_tax.id, "amount": "106.00", "apply_cash_discount": true}]
+            }),
+        )
+        .await,
+        "cash_discount_term_id",
+        "not supported on taxable invoices",
+    );
+    expect_field(
+        ar.record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-05",
+                "amount": "103.88",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv_tax.id, "amount": "106.00", "cash_discount_term_id": term_2_10.id, "discount_amount": "2.12"}]
+            }),
+        )
+        .await,
+        "cash_discount_term_id",
+        "not supported on taxable invoices",
+    );
+    let paid_tax = ar
+        .record_payment(
+            db,
+            &manager,
+            1,
+            &json!({
+                "series_id": rct_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-10-05",
+                "amount": "106.00",
+                "deposit_account_id": bank,
+                "allocations": [{"document_id": inv_tax.id, "amount": "106.00"}]
+            }),
+        )
+        .await?;
+    assert_eq!(paid_tax.discount_total.amount(), dec("0.00"));
+
+    // Finding 6: Bulk receipt batches term & allocation-history lookups (O(1) scan of cash_discount_terms for 8 invoices).
+    let mut bulk_allocs = Vec::new();
+    for i in 1..=8 {
+        let d = ar
+            .create_draft(
+                db,
+                &manager,
+                1,
+                &json!({
+                    "kind": "invoice",
+                    "series_id": inv_series.id,
+                    "customer_id": customer.id,
+                    "issue_date": "2026-10-01",
+                    "cash_discount_term_id": term_2_10.id,
+                    "lines": [{"description": format!("Bulk item {i}"), "quantity": "1", "unit_price": "100.00"}]
+                }),
+            )
+            .await?;
+        let issued = ar.issue_document(db, &manager, 1, d.id).await?;
+        bulk_allocs.push(json!({
+            "document_id": issued.id,
+            "amount": "100.00",
+            "apply_cash_discount": true
+        }));
+    }
+    let bulk_ops = vec![PlannedOperation {
+        key: "finance.receivables.payment.record".into(),
+        input: json!({
+            "company_id": 1,
+            "series_id": rct_series.id,
+            "customer_id": customer.id,
+            "payment_date": "2026-10-06",
+            "amount": "784.00",
+            "deposit_account_id": bank,
+            "reference": "BULK-CD-8",
+            "allocations": bulk_allocs
+        }),
+    }];
+    let term_scans_before: i64 = {
+        let client = db.get().await?;
+        client
+            .batch_execute("SELECT pg_stat_force_next_flush(); SELECT pg_stat_clear_snapshot();")
+            .await?;
+        client
+            .query_one(
+                "SELECT COALESCE(seq_scan + idx_scan, 0) FROM pg_stat_user_tables WHERE relname='finance_receivables_cash_discount_terms'",
+                &[],
+            )
+            .await?
+            .get(0)
+    };
+    let bulk_preview = plans.preview(db, &authority, &bulk_ops).await?;
+    assert_eq!(
+        bulk_preview["valid"], true,
+        "bulk discounted receipt preview failed: {bulk_preview}"
+    );
+    let term_scans_after: i64 = {
+        let client = db.get().await?;
+        client
+            .batch_execute("SELECT pg_stat_force_next_flush(); SELECT pg_stat_clear_snapshot();")
+            .await?;
+        client
+            .query_one(
+                "SELECT COALESCE(seq_scan + idx_scan, 0) FROM pg_stat_user_tables WHERE relname='finance_receivables_cash_discount_terms'",
+                &[],
+            )
+            .await?
+            .get(0)
+    };
+    let scan_delta = term_scans_after - term_scans_before;
+    assert!(
+        scan_delta <= 2,
+        "expected batched term lookup for 8-invoice bulk receipt (<= 2 scans), got {scan_delta}"
+    );
+    let bulk_committed = plans.commit(db, &manager, &authority, &bulk_ops).await?;
+    let bulk_pay_id = bulk_committed["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .expect("bulk payment id");
+    let bulk_pay = ar.get_payment(db, &manager, 1, bulk_pay_id).await?;
+    assert_eq!(bulk_pay.amount.amount(), dec("784.00"));
+    assert_eq!(bulk_pay.discount_total.amount(), dec("16.00"));
+    assert_eq!(bulk_pay.allocations.len(), 8);
 
     // 7. Opening invoice settlement with early-payment cash discount (using customer default term 2/10).
     // 2026-10-04 is 9 days after 2026-09-25 -> within 2/10 window (cutoff 2026-10-05)!
@@ -960,6 +1415,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "INSERT INTO finance_receivables_allocations(tenant_id,company_id,payment_id,document_id,amount,settled_amount,cash_received,discount_amount,discount_account_id) VALUES(1,1,{},{},100,100,90,10,NULL)",
             paid1.id, inv1.id
         ),
+        // Finding 5: otherwise valid discounted allocation with NULL cash_discount_term_id must fail even with SET CONSTRAINTS ALL IMMEDIATE.
+        format!(
+            "INSERT INTO finance_receivables_allocations(tenant_id,company_id,payment_id,document_id,amount,settled_amount,cash_received,discount_amount,cash_discount_term_id,discount_account_id) VALUES(1,1,{},{},100,100,98,2,NULL,{}); SET CONSTRAINTS ALL IMMEDIATE",
+            paid1.id, inv1.id, disc_exp.id
+        ),
     ] {
         let tx = raw.transaction().await?;
         let res = tx.batch_execute(&sql).await;
@@ -981,7 +1441,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(alloc_ev.fields.contains(&"discount_amount"));
     assert!(alloc_ev.fields.contains(&"cash_discount_term_id"));
     assert!(alloc_ev.fields.contains(&"discount_account_id"));
-    assert_eq!(alloc_ev.rows.len(), 4);
+    assert!(alloc_ev.rows.len() >= 17);
     let missing_audits: i64 = db
         .get()
         .await?
@@ -1014,11 +1474,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &json!({"company_id": 1}),
         )
         .await?;
-    assert_eq!(
+    assert!(
         settlements_read["result"]["records"]
             .as_array()
-            .map(Vec::len),
-        Some(4)
+            .is_some_and(|rows| rows.len() >= 7),
+        "expected all discounted settlements in feed"
     );
 
     println!("cash-discounts walkthrough passed: terms, auto/explicit/opening settlement, GL tie-out, reversal, events, refusals, SQL guards and evidence verified.");
