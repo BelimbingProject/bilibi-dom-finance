@@ -533,7 +533,7 @@ pub(crate) async fn verify_refusals_reports_and_ui(
         "Foreign currencies need the Core Currency catalog. Only the book currency is available."
     ));
     {
-        let mut raw = db.get_mut().await?;
+        let raw = db.get_mut().await?;
         let tx = raw.transaction().await?;
         tx.execute(
             "INSERT INTO currencies SELECT * FROM jsonb_populate_recordset(NULL::currencies,$1)",
@@ -541,7 +541,7 @@ pub(crate) async fn verify_refusals_reports_and_ui(
         )
         .await?;
         tx.execute(
-            "INSERT INTO currency_tenant_used SELECT * FROM jsonb_populate_recordset(NULL::currency_tenant_used,$1)",
+            "INSERT INTO currency_tenant_used OVERRIDING SYSTEM VALUE SELECT * FROM jsonb_populate_recordset(NULL::currency_tenant_used,$1)",
             &[&used_rows],
         )
         .await?;

@@ -418,6 +418,66 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tolerance_preview["results"][0]["valid"], true,
         "one-minor-unit opening differences were refused: {tolerance_preview}"
     );
+    let opening_input = |source_reference: &str, row: String| {
+        json!({
+            "source_reference": source_reference,
+            "currency_code": "MYR",
+            "series_id": open_series_id,
+            "opening_account_classifications": classifications,
+            "csv": format!("{fx_hdr}\n{row}\n")
+        })
+    };
+    expect_field(
+        ar.import_opening_invoices(
+            db,
+            &manager,
+            1,
+            &opening_input(
+                "FX-OPEN-MISSING-RATE",
+                format!(
+                    "MISSING-RATE,{},MISSING-RATE,2026-09-10,2026-10-10,50.00,50.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,,220.00",
+                    cust_us.code
+                ),
+            ),
+        )
+        .await,
+        "csv",
+        "exchange_rate is required",
+    );
+    expect_field(
+        ar.import_opening_invoices(
+            db,
+            &manager,
+            1,
+            &opening_input(
+                "FX-OPEN-MISSING-FUNCTIONAL",
+                format!(
+                    "MISSING-FUNCTIONAL,{},MISSING-FUNCTIONAL,2026-09-10,2026-10-10,50.00,50.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,4.4000,",
+                    cust_us.code
+                ),
+            ),
+        )
+        .await,
+        "csv",
+        "functional_outstanding is required",
+    );
+    expect_field(
+        ar.import_opening_invoices(
+            db,
+            &manager,
+            1,
+            &opening_input(
+                "FX-OPEN-BEYOND-TOLERANCE",
+                format!(
+                    "BEYOND-TOLERANCE,{},BEYOND-TOLERANCE,2026-09-10,2026-10-10,50.00,50.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,4.4000,220.02",
+                    cust_us.code
+                ),
+            ),
+        )
+        .await,
+        "csv",
+        "within one book minor unit",
+    );
 
     let csv_part1 = format!(
         "{fx_hdr}\nOPEN-USD-1,{},LEG-USD-01,2026-09-10,2026-10-10,1200.00,1000.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,4.4000,4400.00\nOPEN-JPY-1,{},LEG-JPY-01,2026-09-12,2026-10-12,100000,100000,1100,person,invoice,invoice,legacy-erp,JPY,not_applicable,0.0300,3000.00\n",
@@ -771,12 +831,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             manager: &manager,
             checker: &checker,
             inv_series_id,
-            open_series_id,
             cn_series_id,
             rct_series_id,
             cust_us_id: cust_us.id,
-            cust_us_code: &cust_us.code,
-            control,
             revenue,
             tax_payable,
             tax6_id: tax6.id,

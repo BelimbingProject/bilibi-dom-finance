@@ -19,12 +19,9 @@ pub(crate) struct RegressionCtx<'a> {
     pub manager: &'a Scope,
     pub checker: &'a Scope,
     pub inv_series_id: i64,
-    pub open_series_id: i64,
     pub cn_series_id: i64,
     pub rct_series_id: i64,
     pub cust_us_id: i64,
-    pub cust_us_code: &'a str,
-    pub control: i64,
     pub revenue: i64,
     pub tax_payable: i64,
     pub tax6_id: i64,
@@ -468,70 +465,6 @@ pub(crate) async fn verify_review_regressions(
     assert_eq!(ov_inv.functional_total.amount(), dec("460.00"));
     settle_usd(db, ctx, "2026-10-12", Some("4.6000"), ov_inv.id, "100.00").await?;
 
-    // #6: Foreign opening rows retain source booking facts instead of reconstructing them.
-    let opening_input = |source_reference: &str, row: String| {
-        json!({
-            "source_reference": source_reference,
-            "currency_code": "MYR",
-            "series_id": ctx.open_series_id,
-            "opening_account_classifications": [{"account_id": ctx.control, "classification": "receivables_control"}],
-            "csv": format!(
-                "source_id,customer_code,document_reference,document_date,due_date,original_total,outstanding,control_account_code,party_kind,item_kind,source_kind,source_system,currency_code,source_tax_facts,exchange_rate,functional_outstanding\n{row}\n"
-            )
-        })
-    };
-    expect_field(
-        ar.import_opening_invoices(
-            db,
-            manager,
-            1,
-            &opening_input(
-                "FX-OPEN-MISSING-RATE",
-                format!(
-                    "MISSING-RATE,{},MISSING-RATE,2026-09-10,2026-10-10,50.00,50.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,,220.00",
-                    ctx.cust_us_code
-                ),
-            ),
-        )
-        .await,
-        "csv",
-        "exchange_rate is required",
-    );
-    expect_field(
-        ar.import_opening_invoices(
-            db,
-            manager,
-            1,
-            &opening_input(
-                "FX-OPEN-MISSING-FUNCTIONAL",
-                format!(
-                    "MISSING-FUNCTIONAL,{},MISSING-FUNCTIONAL,2026-09-10,2026-10-10,50.00,50.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,4.4000,",
-                    ctx.cust_us_code
-                ),
-            ),
-        )
-        .await,
-        "csv",
-        "functional_outstanding is required",
-    );
-    expect_field(
-        ar.import_opening_invoices(
-            db,
-            manager,
-            1,
-            &opening_input(
-                "FX-OPEN-BEYOND-TOLERANCE",
-                format!(
-                    "BEYOND-TOLERANCE,{},BEYOND-TOLERANCE,2026-09-10,2026-10-10,50.00,50.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,4.4000,220.02",
-                    ctx.cust_us_code
-                ),
-            ),
-        )
-        .await,
-        "csv",
-        "within one book minor unit",
-    );
-
     // #247/#251 foreign cash-discount regressions: cleared term, taxable invoice, cumulative cap.
     let no_term_draft = ar
         .create_draft(
@@ -905,6 +838,7 @@ pub(crate) async fn verify_review_regressions(
                 "customer_id": ctx.cust_us_id,
                 "credited_document_id": credited_jpy.id,
                 "issue_date": "2026-10-19",
+                "description": "Credit for a saved historical-currency invoice",
                 "lines": [{"description": "Historical JPY credit", "quantity": "1", "unit_price": "10"}]
             }),
         )
