@@ -15,10 +15,11 @@
 //! - Reconciling foreign-currency bank accounts with both transaction-currency and
 //!   functional-currency figures, independent finalisation, and pinned reproduction
 //! - Staged foreign-currency opening bank bridge (`finance.reconciliation.opening.import`),
-//!   opening item matching, and dual transaction + functional tie-out on Company 2
-//! - Evidence exports (including `statement_line_posting`), archived-company read-only
-//!   enforcement, PostgreSQL CHECK constraints, live page rendering checks, and
-//!   optional `--serve` mode for interactive browser verification.
+//!   opening item matching, frozen retry rates, direct functional conversions, and
+//!   visible functional rounding residuals on Company 2
+//! - Evidence exports (including posting provenance and opening rounding residuals),
+//!   archived-company read-only enforcement, PostgreSQL CHECK constraints, live page
+//!   rendering checks, and optional `--serve` mode for interactive browser verification.
 use bilibi_agent_api::{
     page::{Call, PageContracts},
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
