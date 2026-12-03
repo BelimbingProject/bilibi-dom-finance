@@ -891,6 +891,9 @@ pub(crate) async fn verify_review_regressions(
         )
         .await?;
     assert_eq!(saved_jpy.currency_minor_units, 0);
+    let saved_jpy_issued = ar.issue_document(db, manager, 1, saved_jpy.id).await?;
+    assert_eq!(saved_jpy_issued.currency_code, "JPY");
+    assert_eq!(saved_jpy_issued.currency_minor_units, 0);
     let historical_credit = ar
         .create_draft(
             db,
@@ -919,9 +922,12 @@ pub(crate) async fn verify_review_regressions(
                 "customer_id": ctx.cust_us_id,
                 "exchange_rate": "0.03",
                 "payment_date": "2026-10-20",
-                "amount": "10",
+                "amount": "20",
                 "deposit_account_id": ctx.bank,
-                "allocations": [{"document_id": receipt_jpy.id, "amount": "10"}]
+                "allocations": [
+                    {"document_id": receipt_jpy.id, "amount": "10"},
+                    {"document_id": saved_jpy_issued.id, "amount": "10"}
+                ]
             }),
         )
         .await?;

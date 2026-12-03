@@ -672,6 +672,7 @@ impl Receivables {
         let options = PostOptions {
             owner: None,
             settlement_account_ids: settlement_account_set.into_iter().collect(),
+            allow_withdrawn_currencies: true,
         };
         let net_fx_money = Money::new(net_fx, book.minor_units).map_err(|_| Error::Internal)?;
         data["discount_total"] = json!(total_discount);

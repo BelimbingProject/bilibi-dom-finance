@@ -477,6 +477,7 @@ impl Receivables {
         let options = PostOptions {
             owner: Some(owner("document", id)),
             settlement_account_ids: if credit { vec![control] } else { vec![] },
+            allow_withdrawn_currencies: true,
         };
         Ok(PreparedIssue {
             before: old,

@@ -893,6 +893,7 @@ impl Payables {
                 record: format!("document:{id}"),
             }),
             settlement_account_ids: if debit { vec![] } else { vec![payable] },
+            allow_withdrawn_currencies: true,
         };
         Ok(PreparedPosting::Post {
             document: d,

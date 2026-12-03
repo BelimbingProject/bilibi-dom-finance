@@ -315,6 +315,7 @@ async fn validate(
         PostOptions {
             owner: None,
             settlement_account_ids: vec![control],
+            allow_withdrawn_currencies: true,
         },
     ))
 }

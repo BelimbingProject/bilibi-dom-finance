@@ -1,5 +1,5 @@
-//! Record receipt dialog rendering and live currency / exchange-rate / realized
-//! FX preview for `Payments`.
+//! Record receipt dialog rendering and live currency / exchange-rate preview
+//! for `Payments`.
 use super::{discounts, Draft, Note, Payments};
 use crate::web::{documents::reference, format as f, fx, render, Account};
 use bilibi_database::Result;
@@ -332,37 +332,6 @@ impl Payments {
                             self.figures.money(book_cash),
                             self.figures.currency
                         ));
-                    }
-                }
-                let mut est_fx = Decimal::ZERO;
-                for d in &open_cur {
-                    let s = draft
-                        .values
-                        .get(&format!("alloc_{}", d.id))
-                        .and_then(|t| Money::ungrouped(t.trim()))
-                        .and_then(|s| s.parse::<Decimal>().ok())
-                        .unwrap_or(Decimal::ZERO);
-                    if s <= Decimal::ZERO {
-                        continue;
-                    }
-                    let inv_rate = d.exchange_rate.unwrap_or(Decimal::ONE);
-                    let settled_at_pay = Money::convert(s, rate, book_units)
-                        .map(|m| m.amount())
-                        .unwrap_or(Decimal::ZERO);
-                    let settled_at_inv = match (d.outstanding, d.functional_outstanding) {
-                        (Some(out), Some(func_out)) if out.amount() == s => func_out.amount(),
-                        _ => Money::convert(s, inv_rate, book_units)
-                            .map(|m| m.amount())
-                            .unwrap_or(Decimal::ZERO),
-                    };
-                    est_fx += settled_at_pay - settled_at_inv;
-                }
-                if !est_fx.is_zero() {
-                    if let Ok(fx_m) = Money::new(est_fx, book_units) {
-                        if let Some((lbl, val)) = fx::fx_gain_loss_label_value(fx_m, &self.figures)
-                        {
-                            summary_text.push_str(&format!(" {lbl}: {val}."));
-                        }
                     }
                 }
             }

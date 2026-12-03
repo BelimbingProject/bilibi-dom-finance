@@ -672,6 +672,9 @@ pub struct PostOptions {
     /// settles a document it posted earlier. Each must still be an account of
     /// the company; every other line still needs an active account.
     pub settlement_account_ids: Vec<i64>,
+    /// Whether transaction currencies retained by an already-saved record may
+    /// be withdrawn from Core's current currency catalog.
+    pub allow_withdrawn_currencies: bool,
     /// The module and record this entry recognises. The record has at most
     /// one original entry in the company, and an owned entry is corrected
     /// only through its owner.
@@ -1968,10 +1971,11 @@ impl Ledger {
     /// units; `BookNotOpen` before the book is opened. The database numbers
     /// the entry (1, 2, 3, ... per company, never skipping) and stamps it.
     /// `options.owner` marks the entry as the one a module's record
-    /// recognises, and `settlement_account_ids` is the settlement exception to
-    /// the active-account rule; an `owner` or id of another shape is
-    /// `InvalidOption`. The entry's date must fall in an open period: never
-    /// in a closed or locked one (`entry_date falls in a closed period`),
+    /// recognises, `settlement_account_ids` is the settlement exception to the
+    /// active-account rule, and `allow_withdrawn_currencies` permits historical
+    /// currencies retained by an already-saved record; an `owner` or id of
+    /// another shape is `InvalidOption`. The entry's date must fall in an open
+    /// period: never in a closed or locked one (`entry_date falls in a closed period`),
     /// never before the first fiscal year (`is before the first fiscal
     /// year`), and, for a controlled company, never where no period exists.
     pub async fn post_entry(
@@ -2026,6 +2030,7 @@ impl Ledger {
             "period":period,
             "bookkeeping":bookkeeping::latest(client,tenant,company_id).await?,
             "settlement_account_ids":options.settlement_account_ids,
+            "allow_withdrawn_currencies":options.allow_withdrawn_currencies,
         }))
     }
 
@@ -4227,10 +4232,10 @@ async fn prepare_post(
     let book = books::find(client, tenant, company_id)
         .await?
         .ok_or(LedgerError::BookNotOpen)?;
-    let currency_policy = if options.settlement_account_ids.is_empty() {
-        line_currency::CurrencyPolicy::CurrentOnly
-    } else {
+    let currency_policy = if options.allow_withdrawn_currencies {
         line_currency::CurrencyPolicy::AllowWithdrawn
+    } else {
+        line_currency::CurrencyPolicy::CurrentOnly
     };
     let valid = entries::validate(
         client,
