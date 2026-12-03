@@ -213,8 +213,8 @@ impl Ledger {
         Ok(updated)
     }
 
-    /// Deactivates a dimension (`finance.ledger.dimensions.manage`), preserving
-    /// its values, rules, and historical references.
+    /// Deactivates a dimension (`finance.ledger.dimensions.manage`) without
+    /// deleting its values or rules. Posting paths do not yet use the catalog.
     pub async fn deactivate_dimension(
         &self,
         db: &mut Db,

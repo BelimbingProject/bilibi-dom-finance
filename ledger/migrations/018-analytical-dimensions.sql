@@ -3,14 +3,13 @@
 --
 -- Analytical dimensions (such as cost_center, department, or project) are
 -- company configuration. Dimension codes and value codes are permanent and
--- rows are never hard-deleted, only deactivated so historical postings keep
--- valid references. Dimension rules declare when an active dimension is
--- required, optional, or forbidden for postings on matching accounts (either
--- by account_kind matching finance_ledger_accounts.account_type or by an
--- inclusive account code range using byte/C order). Within a company and
--- dimension, each account_kind appears at most once and account code ranges
+-- rows are never hard-deleted, only deactivated. Dimension rules configure
+-- whether an active dimension is required, optional, or forbidden for matching
+-- accounts (either by account_kind matching finance_ledger_accounts.account_type
+-- or by an inclusive account code range using byte/C order). Within a company
+-- and dimension, each account_kind appears at most once and account code ranges
 -- never overlap; priority breaks ties when both a kind rule and a code-range
--- rule match the same account.
+-- rule match the same account. Posting paths do not yet use this catalog.
 
 CREATE TABLE finance_ledger_dimensions (
   id bigserial PRIMARY KEY,
