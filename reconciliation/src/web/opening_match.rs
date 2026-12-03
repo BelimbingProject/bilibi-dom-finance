@@ -46,13 +46,13 @@ impl OpeningMatch {
         &self,
         items: &[OpeningItem],
         lines: &[StatementLineItem],
-        units: u8,
+        units: MinorUnits,
+        currency_code: &str,
         can_match: bool,
     ) -> Result<Html> {
         if !can_match || items.is_empty() {
             return Ok(Html::EMPTY);
         }
-        let units = MinorUnits::new(i64::from(units)).ok_or(Error::Internal)?;
         let mut choices = vec![Choice::new("Choose an opening item", "")];
         choices.extend(items.iter().map(|item| {
             Choice::new(
@@ -60,7 +60,7 @@ impl OpeningMatch {
                     "{} · {} · {}",
                     item.description,
                     item.source_id,
-                    item.amount.display(units)
+                    super::fx::format_amount(item.amount, Some(units), currency_code)
                 ),
                 item.id.to_string(),
             )
@@ -77,7 +77,7 @@ impl OpeningMatch {
                             "{} · {} · {}",
                             bilibi_finance_ledger::dates::display(line.line.line_date),
                             line.line.description,
-                            line.line.amount.display(units)
+                            super::fx::format_amount(line.line.amount, Some(units), currency_code)
                         ),
                         line.line.id.to_string(),
                     )
@@ -143,7 +143,30 @@ impl OpeningMatch {
             .await?
             .banner("opening-match-instance", "")
             .map_err(|_| Error::Internal)?;
-        body.push(&render(Alert {body:Html::text(&format!("Match opening item {} ({}) to the statement line {} on {}. No new entry will be posted.",f["source_id"].as_str().unwrap_or(""),f["item_description"].as_str().unwrap_or(""),f["statement_description"].as_str().unwrap_or(""),bilibi_finance_ledger::dates::display_text(f["statement_date"].as_str().unwrap_or("")))),..Alert::default()})?);
+        let currency = f["currency_code"].as_str().unwrap_or("");
+        let amount = f["amount"].as_str().unwrap_or("");
+        let book_currency = f["book_currency_code"].as_str().unwrap_or("");
+        let func_amount = f["functional_amount"].as_str().unwrap_or("");
+        let amount_note = if !amount.is_empty() && !currency.is_empty() {
+            if !book_currency.is_empty() && book_currency != currency && !func_amount.is_empty() {
+                format!(" for {amount} {currency} ({func_amount} {book_currency})")
+            } else {
+                format!(" for {amount} {currency}")
+            }
+        } else {
+            String::new()
+        };
+        body.push(&render(Alert {
+            body: Html::text(&format!(
+                "Match opening item {} ({}){} to the statement line {} on {}. No new entry will be posted.",
+                f["source_id"].as_str().unwrap_or(""),
+                f["item_description"].as_str().unwrap_or(""),
+                amount_note,
+                f["statement_description"].as_str().unwrap_or(""),
+                bilibi_finance_ledger::dates::display_text(f["statement_date"].as_str().unwrap_or(""))
+            )),
+            ..Alert::default()
+        })?);
         let mut buttons = render(Button {
             button_type: "button",
             event: "cancel_opening_match",

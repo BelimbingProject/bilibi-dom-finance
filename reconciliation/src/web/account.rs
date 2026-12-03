@@ -5,18 +5,16 @@
 //! once a statement is in, "Reconcile" (a dialog for the statement's end
 //! date and balance).
 use super::{
-    clear_flash, company, event_type, flash_map, format::told, import, render, Pages, DENIED,
+    clear_flash, company, event_type, flash_map, format::told, fx, import, render, Pages, DENIED,
 };
 use crate::{
-    BankAccount, BankAccountEdit, BankReconciliation, NewReconciliation, PageOptions,
-    ReconciliationStatus, Statement, IMPORT_STATEMENTS, MANAGE_BANK_ACCOUNTS,
-    MANAGE_RECONCILIATIONS, STATEMENT_SOURCE,
+    BankAccount, BankReconciliation, NewReconciliation, PageOptions, ReconciliationStatus,
+    Statement, IMPORT_STATEMENTS, MANAGE_BANK_ACCOUNTS, MANAGE_RECONCILIATIONS, STATEMENT_SOURCE,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{Format, Precision};
 use bilibi_finance_attachments::{AttachmentError, AttachmentQuery};
-use bilibi_finance_ledger::{LedgerError, MinorUnits};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::*, params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Cell,
@@ -223,12 +221,7 @@ impl Account {
     }
     async fn body(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<String> {
         self.opening.clear_bridge();
-        let account = told(
-            self.pages
-                .reconciliation
-                .get_bank_account(db, scope, company(scope)?, self.id)
-                .await,
-        )?;
+        let account = self.pages.bank_account(db, scope, self.id).await?;
         let mut view = View {
             flash: flash_map(&self.flash),
             account: None,
@@ -242,8 +235,8 @@ impl Account {
             reconciliations: Html::EMPTY,
             dialog: Html::EMPTY,
         };
-        let account = match account {
-            Ok(a) => a,
+        let (account, minor) = match account {
+            Ok((a, _, minor)) => (a, minor),
             Err(e) => {
                 view.refusal = render(
                     EmptyState::missing("Bank account unavailable", &e).id("bank-account-refusal"),
@@ -254,12 +247,6 @@ impl Account {
         let (statements, reconciliations, files) = self.data(db, scope).await?;
         view.statement_count = Some(statements.len());
         view.reconciliation_count = Some(reconciliations.len());
-        let units = match self.pages.ledger.get_book(db, scope, company(scope)?).await {
-            Ok(book) => book.minor_units.get(),
-            Err(LedgerError::Failed(e)) => return Err(e),
-            Err(_) => 2,
-        };
-        let minor = MinorUnits::new(i64::from(units));
         let can_import = account.active && self.pages.allowed(db, scope, IMPORT_STATEMENTS).await?;
         let can_reconcile = account.active
             && self
@@ -283,7 +270,7 @@ impl Account {
                 self.draft.insert(
                     "statement_balance".into(),
                     s.closing_balance
-                        .and_then(|m| minor.map(|minor| m.shown(minor)))
+                        .map(|m| m.shown(minor))
                         .unwrap_or_default(),
                 );
             }
@@ -336,7 +323,7 @@ impl Account {
         view.header = render(Header {
             title: Html::text(&account.name),
             subtitle: "",
-            title_actions: Html::EMPTY,
+            title_actions: fx::currency_badge(&account.currency_code, account.is_foreign())?,
             actions,
         })?;
         if !account.active {
@@ -377,7 +364,10 @@ impl Account {
                 let to = s.end_date.to_string();
                 let time = display.render(s.imported_at, Format::DateTime, Precision::Minute);
                 let money = |v: Option<bilibi_finance_ledger::Money>| {
-                    v.map_or_else(|| "—".into(), |v| v.display(minor))
+                    v.map_or_else(
+                        || "—".into(),
+                        |v| fx::format_amount(v, Some(minor), &s.currency_code),
+                    )
                 };
                 let mut row = FlexRow::new(s.id.to_string())
                     .cell("number", Cell::text(s.statement_number.to_string()))
@@ -470,7 +460,22 @@ impl Account {
                         "end_date",
                         super::nowrap(&bilibi_finance_ledger::dates::display_text(&date))?,
                     )
-                    .cell("balance", Cell::text(r.statement_balance.display(minor)))
+                    .cell(
+                        "balance",
+                        Cell::text(fx::format_amount(
+                            r.statement_balance,
+                            Some(minor),
+                            &r.currency_code,
+                        )),
+                    )
+                    .slot(
+                        "balance",
+                        super::nowrap(&fx::format_amount(
+                            r.statement_balance,
+                            Some(minor),
+                            &r.currency_code,
+                        ))?,
+                    )
                     .slot("status", status_badge(r.status)?);
                 row.dom_id = Some(format!("reconciliation-{}", r.id));
                 Ok(row)
@@ -516,14 +521,7 @@ impl Account {
         view.opening = self.opening.body(db, &self.pages, scope).await?;
         if let Some(dialog) = &self.import {
             view.dialog = dialog
-                .modal(
-                    db,
-                    &self.pages,
-                    scope,
-                    &account,
-                    &self.uploads,
-                    minor.ok_or(Error::Internal)?,
-                )
+                .modal(db, &self.pages, scope, &account, &self.uploads, minor)
                 .await?;
         } else if self.reconciling {
             view.dialog = self.reconcile_modal(&account)?;
@@ -553,13 +551,18 @@ impl Account {
             field("end_date", "reconciliation-end-date", "Statement end date")
                 .kind(InputKind::Date),
         )?);
+        let balance_label = format!("Balance per statement ({})", account.currency_code);
+        let balance_hint = format!(
+            "The closing balance on the bank statement in {}.",
+            account.currency_code
+        );
         body.push(&render(
             field(
                 "statement_balance",
                 "reconciliation-statement-balance",
-                "Balance per statement",
+                &balance_label,
             )
-            .hint("The closing balance on the bank statement."),
+            .hint(&balance_hint),
         )?);
         let mut buttons = render(Button {
             id: "reconciliation-open-cancel",
@@ -693,18 +696,35 @@ impl Account {
                     self.flash = Some((StatusKind::Error, DENIED.into()));
                     return Ok(None);
                 }
-                let edit = BankAccountEdit {
-                    active: Some(true),
-                    ..Default::default()
-                };
                 let result = self
                     .pages
-                    .reconciliation
-                    .update_bank_account(db, scope, company(scope)?, self.id, &edit)
-                    .await;
-                self.flash = Some(match told(result)? {
-                    Ok(a) => (StatusKind::Success, format!("{} is active.", a.name)),
-                    Err(e) => (StatusKind::Error, e),
+                    .write(
+                        db,
+                        scope,
+                        credential,
+                        "activate",
+                        "finance.reconciliation.bank_account.update",
+                        serde_json::json!({"bank_account_id": self.id, "active": true}),
+                    )
+                    .await?;
+                self.flash = Some(match result {
+                    super::Written::Done(record) => {
+                        let account: crate::BankAccount = Pages::decoded(record)?;
+                        (StatusKind::Success, format!("{} is active.", account.name))
+                    }
+                    super::Written::Invalid(errors) => (
+                        StatusKind::Error,
+                        errors
+                            .into_iter()
+                            .map(|error| error.message)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                    super::Written::Missing => (
+                        StatusKind::Error,
+                        "That record is no longer available.".into(),
+                    ),
+                    super::Written::Refused(message) => (StatusKind::Error, message),
                 });
             }
             "reconcile" => {

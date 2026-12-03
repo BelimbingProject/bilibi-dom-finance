@@ -129,6 +129,7 @@ fn new_account(name: &str, ledger_account_id: i64, mapping: Value) -> NewBankAcc
     NewBankAccount {
         name: name.into(),
         ledger_account_id,
+        currency_code: None,
         import_mapping: mapping,
         charges_account_id: None,
         interest_account_id: None,
@@ -1067,12 +1068,12 @@ pub async fn run(
     )
     .await;
     raw(raw_client, "a statement line added to a recorded statement", "INSERT INTO finance_reconciliation_statement_lines(tenant_id,company_id,statement_id,bank_account_id,line_number,line_date,description,amount,fingerprint) SELECT tenant_id,company_id,id,bank_account_id,99,start_date,'late',1,repeat('a',64) FROM finance_reconciliation_statements WHERE statement_number = 1").await;
-    raw(raw_client, "a statement that counts lines it does not hold", "BEGIN; INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,file_name,file_sha256,import_mapping,line_count,start_date,end_date,imported_by_user_id,imported_at) SELECT tenant_id,company_id,bank_account_id,NULL,'x.csv',repeat('b',64),import_mapping,3,start_date,end_date,1,NULL FROM finance_reconciliation_statements WHERE statement_number = 1; COMMIT").await;
+    raw(raw_client, "a statement that counts lines it does not hold", "BEGIN; INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,currency_code,file_name,file_sha256,import_mapping,line_count,start_date,end_date,imported_by_user_id,imported_at) SELECT tenant_id,company_id,bank_account_id,NULL,currency_code,'x.csv',repeat('b',64),import_mapping,3,start_date,end_date,1,NULL FROM finance_reconciliation_statements WHERE statement_number = 1; COMMIT").await;
     raw_client.batch_execute("ROLLBACK").await.ok();
-    raw(raw_client, "a second statement for a file already imported", "INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,file_name,file_sha256,import_mapping,line_count,start_date,end_date,imported_by_user_id,imported_at) SELECT tenant_id,company_id,bank_account_id,NULL,'copy.csv',file_sha256,import_mapping,1,start_date,end_date,1,NULL FROM finance_reconciliation_statements WHERE statement_number = 1").await;
+    raw(raw_client, "a second statement for a file already imported", "INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,currency_code,file_name,file_sha256,import_mapping,line_count,start_date,end_date,imported_by_user_id,imported_at) SELECT tenant_id,company_id,bank_account_id,NULL,currency_code,'copy.csv',file_sha256,import_mapping,1,start_date,end_date,1,NULL FROM finance_reconciliation_statements WHERE statement_number = 1").await;
     raw(raw_client, "a match with no lines or entries, at commit", "BEGIN; INSERT INTO finance_reconciliation_matches(tenant_id,company_id,bank_account_id,match_number,matched_by_user_id,matched_at) SELECT tenant_id,company_id,id,NULL,1,NULL FROM finance_reconciliation_bank_accounts WHERE name = 'Operating account'; COMMIT").await;
     raw_client.batch_execute("ROLLBACK").await.ok();
-    raw(raw_client, "a reconciliation with no opened event, at commit", "BEGIN; INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) SELECT tenant_id,company_id,id,NULL,date '2026-01-31',0,1,NULL FROM finance_reconciliation_bank_accounts WHERE name = 'Operating account'; COMMIT").await;
+    raw(raw_client, "a reconciliation with no opened event, at commit", "BEGIN; INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,currency_code,book_currency_code,end_date,statement_balance,opened_by_user_id,opened_at) SELECT tenant_id,company_id,id,NULL,currency_code,book_currency_code,date '2026-01-31',0,1,NULL FROM finance_reconciliation_bank_accounts WHERE name = 'Operating account'; COMMIT").await;
     raw_client.batch_execute("ROLLBACK").await.ok();
     let numbers: Vec<i64> = raw_client
         .query("SELECT statement_number FROM finance_reconciliation_statements WHERE company_id = 1 ORDER BY statement_number", &[])

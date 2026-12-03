@@ -5,7 +5,7 @@
 //! minor units is refused, never rounded, because PostgreSQL would otherwise
 //! round it silently.
 use rust_decimal::Decimal;
-use serde::Serialize;
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use std::{
     fmt,
     iter::Sum,
@@ -16,6 +16,12 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct MinorUnits(pub(crate) u8);
+impl<'de> Deserialize<'de> for MinorUnits {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let units = i64::deserialize(deserializer)?;
+        Self::new(units).ok_or_else(|| D::Error::custom("minor units must be from 0 to 4"))
+    }
+}
 impl MinorUnits {
     pub const MAX: u8 = 4;
     /// `None` outside 0 to 4.
@@ -39,6 +45,13 @@ impl fmt::Display for MinorUnits {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct Money(Decimal);
+impl<'de> Deserialize<'de> for Money {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let amount = <Decimal as Deserialize>::deserialize(deserializer)?;
+        Self::new(amount, MinorUnits(MinorUnits::MAX))
+            .map_err(|error| D::Error::custom(error.to_string()))
+    }
+}
 
 /// Why a submitted amount is not money of this book, in the words a form
 /// shows beside the field.

@@ -81,7 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .id;
     let facade = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;
-    let account=facade.create_bank_account(db, &manager,COMPANY,&NewBankAccount{name:"Operating account".into(),ledger_account_id:cash,charges_account_id:Some(charges),interest_account_id:Some(interest),match_window_days:None,active:None,reason:None,import_mapping:json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount","balance":"Balance"})}).await?;
+    let account=facade.create_bank_account(db, &manager,COMPANY,&NewBankAccount{name:"Operating account".into(),ledger_account_id:cash,currency_code:None,charges_account_id:Some(charges),interest_account_id:Some(interest),match_window_days:None,active:None,reason:None,import_mapping:json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount","balance":"Balance"})}).await?;
     let csv=b"Date,Details,Ref,Amount,Balance\n2026-10-01,Deposit,DEP1,100.00,1100.00\n2026-10-02,Bank charge,FEE1,-5.00,1095.00\n2026-10-03,No movement,ZERO,0.00,1095.00\n";
     let file = NewFile {
         file_name: "opening-statement.csv".into(),
@@ -140,6 +140,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &NewBankAccount {
                 name: "Reserve account".into(),
                 ledger_account_id: reserve_ledger,
+                currency_code: None,
                 charges_account_id: None,
                 interest_account_id: None,
                 match_window_days: None,

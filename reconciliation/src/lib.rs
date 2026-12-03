@@ -53,6 +53,7 @@
 mod bank_accounts;
 mod contributions;
 mod csv;
+mod currency;
 mod evidence;
 mod guess;
 mod import;
@@ -60,6 +61,7 @@ mod mapping;
 mod matching;
 mod opening;
 mod opening_operations;
+mod operations;
 mod posting;
 mod reconciliations;
 mod source;
@@ -78,14 +80,18 @@ pub use mapping::{
 pub use posting::KINDS as POSTING_KINDS;
 pub use source::{OPENING_BRIDGE_SOURCE, STATEMENT_SOURCE};
 
+use bilibi_currency::Currencies;
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_attachments::{AttachmentError, Attachments, NewFile};
-use bilibi_finance_ledger::{Approval, Entry, Ledger, LedgerError, MinorUnits, Money, Preparer};
+use bilibi_finance_ledger::{
+    Approval, Entry, EntryQuery, Ledger, LedgerError, MinorUnits, Money, Preparer,
+};
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::PageService;
 use jiff::{civil::Date, Timestamp};
-use serde::Serialize;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -98,18 +104,22 @@ inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
         dependencies: &[
-            "base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "finance/attachments", "finance/ledger",
+            "base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "core/currency", "finance/attachments", "finance/ledger",
         ],
-        migrations: &[("finance-reconciliation-001-reconciliation", include_str!("../migrations/001-reconciliation.sql")),
+        migrations: &[
+            ("finance-reconciliation-001-reconciliation", include_str!("../migrations/001-reconciliation.sql")),
             ("finance-reconciliation-002-opening-bridge", include_str!("../migrations/002-opening-bridge.sql")),
-            ("finance-reconciliation-003-mapping-on-first-import", include_str!("../migrations/003-mapping-on-first-import.sql"))],
+            ("finance-reconciliation-003-mapping-on-first-import", include_str!("../migrations/003-mapping-on-first-import.sql")),
+            ("finance-reconciliation-004-multi-currency", include_str!("../migrations/004-multi-currency.sql")),
+        ],
         services: &[Service { id: SERVICE, factory: |services| {
             let reconciliation = Arc::new(Reconciliation {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,
                 attachments: services.get(bilibi_finance_attachments::SERVICE)?,
-
+                currencies: services.get(bilibi_currency::SERVICE)?,
             });
             opening_operations::bind(reconciliation.clone())?;
+            operations::bind(reconciliation.clone())?;
             Ok(reconciliation)
         } }, Service { id: web::PAGES, factory: |services| Ok(Arc::new(PageService::<Scope, Error>(Arc::new(web::Pages {
             reconciliation: services.get(SERVICE)?,
@@ -205,6 +215,25 @@ pub enum ReconciliationError {
     EntryNotFound,
     #[error("That ledger entry does not post to this bank account.")]
     EntryNotOnAccount,
+    #[error("That ledger entry is in {entry_currency}, which does not match this bank account's currency ({bank_currency}).")]
+    CurrencyMismatch {
+        bank_currency: String,
+        entry_currency: String,
+    },
+    /// One or more unresolved ledger entries on this bank account's ledger
+    /// account carry a transaction currency other than the bank account's
+    /// currency (or mix currencies on the bank line).
+    #[error(
+        "Cannot finalise while {} on this bank account's ledger account {} posted in a currency other than {bank_currency} ({}). Reverse or correct {} first.",
+        if entry_numbers.len() == 1 { "1 ledger entry" } else { "ledger entries" },
+        if entry_numbers.len() == 1 { "is" } else { "are" },
+        entry_numbers_text(entry_numbers),
+        if entry_numbers.len() == 1 { "it" } else { "them" },
+    )]
+    UnresolvedCurrencyMismatch {
+        bank_currency: String,
+        entry_numbers: Vec<i64>,
+    },
     #[error("That ledger entry is already matched on this account.")]
     EntryMatched,
     /// The two sides of a match differ.
@@ -281,6 +310,21 @@ fn lines_text(count: usize) -> String {
     }
 }
 
+/// "Entry 12" or "Entry 12, Entry 15 and 2 more".
+fn entry_numbers_text(numbers: &[i64]) -> String {
+    let shown: String = numbers
+        .iter()
+        .take(5)
+        .map(|n| format!("Entry {n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if numbers.len() > 5 {
+        format!("{shown} and {} more", numbers.len() - 5)
+    } else {
+        shown
+    }
+}
+
 impl From<LedgerError> for ReconciliationError {
     fn from(error: LedgerError) -> Self {
         match error {
@@ -340,12 +384,16 @@ pub struct DuplicateLine {
 }
 
 /// One bank account, as the facade shows it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BankAccount {
     pub id: i64,
     pub name: String,
     /// The active asset account of the ledger it is mapped to, for good.
     pub ledger_account_id: i64,
+    /// ISO 4217 currency code of this bank account (matches Core Currency).
+    pub currency_code: String,
+    /// ISO 4217 functional currency code of the company's book.
+    pub book_currency_code: String,
     /// The expense account bank charges post to.
     pub charges_account_id: Option<i64>,
     /// The income account interest posts to.
@@ -356,6 +404,13 @@ pub struct BankAccount {
     /// columns ([`Reconciliation::import_statement_mapped`]).
     pub import_mapping: Option<ImportMapping>,
     pub active: bool,
+}
+impl BankAccount {
+    /// Whether this bank account is denominated in a currency other than the
+    /// company's book currency.
+    pub fn is_foreign(&self) -> bool {
+        self.currency_code != self.book_currency_code
+    }
 }
 
 /// A bank account with statement lines still to match.
@@ -368,16 +423,18 @@ pub struct UnmatchedStatementCount {
 
 /// What adds a bank account: a `name` of at most 200 characters, the
 /// `ledger_account_id` (an active asset account of the company no other bank
-/// account maps), the `import_mapping` (see [`ImportMapping::parse`]; `null`
-/// leaves the columns to be mapped on the first import), and
-/// optionally a `charges_account_id` (an expense account), an
-/// `interest_account_id` (an income account), `match_window_days` (0 to 90,
+/// account maps), optional `currency_code` (active Core Currency, defaulting
+/// to the company's book currency), the `import_mapping` (see
+/// [`ImportMapping::parse`]; `null` maps the columns on the first import), and
+/// optionally a `charges_account_id` (an expense account),
+/// an `interest_account_id` (an income account), `match_window_days` (0 to 90,
 /// 5 when absent), `active` (true when absent) and a `reason` for the change
 /// log.
 #[derive(Clone, Debug)]
 pub struct NewBankAccount {
     pub name: String,
     pub ledger_account_id: i64,
+    pub currency_code: Option<String>,
     pub import_mapping: Value,
     pub charges_account_id: Option<i64>,
     pub interest_account_id: Option<i64>,
@@ -388,10 +445,12 @@ pub struct NewBankAccount {
 
 /// What changes on a bank account: each `Some` replaces the field;
 /// `charges_account_id: Some(None)` removes the counter account. The ledger
-/// account never changes.
+/// account never changes, and `currency_code` cannot change once statements,
+/// reconciliations, opening bridges, or ledger postings exist.
 #[derive(Clone, Debug, Default)]
 pub struct BankAccountEdit {
     pub name: Option<String>,
+    pub currency_code: Option<String>,
     pub charges_account_id: Option<Option<i64>>,
     pub interest_account_id: Option<Option<i64>>,
     pub match_window_days: Option<i32>,
@@ -424,6 +483,7 @@ pub struct Statement {
     pub id: i64,
     pub bank_account_id: i64,
     pub statement_number: i64,
+    pub currency_code: String,
     pub file_name: String,
     pub file_sha256: String,
     pub import_mapping: ImportMapping,
@@ -445,7 +505,7 @@ pub struct Statement {
 /// One line of a statement. `amount` is signed from the account holder's
 /// side: money in positive and money out negative, which is the sign of a
 /// debit less a credit on the asset account it is matched against.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementLine {
     pub id: i64,
     pub statement_id: i64,
@@ -488,7 +548,7 @@ impl PageOptions {
 
 /// A statement line with its statement's number, as the matching and
 /// reconciliation reads list it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementLineItem {
     #[serde(flatten)]
     pub line: StatementLine,
@@ -499,7 +559,7 @@ pub struct StatementLineItem {
 /// credits there (the sign of a statement line's amount), with its number,
 /// date, description and reference. A match keeps these as they were when
 /// it was made, which never changes, because a posted entry never does.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerItem {
     pub entry_id: i64,
     pub entry_number: i64,
@@ -507,11 +567,18 @@ pub struct LedgerItem {
     pub entry_date: Date,
     pub description: String,
     pub reference: Option<String>,
+    /// Amount in the bank account's currency (transaction debits less credits).
     pub amount: Money,
+    pub currency_code: String,
+    pub book_currency_code: String,
+    #[serde(serialize_with = "currency::as_decimal_text")]
+    pub exchange_rate: Decimal,
+    /// Equivalent amount in the company's functional (book) currency.
+    pub functional_amount: Money,
 }
 
 /// One outstanding source item already included in the opening ledger entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpeningItem {
     pub id: i64,
     pub bridge_id: i64,
@@ -522,11 +589,34 @@ pub struct OpeningItem {
     pub conversion_date: Date,
     pub description: String,
     pub amount: Money,
+    #[serde(serialize_with = "currency::as_decimal_text")]
+    pub exchange_rate: Decimal,
+    pub functional_amount: Money,
+}
+
+/// A ledger entry on a bank account's ledger account that carries one or more
+/// lines in a transaction currency other than the bank account's currency
+/// (including mixed-currency entries). Such entries cannot be matched and
+/// block reconciliation finalisation until reversed or corrected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrencyMismatchItem {
+    pub entry_id: i64,
+    pub entry_number: i64,
+    #[serde(serialize_with = "as_text")]
+    pub entry_date: Date,
+    pub description: String,
+    pub reference: Option<String>,
+    /// Distinct transaction currencies posted to this bank account's ledger
+    /// account in this entry, in sorted order.
+    pub currencies: Vec<String>,
+    /// Net functional-currency impact (debits less credits) of this entry on
+    /// the bank account's ledger account.
+    pub functional_amount: Money,
 }
 
 /// What stands unmatched on a bank account, from
 /// [`Reconciliation::unmatched_items`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unmatched {
     /// Statement lines with no standing match, by date, statement and line.
     pub lines: Vec<StatementLineItem>,
@@ -534,6 +624,10 @@ pub struct Unmatched {
     pub entries: Vec<LedgerItem>,
     /// Source items included in the opening balance but not yet cleared.
     pub opening_items: Vec<OpeningItem>,
+    /// Unresolved entries on the ledger account with lines in another
+    /// transaction currency (including mixed-currency entries), which cannot
+    /// be matched and block reconciliation finalisation until reversed.
+    pub currency_mismatches: Vec<CurrencyMismatchItem>,
     /// A statement line's id to the entry suggested for it: the same amount
     /// within the account's match window, by reference and then the nearest
     /// date, each entry suggested once.
@@ -618,7 +712,7 @@ pub struct NewReconciliation {
 }
 
 /// What explains a reconciliation's difference.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemKind {
     /// On the statement, not in the books.
@@ -654,7 +748,7 @@ impl ItemKind {
 /// One item of a reconciliation: the statement line, entry, opening item or
 /// match (`timing`) it is about, dated, described and signed as the difference
 /// counts it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconciliationItem {
     pub kind: ItemKind,
     pub statement_line_id: Option<i64>,
@@ -665,24 +759,35 @@ pub struct ReconciliationItem {
     pub item_date: Date,
     pub description: String,
     pub reference: Option<String>,
+    /// Amount in the bank account's currency.
     pub amount: Money,
+    /// Equivalent functional-currency amount for posted entries and opening items.
+    pub functional_amount: Option<Money>,
 }
 
-/// A reconciliation's figures: the book balance through the end date, the
-/// difference (zero once explained), the book's currency, the entry,
+/// A reconciliation's figures: the book balance through the end date (in the
+/// bank account's currency alongside its functional-currency GL balance), the
+/// difference (zero once explained), the bank and book currencies, the entry,
 /// statement, match-event and opening-bridge boundaries they were read at,
 /// and the items.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Figures {
     pub book_balance: Money,
+    pub functional_book_balance: Money,
     pub difference: Money,
     pub currency_code: String,
     pub minor_units: MinorUnits,
+    pub book_currency_code: String,
+    pub book_minor_units: MinorUnits,
     pub through_entry_number: i64,
     pub through_statement_number: i64,
     pub through_match_event_number: i64,
     pub through_opening_id: i64,
     pub items: Vec<ReconciliationItem>,
+    /// Unresolved entries on the bank's ledger account carrying a transaction
+    /// currency other than `currency_code` (always empty on finalised
+    /// reconciliations).
+    pub currency_mismatches: Vec<CurrencyMismatchItem>,
 }
 
 impl Figures {
@@ -710,7 +815,7 @@ pub struct ReconciliationPreview {
 }
 
 /// A reconciliation's status, its closing event's (open with none).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReconciliationStatus {
     Open,
@@ -729,12 +834,13 @@ impl ReconciliationStatus {
 
 /// One event of a reconciliation: `opened`; `finalised`, with the figures
 /// and the numbers they were read at; or `abandoned`, with the reason.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconciliationEvent {
     pub event_number: i64,
     pub action: String,
     pub reason: Option<String>,
     pub book_balance: Option<Money>,
+    pub functional_book_balance: Option<Money>,
     pub difference: Option<Money>,
     pub through_entry_number: Option<i64>,
     pub through_statement_number: Option<i64>,
@@ -751,11 +857,13 @@ pub struct ReconciliationEvent {
 /// [`Reconciliation::get_reconciliation`] (read now while open, the stored
 /// snapshot once finalised, none once abandoned) and by finalising; a list
 /// leaves it out.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BankReconciliation {
     pub id: i64,
     pub bank_account_id: i64,
     pub reconciliation_number: i64,
+    pub currency_code: String,
+    pub book_currency_code: String,
     #[serde(serialize_with = "as_text")]
     pub end_date: Date,
     pub statement_balance: Money,
@@ -770,12 +878,16 @@ pub struct BankReconciliation {
 
 /// What posts a statement line: `kind`, one of [`POSTING_KINDS`]
 /// (`charge`, money out against the bank account's charges account, or
-/// `interest`, money in against its interest account), and an optional
-/// entry `description` (the line's when blank).
+/// `interest`, money in against its interest account), an optional entry
+/// `description` (the line's when blank), and an optional positive
+/// `exchange_rate` (`1 bank_currency = rate book_currency`; defaults to the
+/// Ledger's effective `spot` rate for foreign-currency accounts, or `1` for
+/// book-currency accounts).
 #[derive(Clone, Debug, Default)]
 pub struct PostLine {
     pub kind: String,
     pub description: Option<String>,
+    pub exchange_rate: Option<Decimal>,
 }
 
 /// What [`Reconciliation::post_statement_line`] recorded: the entry and the
@@ -817,6 +929,7 @@ pub struct MappingChoices {
 pub struct Reconciliation {
     ledger: Arc<Ledger>,
     attachments: Arc<Attachments>,
+    currencies: Arc<Currencies>,
 }
 
 impl Reconciliation {
@@ -938,8 +1051,59 @@ impl Reconciliation {
             .ok_or(ReconciliationError::BankAccountNotFound)
     }
 
+    /// Whether this bank account's currency is locked by existing statements,
+    /// matches, reconciliations, opening bridges, or posted ledger entries.
+    pub async fn bank_account_currency_locked(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        bank_account_id: i64,
+    ) -> Result<bool> {
+        let client = db.get().await.map_err(Error::from)?;
+        authorize(&**client, scope, company_id, VIEW).await?;
+        let account = bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
+            .await?
+            .ok_or(ReconciliationError::BankAccountNotFound)?;
+        self.currency_locked_on(&**client, scope, company_id, &account)
+            .await
+    }
+
+    pub(crate) async fn currency_locked_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        account: &BankAccount,
+    ) -> Result<bool> {
+        if bank_accounts::has_reconciliation_activity(
+            client,
+            scope.tenant(),
+            company_id,
+            account.id,
+        )
+        .await?
+        {
+            return Ok(true);
+        }
+        let entries = self
+            .ledger
+            .list_entries_on(
+                client,
+                scope,
+                company_id,
+                &EntryQuery {
+                    account_id: Some(account.ledger_account_id),
+                    limit: Some(1),
+                    ..EntryQuery::default()
+                },
+            )
+            .await?;
+        Ok(!entries.is_empty())
+    }
+
     /// Adds a bank account (`finance.reconciliation.bank-accounts.manage`).
-    /// Reads the chart through the ledger, so it also needs
+    /// Reads the book and chart through the ledger, so it also needs
     /// `finance.ledger.view`. Every field set is logged with no old value.
     pub async fn create_bank_account(
         &self,
@@ -958,6 +1122,22 @@ impl Reconciliation {
                 "finance.reconciliation.create_bank_account",
             )
             .await?;
+        let account = self
+            .create_bank_account_on(&mut tx, scope, company_id, new)
+            .await?;
+        tx.commit().await?;
+        Ok(account)
+    }
+
+    pub(crate) async fn create_bank_account_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewBankAccount,
+    ) -> Result<BankAccount> {
+        authorize(tx.sql(), scope, company_id, MANAGE_BANK_ACCOUNTS).await?;
+        let book = self.ledger.get_book_on(tx.sql(), scope, company_id).await?;
         let chart = self
             .ledger
             .list_accounts_on(tx.sql(), scope, company_id)
@@ -965,27 +1145,35 @@ impl Reconciliation {
             .into_iter()
             .map(|account| (account.id, account))
             .collect();
-        let valid = bank_accounts::validate_new(tx.sql(), scope.tenant(), company_id, &chart, new)
-            .await?
-            .map_err(ReconciliationError::Invalid)?;
+        let valid =
+            bank_accounts::validate_new(tx.sql(), scope.tenant(), company_id, &book, &chart, new)
+                .await?
+                .map_err(ReconciliationError::Invalid)?;
+        currency::mark_used_on(
+            &self.currencies,
+            tx,
+            scope,
+            &book.currency_code,
+            &valid.currency_code,
+            "currency_code",
+        )
+        .await?;
         let tenant = scope.tenant();
         let (actor, impersonator) = people(scope);
-        let account = tx
+        Ok(tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     bank_accounts::insert(sql, tenant, company_id, actor, impersonator, &valid)
                         .await
                 })
             })
-            .await?;
-        tx.commit().await?;
-        Ok(account)
+            .await?)
     }
 
-    /// Changes a bank account's name, counter accounts, match window, import
-    /// mapping or active flag, with an optional reason
-    /// (`finance.reconciliation.bank-accounts.manage`); its ledger account
-    /// never changes. Every field that changes is logged
+    /// Changes a bank account's name, currency (before activity), counter
+    /// accounts, match window, import mapping or active flag, with an optional
+    /// reason (`finance.reconciliation.bank-accounts.manage`); its ledger
+    /// account never changes. Every field that changes is logged
     /// ([`Reconciliation::list_bank_account_changes`]); a change that changes
     /// nothing records nothing.
     pub async fn update_bank_account(
@@ -1006,10 +1194,27 @@ impl Reconciliation {
                 "finance.reconciliation.update_bank_account",
             )
             .await?;
+        let account = self
+            .update_bank_account_on(&mut tx, scope, company_id, bank_account_id, change)
+            .await?;
+        tx.commit().await?;
+        Ok(account)
+    }
+
+    pub(crate) async fn update_bank_account_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        bank_account_id: i64,
+        change: &BankAccountEdit,
+    ) -> Result<BankAccount> {
+        authorize(tx.sql(), scope, company_id, MANAGE_BANK_ACCOUNTS).await?;
         let tenant = scope.tenant();
         let current = bank_accounts::find(tx.sql(), tenant, company_id, bank_account_id)
             .await?
             .ok_or(ReconciliationError::BankAccountNotFound)?;
+        let book = self.ledger.get_book_on(tx.sql(), scope, company_id).await?;
         let chart = self
             .ledger
             .list_accounts_on(tx.sql(), scope, company_id)
@@ -1017,15 +1222,52 @@ impl Reconciliation {
             .into_iter()
             .map(|account| (account.id, account))
             .collect();
-        let Some(next) =
-            bank_accounts::validate_change(tx.sql(), tenant, company_id, &chart, &current, change)
+        let has_ledger_entries = if change.currency_code.is_some() {
+            !self
+                .ledger
+                .list_entries_on(
+                    tx.sql(),
+                    scope,
+                    company_id,
+                    &EntryQuery {
+                        account_id: Some(current.ledger_account_id),
+                        limit: Some(1),
+                        ..EntryQuery::default()
+                    },
+                )
                 .await?
-                .map_err(ReconciliationError::Invalid)?
+                .is_empty()
+        } else {
+            false
+        };
+        let Some(next) = bank_accounts::validate_change(
+            tx.sql(),
+            tenant,
+            company_id,
+            &book,
+            &chart,
+            &current,
+            change,
+            has_ledger_entries,
+        )
+        .await?
+        .map_err(ReconciliationError::Invalid)?
         else {
             return Ok(current);
         };
+        if next.account.currency_code != current.currency_code {
+            currency::mark_used_on(
+                &self.currencies,
+                tx,
+                scope,
+                &book.currency_code,
+                &next.account.currency_code,
+                "currency_code",
+            )
+            .await?;
+        }
         let (actor, impersonator) = people(scope);
-        let account = tx
+        Ok(tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     bank_accounts::update(
@@ -1040,9 +1282,7 @@ impl Reconciliation {
                     .await
                 })
             })
-            .await?;
-        tx.commit().await?;
-        Ok(account)
+            .await?)
     }
 
     /// The bank account's change log, oldest first
@@ -1162,12 +1402,18 @@ impl Reconciliation {
             .active_bank_account(db, scope, company_id, bank_account_id)
             .await?;
         let book = self.ledger.get_book(db, scope, company_id).await?;
+        let account_units = {
+            let client = db.get().await.map_err(Error::from)?;
+            currency::minor_units_for(&**client, &book, &account.currency_code)
+                .await
+                .map_err(ReconciliationError::Failed)?
+        };
         let (mapping, guessed) = match (mapping, &account.import_mapping) {
             (Some(mapping), _) => (mapping.clone(), false),
             (None, Some(mapping)) => (mapping.to_json(), false),
             (None, None) => (guess::mapping(content), true),
         };
-        Ok(import::preview(content, mapping, guessed, book.minor_units))
+        Ok(import::preview(content, mapping, guessed, account_units))
     }
 
     /// [`Reconciliation::import_statement`], through `mapping` when given
@@ -1207,13 +1453,16 @@ impl Reconciliation {
         let book = self.ledger.get_book(db, scope, company_id).await?;
         let prepared = {
             let client = db.get().await.map_err(Error::from)?;
+            let account_units = currency::minor_units_for(&**client, &book, &account.currency_code)
+                .await
+                .map_err(ReconciliationError::Failed)?;
             import::prepare(
                 &**client,
                 tenant,
                 company_id,
                 account.id,
                 &mapping,
-                book.minor_units,
+                account_units,
                 file,
             )
             .await?
@@ -1245,6 +1494,12 @@ impl Reconciliation {
             .await?
             .filter(|account| account.active)
             .ok_or(ReconciliationError::BankAccountInactive)?;
+        if locked.currency_code != account.currency_code {
+            return Err(ReconciliationError::Invalid(vec![FieldError::new(
+                "bank_account_id",
+                "currency changed while importing; reload the page and try again",
+            )]));
+        }
         // Someone may have mapped the columns meanwhile: replacing theirs is
         // a bank account change.
         if keep
@@ -1386,6 +1641,7 @@ impl Reconciliation {
             lines: sides.lines,
             entries: sides.entries,
             opening_items: sides.opening_items,
+            currency_mismatches: sides.currency_mismatches,
             suggestions,
         })
     }
@@ -1603,12 +1859,12 @@ impl Reconciliation {
             .ledger
             .get_book_on(&**client, scope, company_id)
             .await?;
-        let (end_date, balance) = reconciliations::opening(
-            figures.end_date,
-            &figures.statement_balance,
-            book.minor_units,
-        )
-        .map_err(|_| ReconciliationError::InvalidOption)?;
+        let account_units = currency::minor_units_for(&**client, &book, &account.currency_code)
+            .await
+            .map_err(ReconciliationError::Failed)?;
+        let (end_date, balance) =
+            reconciliations::opening(figures.end_date, &figures.statement_balance, account_units)
+                .map_err(|_| ReconciliationError::InvalidOption)?;
         reconciliations::compute(
             &self.ledger,
             &**client,
@@ -1627,7 +1883,7 @@ impl Reconciliation {
     /// shows on that date (`finance.reconciliation.reconciliations.manage`).
     /// One reconciliation of an account is open at a time, and each ends
     /// after the last finalised one; otherwise, and for a missing date or a
-    /// balance finer than the book's currency, `Invalid` says so. The
+    /// balance finer than the bank account's currency, `Invalid` says so. The
     /// account must be active. Reads the book through the ledger, so it also
     /// needs `finance.ledger.view`.
     pub async fn open_reconciliation(
@@ -1656,8 +1912,10 @@ impl Reconciliation {
             return Err(ReconciliationError::BankAccountInactive);
         }
         let book = self.ledger.get_book_on(tx.sql(), scope, company_id).await?;
-        let opening =
-            reconciliations::opening(new.end_date, &new.statement_balance, book.minor_units);
+        let account_units = currency::minor_units_for(tx.sql(), &book, &account.currency_code)
+            .await
+            .map_err(ReconciliationError::Failed)?;
+        let opening = reconciliations::opening(new.end_date, &new.statement_balance, account_units);
         let mut errors = opening.as_ref().err().cloned().unwrap_or_default();
         if let Some(end_date) = new.end_date {
             if let Err(more) =
@@ -1676,7 +1934,7 @@ impl Reconciliation {
             tenant,
             company_id,
             people(scope),
-            account.id,
+            &account,
             end_date,
             balance,
         )
@@ -1765,6 +2023,17 @@ impl Reconciliation {
             Pins::default(),
         )
         .await?;
+        if !read.figures.currency_mismatches.is_empty() {
+            return Err(ReconciliationError::UnresolvedCurrencyMismatch {
+                bank_currency: read.figures.currency_code.clone(),
+                entry_numbers: read
+                    .figures
+                    .currency_mismatches
+                    .iter()
+                    .map(|item| item.entry_number)
+                    .collect(),
+            });
+        }
         if !read.figures.difference.is_zero() {
             return Err(ReconciliationError::Difference(read.figures.difference));
         }
@@ -1889,11 +2158,19 @@ impl Reconciliation {
                     .find(|event| event.action == "finalised")
                     .ok_or(Error::Internal)?;
                 let book = self.ledger.get_book_on(client, scope, company_id).await?;
+                let account_units = currency::minor_units_for(client, &book, &found.currency_code)
+                    .await
+                    .map_err(ReconciliationError::Failed)?;
                 Some(Figures {
                     book_balance: event.book_balance.ok_or(Error::Internal)?,
+                    functional_book_balance: event
+                        .functional_book_balance
+                        .ok_or(Error::Internal)?,
                     difference: event.difference.ok_or(Error::Internal)?,
-                    currency_code: book.currency_code,
-                    minor_units: book.minor_units,
+                    currency_code: found.currency_code.clone(),
+                    minor_units: account_units,
+                    book_currency_code: found.book_currency_code.clone(),
+                    book_minor_units: book.minor_units,
                     through_entry_number: event.through_entry_number.ok_or(Error::Internal)?,
                     through_statement_number: event
                         .through_statement_number
@@ -1903,6 +2180,7 @@ impl Reconciliation {
                         .ok_or(Error::Internal)?,
                     through_opening_id: event.through_opening_id.ok_or(Error::Internal)?,
                     items: reconciliations::items(client, tenant, company_id, found.id).await?,
+                    currency_mismatches: Vec::new(),
                 })
             }
             ReconciliationStatus::Abandoned => None,
@@ -1997,6 +2275,22 @@ impl Reconciliation {
                 "finance.reconciliation.post_statement_line",
             )
             .await?;
+        let posted = self
+            .post_statement_line_on(&mut tx, scope, company_id, statement_line_id, post)
+            .await?;
+        tx.commit().await?;
+        Ok(posted)
+    }
+
+    pub(crate) async fn post_statement_line_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        statement_line_id: i64,
+        post: &PostLine,
+    ) -> Result<PostedStatementLine> {
+        authorize(tx.sql(), scope, company_id, POST_STATEMENT_LINES).await?;
         let tenant = scope.tenant();
         let line = matching::find_line(tx.sql(), tenant, company_id, statement_line_id)
             .await?
@@ -2007,8 +2301,8 @@ impl Reconciliation {
         if !account.active {
             return Err(ReconciliationError::BankAccountInactive);
         }
-        let posted = posting::post(
-            &mut tx,
+        posting::post(
+            tx,
             &self.ledger,
             scope,
             company_id,
@@ -2016,10 +2310,9 @@ impl Reconciliation {
             &line,
             &post.kind,
             post.description.as_deref(),
+            post.exchange_rate,
         )
-        .await?;
-        tx.commit().await?;
-        Ok(posted)
+        .await
     }
 
     /// Reverses the charge or interest entry a statement line posted

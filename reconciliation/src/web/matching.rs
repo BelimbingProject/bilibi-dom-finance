@@ -6,17 +6,17 @@
 //! capability, and the dialog holds the match it unmatches, never an id the
 //! browser sends with the reason.
 use super::{
-    clear_flash, company, event_type, flash_map, format::told, record_id, render, Follow, Pages,
-    DENIED,
+    clear_flash, company, event_type, flash_map, format::told, fx, record_id, render, Follow,
+    Pages, DENIED,
 };
 use crate::{
-    BankAccount, LedgerItem, Match, MatchStatus, NewMatch, OpeningItem, PageOptions,
-    StatementLineItem, IMPORT_STATEMENTS, MANAGE_MATCHES,
+    BankAccount, CurrencyMismatchItem, LedgerItem, Match, MatchStatus, NewMatch, OpeningItem,
+    PageOptions, StatementLineItem, IMPORT_STATEMENTS, MANAGE_MATCHES,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::{Format, Precision};
-use bilibi_finance_ledger::{EntryLink, LedgerError, MinorUnits, Money};
+use bilibi_finance_ledger::{EntryLink, MinorUnits};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::*, params, BackLink, BuiltinColumn, Button, ButtonVariant, Cell, EmptyState, Field,
@@ -34,10 +34,12 @@ struct Loaded {
     lines: Vec<StatementLineItem>,
     entries: Vec<LedgerItem>,
     opening_items: Vec<OpeningItem>,
+    currency_mismatches: Vec<CurrencyMismatchItem>,
     suggestions: BTreeMap<i64, LedgerItem>,
     /// Standing matches, newest first.
     matches: Vec<Match>,
-    units: u8,
+    account_units: MinorUnits,
+    book_units: MinorUnits,
     can_match: bool,
     /// Whether any statement was ever imported: with none, an empty lines
     /// list is not "every line matched" but "nothing to match yet".
@@ -90,6 +92,7 @@ struct View<'a> {
     flash: FlashMap<'a>,
     can_match: bool,
     forbidden: Html,
+    currency_mismatches: Html,
     line_count: Option<usize>,
     entry_count: Option<usize>,
     match_count: Option<usize>,
@@ -245,19 +248,19 @@ impl Matching {
 
     /// Bilimbi `load`: the account and what stands unmatched on it, or a
     /// redirect to the bank accounts with the refusal.
-    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         let company = company(scope)?;
         let r = &self.pages.reconciliation;
-        let read = match told(r.get_bank_account(db, scope, company, self.id).await)? {
-            Ok(account) => {
-                match told(r.unmatched_items(db, scope, company, self.id, None).await)? {
-                    Ok(unmatched) => Ok((account, unmatched)),
-                    Err(e) => Err(e),
-                }
+        let (account, _, account_units) = match self.pages.bank_account(db, scope, self.id).await? {
+            Ok(read) => read,
+            Err(e) => {
+                self.flash = Some((StatusKind::Error, e));
+                self.redirect = Some(INDEX.into());
+                return Ok(());
             }
-            Err(e) => Err(e),
         };
-        let (account, unmatched) = match read {
+        let read = self.pages.unmatched(db, scope, self.id).await?;
+        let unmatched = match read {
             Ok(read) => read,
             Err(e) => {
                 self.flash = Some((StatusKind::Error, e));
@@ -296,11 +299,11 @@ impl Matching {
         }
         matches.retain(|m| m.status == MatchStatus::Matched);
         matches.reverse();
-        let units = match self.pages.ledger.get_book(db, scope, company).await {
-            Ok(book) => book.minor_units.get(),
-            Err(LedgerError::Failed(e)) => return Err(e),
-            Err(_) => 2,
-        };
+        let book = self.pages.book_currency(db, scope).await;
+        let book_units = book
+            .as_ref()
+            .map(|b| b.minor_units)
+            .unwrap_or_else(|| MinorUnits::new(2).unwrap());
         let has_statements = !unmatched.lines.is_empty()
             || match told(
                 r.list_statements(
@@ -328,9 +331,11 @@ impl Matching {
             lines: unmatched.lines,
             entries: unmatched.entries,
             opening_items: unmatched.opening_items,
+            currency_mismatches: unmatched.currency_mismatches,
             suggestions: unmatched.suggestions,
             matches,
-            units,
+            account_units,
+            book_units,
             can_match: self.pages.allowed(db, scope, MANAGE_MATCHES).await?,
             has_statements,
             can_import: self.pages.allowed(db, scope, IMPORT_STATEMENTS).await?,
@@ -582,7 +587,9 @@ impl Matching {
             ))
             .map(|html| html.as_str().to_owned());
         };
-        let units = l.units;
+        let account_units = l.account_units;
+        let book_units = l.book_units;
+        let foreign = l.account.is_foreign();
         let display = self.pages.display(db, scope).await?;
 
         let mode = self.lines_columns.mode();
@@ -618,7 +625,11 @@ impl Matching {
                 )
                 .cell(
                     "amount",
-                    Cell::text(line.amount.display(MinorUnits::new(i64::from(units)))),
+                    Cell::text(fx::format_amount(
+                        line.amount,
+                        Some(account_units),
+                        &l.account.currency_code,
+                    )),
                 )
                 .slot(
                     "suggested",
@@ -708,7 +719,15 @@ impl Matching {
                 )
                 .cell(
                     "amount",
-                    Cell::text(entry.amount.display(MinorUnits::new(i64::from(units)))),
+                    Cell::text(fx::format_amount_pair(
+                        entry.amount,
+                        Some(account_units),
+                        &entry.currency_code,
+                        entry.functional_amount,
+                        Some(book_units),
+                        &l.account.book_currency_code,
+                        true,
+                    )),
                 );
             row.dom_id = Some(format!("entry-{}", entry.entry_id));
             rows.push(row);
@@ -732,6 +751,21 @@ impl Matching {
                 .map(|e| e.amount.amount())
                 .chain(m.opening_items.iter().map(|i| i.amount.amount()))
                 .sum();
+            let total_func: Decimal = m
+                .entries
+                .iter()
+                .map(|e| e.functional_amount.amount())
+                .chain(m.opening_items.iter().map(|i| i.functional_amount.amount()))
+                .sum();
+            let amount_text = if foreign {
+                format!(
+                    "{} ({})",
+                    fx::format_decimal(total, Some(account_units), &l.account.currency_code),
+                    fx::format_decimal(total_func, Some(book_units), &l.account.book_currency_code)
+                )
+            } else {
+                fx::format_decimal(total, Some(account_units), &l.account.currency_code)
+            };
             let time = display.render(m.matched_at, Format::DateTime, Precision::Minute);
             let mut journals = Html::EMPTY;
             for (i, e) in m.entries.iter().enumerate() {
@@ -765,13 +799,7 @@ impl Matching {
                     ),
                 )
                 .slot("entries", journals)
-                .cell(
-                    "amount",
-                    Cell::text(Money::display_decimal(
-                        total,
-                        MinorUnits::new(i64::from(units)),
-                    )),
-                )
+                .cell("amount", Cell::text(amount_text))
                 .cell("note", Cell::text(m.note.clone().unwrap_or_default()))
                 .cell(
                     "matched",
@@ -809,13 +837,24 @@ impl Matching {
         )?;
 
         let sum = |items: Vec<Decimal>| {
-            Money::display_decimal(items.into_iter().sum(), MinorUnits::new(i64::from(units)))
+            if foreign {
+                fx::format_decimal(
+                    items.into_iter().sum(),
+                    Some(account_units),
+                    &l.account.currency_code,
+                )
+            } else {
+                bilibi_finance_ledger::Money::display_decimal(
+                    items.into_iter().sum(),
+                    account_units,
+                )
+            }
         };
         let back = format!("/finance/reconciliation/accounts/{}", l.account.id);
         let header = render(Header {
             title: Html::text(&format!("{}: matching", l.account.name)),
             subtitle: "Match each bank line to what is in the books.",
-            title_actions: Html::EMPTY,
+            title_actions: fx::currency_badge(&l.account.currency_code, foreign)?,
             actions: render(BackLink {
                 href: &back,
                 id: "matching-back",
@@ -832,15 +871,24 @@ impl Matching {
             } else {
                 render(EmptyState::forbidden("match statement lines").id("matching-forbidden"))?
             },
+            currency_mismatches: fx::currency_mismatch_alert(
+                "matching-currency-mismatches",
+                &l.account.currency_code,
+                &l.currency_mismatches,
+            )?,
             line_count: Some(l.lines.len()),
             entry_count: Some(l.entries.len()),
             match_count: Some(l.matches.len()),
             lines,
             entries,
             opening_match: {
-                let mut html =
-                    self.opening_match
-                        .body(&l.opening_items, &l.lines, l.units, l.can_match)?;
+                let mut html = self.opening_match.body(
+                    &l.opening_items,
+                    &l.lines,
+                    account_units,
+                    &l.account.currency_code,
+                    l.can_match,
+                )?;
                 html.push(&self.opening_match.modal(db, &self.pages).await?);
                 html
             },

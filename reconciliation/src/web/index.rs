@@ -5,13 +5,10 @@
 //! buttons and its Active is a toggle; the row's Non-local actions menu holds
 //! only what opens another module (its ledger account).
 use super::{
-    clear_flash, company, event_type, flash_map, format::told, index_dialogs as dialogs, record_id,
-    render, Pages, DENIED,
+    clear_flash, company, event_type, flash_map, fx, index_dialogs as dialogs, record_id, render,
+    Pages, DENIED,
 };
-use crate::{
-    BankAccount, BankAccountEdit, FieldError, NewBankAccount, ReconciliationError,
-    MANAGE_BANK_ACCOUNTS,
-};
+use crate::{BankAccount, FieldError, MANAGE_BANK_ACCOUNTS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{Account, AccountName, LedgerError};
@@ -38,6 +35,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 fn columns() -> Vec<BuiltinColumn> {
     [
         ("name", "Name"),
+        ("currency", "Currency"),
         ("ledger", "Ledger account"),
         ("charges", "Bank charges to"),
         ("interest", "Interest to"),
@@ -54,11 +52,14 @@ enum Dialog {
     New {
         name: String,
         ledger: String,
+        currency: String,
         errors: Vec<FieldError>,
     },
     Edit {
         account: Box<BankAccount>,
         name: String,
+        currency: String,
+        currency_locked: bool,
         charges: String,
         interest: String,
         window: String,
@@ -163,6 +164,11 @@ impl Index {
         let mut row = FlexRow::new(key.clone())
             .cell("name", Cell::text(&a.name))
             .slot("name", link)
+            .cell("currency", Cell::text(&a.currency_code))
+            .slot(
+                "currency",
+                fx::currency_badge(&a.currency_code, a.is_foreign())?,
+            )
             .cell("ledger", Cell::text(ledger_text))
             .slot("ledger", ledger)
             .cell("charges", Cell::text(charges_text))
@@ -218,14 +224,9 @@ impl Index {
         Ok(row)
     }
 
-    async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
+    async fn body(&self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<String> {
         let company = company(scope)?;
-        let accounts = told(
-            self.pages
-                .reconciliation
-                .list_bank_accounts(db, scope, company)
-                .await,
-        )?;
+        let accounts = self.pages.bank_accounts(db, scope).await?;
         let chart = match self.pages.ledger.list_accounts(db, scope, company).await {
             Ok(v) => Some(v),
             Err(LedgerError::Failed(e)) => return Err(e),
@@ -301,26 +302,50 @@ impl Index {
             })?;
         }
         if let (Some(dialog), Some(chart), true) = (&self.dialog, &chart, manage) {
+            let book = self.pages.book_currency(db, scope).await;
+            let currencies = self.pages.currency_options(db, scope, book.as_ref()).await;
             view.dialog = match dialog {
                 Dialog::New {
                     name,
                     ledger,
+                    currency,
                     errors,
                 } => {
                     let taken: Vec<i64> = accounts.iter().map(|a| a.ledger_account_id).collect();
                     let company_name = self.pages.company_name(db, scope).await?;
-                    dialogs::new_dialog(&company_name, chart, &taken, name, ledger, errors)?
+                    dialogs::new_dialog(
+                        &company_name,
+                        chart,
+                        &taken,
+                        &currencies,
+                        name,
+                        ledger,
+                        currency,
+                        errors,
+                    )?
                 }
                 Dialog::Edit {
                     account,
                     name,
+                    currency,
+                    currency_locked,
                     charges,
                     interest,
                     window,
                     reason,
                     errors,
                 } => dialogs::edit_dialog(
-                    chart, account, name, charges, interest, window, reason, errors,
+                    chart,
+                    &currencies,
+                    account,
+                    name,
+                    currency,
+                    *currency_locked,
+                    charges,
+                    interest,
+                    window,
+                    reason,
+                    errors,
                 )?,
             };
         }
@@ -333,12 +358,22 @@ impl Index {
             .map_err(bilibi_database::Error::refused)?;
         let get = |key: &str| form.get(key).cloned().unwrap_or_default();
         match &mut self.dialog {
-            Some(Dialog::New { name, ledger, .. }) => {
+            Some(Dialog::New {
+                name,
+                ledger,
+                currency,
+                ..
+            }) => {
                 *name = get("name");
                 *ledger = get("ledger_account_id");
+                if let Some(c) = form.get("currency_code") {
+                    *currency = c.clone();
+                }
             }
             Some(Dialog::Edit {
                 name,
+                currency,
+                currency_locked,
                 charges,
                 interest,
                 window,
@@ -346,6 +381,11 @@ impl Index {
                 ..
             }) => {
                 *name = get("name");
+                if !*currency_locked {
+                    if let Some(c) = form.get("currency_code") {
+                        *currency = c.clone();
+                    }
+                }
                 *charges = get("charges_account_id");
                 *interest = get("interest_account_id");
                 *window = get("match_window_days");
@@ -356,10 +396,16 @@ impl Index {
         Ok(())
     }
 
-    async fn create(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+    async fn create(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some(Dialog::New {
             name,
             ledger,
+            currency,
             errors,
         }) = &mut self.dialog
         else {
@@ -372,31 +418,31 @@ impl Index {
             }];
             return Ok(());
         };
-        let result = self
+        let currency_code = {
+            let trimmed = currency.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
+        let mut input = serde_json::json!({
+            "name": name,
+            "ledger_account_id": ledger_account_id,
+        });
+        if let Some(currency_code) = currency_code {
+            input["currency_code"] = serde_json::json!(currency_code);
+        }
+        match self
             .pages
-            .reconciliation
-            .create_bank_account(
+            .write(
                 db,
                 scope,
-                company(scope)?,
-                &NewBankAccount {
-                    name: name.clone(),
-                    ledger_account_id,
-                    import_mapping: serde_json::Value::Null,
-                    charges_account_id: None,
-                    interest_account_id: None,
-                    match_window_days: None,
-                    active: None,
-                    reason: None,
-                },
+                credential,
+                "create",
+                "finance.reconciliation.bank_account.create",
+                input,
             )
-            .await;
-        if let Err(ReconciliationError::Invalid(refused)) = &result {
-            *errors = refused.clone();
-            return Ok(());
-        }
-        match told(result)? {
-            Ok(a) => {
+            .await?
+        {
+            super::Written::Done(record) => {
+                let a: BankAccount = Pages::decoded(record)?;
                 self.dialog = None;
                 self.flash = Some((
                     StatusKind::Success,
@@ -405,20 +451,34 @@ impl Index {
                 // The next step is the account's first import.
                 self.redirect = Some(format!("{ACCOUNT}/{}", a.id));
             }
-            Err(e) => {
+            super::Written::Invalid(refused) => *errors = refused,
+            super::Written::Missing => {
                 *errors = vec![FieldError {
                     field: "base",
-                    message: e,
+                    message: "That record is no longer available.".into(),
+                }]
+            }
+            super::Written::Refused(message) => {
+                *errors = vec![FieldError {
+                    field: "base",
+                    message,
                 }]
             }
         }
         Ok(())
     }
 
-    async fn save(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+    async fn save(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some(Dialog::Edit {
             account,
             name,
+            currency,
+            currency_locked,
             charges,
             interest,
             window,
@@ -428,37 +488,47 @@ impl Index {
         else {
             return Ok(());
         };
-        let result = self
+        let currency_code =
+            (!*currency_locked && !currency.trim().is_empty()).then(|| currency.trim().to_owned());
+        let mut input = serde_json::json!({
+            "bank_account_id": account.id,
+            "name": name,
+            "charges_account_id": dialogs::optional_id(charges),
+            "interest_account_id": dialogs::optional_id(interest),
+            "match_window_days": window.trim().parse::<i64>().unwrap_or(-1),
+            "reason": reason,
+        });
+        if let Some(currency_code) = currency_code {
+            input["currency_code"] = serde_json::json!(currency_code);
+        }
+        match self
             .pages
-            .reconciliation
-            .update_bank_account(
+            .write(
                 db,
                 scope,
-                company(scope)?,
-                account.id,
-                &BankAccountEdit {
-                    name: Some(name.clone()),
-                    charges_account_id: Some(dialogs::optional_id(charges)),
-                    interest_account_id: Some(dialogs::optional_id(interest)),
-                    match_window_days: Some(window.trim().parse().unwrap_or(-1)),
-                    reason: Some(reason.clone()),
-                    ..Default::default()
-                },
+                credential,
+                "save",
+                "finance.reconciliation.bank_account.update",
+                input,
             )
-            .await;
-        if let Err(ReconciliationError::Invalid(refused)) = &result {
-            *errors = refused.clone();
-            return Ok(());
-        }
-        match told(result)? {
-            Ok(a) => {
+            .await?
+        {
+            super::Written::Done(record) => {
+                let a: BankAccount = Pages::decoded(record)?;
                 self.dialog = None;
                 self.flash = Some((StatusKind::Success, format!("{} saved.", a.name)));
             }
-            Err(e) => {
+            super::Written::Invalid(refused) => *errors = refused,
+            super::Written::Missing => {
                 *errors = vec![FieldError {
                     field: "base",
-                    message: e,
+                    message: "That record is no longer available.".into(),
+                }]
+            }
+            super::Written::Refused(message) => {
+                *errors = vec![FieldError {
+                    field: "base",
+                    message,
                 }]
             }
         }
@@ -469,6 +539,7 @@ impl Index {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         value: &serde_json::Value,
     ) -> Result<()> {
         let event = event_type(value)?;
@@ -489,34 +560,38 @@ impl Index {
             "close_dialog" => self.dialog = None,
             "new_change" | "edit_change" => self.keep(value)?,
             "new" => {
+                let default_currency = self
+                    .pages
+                    .book_currency(db, scope)
+                    .await
+                    .map(|b| b.code)
+                    .unwrap_or_default();
                 self.dialog = Some(Dialog::New {
                     name: String::new(),
                     ledger: String::new(),
+                    currency: default_currency,
                     errors: vec![],
                 })
             }
             "create" => {
                 self.keep(value)?;
-                self.create(db, scope).await?;
+                self.create(db, scope, credential).await?;
             }
             "save" => {
                 self.keep(value)?;
-                self.save(db, scope).await?;
+                self.save(db, scope, credential).await?;
             }
             "edit" => {
                 let Some(id) = record_id(value) else {
                     return Ok(());
                 };
-                match told(
-                    self.pages
-                        .reconciliation
-                        .get_bank_account(db, scope, company(scope)?, id)
-                        .await,
-                )? {
-                    Ok(a) => {
+                match self.pages.bank_account(db, scope, id).await? {
+                    Ok((a, locked, _)) => {
                         let id = |id: Option<i64>| id.map(|id| id.to_string()).unwrap_or_default();
                         self.dialog = Some(Dialog::Edit {
                             name: a.name.clone(),
+                            currency: a.currency_code.clone(),
+                            currency_locked: locked,
                             charges: id(a.charges_account_id),
                             interest: id(a.interest_account_id),
                             window: a.match_window_days.to_string(),
@@ -532,16 +607,30 @@ impl Index {
                 let Some(id) = record_id(value) else {
                     return Ok(());
                 };
-                let company = company(scope)?;
-                let r = &self.pages.reconciliation;
-                let toggled = match told(r.get_bank_account(db, scope, company, id).await)? {
-                    Ok(a) => {
-                        let edit = BankAccountEdit {
-                            active: Some(!a.active),
-                            ..Default::default()
-                        };
-                        told(r.update_bank_account(db, scope, company, a.id, &edit).await)?
-                    }
+                let toggled = match self.pages.bank_account(db, scope, id).await? {
+                    Ok((a, _, _)) => match self
+                        .pages
+                        .write(
+                            db,
+                            scope,
+                            credential,
+                            "toggle_active",
+                            "finance.reconciliation.bank_account.update",
+                            serde_json::json!({"bank_account_id": a.id, "active": !a.active}),
+                        )
+                        .await?
+                    {
+                        super::Written::Done(record) => Ok(Pages::decoded::<BankAccount>(record)?),
+                        super::Written::Invalid(errors) => Err(errors
+                            .into_iter()
+                            .map(|error| error.message)
+                            .collect::<Vec<_>>()
+                            .join(" ")),
+                        super::Written::Missing => {
+                            Err("That record is no longer available.".into())
+                        }
+                        super::Written::Refused(message) => Err(message),
+                    },
                     Err(e) => Err(e),
                 };
                 self.flash = Some(match toggled {
@@ -567,7 +656,10 @@ impl LiveState<Scope, Error> for Index {
                 LiveInput::Params(v) => {
                     self.list = ListState::parse(v, SPEC.clone()).map_err(|_| Error::Invalid)?
                 }
-                LiveInput::Event(v) => self.event(request.db, request.scope, v).await?,
+                LiveInput::Event(v) => {
+                    self.event(request.db, request.scope, request.credential, v)
+                        .await?
+                }
             }
             if let Some(redirect) = self.redirect.take() {
                 return Ok(LiveBody {

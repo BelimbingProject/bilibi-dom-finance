@@ -2,7 +2,7 @@
 //! and the ledger account; the bank's columns are matched on the first
 //! import) and Edit (name, counter accounts, match window, reason; the
 //! ledger account never changes).
-use super::render;
+use super::{fx, render};
 use crate::{BankAccount, FieldError};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{Account, AccountType};
@@ -22,6 +22,7 @@ fn label(field: &str) -> String {
     match field {
         "name" => "Name",
         "ledger_account_id" => "Ledger account",
+        "currency_code" => "Currency",
         "charges_account_id" => "Bank charges post to",
         "interest_account_id" => "Interest posts to",
         "match_window_days" => "Match window",
@@ -65,16 +66,54 @@ fn account_label(chart: &[Account], id: i64) -> String {
     )
 }
 
+fn currency_control(
+    id: &str,
+    currencies: &fx::CurrencyOptions,
+    value: &str,
+    field_errors: Vec<String>,
+) -> Result<Html> {
+    if currencies.unavailable() {
+        render(
+            Field::in_form("bank_account", "currency_code")
+                .id(id)
+                .label("Currency code")
+                .value(value)
+                .required()
+                .hint("The currency list is not installed, so Bilibi cannot check this code. Enter three letters, like USD. Fixed once statements or postings exist.")
+                .errors(field_errors)
+                .attr("maxlength", "3"),
+        )
+    } else {
+        render(
+            Combobox::new(id, "bank_account[currency_code]")
+                .label("Currency *")
+                .aria_label("Currency")
+                .placeholder("Search currencies")
+                .value(value)
+                .options(currencies.choices())
+                .hint("Fixed once statements or postings exist.")
+                .errors(field_errors)
+                .attrs(Attrs {
+                    required: true,
+                    ..Attrs::default()
+                }),
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn new_dialog(
     company_name: &str,
     chart: &[Account],
     taken: &[i64],
+    currencies: &fx::CurrencyOptions,
     name: &str,
     ledger: &str,
+    currency: &str,
     errors_list: &[FieldError],
 ) -> Result<Html> {
     let mut body = Html::EMPTY;
-    let base = unplaced(errors_list, &["name", "ledger_account_id"]);
+    let base = unplaced(errors_list, &["name", "ledger_account_id", "currency_code"]);
     if !base.is_empty() {
         body.push(&render(Alert {
             id: "bank-account-new-alert",
@@ -116,6 +155,12 @@ pub(super) fn new_dialog(
             ..Attrs::default()
         }),
     )?);
+    body.push(&currency_control(
+        "bank-account-currency",
+        currencies,
+        currency,
+        errors(errors_list, "currency_code"),
+    )?);
     let form = Form {
         id: "bank-account-new-form",
         event: "new_change",
@@ -130,7 +175,7 @@ pub(super) fn new_dialog(
         id: "bank-account-new-modal",
         title: "New bank account",
         description: &format!(
-            "For {company_name}: name it and choose its ledger account; its bank's columns are matched when you import its first statement."
+            "For {company_name}: name it and choose its ledger account and currency; its bank's columns are matched when you import its first statement."
         ),
         cancel_event: "close_dialog",
         body: form,
@@ -138,10 +183,14 @@ pub(super) fn new_dialog(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn edit_dialog(
     chart: &[Account],
+    currencies: &fx::CurrencyOptions,
     account: &BankAccount,
     name: &str,
+    currency: &str,
+    currency_locked: bool,
     charges: &str,
     interest: &str,
     window: &str,
@@ -151,6 +200,7 @@ pub(super) fn edit_dialog(
     let mut body = Html::EMPTY;
     let fields = [
         "name",
+        "currency_code",
         "charges_account_id",
         "interest_account_id",
         "match_window_days",
@@ -174,6 +224,14 @@ pub(super) fn edit_dialog(
             .required()
             .errors(errors(errors_list, "name")),
     )?);
+    if !currency_locked {
+        body.push(&currency_control(
+            "bank-account-edit-currency",
+            currencies,
+            currency,
+            errors(errors_list, "currency_code"),
+        )?);
+    }
     for (key, dom, title, kind, value, hint) in [
         (
             "charges_account_id",
@@ -231,10 +289,18 @@ pub(super) fn edit_dialog(
     .submit_event("save")
     .map_err(|_| Error::Internal)?;
     let ledger = account_label(chart, account.ledger_account_id);
+    let description = if currency_locked {
+        format!(
+            "It keeps its ledger account, {ledger}, and currency ({}).",
+            account.currency_code
+        )
+    } else {
+        format!("It keeps its ledger account, {ledger}.")
+    };
     render(Modal {
         id: "bank-account-edit-modal",
         title: &format!("Edit {}", account.name),
-        description: &format!("It keeps its ledger account, {ledger}."),
+        description: &description,
         cancel_event: "close_dialog",
         body: form,
         ..Modal::default()

@@ -167,7 +167,39 @@ impl Opening {
                     ..Alert::default()
                 })?);
             }
-            fields.push(&render(Alert {body:Html::text("Enter the statement balance on the conversion date and the outstanding payments and deposits already included in the opening journal. Payments are negative; deposits are positive."),..Alert::default()})?);
+            let acct_ccy = context["account"]["currency_code"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            let book_ccy = context["book"]["currency_code"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            let is_foreign = context["account"]["is_foreign"] == true;
+            let mut intro = format!(
+                "Enter the {acct_ccy} statement balance on the conversion date and the outstanding payments and deposits already included in the opening journal. Payments are negative; deposits are positive."
+            );
+            if is_foreign {
+                let book_units = context["book"]["minor_units"]
+                    .as_i64()
+                    .and_then(MinorUnits::new);
+                let ledger_id = context["account"]["ledger_account_id"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .to_string();
+                let gl_opening = context["opening"]["balances"][&ledger_id]
+                    .as_str()
+                    .and_then(|s| book_units.and_then(|u| Money::parse(s, u).ok()))
+                    .map(|m| super::fx::format_amount(m, book_units, &book_ccy))
+                    .unwrap_or_else(|| "—".into());
+                intro.push_str(&format!(
+                    " Opening ledger balance in {book_ccy}: {gl_opening}."
+                ));
+            }
+            fields.push(&render(Alert {
+                body: Html::text(&intro),
+                ..Alert::default()
+            })?);
             if let Some(id) = context["bridge"]["id"].as_i64() {
                 let source = context["bridge"]["source_reference"].as_str().unwrap_or("");
                 fields.push(&render(Alert {
@@ -175,70 +207,108 @@ impl Opening {
                     ..Alert::default()
                 })?);
             }
-            for (key, label, kind, required, hint) in [
+            let stmt_label = format!("Statement balance ({acct_ccy})");
+            let rate_label = format!("Exchange rate (1 {acct_ccy} to {book_ccy})");
+            let rate_hint = if let Some(r) = context["spot_rate"]["rate"].as_str() {
+                super::fx::spot_rate_hint(
+                    r,
+                    context["spot_rate"]["effective_date"]
+                        .as_str()
+                        .unwrap_or(""),
+                    &acct_ccy,
+                    &book_ccy,
+                )
+            } else {
+                format!("Conversion-date rate (1 {acct_ccy} = ? {book_ccy}).")
+            };
+            let csv_hint = "Header: source_id,item_date,description,amount. At most 500 rows.";
+            let mut specs: Vec<(&str, String, InputKind, bool, String)> = vec![
                 (
                     "source_reference",
-                    "Source reference",
+                    "Source reference".into(),
                     InputKind::Text,
                     true,
-                    "Keep this reference for a retry.",
+                    "Keep this reference for a retry.".into(),
                 ),
                 (
                     "statement_source",
-                    "Source statement",
+                    "Source statement".into(),
                     InputKind::Text,
                     true,
-                    "Identify the bank statement; attach it after recording.",
+                    "Identify the bank statement; attach it after recording.".into(),
                 ),
                 (
                     "statement_balance",
-                    "Statement balance",
+                    stmt_label,
                     InputKind::Text,
                     true,
-                    "Use the balance on the conversion date.",
+                    format!("Use the {acct_ccy} balance on the conversion date."),
                 ),
+            ];
+            if is_foreign {
+                specs.push((
+                    "exchange_rate",
+                    rate_label,
+                    InputKind::Text,
+                    false,
+                    rate_hint,
+                ));
+            }
+            specs.extend([
                 (
                     "csv",
-                    "Outstanding items CSV",
+                    "Outstanding items CSV".into(),
                     InputKind::Textarea,
                     true,
-                    "Header: source_id,item_date,description,amount. At most 500 rows.",
+                    csv_hint.into(),
                 ),
                 (
                     "replaces_bridge_id",
-                    "Opening bridge to replace",
+                    "Opening bridge to replace".into(),
                     InputKind::Number,
                     false,
-                    "For a correction, enter the current bridge ID.",
+                    "For a correction, enter the current bridge ID.".into(),
                 ),
                 (
                     "reason",
-                    "Correction reason",
+                    "Correction reason".into(),
                     InputKind::Text,
                     false,
-                    "Required when replacing a bridge.",
+                    "Required when replacing a bridge.".into(),
                 ),
                 (
                     "override_reason",
-                    "Approval exception reason",
+                    "Approval exception reason".into(),
                     InputKind::Text,
                     false,
-                    "Only needed for an approved duty-separation exception.",
+                    "Only needed for an approved duty-separation exception.".into(),
                 ),
-            ] {
+            ]);
+            for (key, label, kind, required, hint) in specs {
+                let default_rate = if key == "exchange_rate"
+                    && self.values[key].as_str().unwrap_or("").is_empty()
+                {
+                    context["spot_rate"]["rate"].as_str().unwrap_or("")
+                } else {
+                    ""
+                };
+                let current_val = self.values[key]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(default_rate);
                 let mut field = Field::in_form("bank_opening", key)
                     .id(format!("bank-opening-{key}"))
-                    .label(label)
+                    .label(&label)
                     .kind(kind)
-                    .value(self.values[key].as_str().unwrap_or(""))
-                    .hint(hint)
+                    .value(current_val)
+                    .hint(&hint)
                     .errors(
                         self.fields
                             .get(key)
                             .cloned()
                             .unwrap_or_default()
                             .into_iter()
-                            .map(|e| bilibi_ui::error_sentence(label, &e))
+                            .map(|e| bilibi_ui::error_sentence(&label, &e))
                             .collect(),
                     );
                 if required {
@@ -282,14 +352,69 @@ impl Opening {
         }
         if let Some(review) = &self.review {
             let f = &review.facts;
-            let units = context["book"]["minor_units"]
+            let acct_units = f["minor_units"]
                 .as_i64()
                 .and_then(MinorUnits::new)
+                .or_else(|| {
+                    context["account"]["minor_units"]
+                        .as_i64()
+                        .and_then(MinorUnits::new)
+                })
                 .ok_or(Error::Internal)?;
-            let money = |v: &Value| {
+            let book_units = f["book_minor_units"]
+                .as_i64()
+                .and_then(MinorUnits::new)
+                .or_else(|| {
+                    context["book"]["minor_units"]
+                        .as_i64()
+                        .and_then(MinorUnits::new)
+                })
+                .ok_or(Error::Internal)?;
+            let acct_ccy = f["currency_code"]
+                .as_str()
+                .or_else(|| context["account"]["currency_code"].as_str())
+                .unwrap_or("");
+            let book_ccy = f["book_currency_code"]
+                .as_str()
+                .or_else(|| context["book"]["currency_code"].as_str())
+                .unwrap_or("");
+            let is_foreign = acct_ccy != book_ccy && !book_ccy.is_empty();
+            let pair = |txn_val: &Value, func_val: &Value| {
+                let Some(txn) = txn_val
+                    .as_str()
+                    .and_then(|s| Money::parse(s, acct_units).ok())
+                else {
+                    return "—".into();
+                };
+                if !is_foreign {
+                    return super::fx::format_amount(txn, Some(acct_units), acct_ccy);
+                }
+                match func_val
+                    .as_str()
+                    .and_then(|s| Money::parse(s, book_units).ok())
+                {
+                    Some(func) => super::fx::format_amount_pair(
+                        txn,
+                        Some(acct_units),
+                        acct_ccy,
+                        func,
+                        Some(book_units),
+                        book_ccy,
+                        true,
+                    ),
+                    None => super::fx::format_amount(txn, Some(acct_units), acct_ccy),
+                }
+            };
+            let book_money = |v: &Value| {
                 v.as_str()
-                    .and_then(|s| Money::parse(s, units).ok())
-                    .map(|v| v.display(units))
+                    .and_then(|s| Money::parse(s, book_units).ok())
+                    .map(|v| super::fx::format_amount(v, Some(book_units), book_ccy))
+                    .unwrap_or_else(|| "—".into())
+            };
+            let acct_money = |v: &Value| {
+                v.as_str()
+                    .and_then(|s| Money::parse(s, acct_units).ok())
+                    .map(|v| super::fx::format_amount(v, Some(acct_units), acct_ccy))
                     .unwrap_or_else(|| "—".into())
             };
             let mut body = pages
@@ -302,35 +427,58 @@ impl Opening {
                 body.push(&render(Alert {body:Html::text("This exact source was already recorded. Continuing returns the existing bridge without posting again."),..Alert::default()})?);
             } else {
                 body.push(&render(Alert {body:Html::text(&format!("Conversion date {}. Source {}. Review each amount against the source statement and register. No new entry will be posted.",bilibi_finance_ledger::dates::display_text(f["conversion_date"].as_str().unwrap_or("")),f["source_reference"].as_str().unwrap_or(""))),..Alert::default()})?);
+                let mut fact_items = vec![
+                    Fact {
+                        title: "Source trial balance",
+                        value: Html::text(&book_money(&f["source_trial_balance"])),
+                        ..Default::default()
+                    },
+                    Fact {
+                        title: "Opening bank ledger",
+                        value: Html::text(&pair(
+                            &f["opening_bank_balance"],
+                            &f["functional_book_balance"],
+                        )),
+                        ..Default::default()
+                    },
+                    Fact {
+                        title: "Source statement",
+                        value: Html::text(&pair(
+                            &f["statement_balance"],
+                            &f["functional_statement_balance"],
+                        )),
+                        ..Default::default()
+                    },
+                    Fact {
+                        title: "Outstanding items",
+                        value: Html::text(&pair(&f["items_total"], &f["functional_items_total"])),
+                        ..Default::default()
+                    },
+                    Fact {
+                        title: "Difference",
+                        value: Html::text(&acct_money(&f["difference"])),
+                        ..Default::default()
+                    },
+                ];
+                if is_foreign {
+                    fact_items.push(Fact {
+                        title: "Functional rounding difference",
+                        value: Html::text(&book_money(&f["functional_difference"])),
+                        ..Default::default()
+                    });
+                    let rate_text = format!(
+                        "1 {acct_ccy} = {} {book_ccy}",
+                        f["exchange_rate"].as_str().unwrap_or("—")
+                    );
+                    fact_items.push(Fact {
+                        title: "Exchange rate",
+                        value: Html::text(&rate_text),
+                        ..Default::default()
+                    });
+                }
                 body.push(&render(Facts {
                     id: "opening-totals",
-                    items: vec![
-                        Fact {
-                            title: "Source trial balance",
-                            value: Html::text(&money(&f["source_trial_balance"])),
-                            ..Default::default()
-                        },
-                        Fact {
-                            title: "Opening bank ledger",
-                            value: Html::text(&money(&f["opening_bank_balance"])),
-                            ..Default::default()
-                        },
-                        Fact {
-                            title: "Source statement",
-                            value: Html::text(&money(&f["statement_balance"])),
-                            ..Default::default()
-                        },
-                        Fact {
-                            title: "Outstanding items",
-                            value: Html::text(&money(&f["items_total"])),
-                            ..Default::default()
-                        },
-                        Fact {
-                            title: "Difference",
-                            value: Html::text(&money(&f["difference"])),
-                            ..Default::default()
-                        },
-                    ],
+                    items: fact_items,
                 })?);
                 let rows = f["items"]
                     .as_array()
@@ -352,7 +500,10 @@ impl Opening {
                                 "description",
                                 Cell::text(item["description"].as_str().unwrap_or("")),
                             )
-                            .cell("amount", Cell::text(money(&item["amount"])))
+                            .cell(
+                                "amount",
+                                Cell::text(pair(&item["amount"], &item["functional_amount"])),
+                            )
                     })
                     .collect();
                 let mut table = FlexTable::new("opening-items", self.columns.flex_columns(), rows);
@@ -439,7 +590,7 @@ impl Opening {
                 let mut input = self.values.clone();
                 input["company_id"] = json!(company(scope)?);
                 input["bank_account_id"] = json!(self.account);
-                input["currency_code"] = context["book"]["currency_code"].clone();
+                input["currency_code"] = context["account"]["currency_code"].clone();
                 if let Some(object) = input.as_object_mut() {
                     let replaces = object
                         .get("replaces_bridge_id")
@@ -449,7 +600,7 @@ impl Opening {
                     if let Some(id) = replaces {
                         object.insert("replaces_bridge_id".into(), json!(id));
                     }
-                    for key in ["reason", "override_reason"] {
+                    for key in ["reason", "override_reason", "exchange_rate"] {
                         if object.get(key).is_some_and(|v| v == "") {
                             object.remove(key);
                         }

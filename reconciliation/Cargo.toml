@@ -16,6 +16,7 @@ bilibi-menu.workspace = true
 bilibi-ui.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true
+bilibi-currency.workspace = true
 bilibi-database.workspace = true
 bilibi-finance-attachments = { path = "../attachments" }
 bilibi-finance-ledger = { path = "../ledger" }

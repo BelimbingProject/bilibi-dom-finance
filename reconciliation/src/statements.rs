@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use tokio_postgres::{GenericClient, Row};
 
-const COLUMNS: &str = "id,bank_account_id,statement_number,file_name,file_sha256,import_mapping,line_count,\
+const COLUMNS: &str = "id,bank_account_id,statement_number,currency_code,file_name,file_sha256,import_mapping,line_count,\
      to_char(start_date,'YYYY-MM-DD'),to_char(end_date,'YYYY-MM-DD'),opening_balance,closing_balance,\
      imported_by_user_id,imported_by_impersonator_id,\
      to_char(imported_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
@@ -89,19 +89,20 @@ fn from_row(row: &Row) -> Result<Statement> {
         id: row.get(0),
         bank_account_id: row.get(1),
         statement_number: row.get(2),
-        file_name: row.get(3),
-        file_sha256: row.get(4),
-        import_mapping: serde_json::from_value::<ImportMapping>(row.get::<_, Value>(5))
+        currency_code: row.get(3),
+        file_name: row.get(4),
+        file_sha256: row.get(5),
+        import_mapping: serde_json::from_value::<ImportMapping>(row.get::<_, Value>(6))
             .map_err(|_| Error::Internal)?,
-        line_count: row.get(6),
-        start_date: date(7)?,
-        end_date: date(8)?,
-        opening_balance: row.get::<_, Option<Decimal>>(9).map(stored).transpose()?,
-        closing_balance: row.get::<_, Option<Decimal>>(10).map(stored).transpose()?,
-        imported_by_user_id: row.get(11),
-        imported_by_impersonator_id: row.get(12),
+        line_count: row.get(7),
+        start_date: date(8)?,
+        end_date: date(9)?,
+        opening_balance: row.get::<_, Option<Decimal>>(10).map(stored).transpose()?,
+        closing_balance: row.get::<_, Option<Decimal>>(11).map(stored).transpose()?,
+        imported_by_user_id: row.get(12),
+        imported_by_impersonator_id: row.get(13),
         imported_at: row
-            .get::<_, String>(13)
+            .get::<_, String>(14)
             .parse()
             .map_err(|_| Error::Internal)?,
         lines: Vec::new(),

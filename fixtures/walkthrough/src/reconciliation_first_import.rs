@@ -73,6 +73,7 @@ pub async fn run(
             &NewBankAccount {
                 name: "Second current account".into(),
                 ledger_account_id: ledger_account,
+                currency_code: None,
                 import_mapping: Value::Null,
                 charges_account_id: None,
                 interest_account_id: None,

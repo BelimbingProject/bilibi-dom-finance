@@ -9,11 +9,10 @@
 //! books asks for a reason first. A finalised one shows the figures and items
 //! it was finalised with, which never change. Every write is a facade call
 //! that re-asks its capability.
-use super::{clear_flash, company, event_type, flash_map, format::told, render, Follow, Pages};
+use super::{clear_flash, company, event_type, flash_map, format::told, fx, render, Follow, Pages};
 use crate::{
-    BankAccount, BankReconciliation, Figures, ItemKind, PostLine, ReconciliationError,
-    ReconciliationStatus, FINALISE_RECONCILIATIONS, MANAGE_MATCHES, MANAGE_RECONCILIATIONS,
-    POST_STATEMENT_LINES,
+    BankAccount, BankReconciliation, Figures, ItemKind, ReconciliationError, ReconciliationStatus,
+    FINALISE_RECONCILIATIONS, MANAGE_MATCHES, MANAGE_RECONCILIATIONS, POST_STATEMENT_LINES,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -26,6 +25,7 @@ use bilibi_ui::{
     IconKind, Instant, ListColumns, RowMode, StatusKind, TableEmpty,
 };
 mod elsewhere;
+mod post_dialog;
 use elsewhere::{PAYMENTS, RECEIPTS};
 
 pub(super) struct Detail {
@@ -46,6 +46,8 @@ pub(super) struct Detail {
     finalising: bool,
     finalise_reason: String,
     finalise_refusal: Option<String>,
+    /// Foreign-currency charge/interest posting dialog (rate & functional preview).
+    post_dialog: Option<post_dialog::PostDialog>,
     /// A statement line and the entry another page posted for it, as the
     /// address the person came back to named them; matched once on arrival.
     returned: Option<(i64, i64)>,
@@ -72,6 +74,7 @@ struct RecordView {
     events: Html,
     abandon: Option<Field>,
     finalise: Option<FinaliseView>,
+    post_modal: Html,
 }
 struct FinaliseView {
     title: String,
@@ -94,10 +97,11 @@ struct Figure {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% if let Some(forbidden) = forbidden %}<div class="mt-4">{{ forbidden|safe }}</div>{% endif %}"#,
+    source = r#"{% if !mismatch.is_empty() %}<div class="mt-4">{{ mismatch|safe }}</div>{% endif %}{% if let Some(forbidden) = forbidden %}<div class="mt-4">{{ forbidden|safe }}</div>{% endif %}"#,
     ext = "html"
 )]
 struct Controls {
+    mismatch: Html,
     forbidden: Option<Html>,
 }
 
@@ -192,6 +196,7 @@ impl Detail {
             finalising: false,
             finalise_reason: String::new(),
             finalise_refusal: None,
+            post_dialog: None,
             returned: None,
             items: columns(
                 "reconciliation-items-table",
@@ -221,15 +226,14 @@ impl Detail {
     }
     /// Bilimbi `load`: the reconciliation and its bank account, or the
     /// refusal the page shows in their place.
-    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        let company = company(scope)?;
-        let r = &self.pages.reconciliation;
-        let read = match told(r.get_reconciliation(db, scope, company, self.id).await)? {
-            Ok(report) => match told(
-                r.get_bank_account(db, scope, company, report.bank_account_id)
-                    .await,
-            )? {
-                Ok(account) => Ok((report, account)),
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        let read = match self.pages.reconciliation(db, scope, self.id).await? {
+            Ok(report) => match self
+                .pages
+                .bank_account(db, scope, report.bank_account_id)
+                .await?
+            {
+                Ok((account, _, _)) => Ok((report, account)),
                 Err(e) => Err(e),
             },
             Err(e) => Err(e),
@@ -284,6 +288,7 @@ impl Detail {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         v: &serde_json::Value,
     ) -> Result<bool> {
         let r = self.pages.reconciliation.clone();
@@ -362,26 +367,178 @@ impl Detail {
                     return Ok(false);
                 }
                 let line = params::positive_id(v["line"].as_str()).unwrap_or(0);
-                let post = PostLine {
-                    kind: if kind == "post_charge" {
-                        "charge"
-                    } else {
-                        "interest"
-                    }
-                    .into(),
-                    description: None,
+                let post_kind = if kind == "post_charge" {
+                    "charge"
+                } else {
+                    "interest"
                 };
-                let result = r
-                    .post_statement_line(db, scope, company(scope)?, line, &post)
-                    .await;
-                self.flash = Some(match told(result)? {
-                    Ok(posted) => (
+                if let (Some(account), Some(figures)) = (
+                    self.account.as_ref().filter(|a| a.is_foreign()),
+                    self.report.as_ref().and_then(|r| r.figures.as_ref()),
+                ) {
+                    if let Some(item) = figures
+                        .items
+                        .iter()
+                        .find(|i| i.statement_line_id == Some(line))
+                    {
+                        self.post_dialog = post_dialog::PostDialog::open(
+                            db,
+                            &self.pages,
+                            scope,
+                            account,
+                            item,
+                            post_kind,
+                            figures.minor_units,
+                            figures.book_minor_units,
+                        )
+                        .await;
+                        self.flash = None;
+                        return Ok(false);
+                    }
+                }
+                let result = self
+                    .pages
+                    .write(
+                        db,
+                        scope,
+                        credential,
+                        kind,
+                        "finance.reconciliation.statement_line.post",
+                        serde_json::json!({
+                            "statement_line_id": line,
+                            "kind": post_kind,
+                        }),
+                    )
+                    .await?;
+                self.flash = Some(match result {
+                    super::Written::Done(record) => (
                         StatusKind::Success,
-                        format!("Posted as entry {} and matched.", posted.entry.entry_number),
+                        record["entry"]["entry_number"]
+                            .as_i64()
+                            .map(|number| format!("Posted as entry {number} and matched."))
+                            .unwrap_or_else(|| "Posted and matched.".into()),
                     ),
-                    Err(e) => (StatusKind::Error, e),
+                    super::Written::Invalid(errors) => (
+                        StatusKind::Error,
+                        errors
+                            .into_iter()
+                            .map(|error| error.message)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                    super::Written::Missing => (
+                        StatusKind::Error,
+                        "The statement line no longer exists.".into(),
+                    ),
+                    super::Written::Refused(message) => (StatusKind::Error, message),
                 });
                 Ok(true)
+            }
+            "post_line_change" => {
+                if let Some(dialog) = &mut self.post_dialog {
+                    if let Some(rate) = v["post_line[exchange_rate]"].as_str() {
+                        dialog.rate = rate.to_owned();
+                    }
+                    if let Some(desc) = v["post_line[description]"].as_str() {
+                        dialog.description = desc.to_owned();
+                    }
+                    dialog.error = None;
+                }
+                Ok(false)
+            }
+            "cancel_post_line" => {
+                self.post_dialog = None;
+                Ok(false)
+            }
+            "confirm_post_line" => {
+                if !self
+                    .may(db, scope, &[POST_STATEMENT_LINES, POST_ENTRIES])
+                    .await?
+                {
+                    return Ok(false);
+                }
+                if let Some(dialog) = &mut self.post_dialog {
+                    if let Some(rate) = v["post_line[exchange_rate]"].as_str() {
+                        dialog.rate = rate.to_owned();
+                    }
+                    if let Some(desc) = v["post_line[description]"].as_str() {
+                        dialog.description = desc.to_owned();
+                    }
+                }
+                let Some(dialog) = self.post_dialog.as_ref() else {
+                    return Ok(false);
+                };
+                let line_id = dialog.line_id;
+                let post = match dialog.to_post_line() {
+                    Ok(post) => post,
+                    Err(msg) => {
+                        if let Some(d) = &mut self.post_dialog {
+                            d.error = Some(msg);
+                        }
+                        return Ok(false);
+                    }
+                };
+                let result = self
+                    .pages
+                    .write(
+                        db,
+                        scope,
+                        credential,
+                        "confirm_post_line",
+                        "finance.reconciliation.statement_line.post",
+                        {
+                            let mut input = serde_json::json!({
+                                "statement_line_id": line_id,
+                                "kind": post.kind,
+                            });
+                            if let Some(desc) = post.description {
+                                input["description"] = serde_json::json!(desc);
+                            }
+                            if let Some(rate) = post.exchange_rate {
+                                input["exchange_rate"] =
+                                    serde_json::json!(rate.normalize().to_string());
+                            }
+                            input
+                        },
+                    )
+                    .await?;
+                match result {
+                    super::Written::Done(record) => {
+                        let entry_num = record["entry"]["entry_number"]
+                            .as_i64()
+                            .map(|n| format!("entry {n}"))
+                            .unwrap_or_else(|| "a ledger entry".into());
+                        self.post_dialog = None;
+                        self.flash = Some((
+                            StatusKind::Success,
+                            format!("Posted as {entry_num} and matched."),
+                        ));
+                        Ok(true)
+                    }
+                    super::Written::Invalid(fields) => {
+                        let msg = fields
+                            .into_iter()
+                            .map(|error| error.message)
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if let Some(d) = &mut self.post_dialog {
+                            d.error = Some(msg);
+                        }
+                        Ok(false)
+                    }
+                    super::Written::Missing => {
+                        if let Some(d) = &mut self.post_dialog {
+                            d.error = Some("The statement line no longer exists.".into());
+                        }
+                        Ok(false)
+                    }
+                    super::Written::Refused(msg) => {
+                        if let Some(d) = &mut self.post_dialog {
+                            d.error = Some(msg);
+                        }
+                        Ok(false)
+                    }
+                }
             }
             "abandoning" => {
                 self.abandoning = true;
@@ -463,9 +620,17 @@ impl Detail {
         };
         let open = report.status == ReconciliationStatus::Open;
         let figures = report.figures.as_ref();
-        let units = figures.map_or(2, |f| f.minor_units.get());
+        let foreign = account.is_foreign();
+        let minor_units = figures.map_or_else(|| MinorUnits::new(2).unwrap(), |f| f.minor_units);
+        let book_minor_units =
+            figures.map_or_else(|| MinorUnits::new(2).unwrap(), |f| f.book_minor_units);
+        let units = minor_units.get();
+        let currency = figures.map_or(account.currency_code.as_str(), |f| f.currency_code.as_str());
+        let book_currency = figures.map_or(account.book_currency_code.as_str(), |f| {
+            f.book_currency_code.as_str()
+        });
 
-        let status = badge(
+        let mut title_actions = badge(
             match report.status {
                 ReconciliationStatus::Open => BadgeKind::Warning,
                 ReconciliationStatus::Finalised => BadgeKind::Success,
@@ -473,18 +638,15 @@ impl Detail {
             },
             status_label(report.status),
         )?;
+        if foreign {
+            title_actions.push(&fx::currency_badge(currency, true)?);
+        }
 
         let mut facts = vec![Fact {
             title: "Balance per statement",
             id: "figure-statement-balance",
             value: render(Figure {
-                text: format!(
-                    "{} {}",
-                    report
-                        .statement_balance
-                        .display(MinorUnits::new(i64::from(units))),
-                    figures.map_or("", |f| f.currency_code.as_str())
-                ),
+                text: fx::format_amount(report.statement_balance, Some(minor_units), currency),
                 badge: None,
             })?,
         }];
@@ -493,10 +655,24 @@ impl Detail {
                 title: "Balance per books",
                 id: "figure-book-balance",
                 value: render(Figure {
-                    text: f.book_balance.display(MinorUnits::new(i64::from(units))),
+                    text: fx::format_amount(f.book_balance, Some(minor_units), currency),
                     badge: None,
                 })?,
             });
+            if foreign {
+                facts.push(Fact {
+                    title: "Book balance (functional)",
+                    id: "figure-functional-book-balance",
+                    value: render(Figure {
+                        text: fx::format_amount(
+                            f.functional_book_balance,
+                            Some(book_minor_units),
+                            book_currency,
+                        ),
+                        badge: None,
+                    })?,
+                });
+            }
             // A zero difference is not the whole story: statement lines the
             // books do not have explain it too, so their count is said here.
             let waiting = f.lines_not_in_books();
@@ -504,7 +680,7 @@ impl Detail {
                 title: "Difference",
                 id: "figure-difference",
                 value: render(Figure {
-                    text: f.difference.display(MinorUnits::new(i64::from(units))),
+                    text: fx::format_amount(f.difference, Some(minor_units), currency),
                     badge: Some(if !f.difference.is_zero() {
                         badge(BadgeKind::Warning, "Not explained yet")?
                     } else if waiting > 0 {
@@ -519,9 +695,18 @@ impl Detail {
             id: "reconciliation-facts",
             items: facts,
         })?;
+        let has_mismatches = figures.is_some_and(|f| !f.currency_mismatches.is_empty());
         let unexplained = figures.is_none_or(|f| !f.difference.is_zero());
         let waiting = figures.map_or(0, Figures::lines_not_in_books);
         let controls = render(Controls {
+            mismatch: match figures {
+                Some(f) => fx::currency_mismatch_alert(
+                    "reconciliation-currency-mismatches",
+                    &f.currency_code,
+                    &f.currency_mismatches,
+                )?,
+                None => Html::EMPTY,
+            },
             forbidden: if open && !self.can_finalise {
                 Some(render(
                     EmptyState::forbidden("finalise reconciliations")
@@ -561,7 +746,24 @@ impl Detail {
                         )
                         .cell(
                             "amount",
-                            Cell::text(item.amount.display(MinorUnits::new(i64::from(units)))),
+                            Cell::text(if foreign {
+                                match item.functional_amount {
+                                    Some(func) => fx::format_amount_pair(
+                                        item.amount,
+                                        Some(minor_units),
+                                        currency,
+                                        func,
+                                        Some(book_minor_units),
+                                        book_currency,
+                                        true,
+                                    ),
+                                    None => {
+                                        fx::format_amount(item.amount, Some(minor_units), currency)
+                                    }
+                                }
+                            } else {
+                                fx::format_amount(item.amount, Some(minor_units), currency)
+                            }),
                         );
                     row.dom_id = Some(format!("item-{}", index + 1));
                     if open && item.kind == ItemKind::StatementLine {
@@ -694,7 +896,7 @@ impl Detail {
                     } else {
                         "finalise"
                     },
-                    disabled: unexplained,
+                    disabled: unexplained || has_mismatches,
                     working: "Finalising…",
                     body: Html::text("Finalise"),
                     ..Button::default()
@@ -705,12 +907,14 @@ impl Detail {
             id: report.id,
             header: render(Header {
                 title: Html::text(&title),
-                subtitle: if open && unexplained {
+                subtitle: if open && has_mismatches {
+                    "Reverse or correct entries posted in another currency before finalising."
+                } else if open && unexplained {
                     "Finalise once the difference is explained: match or post what is left."
                 } else {
                     ""
                 },
-                title_actions: status,
+                title_actions,
                 actions,
             })?,
             figures: figures_html,
@@ -759,6 +963,10 @@ impl Detail {
             } else {
                 None
             },
+            post_modal: match &self.post_dialog {
+                Some(dialog) => dialog.render_modal()?,
+                None => Html::EMPTY,
+            },
         });
         view.render().map_err(|_| Error::Internal)
     }
@@ -783,7 +991,10 @@ impl LiveState<Scope, Error> for Detail {
                             .is_none_or(|r| r.status == ReconciliationStatus::Open)
                 }
                 LiveInput::Params(_) => true,
-                LiveInput::Event(v) => self.event(request.db, request.scope, v).await?,
+                LiveInput::Event(v) => {
+                    self.event(request.db, request.scope, request.credential, v)
+                        .await?
+                }
             };
             if reload {
                 self.load(request.db, request.scope).await?;

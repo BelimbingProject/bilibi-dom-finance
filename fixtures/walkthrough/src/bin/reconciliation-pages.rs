@@ -35,6 +35,15 @@ bilibi_finance_walkthrough_fixture::walkthrough_reconciliation_roles!();
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 type State = Box<dyn LiveState<Scope, Error>>;
+static CREDENTIALS: std::sync::OnceLock<HashMap<i64, String>> = std::sync::OnceLock::new();
+
+fn credential(scope: &Scope) -> &str {
+    CREDENTIALS
+        .get()
+        .and_then(|tokens| tokens.get(&scope.user()))
+        .map(String::as_str)
+        .unwrap_or("")
+}
 
 async fn mount(
     db: &mut bilibi_database::Db,
@@ -82,7 +91,7 @@ async fn refresh(
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: credential(scope),
             input: LiveInput::Refresh,
         })
         .await?)
@@ -98,7 +107,7 @@ async fn event(
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: credential(scope),
             input: LiveInput::Event(&value),
         })
         .await?
@@ -201,6 +210,7 @@ async fn setup(
             &NewBankAccount {
                 name: name.into(),
                 ledger_account_id: bank,
+                currency_code: None,
                 import_mapping: json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount"}),
                 charges_account_id: Some(id("6000")?),
                 interest_account_id: Some(id("7000")?),
@@ -370,10 +380,112 @@ async fn main() -> Outcome<()> {
             .await?;
     }
     let staff = sign_in(db, services, 1, 3).await?;
+    let users = services.get::<bilibi_core::user::UserService>("core/user.accounts")?;
+    let mut credentials = HashMap::new();
+    for (user, email) in [
+        (1, "manager@example.test"),
+        (2, "viewer@example.test"),
+        (3, "staff@example.test"),
+    ] {
+        let login = users
+            .login(db, email, bilibi_finance_walkthrough_fixture::PASSWORD)
+            .await?;
+        assert!(!login.pending);
+        credentials.insert(user, login.token);
+    }
+    CREDENTIALS
+        .set(credentials)
+        .map_err(|_| "duplicate credentials")?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let facade = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;
     let pages = services.get::<PageService<Scope, Error>>("finance/reconciliation.pages")?;
     let units = ledger.get_book(db, &manager, COMPANY).await?.minor_units;
+
+    println!("\n== Bank account currency without the Core Currency list");
+    let foreign_ledger = ledger
+        .create_account(
+            db,
+            &manager,
+            COMPANY,
+            &NewAccount::new("1840", "Foreign bank", AccountType::Asset),
+        )
+        .await?
+        .id;
+    let (mut index, _) = mount(db, &pages, &manager, "index", 0).await?;
+    let html = event(db, &mut index, &manager, json!({"type":"new"})).await?;
+    shows(
+        "new bank account without the Core Currency list",
+        &html,
+        &[
+            "id=\"bank-account-currency\"",
+            "name=\"bank_account[currency_code]\"",
+            "Enter three letters, like USD.",
+            "maxlength=\"3\"",
+        ],
+    )?;
+    event(
+        db,
+        &mut index,
+        &manager,
+        json!({
+            "type":"create",
+            "bank_account[name]":"Foreign account",
+            "bank_account[ledger_account_id]":foreign_ledger.to_string(),
+            "bank_account[currency_code]":"usd",
+        }),
+    )
+    .await?;
+    let foreign = facade
+        .list_bank_accounts(db, &manager, COMPANY)
+        .await?
+        .into_iter()
+        .find(|account| account.name == "Foreign account")
+        .ok_or("foreign bank account created through page")?;
+    assert_eq!(foreign.currency_code, "USD");
+    let contracts =
+        services.get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let foreign_read = contracts
+        .read(
+            db,
+            &manager,
+            "finance.reconciliation.bank_account.get",
+            &json!({"company_id": COMPANY, "bank_account_id": foreign.id}),
+        )
+        .await?;
+    assert_eq!(foreign_read["result"]["minor_units"], 4);
+    facade
+        .import_statement_mapped(
+            db,
+            &manager,
+            COMPANY,
+            foreign.id,
+            &NewFile {
+                file_name: "foreign-four-places.csv".into(),
+                content: b"Date,Details,Ref,Amount,Balance\n2026-09-01,Foreign deposit,FX-1,1.2345,1.2345\n".to_vec(),
+                content_type: Some("text/csv".into()),
+            },
+            &json!({
+                "date":"Date",
+                "description":"Details",
+                "reference":"Ref",
+                "amount":"Amount",
+                "balance":"Balance"
+            }),
+        )
+        .await?;
+    let (_, foreign_account) = mount(db, &pages, &manager, "account", foreign.id).await?;
+    shows(
+        "account page without the Core Currency list",
+        &foreign_account.html,
+        &["1.2345 USD"],
+    )?;
+    let (_, foreign_matching) = mount(db, &pages, &manager, "matching", foreign.id).await?;
+    shows(
+        "matching page without the Core Currency list",
+        &foreign_matching.html,
+        &["1.2345 USD"],
+    )?;
+    println!("bank account page accepted an unchecked three-letter currency through its signed-in contract flow");
 
     println!("\n== Matching page");
     let Setup { account, entries } = setup(

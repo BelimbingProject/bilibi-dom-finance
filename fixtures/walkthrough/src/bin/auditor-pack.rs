@@ -248,7 +248,7 @@ async fn main() -> Outcome<()> {
         bilibi_finance_reconciliation::SERVICE,
     )?;
     let bank = reconciliation.create_bank_account(db, &manager, COMPANY, &bilibi_finance_reconciliation::NewBankAccount {
-        name: "Auditor bank account".into(), ledger_account_id: debit,
+        name: "Auditor bank account".into(), ledger_account_id: debit, currency_code: None,
         import_mapping: json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount","balance":"Balance"}),
         charges_account_id: None, interest_account_id: None, match_window_days: None, active: None, reason: None,
     }).await?;

@@ -260,6 +260,7 @@ pub async fn run(
             &NewBankAccount {
                 name: "Collections account".into(),
                 ledger_account_id: bank,
+                currency_code: None,
                 import_mapping: json!({
                     "date": "Date", "description": "Details", "reference": "Ref", "amount": "Amount"
                 }),
@@ -719,6 +720,7 @@ pub async fn run(
     let as_kind = |kind: &str| PostLine {
         kind: kind.into(),
         description: None,
+        exchange_rate: None,
     };
     for (step, scope, line, kind) in [
         ("staff posts the fee", &staff, fee, "charge"),
@@ -785,6 +787,7 @@ pub async fn run(
             &PostLine {
                 kind: "charge".into(),
                 description: Some("  Monthly account fee  ".into()),
+                exchange_rate: None,
             },
         )
         .await?;
@@ -1314,16 +1317,16 @@ pub async fn run(
     raw(raw_client, "a second standing match of a matched entry", &format!(
         "BEGIN; WITH m AS (INSERT INTO finance_reconciliation_matches(tenant_id,company_id,bank_account_id,match_number,matched_by_user_id,matched_at) \
          VALUES(1,{COMPANY},{},NULL,1,NULL) RETURNING id) \
-         INSERT INTO finance_reconciliation_match_entries(tenant_id,company_id,match_id,bank_account_id,entry_id,entry_number,entry_date,description,amount) \
-         SELECT 1,{COMPANY},id,{},{},{},date '2026-02-02','x',300 FROM m; COMMIT",
+         INSERT INTO finance_reconciliation_match_entries(tenant_id,company_id,match_id,bank_account_id,entry_id,entry_number,entry_date,description,amount,currency_code,book_currency_code,exchange_rate,functional_amount) \
+         SELECT 1,{COMPANY},id,{},{},{},date '2026-02-02','x',300,'MYR','MYR',1,300 FROM m; COMMIT",
         collections.id, collections.id, receipt.id, receipt.entry_number
     )).await;
     raw(raw_client, "a match whose sides differ, at commit", &format!(
         "BEGIN; WITH m AS (INSERT INTO finance_reconciliation_matches(tenant_id,company_id,bank_account_id,match_number,matched_by_user_id,matched_at) \
          VALUES(1,{COMPANY},{},NULL,1,NULL) RETURNING id), \
          l AS (INSERT INTO finance_reconciliation_match_lines(tenant_id,company_id,match_id,statement_line_id) SELECT 1,{COMPANY},id,{unknown} FROM m RETURNING match_id), \
-         e AS (INSERT INTO finance_reconciliation_match_entries(tenant_id,company_id,match_id,bank_account_id,entry_id,entry_number,entry_date,description,amount) \
-               SELECT 1,{COMPANY},id,{},{},{},date '2026-02-26','x',-80 FROM m RETURNING match_id) \
+         e AS (INSERT INTO finance_reconciliation_match_entries(tenant_id,company_id,match_id,bank_account_id,entry_id,entry_number,entry_date,description,amount,currency_code,book_currency_code,exchange_rate,functional_amount) \
+               SELECT 1,{COMPANY},id,{},{},{},date '2026-02-26','x',-80,'MYR','MYR',1,-80 FROM m RETURNING match_id) \
          INSERT INTO finance_reconciliation_match_events(tenant_id,company_id,event_number,match_id,action,recorded_by_user_id,recorded_at) \
          SELECT 1,{COMPANY},NULL,id,'matched',1,NULL FROM m; COMMIT",
         collections.id, collections.id, cheque.id, cheque.entry_number
@@ -1353,22 +1356,22 @@ pub async fn run(
     )
     .await;
     raw(raw_client, "a second open reconciliation", &format!(
-        "BEGIN; INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) \
-         VALUES(1,{COMPANY},{},NULL,date '2026-04-30',0,1,NULL); \
-         INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) \
-         VALUES(1,{COMPANY},{},NULL,date '2026-05-31',0,1,NULL); COMMIT",
+        "BEGIN; INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,currency_code,book_currency_code,end_date,statement_balance,opened_by_user_id,opened_at) \
+         VALUES(1,{COMPANY},{},NULL,'MYR','MYR',date '2026-04-30',0,1,NULL); \
+         INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,currency_code,book_currency_code,end_date,statement_balance,opened_by_user_id,opened_at) \
+         VALUES(1,{COMPANY},{},NULL,'MYR','MYR',date '2026-05-31',0,1,NULL); COMMIT",
         collections.id, collections.id
     )).await;
     raw(raw_client, "a reconciliation ending before the last finalised one", &format!(
-        "INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) \
-         VALUES(1,{COMPANY},{},NULL,date '2026-03-01',0,1,NULL)", collections.id
+        "INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,currency_code,book_currency_code,end_date,statement_balance,opened_by_user_id,opened_at) \
+         VALUES(1,{COMPANY},{},NULL,'MYR','MYR',date '2026-03-01',0,1,NULL)", collections.id
     )).await;
     raw(raw_client, "a finalised event with a difference", &format!(
-        "BEGIN; WITH r AS (INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) \
-         VALUES(1,{COMPANY},{},NULL,date '2026-04-30',0,1,NULL) RETURNING id), \
+        "BEGIN; WITH r AS (INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,currency_code,book_currency_code,end_date,statement_balance,opened_by_user_id,opened_at) \
+         VALUES(1,{COMPANY},{},NULL,'MYR','MYR',date '2026-04-30',0,1,NULL) RETURNING id), \
          o AS (INSERT INTO finance_reconciliation_reconciliation_events(tenant_id,company_id,event_number,reconciliation_id,action,recorded_by_user_id,recorded_at) SELECT 1,{COMPANY},NULL,id,'opened',1,NULL FROM r) \
-         INSERT INTO finance_reconciliation_reconciliation_events(tenant_id,company_id,event_number,reconciliation_id,action,book_balance,difference,through_entry_number,through_statement_number,through_match_event_number,recorded_by_user_id,recorded_at) \
-         SELECT 1,{COMPANY},NULL,id,'finalised',0,5,1,1,1,1,NULL FROM r; COMMIT",
+         INSERT INTO finance_reconciliation_reconciliation_events(tenant_id,company_id,event_number,reconciliation_id,action,book_balance,functional_book_balance,difference,through_entry_number,through_statement_number,through_match_event_number,recorded_by_user_id,recorded_at) \
+         SELECT 1,{COMPANY},NULL,id,'finalised',0,0,5,1,1,1,1,NULL FROM r; COMMIT",
         collections.id
     )).await;
     raw(raw_client, "an item added to a finalised reconciliation", &format!(
@@ -1380,8 +1383,8 @@ pub async fn run(
          VALUES(1,{COMPANY},NULL,{},'abandoned','Late',1,NULL)", february_open.id
     )).await;
     raw(raw_client, "an abandoned event without a reason", &format!(
-        "BEGIN; WITH r AS (INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_at) \
-         VALUES(1,{COMPANY},{},NULL,date '2026-04-30',0,1,NULL) RETURNING id), \
+        "BEGIN; WITH r AS (INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,currency_code,book_currency_code,end_date,statement_balance,opened_by_user_id,opened_at) \
+         VALUES(1,{COMPANY},{},NULL,'MYR','MYR',date '2026-04-30',0,1,NULL) RETURNING id), \
          o AS (INSERT INTO finance_reconciliation_reconciliation_events(tenant_id,company_id,event_number,reconciliation_id,action,recorded_by_user_id,recorded_at) SELECT 1,{COMPANY},NULL,id,'opened',1,NULL FROM r) \
          INSERT INTO finance_reconciliation_reconciliation_events(tenant_id,company_id,event_number,reconciliation_id,action,recorded_by_user_id,recorded_at) \
          SELECT 1,{COMPANY},NULL,id,'abandoned',1,NULL FROM r; COMMIT",

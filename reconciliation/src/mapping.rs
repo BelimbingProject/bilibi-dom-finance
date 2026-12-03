@@ -258,7 +258,14 @@ fn header_rows(value: Option<&Value>) -> Result<u8, String> {
 fn column(value: Option<&Value>, header_rows: u8) -> Result<Option<Column>, ()> {
     match value {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if text.is_empty() => Ok(None),
+        Some(Value::String(text)) if text.trim().is_empty() => Ok(None),
+        Some(Value::String(text)) if text.trim().bytes().all(|byte| byte.is_ascii_digit()) => text
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|position| *position > 0)
+            .map(|position| Some(Column::Position(position)))
+            .ok_or(()),
         Some(Value::Number(number)) => match number.as_u64() {
             Some(position) if position > 0 => u32::try_from(position)
                 .map(|position| Some(Column::Position(position)))

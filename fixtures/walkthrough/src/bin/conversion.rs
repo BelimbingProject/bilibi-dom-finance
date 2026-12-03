@@ -319,7 +319,7 @@ async fn setup(db: &mut Db, services: &Services, company: i64) -> Outcome<Value>
     let bank_account = match reconciliation.list_bank_accounts(db, &admin, company).await?.into_iter().find(|a| a.ledger_account_id == account("1000")) {
         Some(a) => a,
         None => reconciliation.create_bank_account(db, &admin, company, &bilibi_finance_reconciliation::NewBankAccount {
-            name: "Conversion bank".into(), ledger_account_id: account("1000"),
+            name: "Conversion bank".into(), ledger_account_id: account("1000"), currency_code: None,
             import_mapping: json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount","balance":"Balance"}),
             charges_account_id: None, interest_account_id: None, match_window_days: None, active: None, reason: None,
         }).await?,

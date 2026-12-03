@@ -9,6 +9,7 @@
 {% call ui::page(id="matching", variant=bilibi_ui::PageVariant::Detail) %}
 {{ header|safe }}
 {{ forbidden|safe }}
+{{ currency_mismatches|safe }}
 <div class="grid gap-4 lg:grid-cols-2">
 {% call ui::card(id="unmatched-lines", inner_class="p-0", role="region", labelledby="unmatched-lines-heading") %}
 {% call ui::section_heading(id="unmatched-lines-heading", title="Unmatched statement lines", count=line_count, class="p-5 pb-0") %}{% endcall %}

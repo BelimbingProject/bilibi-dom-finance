@@ -711,7 +711,7 @@ async fn main() -> Outcome<()> {
         .await?;
     println!("Asset: /finance/fixed-assets/register/{}", asset.id);
     let bank = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?.create_bank_account(db, &manager, COMPANY, &NewBankAccount {
-        name:"Operating account".into(),ledger_account_id:account("1000")?,charges_account_id:Some(account("5000")?),interest_account_id:Some(account("4000")?),match_window_days:None,active:None,reason:None,
+        name:"Operating account".into(),ledger_account_id:account("1000")?,currency_code:None,charges_account_id:Some(account("5000")?),interest_account_id:Some(account("4000")?),match_window_days:None,active:None,reason:None,
         import_mapping:json!({"date":"Date","description":"Details","reference":"Ref","amount":"Amount","balance":"Balance"}),
     }).await?;
     let reconciliation = services.get::<Reconciliation>(bilibi_finance_reconciliation::SERVICE)?;

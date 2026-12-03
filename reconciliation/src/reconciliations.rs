@@ -5,6 +5,7 @@
 //! company lock for writes; the ledger is read only through its facade, on
 //! the connection the caller hands in.
 use crate::{
+    currency,
     matching::{self, date, timestamp, Bounds},
     statements::stored,
     BankAccount, BankReconciliation, FieldError, Figures, ItemKind, Pins, ReconciliationError,
@@ -85,11 +86,20 @@ pub(crate) async fn compute(
         },
     )
     .await?;
-    let book_balance = totals
+    let book = ledger.get_book_on(client, scope, company_id).await?;
+    let account_minor_units = currency::minor_units_for(client, &book, &account.currency_code)
+        .await
+        .map_err(ReconciliationError::Failed)?;
+    let functional_book_balance = totals
         .rows
         .iter()
         .find(|row| row.account.id == account.ledger_account_id)
         .map_or(Money::ZERO, |row| row.debits - row.credits);
+    let book_balance = if account.is_foreign() {
+        sides.book_balance_txn
+    } else {
+        functional_book_balance
+    };
     let mut items: Vec<ReconciliationItem> = sides
         .lines
         .iter()
@@ -103,6 +113,7 @@ pub(crate) async fn compute(
             description: item.line.description.clone(),
             reference: item.line.reference.clone(),
             amount: item.line.amount,
+            functional_amount: None,
         })
         .collect();
     items.extend(sides.entries.iter().map(|item| ReconciliationItem {
@@ -115,6 +126,7 @@ pub(crate) async fn compute(
         description: cut(format!("Entry {}: {}", item.entry_number, item.description)),
         reference: item.reference.clone(),
         amount: item.amount,
+        functional_amount: Some(item.functional_amount),
     }));
     items.extend(sides.opening_items.iter().map(|item| ReconciliationItem {
         kind: ItemKind::OpeningItem,
@@ -126,6 +138,7 @@ pub(crate) async fn compute(
         description: cut(item.description.clone()),
         reference: Some(item.source_id.chars().take(100).collect()),
         amount: item.amount,
+        functional_amount: Some(item.functional_amount),
     }));
     items.extend(
         timing(
@@ -155,14 +168,18 @@ pub(crate) async fn compute(
         statement_balance,
         figures: Figures {
             book_balance,
+            functional_book_balance,
             difference,
-            currency_code: totals.currency_code,
-            minor_units: totals.minor_units,
+            currency_code: account.currency_code.clone(),
+            minor_units: account_minor_units,
+            book_currency_code: totals.currency_code,
+            book_minor_units: totals.minor_units,
             through_entry_number: through_entry,
             through_statement_number: through_statement,
             through_match_event_number: through_event,
             through_opening_id: through_opening,
             items,
+            currency_mismatches: sides.currency_mismatches,
         },
     })
 }
@@ -252,6 +269,7 @@ async fn timing(
             ),
             reference: None,
             amount,
+            functional_amount: None,
         });
     }
     Ok(items)
@@ -289,7 +307,7 @@ pub(crate) fn opening(
             Err(MoneyError::TooFine(_)) => {
                 errors.push(FieldError::new(
                     "statement_balance",
-                    "has more decimal places than the book's currency",
+                    "has more decimal places than the bank account's currency",
                 ));
                 None
             }
@@ -352,19 +370,22 @@ pub(crate) async fn insert(
     tenant: i64,
     company_id: i64,
     people: (i64, Option<i64>),
-    bank_account_id: i64,
+    account: &BankAccount,
     end_date: Date,
     statement_balance: Money,
 ) -> Result<i64> {
     let (actor, impersonator) = people;
+    let bank_account_id = account.id;
+    let currency_code = account.currency_code.clone();
+    let book_currency_code = account.book_currency_code.clone();
     Ok(tx
         .mutate(move |sql| {
             Box::pin(async move {
                 let row = sql
                     .query_one(
-                        "INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,end_date,statement_balance,opened_by_user_id,opened_by_impersonator_id,opened_at) \
-                         VALUES($1,$2,$3,NULL,$4::text::date,$5,$6,$7,NULL) RETURNING id,reconciliation_number",
-                        &[&tenant, &company_id, &bank_account_id, &end_date.to_string(), &statement_balance.amount(), &actor, &impersonator],
+                        "INSERT INTO finance_reconciliation_reconciliations(tenant_id,company_id,bank_account_id,reconciliation_number,currency_code,book_currency_code,end_date,statement_balance,opened_by_user_id,opened_by_impersonator_id,opened_at) \
+                         VALUES($1,$2,$3,NULL,$4,$5,$6::text::date,$7,$8,$9,NULL) RETURNING id,reconciliation_number",
+                        &[&tenant, &company_id, &bank_account_id, &currency_code, &book_currency_code, &end_date.to_string(), &statement_balance.amount(), &actor, &impersonator],
                     )
                     .await?;
                 let id: i64 = row.get(0);
@@ -374,7 +395,10 @@ pub(crate) async fn insert(
                     old: Value::Null,
                     new: json!({
                         "company_id": company_id, "bank_account_id": bank_account_id,
-                        "reconciliation_number": row.get::<_, i64>(1), "end_date": end_date.to_string(),
+                        "reconciliation_number": row.get::<_, i64>(1),
+                        "currency_code": currency_code,
+                        "book_currency_code": book_currency_code,
+                        "end_date": end_date.to_string(),
                         "statement_balance": statement_balance.to_string(),
                         "opened_by_user_id": actor, "opened_by_impersonator_id": impersonator,
                     }),
@@ -424,15 +448,16 @@ pub(crate) async fn record_finalised(
                 ];
                 for (number, item) in (1..).zip(&figures.items) {
                     let number: i32 = number;
+                    let func = item.functional_amount.map(Money::amount);
                     let row = sql
                         .query_one(
-                            "INSERT INTO finance_reconciliation_reconciliation_items(tenant_id,company_id,reconciliation_id,item_number,kind,statement_line_id,entry_id,match_id,item_date,description,reference,amount,opening_item_id) \
-                             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::text::date,$10,$11,$12,$13) RETURNING id",
+                            "INSERT INTO finance_reconciliation_reconciliation_items(tenant_id,company_id,reconciliation_id,item_number,kind,statement_line_id,entry_id,match_id,item_date,description,reference,amount,functional_amount,opening_item_id) \
+                             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::text::date,$10,$11,$12,$13,$14) RETURNING id",
                             &[
                                 &tenant, &company_id, &reconciliation_id, &number, &item.kind.as_str(),
                                 &item.statement_line_id, &item.entry_id, &item.match_id,
                                 &item.item_date.to_string(), &item.description, &item.reference,
-                                &item.amount.amount(), &item.opening_item_id,
+                                &item.amount.amount(), &func, &item.opening_item_id,
                             ],
                         )
                         .await?;
@@ -447,6 +472,7 @@ pub(crate) async fn record_finalised(
                             "match_id": item.match_id, "opening_item_id": item.opening_item_id, "item_date": item.item_date.to_string(),
                             "description": item.description, "reference": item.reference,
                             "amount": item.amount.to_string(),
+                            "functional_amount": item.functional_amount.map(|v| v.to_string()),
                         }),
                     });
                 }
@@ -502,6 +528,7 @@ async fn event(
     figures: Option<&Figures>,
 ) -> bilibi_database::Result<Change> {
     let book_balance = figures.map(|f| f.book_balance.amount());
+    let functional_book_balance = figures.map(|f| f.functional_book_balance.amount());
     let difference = figures.map(|f| f.difference.amount());
     let through_entry = figures.map(|f| f.through_entry_number);
     let through_statement = figures.map(|f| f.through_statement_number);
@@ -509,10 +536,10 @@ async fn event(
     let through_opening = figures.map(|f| f.through_opening_id);
     let row = sql
         .query_one(
-            "INSERT INTO finance_reconciliation_reconciliation_events(tenant_id,company_id,event_number,reconciliation_id,action,reason,book_balance,difference,through_entry_number,through_statement_number,through_match_event_number,recorded_by_user_id,recorded_by_impersonator_id,recorded_at,through_opening_id) \
-             VALUES($1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULL,$13) RETURNING id,event_number",
+            "INSERT INTO finance_reconciliation_reconciliation_events(tenant_id,company_id,event_number,reconciliation_id,action,reason,book_balance,functional_book_balance,difference,through_entry_number,through_statement_number,through_match_event_number,recorded_by_user_id,recorded_by_impersonator_id,recorded_at,through_opening_id) \
+             VALUES($1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL,$14) RETURNING id,event_number",
             &[
-                &tenant, &company_id, &reconciliation_id, &action, &reason, &book_balance, &difference,
+                &tenant, &company_id, &reconciliation_id, &action, &reason, &book_balance, &functional_book_balance, &difference,
                 &through_entry, &through_statement, &through_event, &actor, &impersonator, &through_opening,
             ],
         )
@@ -525,6 +552,7 @@ async fn event(
             "company_id": company_id, "reconciliation_id": reconciliation_id,
             "event_number": row.get::<_, i64>(1), "action": action, "reason": reason,
             "book_balance": book_balance.map(|v| v.to_string()),
+            "functional_book_balance": functional_book_balance.map(|v| v.to_string()),
             "difference": difference.map(|v| v.to_string()),
             "through_entry_number": through_entry, "through_statement_number": through_statement,
             "through_match_event_number": through_event, "through_opening_id": through_opening,
@@ -535,9 +563,8 @@ async fn event(
 
 // Reading
 
-const COLUMNS: &str =
-    "id,bank_account_id,reconciliation_number,to_char(end_date,'YYYY-MM-DD'),statement_balance,\
-     opened_by_user_id,opened_by_impersonator_id";
+const COLUMNS: &str = "id,bank_account_id,reconciliation_number,currency_code,book_currency_code,\
+     to_char(end_date,'YYYY-MM-DD'),statement_balance,opened_by_user_id,opened_by_impersonator_id";
 
 /// One reconciliation of the company with its events, or `None`.
 pub(crate) async fn find(
@@ -584,7 +611,7 @@ pub(crate) async fn items(
 ) -> Result<Vec<ReconciliationItem>> {
     client
         .query(
-            "SELECT kind,statement_line_id,entry_id,match_id,to_char(item_date,'YYYY-MM-DD'),description,reference,amount,opening_item_id \
+            "SELECT kind,statement_line_id,entry_id,match_id,to_char(item_date,'YYYY-MM-DD'),description,reference,amount,functional_amount,opening_item_id \
              FROM finance_reconciliation_reconciliation_items \
              WHERE tenant_id = $1 AND company_id = $2 AND reconciliation_id = $3 ORDER BY item_number",
             &[&tenant, &company_id, &reconciliation_id],
@@ -598,11 +625,12 @@ pub(crate) async fn items(
                 statement_line_id: row.get(1),
                 entry_id: row.get(2),
                 match_id: row.get(3),
-                opening_item_id: row.get(8),
+                opening_item_id: row.get(9),
                 item_date: date(row, 4)?,
                 description: row.get(5),
                 reference: row.get(6),
                 amount: stored(row.get(7))?,
+                functional_amount: row.get::<_, Option<Decimal>>(8).map(stored).transpose()?,
             })
         })
         .collect()
@@ -618,7 +646,7 @@ async fn hydrate(
     let mut events: HashMap<i64, Vec<ReconciliationEvent>> = HashMap::new();
     for row in client
         .query(
-            &format!("SELECT reconciliation_id,event_number,action,reason,book_balance,difference,\
+            &format!("SELECT reconciliation_id,event_number,action,reason,book_balance,functional_book_balance,difference,\
                       through_entry_number,through_statement_number,through_match_event_number,\
                       recorded_by_user_id,recorded_by_impersonator_id,to_char(recorded_at,{ISO}),through_opening_id \
                       FROM finance_reconciliation_reconciliation_events \
@@ -633,14 +661,15 @@ async fn hydrate(
             action: row.get(2),
             reason: row.get(3),
             book_balance: row.get::<_, Option<Decimal>>(4).map(stored).transpose()?,
-            difference: row.get::<_, Option<Decimal>>(5).map(stored).transpose()?,
-            through_entry_number: row.get(6),
-            through_statement_number: row.get(7),
-            through_match_event_number: row.get(8),
-            through_opening_id: row.get(12),
-            recorded_by_user_id: row.get(9),
-            recorded_by_impersonator_id: row.get(10),
-            recorded_at: timestamp(&row, 11)?,
+            functional_book_balance: row.get::<_, Option<Decimal>>(5).map(stored).transpose()?,
+            difference: row.get::<_, Option<Decimal>>(6).map(stored).transpose()?,
+            through_entry_number: row.get(7),
+            through_statement_number: row.get(8),
+            through_match_event_number: row.get(9),
+            through_opening_id: row.get(13),
+            recorded_by_user_id: row.get(10),
+            recorded_by_impersonator_id: row.get(11),
+            recorded_at: timestamp(&row, 12)?,
         });
     }
     rows.iter()
@@ -658,11 +687,13 @@ async fn hydrate(
                 id,
                 bank_account_id: row.get(1),
                 reconciliation_number: row.get(2),
-                end_date: date(row, 3)?,
-                statement_balance: stored(row.get(4))?,
-                opened_by_user_id: row.get(5),
-                opened_by_impersonator_id: row.get(6),
-                opened_at: timestamp(row, 7)?,
+                currency_code: row.get(3),
+                book_currency_code: row.get(4),
+                end_date: date(row, 5)?,
+                statement_balance: stored(row.get(6))?,
+                opened_by_user_id: row.get(7),
+                opened_by_impersonator_id: row.get(8),
+                opened_at: timestamp(row, 9)?,
                 status,
                 events,
                 figures: None,
