@@ -357,8 +357,6 @@ impl Receivables {
         let has_catalog = crate::fx::catalog_installed(c).await?;
         let mut currency_cache: std::collections::HashMap<String, crate::fx::ResolvedCurrency> =
             std::collections::HashMap::new();
-        let mut spot_rate_cache: std::collections::HashMap<(String, jiff::civil::Date), Decimal> =
-            std::collections::HashMap::new();
         let mut seen = BTreeSet::new();
         let mut documents = BTreeSet::new();
         let mut rows = vec![];
@@ -510,50 +508,16 @@ impl Receivables {
                 }
                 (Decimal::ONE, original, residual)
             } else {
-                let explicit_rate = if row[14].is_empty() {
-                    None
-                } else {
-                    Some(
-                        crate::fx::parse_exchange_rate(Some(&json!(row[14])), "csv")
-                            .map_err(|_| {
-                                fail(
-                                    "exchange_rate must be greater than zero with at most 12 decimal places",
-                                )
-                            })?
-                            .expect("non-empty exchange_rate"),
-                    )
-                };
-                let rate = match explicit_rate {
-                    Some(r) => r,
-                    None => {
-                        let key = (resolved_currency.code.clone(), date);
-                        if let Some(&cached_rate) = spot_rate_cache.get(&key) {
-                            cached_rate
-                        } else {
-                            let r = self
-                                .resolve_posting_rate(
-                                    c,
-                                    s,
-                                    company,
-                                    &resolved_currency.code,
-                                    &book.currency_code,
-                                    None,
-                                    None,
-                                    date,
-                                )
-                                .await
-                                .map_err(|e| match e {
-                                    ReceivableError::Invalid(fields) => {
-                                        fail(&format!("exchange_rate {}", fields[0].message))
-                                    }
-                                    other => other,
-                                })?
-                                .exchange_rate;
-                            spot_rate_cache.insert(key, r);
-                            r
-                        }
-                    }
-                };
+                if row[14].is_empty() {
+                    return Err(fail("exchange_rate is required for a foreign currency row"));
+                }
+                let rate = crate::fx::parse_exchange_rate(Some(&json!(row[14])), "csv")
+                    .map_err(|_| {
+                        fail(
+                            "exchange_rate must be greater than zero with at most 12 decimal places",
+                        )
+                    })?
+                    .ok_or_else(|| fail("exchange_rate is required for a foreign currency row"))?;
                 let expected_func_residual = crate::fx::convert_positive(
                     residual,
                     rate,
@@ -563,17 +527,26 @@ impl Receivables {
                 .map_err(|_| {
                     fail("outstanding converts to zero or exceeds precision at exchange_rate")
                 })?;
-                if !row[15].is_empty() {
-                    let supplied = Money::parse(row[15], book.minor_units).map_err(|_| {
-                        fail("functional_outstanding must be a book-precision amount")
-                    })?;
-                    if supplied != expected_func_residual {
-                        return Err(fail(&format!(
-                            "functional_outstanding ({}) must equal outstanding converted at exchange_rate ({})",
-                            supplied.display(book.minor_units),
-                            expected_func_residual.display(book.minor_units)
-                        )));
-                    }
+                if row[15].is_empty() {
+                    return Err(fail(
+                        "functional_outstanding is required for a foreign currency row",
+                    ));
+                }
+                let supplied = Money::parse(row[15], book.minor_units).map_err(|_| {
+                    fail("functional_outstanding must be a positive book-precision amount")
+                })?;
+                if !supplied.is_positive() {
+                    return Err(fail(
+                        "functional_outstanding must be a positive book-precision amount",
+                    ));
+                }
+                let tolerance = Decimal::new(1, u32::from(book.minor_units.get()));
+                if (supplied - expected_func_residual).abs().amount() > tolerance {
+                    return Err(fail(&format!(
+                        "functional_outstanding ({}) must be within one book minor unit of outstanding converted at exchange_rate ({})",
+                        supplied.display(book.minor_units),
+                        expected_func_residual.display(book.minor_units)
+                    )));
                 }
                 let expected_func_original = crate::fx::convert_positive(
                     original,
@@ -584,7 +557,12 @@ impl Receivables {
                 .map_err(|_| {
                     fail("original_total converts to zero or exceeds precision at exchange_rate")
                 })?;
-                (rate, expected_func_original, expected_func_residual)
+                let func_original = if supplied > expected_func_original {
+                    supplied
+                } else {
+                    expected_func_original
+                };
+                (rate, func_original, supplied)
             };
             let tax_facts = tax_facts::source_tax_facts(row[13], original, txn_units, is_book)
                 .map_err(|message| fail(&message))?;

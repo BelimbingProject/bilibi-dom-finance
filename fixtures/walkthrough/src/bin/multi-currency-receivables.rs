@@ -393,8 +393,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         {"account_id": control, "classification": "receivables_control"}
     ]);
     let fx_hdr = "source_id,customer_code,document_reference,document_date,due_date,original_total,outstanding,control_account_code,party_kind,item_kind,source_kind,source_system,currency_code,source_tax_facts,exchange_rate,functional_outstanding";
-
-    let bad_open_preview = plans
+    let within_minor_unit_csv = format!(
+        "{fx_hdr}\nTOL-USD-1,{},TOL-USD-1,2026-09-10,2026-10-10,1000.00,1000.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,4.4000,4400.01\nTOL-JPY-1,{},TOL-JPY-1,2026-09-12,2026-10-12,100000,100000,1100,person,invoice,invoice,legacy-erp,JPY,not_applicable,0.0300,2999.99\nTOL-CR-1,{},TOL-CR-1,2026-09-18,,200.00,200.00,1100,company,customer_credit,credit_note,legacy-erp,USD,not_applicable,4.4000,880.00\n",
+        cust_us.code, cust_jp.code, cust_us.code
+    );
+    let tolerance_preview = plans
         .preview(
             db,
             &checker_auth,
@@ -402,16 +405,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 key: "finance.receivables.opening.import".into(),
                 input: json!({
                     "company_id": 1,
-                    "source_reference": "BAD-FX-OPEN",
+                    "source_reference": "FX-OPEN-MINOR-UNIT-TOLERANCE",
                     "currency_code": "MYR",
                     "series_id": open_series_id,
                     "opening_account_classifications": classifications,
-                    "csv": format!("{fx_hdr}\nS1,{},OLD-1,2026-09-15,2026-10-15,1000.00,1000.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,4.4000,6520.00\n", cust_us.code)
+                    "csv": within_minor_unit_csv
                 }),
             }],
         )
         .await?;
-    assert_eq!(bad_open_preview["results"][0]["valid"], false);
+    assert_eq!(
+        tolerance_preview["results"][0]["valid"], true,
+        "one-minor-unit opening differences were refused: {tolerance_preview}"
+    );
 
     let csv_part1 = format!(
         "{fx_hdr}\nOPEN-USD-1,{},LEG-USD-01,2026-09-10,2026-10-10,1200.00,1000.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,4.4000,4400.00\nOPEN-JPY-1,{},LEG-JPY-01,2026-09-12,2026-10-12,100000,100000,1100,person,invoice,invoice,legacy-erp,JPY,not_applicable,0.0300,3000.00\n",
@@ -762,8 +768,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &regressions::RegressionCtx {
             ledger: &ledger,
             ar: &ar,
-            plans: &plans,
-            checker_auth: &checker_auth,
             manager: &manager,
             checker: &checker,
             inv_series_id,
@@ -772,7 +776,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             rct_series_id,
             cust_us_id: cust_us.id,
             cust_us_code: &cust_us.code,
-            cust_jp_code: &cust_jp.code,
             control,
             revenue,
             tax_payable,

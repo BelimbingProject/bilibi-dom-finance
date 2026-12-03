@@ -1,9 +1,8 @@
 //! Walkthrough regression cases proving PR #248 review findings (#1–#6) and
 //! foreign-currency cash-discount edge cases (#247/#251).
 use crate::ui::expect_field;
-use bilibi_agent_api::plans::{PlanAuthority, PlannedOperation, Plans};
 use bilibi_database::Db;
-use bilibi_finance_ledger::{Ledger, NewExchangeRate};
+use bilibi_finance_ledger::Ledger;
 use bilibi_finance_receivables::{AgingOptions, BalancePins, Receivables, TaxOptions};
 use bilibi_tenancy::Scope;
 use jiff::civil::date;
@@ -17,8 +16,6 @@ fn dec(s: &str) -> Decimal {
 pub(crate) struct RegressionCtx<'a> {
     pub ledger: &'a Ledger,
     pub ar: &'a Receivables,
-    pub plans: &'a Plans,
-    pub checker_auth: &'a dyn PlanAuthority,
     pub manager: &'a Scope,
     pub checker: &'a Scope,
     pub inv_series_id: i64,
@@ -27,7 +24,6 @@ pub(crate) struct RegressionCtx<'a> {
     pub rct_series_id: i64,
     pub cust_us_id: i64,
     pub cust_us_code: &'a str,
-    pub cust_jp_code: &'a str,
     pub control: i64,
     pub revenue: i64,
     pub tax_payable: i64,
@@ -472,94 +468,68 @@ pub(crate) async fn verify_review_regressions(
     assert_eq!(ov_inv.functional_total.amount(), dec("460.00"));
     settle_usd(db, ctx, "2026-10-12", Some("4.6000"), ov_inv.id, "100.00").await?;
 
-    // #6: Opening CSV preview caches currencies & spot rates across 30 foreign rows.
-    for (from, rate) in [("USD", "4.4000"), ("JPY", "0.0300")] {
-        ledger
-            .record_exchange_rate(
-                db,
-                manager,
-                1,
-                &NewExchangeRate {
-                    rate_type: "spot".into(),
-                    from_currency: from.into(),
-                    to_currency: "MYR".into(),
-                    effective_date: date(2026, 9, 1),
-                    rate: dec(rate),
-                    source: Some("Historical opening reference".into()),
-                    note: None,
-                },
+    // #6: Foreign opening rows retain source booking facts instead of reconstructing them.
+    let opening_input = |source_reference: &str, row: String| {
+        json!({
+            "source_reference": source_reference,
+            "currency_code": "MYR",
+            "series_id": ctx.open_series_id,
+            "opening_account_classifications": [{"account_id": ctx.control, "classification": "receivables_control"}],
+            "csv": format!(
+                "source_id,customer_code,document_reference,document_date,due_date,original_total,outstanding,control_account_code,party_kind,item_kind,source_kind,source_system,currency_code,source_tax_facts,exchange_rate,functional_outstanding\n{row}\n"
             )
-            .await?;
-    }
-    let open_batch_id: i64 = {
-        let raw = db.get().await?;
-        raw.query_one(
-            "SELECT id FROM finance_receivables_opening_batches WHERE tenant_id=1 AND company_id=1 AND source_reference='FX-OPEN-2026'",
-            &[],
-        )
-        .await?
-        .get(0)
+        })
     };
-    let scans_before = table_scans(db).await?;
-    let mut clean_csv = String::from(
-        "source_id,customer_code,document_reference,document_date,due_date,original_total,outstanding,control_account_code,party_kind,item_kind,source_kind,source_system,currency_code,source_tax_facts,exchange_rate,functional_outstanding\n",
-    );
-    for i in 1..=15 {
-        clean_csv.push_str(&format!(
-            "BULK-U-{i},{},BU-{i},2026-09-10,2026-10-10,50.00,50.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,,220.00\n",
-            ctx.cust_us_code
-        ));
-    }
-    for i in 1..=14 {
-        clean_csv.push_str(&format!(
-            "BULK-J-{i},{},BJ-{i},2026-09-12,2026-10-12,7000,7000,1100,person,invoice,invoice,legacy-erp,JPY,not_applicable,,210.00\n",
-            ctx.cust_jp_code
-        ));
-    }
-    clean_csv.push_str(&format!(
-        "BULK-U-16,{},BU-16,2026-09-10,2026-10-10,63.64,63.64,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,,280.02\n",
-        ctx.cust_us_code
-    ));
-    clean_csv.push_str(&format!(
-        "BULK-CR-1,{},BCR-1,2026-09-10,,0.01,0.01,1100,company,customer_credit,credit_note,legacy-erp,USD,not_applicable,2.0000,0.02\n",
-        ctx.cust_us_code
-    ));
-    let bulk_preview = ctx
-        .plans
-        .preview(
+    expect_field(
+        ar.import_opening_invoices(
             db,
-            ctx.checker_auth,
-            &[PlannedOperation {
-                key: "finance.receivables.opening.stage".into(),
-                input: json!({
-                    "company_id": 1,
-                    "source_reference": "FX-OPEN-BULK-PREVIEW",
-                    "replaces_batch_id": open_batch_id,
-                    "reason": "Verify cached foreign opening preview",
-                    "currency_code": "MYR",
-                    "series_id": ctx.open_series_id,
-                    "part": 1,
-                    "part_count": 1,
-                    "opening_account_classifications": [{"account_id": ctx.control, "classification": "receivables_control"}],
-                    "csv": clean_csv
-                }),
-            }],
+            manager,
+            1,
+            &opening_input(
+                "FX-OPEN-MISSING-RATE",
+                format!(
+                    "MISSING-RATE,{},MISSING-RATE,2026-09-10,2026-10-10,50.00,50.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,,220.00",
+                    ctx.cust_us_code
+                ),
+            ),
         )
-        .await?;
-    assert_eq!(
-        bulk_preview["results"][0]["valid"], true,
-        "bulk opening preview failed: {bulk_preview}"
+        .await,
+        "csv",
+        "exchange_rate is required",
     );
-    let scans_after = table_scans(db).await?;
-    let currency_delta = scans_after.0 - scans_before.0;
-    let fx_rate_delta = scans_after.1 - scans_before.1;
-    assert!(
-        currency_delta <= 4,
-        "expected cached currency lookups (<= 4 scans for 31 rows), got {currency_delta}"
+    expect_field(
+        ar.import_opening_invoices(
+            db,
+            manager,
+            1,
+            &opening_input(
+                "FX-OPEN-MISSING-FUNCTIONAL",
+                format!(
+                    "MISSING-FUNCTIONAL,{},MISSING-FUNCTIONAL,2026-09-10,2026-10-10,50.00,50.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,4.4000,",
+                    ctx.cust_us_code
+                ),
+            ),
+        )
+        .await,
+        "csv",
+        "functional_outstanding is required",
     );
-    assert!(
-        fx_rate_delta <= 6,
-        "expected cached spot-rate lookups (<= 6 scans for 31 rows), got {fx_rate_delta}"
+    expect_field(
+        ar.import_opening_invoices(
+            db,
+            manager,
+            1,
+            &opening_input(
+                "FX-OPEN-BEYOND-TOLERANCE",
+                format!(
+                    "BEYOND-TOLERANCE,{},BEYOND-TOLERANCE,2026-09-10,2026-10-10,50.00,50.00,1100,company,invoice,invoice,legacy-erp,USD,not_applicable,4.4000,220.02",
+                    ctx.cust_us_code
+                ),
+            ),
+        )
+        .await,
+        "csv",
+        "within one book minor unit",
     );
 
     // #247/#251 foreign cash-discount regressions: cleared term, taxable invoice, cumulative cap.
@@ -1004,25 +974,4 @@ async fn settle_usd(
     }
     ctx.ar.record_payment(db, ctx.manager, 1, &payload).await?;
     Ok(())
-}
-
-async fn table_scans(db: &Db) -> Result<(i64, i64), Box<dyn std::error::Error>> {
-    let raw = db.get().await?;
-    raw.batch_execute("SELECT pg_stat_force_next_flush()")
-        .await?;
-    let cur: i64 = raw
-        .query_one(
-            "SELECT COALESCE(seq_scan,0)+COALESCE(idx_scan,0) FROM pg_stat_user_tables WHERE relname='currencies'",
-            &[],
-        )
-        .await?
-        .get(0);
-    let rates: i64 = raw
-        .query_one(
-            "SELECT COALESCE(seq_scan,0)+COALESCE(idx_scan,0) FROM pg_stat_user_tables WHERE relname='finance_ledger_exchange_rates'",
-            &[],
-        )
-        .await?
-        .get(0);
-    Ok((cur, rates))
 }
