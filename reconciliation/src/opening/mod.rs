@@ -37,6 +37,7 @@ pub(super) struct Prepared {
     statement: Money,
     functional_book_balance: Money,
     functional_statement_balance: Money,
+    functional_difference: Money,
     rows: Vec<Value>,
     existing: Option<Value>,
 }
@@ -135,17 +136,6 @@ impl Reconciliation {
             ));
         }
         let explicit_rate = parse_optional_rate(input, "exchange_rate")?;
-        let exchange_rate = currency::resolve_exchange_rate_on(
-            &self.ledger,
-            c,
-            s,
-            company,
-            &book,
-            &account_currency,
-            explicit_rate,
-            context.entry.entry_date,
-        )
-        .await?;
         let reference = input["source_reference"].as_str().unwrap_or("").trim();
         if reference.is_empty() || reference.chars().count() > 100 || reference.contains('\0') {
             return Err(invalid(
@@ -198,6 +188,27 @@ impl Reconciliation {
             )
             .await?
             .map(|r| r.get::<_, Value>(0));
+        let exchange_rate = match (existing.as_ref(), explicit_rate) {
+            (Some(batch), None) => batch["exchange_rate"]
+                .to_string()
+                .trim_matches('"')
+                .parse::<Decimal>()
+                .map(|rate| rate.normalize())
+                .map_err(|_| Error::Internal)?,
+            _ => {
+                currency::resolve_exchange_rate_on(
+                    &self.ledger,
+                    c,
+                    s,
+                    company,
+                    &book,
+                    &account_currency,
+                    explicit_rate,
+                    context.entry.entry_date,
+                )
+                .await?
+            }
+        };
         if let Some(batch) = existing {
             let existing_amount = batch["statement_balance"]
                 .to_string()
@@ -235,6 +246,7 @@ impl Reconciliation {
                 statement,
                 functional_book_balance,
                 functional_statement_balance: Money::ZERO,
+                functional_difference: Money::ZERO,
                 rows: vec![],
                 existing: Some(batch),
             });
@@ -390,8 +402,13 @@ impl Reconciliation {
                         ),
                     ));
                 }
-                let func_stmt = functional_book_balance - functional_total;
-                let func_diff = func_stmt - functional_book_balance + functional_total;
+                let func_stmt = currency::convert_to_functional(
+                    statement.amount(),
+                    exchange_rate,
+                    book.minor_units,
+                    "statement_balance",
+                )?;
+                let func_diff = functional_book_balance - func_stmt - functional_total;
                 (opening_txn_balance, func_stmt, diff, func_diff)
             };
         let approval = self
@@ -445,6 +462,7 @@ impl Reconciliation {
             statement,
             functional_book_balance,
             functional_statement_balance,
+            functional_difference,
             rows,
             existing: None,
         })
@@ -501,6 +519,7 @@ impl Reconciliation {
         let balance = p.balance.amount();
         let func_statement = p.functional_statement_balance.amount();
         let func_balance = p.functional_book_balance.amount();
+        let func_difference = p.functional_difference.amount();
         let review = p.review;
         let audit_review = review.clone();
         let batch = tx
@@ -511,10 +530,10 @@ impl Reconciliation {
                             "INSERT INTO finance_reconciliation_opening_bridges \
                              (tenant_id,company_id,bank_account_id,currency_code,book_currency_code,\
                               exchange_rate,source_reference,statement_source,source_csv,conversion_date,\
-                              statement_balance,book_balance,functional_statement_balance,functional_book_balance,\
+                              statement_balance,book_balance,functional_statement_balance,functional_book_balance,functional_difference,\
                               opening_entry_id,opening_entry_number,item_count,replaces_bridge_id,reason,\
                               recorded_by_user_id,recorded_by_impersonator_id,review) \
-                             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text::date,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING id",
+                             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text::date,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING id",
                             &[
                                 &tenant,
                                 &company,
@@ -530,6 +549,7 @@ impl Reconciliation {
                                 &balance,
                                 &func_statement,
                                 &func_balance,
+                                &func_difference,
                                 &entry_id,
                                 &entry_number,
                                 &(rows.len() as i32),
@@ -560,6 +580,7 @@ impl Reconciliation {
                             "book_balance": balance.to_string(),
                             "functional_statement_balance": func_statement.to_string(),
                             "functional_book_balance": func_balance.to_string(),
+                            "functional_difference": func_difference.to_string(),
                             "opening_entry_id": entry_id,
                             "opening_entry_number": entry_number,
                             "replaces_bridge_id": replaces,

@@ -58,6 +58,7 @@ const ALL: &[Dataset] = &[
             ("book_balance", Amount),
             ("functional_statement_balance", Amount),
             ("functional_book_balance", Amount),
+            ("functional_difference", Amount),
             ("opening_entry_id", Plain),
             ("opening_entry_number", Plain),
             ("item_count", Plain),

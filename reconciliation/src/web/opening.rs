@@ -461,6 +461,11 @@ impl Opening {
                     },
                 ];
                 if is_foreign {
+                    fact_items.push(Fact {
+                        title: "Functional rounding difference",
+                        value: Html::text(&book_money(&f["functional_difference"])),
+                        ..Default::default()
+                    });
                     let rate_text = format!(
                         "1 {acct_ccy} = {} {book_ccy}",
                         f["exchange_rate"].as_str().unwrap_or("—")

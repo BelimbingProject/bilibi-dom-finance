@@ -250,6 +250,7 @@ ALTER TABLE finance_reconciliation_opening_bridges
   ADD COLUMN exchange_rate numeric(30, 12) NOT NULL DEFAULT 1,
   ADD COLUMN functional_statement_balance numeric(20, 4) NOT NULL,
   ADD COLUMN functional_book_balance numeric(20, 4) NOT NULL,
+  ADD COLUMN functional_difference numeric(20, 4) NOT NULL,
   ADD CONSTRAINT finance_reconciliation_opening_bridges_currency_code
     CHECK (currency_code ~ '^[A-Z]{3}$'),
   ADD CONSTRAINT finance_reconciliation_opening_bridges_book_currency_code
@@ -259,7 +260,8 @@ ALTER TABLE finance_reconciliation_opening_bridges
   ADD CONSTRAINT finance_reconciliation_opening_bridges_functional
     CHECK (currency_code <> book_currency_code
       OR (functional_statement_balance = statement_balance
-          AND functional_book_balance = book_balance));
+          AND functional_book_balance = book_balance
+          AND functional_difference = 0));
 
 ALTER TABLE finance_reconciliation_opening_items
   ADD COLUMN exchange_rate numeric(30, 12) NOT NULL DEFAULT 1,
@@ -338,7 +340,7 @@ BEGIN
 
   IF n <> NEW.item_count
      OR NEW.statement_balance - NEW.book_balance + total_txn <> 0
-     OR NEW.functional_statement_balance - NEW.functional_book_balance + total_func <> 0
+     OR NEW.functional_book_balance - NEW.functional_statement_balance - total_func <> NEW.functional_difference
      OR EXISTS (
        SELECT 1 FROM finance_reconciliation_opening_items
        WHERE bridge_id = NEW.id AND item_date > NEW.conversion_date

@@ -28,6 +28,7 @@ use bilibi_finance_attachments::NewFile;
 use bilibi_finance_ledger::{
     AccountType, Ledger, MinorUnits, NewAccount, NewBook, NewEntry, NewExchangeRate,
     NewExchangeRateType, NewFiscalYear, NewLine, OpeningBalances, PostOptions, Reversal,
+    SupersedeExchangeRate,
 };
 use bilibi_finance_reconciliation::{
     BankAccountEdit, NewBankAccount, NewMatch, NewReconciliation, PageOptions, Pins, PostLine,
@@ -1462,12 +1463,61 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
+    ledger
+        .create_exchange_rate_type(
+            db,
+            &manager,
+            company2,
+            &NewExchangeRateType::new("spot", "Spot").described("Daily spot exchange rate"),
+        )
+        .await?;
+    let c2_usd_rate = ledger
+        .record_exchange_rate(
+            db,
+            &manager,
+            company2,
+            &NewExchangeRate {
+                rate_type: "spot".into(),
+                from_currency: "USD".into(),
+                to_currency: "MYR".into(),
+                effective_date: date(2026, 1, 1),
+                rate: dec("4.50"),
+                source: Some("Central bank reference".into()),
+                note: None,
+            },
+        )
+        .await?;
+    ledger
+        .record_exchange_rate(
+            db,
+            &manager,
+            company2,
+            &NewExchangeRate {
+                rate_type: "spot".into(),
+                from_currency: "JPY".into(),
+                to_currency: "MYR".into(),
+                effective_date: date(2026, 1, 1),
+                rate: dec("0.034"),
+                source: Some("Central bank reference".into()),
+                note: None,
+            },
+        )
+        .await?;
     let c2_usd_gl = ledger
         .create_account(
             db,
             &manager,
             company2,
             &NewAccount::new("1010", "USD Bank", AccountType::Asset),
+        )
+        .await?
+        .id;
+    let c2_jpy_gl = ledger
+        .create_account(
+            db,
+            &manager,
+            company2,
+            &NewAccount::new("1020", "JPY Bank", AccountType::Asset),
         )
         .await?
         .id;
@@ -1489,9 +1539,27 @@ async fn main() -> Outcome<()> {
                 conversion_date: date(2026, 1, 1),
                 currency_code: "MYR".into(),
                 source_reference: "FX-BANK-BRIDGE-TB".into(),
-                csv: "source_id,account_code,debit,credit\ntb-1,1010,4500.00,0\ntb-2,3000,0,4500.00\n"
+                csv: "source_id,account_code,debit,credit\ntb-1,1010,4500.00,0\ntb-2,1020,0.10,0\ntb-3,3000,0,4500.10\n"
                     .into(),
                 replaces_journal_id: None,
+            },
+        )
+        .await?;
+    let c2_jpy_bank = reconciliation
+        .create_bank_account(
+            db,
+            &manager,
+            company2,
+            &NewBankAccount {
+                name: "Company 2 JPY Bank".into(),
+                ledger_account_id: c2_jpy_gl,
+                currency_code: Some("JPY".into()),
+                import_mapping: std_mapping.clone(),
+                charges_account_id: None,
+                interest_account_id: None,
+                match_window_days: Some(5),
+                active: Some(true),
+                reason: None,
             },
         )
         .await?;
@@ -1585,7 +1653,6 @@ DEP-1,2025-12-30,Customer deposit in transit,150.00\n";
             "statement_balance": "1100.00",
             "opening_book_balance": "1000.00",
             "currency_code": "USD",
-            "exchange_rate": "4.50",
             "csv": bridge_csv,
         }),
     )
@@ -1598,6 +1665,100 @@ DEP-1,2025-12-30,Customer deposit in transit,150.00\n";
         bridge_res["result"]["record"]["review"]["functional_book_balance"],
         "4500"
     );
+    assert_eq!(
+        bridge_res["result"]["record"]["review"]["functional_statement_balance"],
+        "4950"
+    );
+    assert_eq!(
+        bridge_res["result"]["record"]["review"]["functional_difference"],
+        "0"
+    );
+    let bridge_id = bridge_res["result"]["record"]["id"]
+        .as_i64()
+        .expect("opening bridge id");
+    ledger
+        .supersede_exchange_rate(
+            db,
+            &manager,
+            company2,
+            c2_usd_rate.id,
+            &SupersedeExchangeRate {
+                rate: dec("4.55"),
+                source: Some("Central bank correction".into()),
+                note: None,
+                reason: "Corrected published spot rate".into(),
+            },
+        )
+        .await?;
+    let bridge_retry = write_contract(
+        db,
+        &contracts,
+        &approver,
+        &approver_token,
+        "import_opening",
+        "finance.reconciliation.opening.import",
+        json!({
+            "company_id": company2,
+            "bank_account_id": c2_usd_bank.id,
+            "source_reference": "FX-BRIDGE-2026-01",
+            "statement_source": "Dec 2025 USD Bank Statement",
+            "statement_balance": "1100.00",
+            "opening_book_balance": "1000.00",
+            "currency_code": "USD",
+            "csv": bridge_csv,
+        }),
+    )
+    .await?;
+    assert_eq!(
+        bridge_retry["result"]["record"]["id"].as_i64(),
+        Some(bridge_id)
+    );
+    assert!(write_contract(
+        db,
+        &contracts,
+        &approver,
+        &approver_token,
+        "import_opening",
+        "finance.reconciliation.opening.import",
+        json!({
+            "company_id": company2,
+            "bank_account_id": c2_usd_bank.id,
+            "source_reference": "FX-BRIDGE-2026-01",
+            "statement_source": "Dec 2025 USD Bank Statement",
+            "statement_balance": "1100.00",
+            "opening_book_balance": "1000.00",
+            "currency_code": "USD",
+            "exchange_rate": "4.55",
+            "csv": bridge_csv,
+        }),
+    )
+    .await
+    .is_err());
+
+    let jpy_bridge_res = write_contract(
+        db,
+        &contracts,
+        &approver,
+        &approver_token,
+        "import_opening",
+        "finance.reconciliation.opening.import",
+        json!({
+            "company_id": company2,
+            "bank_account_id": c2_jpy_bank.id,
+            "source_reference": "JPY-ROUNDING-BRIDGE-2026-01",
+            "statement_source": "Dec 2025 JPY Bank Statement",
+            "statement_balance": "1",
+            "opening_book_balance": "3",
+            "currency_code": "JPY",
+            "csv": "source_id,item_date,description,amount\nJPY-1,2025-12-29,Deposit in transit,1\nJPY-2,2025-12-30,Deposit in transit,1\n",
+        }),
+    )
+    .await?;
+    let jpy_review = &jpy_bridge_res["result"]["record"]["review"];
+    assert_eq!(jpy_review["functional_book_balance"], "0.1");
+    assert_eq!(jpy_review["functional_statement_balance"], "0.03");
+    assert_eq!(jpy_review["functional_items_total"], "0.06");
+    assert_eq!(jpy_review["functional_difference"], "0.01");
 
     // Import January USD statement clearing CHQ-1 (-250.00) -> closing balance 850.00 USD.
     let c2_stmt = reconciliation
@@ -1689,6 +1850,17 @@ DEP-1,2025-12-30,Customer deposit in transit,150.00\n";
     assert_eq!(postings_page.rows.len(), 4); // USD charge, USD interest, JPY charge, JPY interest
     assert!(postings_page.fields.contains(&"exchange_rate"));
     assert!(postings_page.fields.contains(&"functional_amount"));
+    let opening_page = reconciliation
+        .evidence_page(db, &manager, company2, "opening_bridge", Some(100), None)
+        .await?;
+    assert!(opening_page.fields.contains(&"functional_difference"));
+    let jpy_evidence = opening_page
+        .rows
+        .iter()
+        .find(|row| row["source_reference"] == "JPY-ROUNDING-BRIDGE-2026-01")
+        .expect("JPY rounding bridge evidence");
+    assert_eq!(jpy_evidence["functional_statement_balance"], "0.0300");
+    assert_eq!(jpy_evidence["functional_difference"], "0.0100");
 
     // Verify PostgreSQL CHECK constraints.
     prove_db_refusal(
