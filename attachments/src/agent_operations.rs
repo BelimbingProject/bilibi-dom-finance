@@ -96,7 +96,13 @@ async fn preview_lock(
     company_id: i64,
     capability: &str,
 ) -> Result<(), AttachmentError> {
-    let sql = sql(client).map_err(AttachmentError::Failed)?;
+    let sql = match sql(client) {
+        Ok(sql) => sql,
+        Err(bilibi_agent_api::Error::Backend(error)) => {
+            return Err(AttachmentError::Failed(error));
+        }
+        Err(_) => return Err(AttachmentError::Failed(Error::Internal)),
+    };
     crate::operations::authorize(sql, scope, company_id, capability).await?;
     let Some(row) = sql
         .query_opt(
