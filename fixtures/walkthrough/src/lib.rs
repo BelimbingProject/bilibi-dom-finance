@@ -358,6 +358,7 @@ macro_rules! walkthrough_ledger_roles {
                     "finance.ledger.late-recordings.review", "finance.ledger.journals.submit",
                     "finance.ledger.journals.approve", "finance.ledger.approval-exceptions.review",
                     "workflow.approvals.view",
+                    "finance.revaluation.view", "finance.revaluation.post", "finance.revaluation.settings.manage",
                 ] },
                 $crate::authz::RoleDefinition { code: "clerk", name: "clerk", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "finance.ledger.view", "finance.ledger.accounts.manage",

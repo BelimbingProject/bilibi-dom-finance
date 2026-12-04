@@ -106,7 +106,7 @@ inventory::submit! {
             "core/company", "base/artifacts", "finance/ledger",
             "finance/attachments", "finance/receivables", "finance/payables",
             "finance/reconciliation", "finance/einvoice", "finance/payroll",
-            "finance/sst", "finance/fixed_assets",
+            "finance/sst", "finance/fixed_assets", "finance/revaluation",
         ],
         migrations: &[
             ("finance-reports-001-issued", include_str!("../migrations/001-issued.sql")),
@@ -129,6 +129,7 @@ inventory::submit! {
                 payroll: services.get(bilibi_finance_payroll::SERVICE)?,
                 sst: services.get(bilibi_finance_sst::SERVICE)?,
                 fixed_assets: services.get(bilibi_finance_fixed_assets::SERVICE)?,
+                revaluation: services.get(bilibi_finance_revaluation::SERVICE)?,
             },
         }); agent_operations::bind(reports.clone())?; statement_operations::bind(reports.clone())?; Ok(reports) } }, Service { id: "finance/reports.pages", factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {

@@ -1,0 +1,25 @@
+# Foreign currency revaluation
+
+Restate open foreign-currency receivables, open foreign-currency payables and foreign-currency bank balances at a closing exchange rate on one valuation date. Preview the functional gain or loss, then post one balanced entry in the book's currency. Foreign-currency amounts do not change.
+
+The gain account is an income account and the loss account is an expense account. Choose them on Foreign currency revaluation before posting. The exchange rate type is one the company already uses. A missing rate for any open foreign currency posts nothing.
+
+One valuation date is posted once. A date with nothing to revalue is not stored, so it can be used later. The run can also post the reversing entry on the next day. When the company keeps controlled periods, both dates must fall in an open period.
+
+A posted run and its lines are kept as recorded. Correct a run by the reversal, or by posting a later date, rather than by editing it.
+
+## Authorization
+
+`finance.revaluation.view` reads the runs, the preview and the auditor evidence. `finance.revaluation.post` posts a run. Posting also needs `finance.ledger.entries.post`, because the ledger entry is posted in the same transaction, and the view keys of Receivables, Payables, Bank reconciliation and the Ledger, because those facades authorize the open balances and the rate. `finance.revaluation.settings.manage` chooses the gain and loss accounts.
+
+## Pages
+
+Foreign currency revaluation (`/finance/revaluation`) lists posted runs and holds the gain and loss accounts. Revalue opens the one dialog: preview, then post. A run's page is `/finance/revaluation/runs/{id}`.
+
+## Agent operations
+
+`finance.revaluation.settings.get`, `finance.revaluation.settings.save`, `finance.revaluation.preview`, `finance.revaluation.run.list`, `finance.revaluation.run.get` and `finance.revaluation.run.post`. A page uses the same operations.
+
+## Evidence
+
+`evidence_datasets` and `evidence_page` export `settings`, `run` and `run_line` for the auditor pack when the reader holds `finance.revaluation.view`. The full pack includes them. The ledger-and-reports pack names revaluation among the sources it leaves out.

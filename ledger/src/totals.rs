@@ -146,6 +146,107 @@ fn amount(row: &Row, column: &str) -> Money {
     Money::stored(row.get::<_, Decimal>(column))
 }
 
+/// One account's functional and transaction-currency net (debit minus credit)
+/// in a single currency, through one entry number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForeignAccountPosition {
+    pub account_id: i64,
+    pub currency_code: String,
+    /// Book-currency debit minus credit, every entry dated on or before the
+    /// asked date and numbered through the pin.
+    pub functional_net: Money,
+    /// Transaction-currency debit minus credit of lines in `currency_code`.
+    /// A book-currency line does not move this figure.
+    pub foreign_net: Decimal,
+}
+
+/// The pin and one row per asked account and currency. An empty ask still
+/// returns the pin, so a later read can use the same entry number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForeignAccountPositions {
+    pub through_entry_number: i64,
+    pub rows: Vec<ForeignAccountPosition>,
+}
+
+impl crate::Ledger {
+    /// Functional and foreign nets for the asked `(account, currency)` pairs
+    /// (`finance.ledger.view`). `as_of` is inclusive. `through_entry_number`
+    /// reproduces an earlier read; `None` pins the company's latest entry.
+    /// Year-end closing entries are included: a bank balance is the whole account.
+    pub async fn foreign_account_positions_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &crate::Scope,
+        company_id: i64,
+        account_ids: &[i64],
+        currency_codes: &[String],
+        as_of: Date,
+        through_entry_number: Option<i64>,
+    ) -> Result<ForeignAccountPositions, LedgerError> {
+        crate::authorize(client, scope, company_id, crate::VIEW).await?;
+        if through_entry_number.is_some_and(|number| number < 0)
+            || account_ids.len() != currency_codes.len()
+            || currency_codes.iter().any(|code| code.len() != 3)
+        {
+            return Err(LedgerError::InvalidOption);
+        }
+        let tenant = scope.tenant();
+        let pin = client
+            .query_one(
+                "SELECT COALESCE($3::bigint, (SELECT max(entry_number) FROM finance_ledger_entries WHERE tenant_id=$1 AND company_id=$2), 0), \
+                 COALESCE((SELECT max(entry_number) FROM finance_ledger_entries WHERE tenant_id=$1 AND company_id=$2), 0)",
+                &[&tenant, &company_id, &through_entry_number],
+            )
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        let through: i64 = pin.get(0);
+        let maximum: i64 = pin.get(1);
+        if through > maximum {
+            return Err(LedgerError::InvalidOption);
+        }
+        if account_ids.is_empty() {
+            return Ok(ForeignAccountPositions {
+                through_entry_number: through,
+                rows: Vec::new(),
+            });
+        }
+        let as_of = as_of.to_string();
+        let rows = client
+            .query(
+                "SELECT a.account_id, a.currency_code, \
+                   COALESCE(sum(l.debit - l.credit), 0) AS functional_net, \
+                   COALESCE(sum(CASE WHEN l.transaction_currency_code = a.currency_code \
+                     THEN l.transaction_debit - l.transaction_credit ELSE 0 END), 0) AS foreign_net \
+                 FROM unnest($4::bigint[], $5::text[]) AS a(account_id, currency_code) \
+                 LEFT JOIN ( \
+                   SELECT l.account_id, l.debit, l.credit, l.transaction_currency_code, \
+                     l.transaction_debit, l.transaction_credit \
+                   FROM finance_ledger_entry_lines l \
+                   JOIN finance_ledger_entries e ON e.id = l.entry_id AND e.company_id = l.company_id \
+                   WHERE l.tenant_id=$1 AND l.company_id=$2 AND e.entry_number <= $3 AND e.entry_date <= $6::text::date \
+                 ) l ON l.account_id = a.account_id \
+                 GROUP BY a.account_id, a.currency_code \
+                 ORDER BY a.account_id, a.currency_code",
+                &[&tenant, &company_id, &through, &account_ids, &currency_codes, &as_of],
+            )
+            .await
+            .map_err(bilibi_database::Error::from)?;
+        let rows = rows
+            .into_iter()
+            .map(|row| ForeignAccountPosition {
+                account_id: row.get(0),
+                currency_code: row.get(1),
+                functional_net: Money::stored(row.get(2)),
+                foreign_net: row.get(3),
+            })
+            .collect();
+        Ok(ForeignAccountPositions {
+            through_entry_number: through,
+            rows,
+        })
+    }
+}
+
 impl crate::Ledger {
     /// Distinct postable asset account IDs credited in net on original
     /// non-closing entries owned by `owner_module` whose `owner_record` starts

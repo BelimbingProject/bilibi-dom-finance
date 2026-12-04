@@ -48,7 +48,7 @@ const AUDITOR: i64 = 2;
 const SALES: i64 = 3;
 const OTHER_COMPANY: i64 = 2;
 
-const AUDIT_READS: [&str; 9] = [
+const AUDIT_READS: [&str; 10] = [
     "finance.ledger.view",
     "finance.attachments.view",
     "finance.receivables.view",
@@ -57,6 +57,7 @@ const AUDIT_READS: [&str; 9] = [
     "finance.einvoice.view",
     "finance.sst.view",
     "finance.fixed-assets.view",
+    "finance.revaluation.view",
     "finance.reports.reports-export",
 ];
 const SALES_KEYS: [&str; 3] = [

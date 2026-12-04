@@ -12,6 +12,7 @@ use bilibi_finance_payables::{AgingQuery, Payables};
 use bilibi_finance_payroll::Payroll;
 use bilibi_finance_receivables::{AgingOptions, Receivables};
 use bilibi_finance_reconciliation::Reconciliation;
+use bilibi_finance_revaluation::Revaluation;
 use bilibi_finance_sst::Sst;
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
@@ -40,6 +41,7 @@ pub(crate) struct Sources {
     pub payroll: Arc<Payroll>,
     pub sst: Arc<Sst>,
     pub fixed_assets: Arc<FixedAssets>,
+    pub revaluation: Arc<Revaluation>,
 }
 
 /// Private artifact delivery; the filename is derived from its trusted reference.
@@ -356,6 +358,11 @@ impl Reports {
                 self.sources.attachments,
                 Attachments::evidence_datasets().iter().copied()
             );
+            evidence!(
+                "revaluation",
+                self.sources.revaluation,
+                Revaluation::evidence_datasets()
+            );
         }
         if coverage == Coverage::All {
             for (dataset, file) in [
@@ -420,7 +427,7 @@ impl Reports {
             "captured_at":snapshot.get::<_,String>(1), "timezone":"Etc/UTC", "database_snapshot":snapshot.get::<_,String>(0),
             "through_entry_number":through, "balance_pins":balance_pins,
             "coverage": if coverage == Coverage::All { "all-finance" } else { "ledger-and-reports" },
-            "excluded_sources": if coverage == Coverage::All { Vec::<&str>::new() } else { vec!["receivables", "payables", "reconciliation", "einvoice", "payroll", "sst", "fixed_assets", "attachments", "reports.source_period", "reports.source_period_correction", "conversion reports and sign-offs"] },
+            "excluded_sources": if coverage == Coverage::All { Vec::<&str>::new() } else { vec!["receivables", "payables", "reconciliation", "einvoice", "payroll", "sst", "fixed_assets", "attachments", "revaluation", "reports.source_period", "reports.source_period_correction", "conversion reports and sign-offs"] },
             "coverage_notice": if coverage == Coverage::All {
                 "All Finance source datasets are included."
             } else {
