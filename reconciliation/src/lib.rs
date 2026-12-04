@@ -1771,7 +1771,7 @@ impl Reconciliation {
             .await?;
         matching::find(tx.sql(), tenant, company_id, found.id)
             .await?
-            .ok_or(Error::Internal)
+            .ok_or(ReconciliationError::Failed(Error::Internal))
     }
 
     /// One match with its status, statement lines, entries and events
