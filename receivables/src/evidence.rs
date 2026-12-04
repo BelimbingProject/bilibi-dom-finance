@@ -85,6 +85,11 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "audit_trace_id",
             "audit_action",
             "recorded_at",
+            "currency_code",
+            "exchange_rate",
+            "functional_amount",
+            "target_functional_amount",
+            "realized_fx_gain_loss",
         ],
     ),
     (
@@ -151,6 +156,14 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "source_id",
             "document_id",
             "source_facts",
+            "currency_code",
+            "currency_minor_units",
+            "functional_currency_code",
+            "exchange_rate",
+            "transaction_original_total",
+            "transaction_outstanding",
+            "functional_original_total",
+            "functional_outstanding",
         ],
     ),
     (
@@ -169,6 +182,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "submitted_by_user_id",
             "submitted_by_impersonator_id",
             "submitted_at",
+            "functional_amount",
         ],
     ),
     (
@@ -187,6 +201,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "actor_user_id",
             "actor_impersonator_id",
             "occurred_at",
+            "functional_amount",
         ],
     ),
     (
@@ -204,6 +219,13 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "discount_amount",
             "cash_discount_term_id",
             "discount_account_id",
+            "currency_code",
+            "invoice_exchange_rate",
+            "exchange_rate",
+            "functional_settled_amount",
+            "functional_cash_received",
+            "functional_discount_amount",
+            "realized_fx_gain_loss",
         ],
     ),
     (
@@ -286,6 +308,15 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "inserted_at",
             "updated_at",
             "cash_discount_term_id",
+            "currency_minor_units",
+            "functional_currency_code",
+            "exchange_rate",
+            "rate_type",
+            "functional_subtotal",
+            "functional_tax_total",
+            "functional_total",
+            "functional_settled_amount",
+            "realized_fx_gain_loss",
         ],
     ),
     // Bilimbi's frozen document_line list repeats quantity. Keep both positions,
@@ -333,6 +364,13 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "recorded_by_impersonator_id",
             "recorded_at",
             "discount_total",
+            "currency_minor_units",
+            "functional_currency_code",
+            "exchange_rate",
+            "rate_type",
+            "functional_amount",
+            "functional_discount_total",
+            "realized_fx_gain_loss",
         ],
     ),
     (
@@ -381,6 +419,8 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "inserted_at",
             "updated_at",
             "cash_discount_account_id",
+            "realized_fx_gain_account_id",
+            "realized_fx_loss_account_id",
         ],
     ),
     (
@@ -428,6 +468,8 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "taxable_amount",
             "tax_amount",
             "account_id",
+            "functional_taxable_amount",
+            "functional_tax_amount",
         ],
     ),
 ];
@@ -456,12 +498,30 @@ fn column(field: &str) -> String {
             | "discount_amount"
             | "discount_total"
             | "rate"
+            | "exchange_rate"
+            | "invoice_exchange_rate"
             | "tax_rate"
             | "tax_amount"
             | "taxable_amount"
+            | "functional_tax_amount"
+            | "functional_taxable_amount"
             | "subtotal"
             | "tax_total"
             | "total"
+            | "functional_subtotal"
+            | "functional_tax_total"
+            | "functional_total"
+            | "functional_settled_amount"
+            | "functional_amount"
+            | "functional_discount_total"
+            | "functional_cash_received"
+            | "functional_discount_amount"
+            | "realized_fx_gain_loss"
+            | "transaction_original_total"
+            | "transaction_outstanding"
+            | "functional_original_total"
+            | "functional_outstanding"
+            | "target_functional_amount"
     ) {
         format!("r.{field}::text")
     } else {

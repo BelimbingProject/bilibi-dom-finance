@@ -1,5 +1,7 @@
 //! Immutable opening-credit settlement. Every door joins this owner path and
 //! rechecks dated capacity while holding the same company lock as the ledger.
+mod pinned;
+
 use crate::*;
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Change;
@@ -237,13 +239,26 @@ impl Receivables {
             .unwrap_or(id(input, "credit_document_id").unwrap_or(0));
         let facts:Value=c.query_opt("SELECT to_jsonb(d)||jsonb_build_object('source',i.source_facts,'item_id',i.id,'batch',jsonb_build_object('id',b.id,'source_reference',b.source_reference,'currency_code',b.currency_code,'conversion_date',b.conversion_date,'entry_id',b.entry_id,'entry_number',b.entry_number,'recorded_by_user_id',b.recorded_by_user_id,'recorded_by_impersonator_id',b.recorded_by_impersonator_id,'recorded_at',b.recorded_at)) FROM finance_receivables_documents d JOIN finance_receivables_opening_items i ON i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id JOIN finance_receivables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3 AND d.kind='opening_credit'",&[&s.tenant(),&company,&credit]).await?.ok_or_else(||invalid("credit_document_id","must identify a customer credit of the current company"))?.get(0);
         crate::opening::settlement_date(c, s, company, credit, day).await?;
+        let credit_currency = facts["currency_code"].as_str().ok_or(Error::Internal)?;
+        let is_book = credit_currency == book.currency_code;
+        let txn_units = bilibi_finance_ledger::MinorUnits::new(
+            facts["currency_minor_units"]
+                .as_i64()
+                .ok_or(Error::Internal)?,
+        )
+        .ok_or(Error::Internal)?;
+        let credit_rate: rust_decimal::Decimal = if is_book {
+            rust_decimal::Decimal::ONE
+        } else {
+            store::decode(facts["exchange_rate"].clone())?
+        };
         let amount = if let Some(event) = &original {
             Money::parse(
                 &event["amount"]
                     .as_str()
                     .map(str::to_owned)
                     .unwrap_or_else(|| event["amount"].to_string()),
-                book.minor_units,
+                txn_units,
             )
             .map_err(|_| Error::Internal)?
         } else {
@@ -251,13 +266,53 @@ impl Receivables {
                 input["amount"]
                     .as_str()
                     .ok_or_else(|| invalid("amount", "must be a decimal string"))?,
-                book.minor_units,
+                txn_units,
             )
-            .map_err(|_| invalid("amount", "must be a positive book-precision amount"))?
+            .map_err(|_| {
+                if is_book {
+                    invalid("amount", "must be a positive book-precision amount")
+                } else {
+                    invalid(
+                        "amount",
+                        format!("must be a positive {credit_currency}-precision amount"),
+                    )
+                }
+            })?
         };
         if !amount.is_positive() {
             return Err(invalid("amount", "must be positive"));
         }
+        let available = lowest(c, s.tenant(), company, credit, day).await?;
+        if original.is_none() && available < amount {
+            return Err(invalid(
+                "amount",
+                "exceeds the credit's available balance at this date or a later recorded date",
+            ));
+        }
+        let credit_rem_row = c
+            .query_opt(
+                "SELECT finance_receivables_outstanding($1), finance_receivables_functional_outstanding($1)",
+                &[&credit],
+            )
+            .await?
+            .ok_or(Error::Internal)?;
+        let credit_rem_txn: rust_decimal::Decimal = credit_rem_row.get(0);
+        let credit_rem_func: rust_decimal::Decimal = credit_rem_row.get(1);
+        let credit_func = if let Some(event) = &original {
+            let dec: rust_decimal::Decimal = store::decode(event["functional_amount"].clone())?;
+            Money::new(dec, book.minor_units).map_err(|_| Error::Internal)?
+        } else if is_book {
+            amount
+        } else {
+            crate::fx::cleared_functional_amount(
+                amount,
+                credit_rem_txn,
+                credit_rem_func,
+                credit_rate,
+                book.minor_units,
+                "amount",
+            )?
+        };
         let target = if let Some(event) = &original {
             event["target_document_id"].as_i64()
         } else if action == "apply" {
@@ -265,8 +320,12 @@ impl Receivables {
         } else {
             None
         };
+        let chart = self.ledger.list_accounts_on(c, s, company).await?;
         let mut target_facts = Value::Null;
         let mut available_target = Value::Null;
+        let mut target_func_opt: Option<Money> = None;
+        let mut settlement_rate = credit_rate;
+        let mut fx_diff = rust_decimal::Decimal::ZERO;
         let credit_control = facts["receivable_account_id"]
             .as_i64()
             .ok_or(Error::Internal)?;
@@ -313,11 +372,83 @@ impl Receivables {
                     "exceeds the target's available balance at this date or a later recorded date",
                 ));
             }
-            if control != credit_control {
-                lines = vec![
-                    NewLine::debit(credit_control, amount),
-                    NewLine::credit(control, amount),
-                ];
+            let target_rate: rust_decimal::Decimal = if is_book {
+                rust_decimal::Decimal::ONE
+            } else {
+                store::decode(target_facts["exchange_rate"].clone())?
+            };
+            settlement_rate = target_rate;
+            let target_func = if let Some(event) = &original {
+                let dec: rust_decimal::Decimal =
+                    store::decode(event["target_functional_amount"].clone())?;
+                Money::new(dec, book.minor_units).map_err(|_| Error::Internal)?
+            } else if is_book {
+                amount
+            } else {
+                let rem_row = c
+                    .query_opt(
+                        "SELECT finance_receivables_outstanding($1), finance_receivables_functional_outstanding($1)",
+                        &[&target],
+                    )
+                    .await?
+                    .ok_or(Error::Internal)?;
+                crate::fx::cleared_functional_amount(
+                    amount,
+                    rem_row.get(0),
+                    rem_row.get(1),
+                    target_rate,
+                    book.minor_units,
+                    "amount",
+                )?
+            };
+            target_func_opt = Some(target_func);
+            if let Some(event) = &original {
+                let orig_fx: rust_decimal::Decimal =
+                    store::decode(event["realized_fx_gain_loss"].clone())?;
+                fx_diff = -orig_fx;
+            } else {
+                fx_diff = credit_func.amount() - target_func.amount();
+                if control != credit_control || !fx_diff.is_zero() {
+                    lines.extend(crate::fx::ar_control_lines(
+                        credit_control,
+                        false,
+                        credit_currency,
+                        &book.currency_code,
+                        credit_rate,
+                        amount,
+                        credit_func,
+                        book.minor_units,
+                    )?);
+                    lines.extend(crate::fx::ar_control_lines(
+                        control,
+                        true,
+                        credit_currency,
+                        &book.currency_code,
+                        target_rate,
+                        amount,
+                        target_func,
+                        book.minor_units,
+                    )?);
+                    if !fx_diff.is_zero() {
+                        let setup = store::find(c, store::SETUPS, s.tenant(), company, None)
+                            .await?
+                            .ok_or(ReceivableError::NotConfigured)?;
+                        if let Some((fx_acct, fx_money, is_gain)) =
+                            crate::fx::resolve_fx_posting_account(
+                                &setup,
+                                &chart,
+                                fx_diff,
+                                book.minor_units,
+                            )?
+                        {
+                            lines.push(if is_gain {
+                                NewLine::credit(fx_acct, fx_money)
+                            } else {
+                                NewLine::debit(fx_acct, fx_money)
+                            });
+                        }
+                    }
+                }
             }
         }
         let cash = if let Some(event) = &original {
@@ -327,7 +458,6 @@ impl Receivables {
         } else {
             None
         };
-        let chart = self.ledger.list_accounts_on(c, s, company).await?;
         let cash_controls = cash_controls(c, s, company).await?;
         if let Some(cash) = cash {
             if original.is_none()
@@ -343,17 +473,80 @@ impl Receivables {
                     "must be an active posting asset account other than the settlement's controls",
                 ));
             }
-            lines = vec![
-                NewLine::debit(credit_control, amount),
-                NewLine::credit(cash, amount),
-            ];
-        }
-        let available = lowest(c, s.tenant(), company, credit, day).await?;
-        if original.is_none() && available < amount {
-            return Err(invalid(
-                "amount",
-                "exceeds the credit's available balance at this date or a later recorded date",
-            ));
+            if let Some(event) = &original {
+                settlement_rate = store::decode(event["exchange_rate"].clone())?;
+                let orig_fx: rust_decimal::Decimal =
+                    store::decode(event["realized_fx_gain_loss"].clone())?;
+                fx_diff = -orig_fx;
+            } else {
+                let explicit_rate =
+                    crate::fx::parse_exchange_rate(input.get("exchange_rate"), "exchange_rate")?;
+                let explicit_rate_type =
+                    crate::fx::parse_rate_type(input.get("rate_type"), "rate_type")?;
+                let refund_rate = if is_book {
+                    rust_decimal::Decimal::ONE
+                } else {
+                    self.resolve_posting_rate(
+                        c,
+                        s,
+                        company,
+                        credit_currency,
+                        &book.currency_code,
+                        explicit_rate,
+                        explicit_rate_type,
+                        day,
+                    )
+                    .await?
+                    .exchange_rate
+                };
+                settlement_rate = refund_rate;
+                let cash_func = if is_book {
+                    amount
+                } else {
+                    crate::fx::convert_positive(amount, refund_rate, book.minor_units, "amount")?
+                };
+                fx_diff = credit_func.amount() - cash_func.amount();
+                lines.extend(crate::fx::ar_control_lines(
+                    credit_control,
+                    false,
+                    credit_currency,
+                    &book.currency_code,
+                    credit_rate,
+                    amount,
+                    credit_func,
+                    book.minor_units,
+                )?);
+                lines.push(if is_book {
+                    NewLine::credit(cash, amount)
+                } else {
+                    NewLine::foreign_credit(
+                        cash,
+                        credit_currency,
+                        refund_rate,
+                        amount.amount(),
+                        cash_func,
+                    )
+                });
+                if !fx_diff.is_zero() {
+                    let setup = store::find(c, store::SETUPS, s.tenant(), company, None)
+                        .await?
+                        .ok_or(ReceivableError::NotConfigured)?;
+                    if let Some((fx_acct, fx_money, is_gain)) =
+                        crate::fx::resolve_fx_posting_account(
+                            &setup,
+                            &chart,
+                            fx_diff,
+                            book.minor_units,
+                        )?
+                    {
+                        lines.push(if is_gain {
+                            NewLine::credit(fx_acct, fx_money)
+                        } else {
+                            NewLine::debit(fx_acct, fx_money)
+                        });
+                    }
+                }
+            }
         }
         let approval = Approval {
             subject_id: credit,
@@ -368,6 +561,7 @@ impl Receivables {
         let options = PostOptions {
             settlement_account_ids: controls.clone(),
             owner: Some(owner(next)),
+            allow_withdrawn_currencies: true,
         };
         let entry = if lines.is_empty() {
             None
@@ -410,8 +604,9 @@ impl Receivables {
         } else {
             Value::Null
         };
-        let data = json!({"settlement_number":next,"kind":action,"credit_item_id":facts["item_id"],"credit_document_id":credit,"target_document_id":target,"amount":amount,"effective_date":day.to_string(),"cash_account_id":cash,"reference":reference,"reverses_settlement_id":original.as_ref().map(|e|e["id"].clone())});
-        let review = json!({"input":input,"action":action,"credit":facts,"target":target_facts,"available_credit":available,"available_target":available_target,"amount":amount,"effective_date":day.to_string(),"controls":chart.into_iter().filter(|a|controls.contains(&a.id)||Some(a.id)==cash).collect::<Vec<_>>(),"currency_code":book.currency_code,"minor_units":book.minor_units,"posts":!posting.is_null(),"posting":posting,"approval":approval_facts,"original":original});
+        let fx_money = Money::new(fx_diff, book.minor_units).map_err(|_| Error::Internal)?;
+        let data = json!({"settlement_number":next,"kind":action,"credit_item_id":facts["item_id"],"credit_document_id":credit,"target_document_id":target,"currency_code":credit_currency,"exchange_rate":settlement_rate,"amount":amount,"functional_amount":credit_func,"target_functional_amount":target_func_opt,"realized_fx_gain_loss":fx_money,"effective_date":day.to_string(),"cash_account_id":cash,"reference":reference,"reverses_settlement_id":original.as_ref().map(|e|e["id"].clone())});
+        let review = json!({"input":input,"action":action,"credit":facts,"target":target_facts,"available_credit":available,"available_target":available_target,"amount":amount,"functional_amount":credit_func,"target_functional_amount":target_func_opt,"realized_fx_gain_loss":fx_money,"exchange_rate":settlement_rate,"effective_date":day.to_string(),"controls":chart.into_iter().filter(|a|controls.contains(&a.id)||Some(a.id)==cash).collect::<Vec<_>>(),"currency_code":credit_currency,"minor_units":txn_units,"functional_currency_code":book.currency_code,"functional_minor_units":book.minor_units,"posts":!posting.is_null(),"posting":posting,"approval":approval_facts,"original":original});
         Ok(PreparedSettlement {
             review,
             data,
@@ -486,163 +681,9 @@ impl Receivables {
         data["audit_action"] = json!(tx.context().action);
         let tenant = s.tenant();
         tx.mutate(move|sql|Box::pin(async move {
-            let row=sql.query_one("INSERT INTO finance_receivables_settlements(tenant_id,company_id,settlement_number,kind,credit_item_id,credit_document_id,target_document_id,amount,effective_date,cash_account_id,reference,reverses_settlement_id,entry_id,entry_number,review,actor_user_id,actor_impersonator_id,audit_trace_id,audit_action) SELECT $1,$2,x.settlement_number,x.kind,x.credit_item_id,x.credit_document_id,x.target_document_id,x.amount,x.effective_date,x.cash_account_id,x.reference,x.reverses_settlement_id,x.entry_id,x.entry_number,x.review,x.actor_user_id,x.actor_impersonator_id,x.audit_trace_id,x.audit_action FROM jsonb_populate_record(NULL::finance_receivables_settlements,$3) x RETURNING to_jsonb(finance_receivables_settlements)",&[&tenant,&company,&data]).await?;
+            let row=sql.query_one("INSERT INTO finance_receivables_settlements(tenant_id,company_id,settlement_number,kind,credit_item_id,credit_document_id,target_document_id,currency_code,exchange_rate,amount,functional_amount,target_functional_amount,realized_fx_gain_loss,effective_date,cash_account_id,reference,reverses_settlement_id,entry_id,entry_number,review,actor_user_id,actor_impersonator_id,audit_trace_id,audit_action) SELECT $1,$2,x.settlement_number,x.kind,x.credit_item_id,x.credit_document_id,x.target_document_id,x.currency_code,x.exchange_rate,x.amount,x.functional_amount,x.target_functional_amount,x.realized_fx_gain_loss,x.effective_date,x.cash_account_id,x.reference,x.reverses_settlement_id,x.entry_id,x.entry_number,x.review,x.actor_user_id,x.actor_impersonator_id,x.audit_trace_id,x.audit_action FROM jsonb_populate_record(NULL::finance_receivables_settlements,$3) x RETURNING to_jsonb(finance_receivables_settlements)",&[&tenant,&company,&data]).await?;
             let new:Value=row.get(0);let id=new["id"].as_i64().ok_or(Error::Internal)?;
             Ok((new.clone(),vec![Change {kind:"finance.receivables.settlement".into(),id,old:Value::Null,new}]))
         })).await.map_err(Into::into)
-    }
-}
-
-impl Receivables {
-    pub(super) async fn credit_context(
-        &self,
-        c: &dyn OperationClient,
-        s: &Scope,
-        company: i64,
-        input: &Value,
-    ) -> Result<Value> {
-        bilibi_company::authorize_work_target(c, s, company, VIEW)
-            .await
-            .map_err(crate::refusal)?;
-        let credit = id(input, "credit_document_id")?;
-        let source:Value=c.query_opt("SELECT to_jsonb(d) FROM finance_receivables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3 AND d.kind='opening_credit'",&[&s.tenant(),&company,&credit]).await?.ok_or_else(||invalid("credit_document_id","must identify a customer credit"))?.get(0);
-        let search = input["search"].as_str().unwrap_or("");
-        let after = input["after_id"].as_i64().unwrap_or(0);
-        let rows=c.query("SELECT (to_jsonb(d)-'print_facts')||jsonb_build_object('available',finance_receivables_residual($1,$2,d.id,'infinity'::date,9223372036854775807,9223372036854775807)) FROM finance_receivables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.customer_id::text=$3 AND d.currency_code=$4 AND d.kind='invoice' AND d.status='issued' AND d.id>$5 AND (strpos(lower(COALESCE(d.document_reference,'')),lower($6))>0) AND NOT EXISTS(SELECT 1 FROM finance_receivables_opening_items i JOIN finance_receivables_opening_decisions x ON x.replaces_batch_id=i.batch_id AND x.tenant_id=$1 AND x.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id) AND finance_receivables_residual($1,$2,d.id,'infinity'::date,9223372036854775807,9223372036854775807)>0 ORDER BY d.id LIMIT 101",&[&s.tenant(),&company,&source["customer_id"].as_str().map(str::to_owned).unwrap_or_else(||source["customer_id"].to_string()),&source["currency_code"].as_str().ok_or(Error::Internal)?,&after,&search]).await?;
-        let more = rows.len() > 100;
-        let targets: Vec<Value> = rows.into_iter().take(100).map(|r| r.get(0)).collect();
-        let next = more
-            .then(|| targets.last().map(|r| r["id"].clone()))
-            .flatten();
-        let control = source["receivable_account_id"]
-            .as_i64()
-            .ok_or(Error::Internal)?;
-        let cash_controls = cash_controls(c, s, company).await?;
-        let accounts = self
-            .ledger
-            .list_accounts_on(c, s, company)
-            .await?
-            .into_iter()
-            .filter(|a| {
-                a.postable()
-                    && a.account_type == bilibi_finance_ledger::AccountType::Asset
-                    && a.id != control
-                    && !cash_controls.contains(&a.id)
-            })
-            .collect::<Vec<_>>();
-        let book = self.ledger.get_book_on(c, s, company).await?;
-        Ok(json!({"targets":targets,"next_after_id":next,"cash_accounts":accounts,"book":book}))
-    }
-}
-
-impl Receivables {
-    // A record drill-down replays the report tuple; its current remaining
-    // amount must never replace the historical figure a person followed.
-    pub(super) async fn document_at_on(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        s: &Scope,
-        company: i64,
-        document: i64,
-        input: &Value,
-    ) -> Result<Value> {
-        let day: Date = input["as_of"]
-            .as_str()
-            .and_then(|v| v.parse().ok())
-            .ok_or_else(|| invalid("as_of", "must be YYYY-MM-DD"))?;
-        bilibi_company::authorize_work_target(client, s, company, VIEW)
-            .await
-            .map_err(crate::refusal)?;
-        let units = self
-            .ledger
-            .get_book_on(client, s, company)
-            .await?
-            .minor_units;
-        let (entry, batch, settlement) = report_pins(
-            client,
-            s,
-            company,
-            (
-                input["through_entry_number"].as_i64(),
-                input["through_opening_batch_id"].as_i64(),
-                input["through_settlement_number"].as_i64(),
-            ),
-            day,
-        )
-        .await?;
-        let day_text = day.to_string();
-        let amount:rust_decimal::Decimal=client.query_opt("SELECT CASE WHEN d.issue_date<=$3::text::date AND d.ledger_entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_receivables_opening_items i JOIN finance_receivables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_receivables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_receivables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=b.id AND x.batch_id<=$5 AND x.effective_date<=$3::text::date))) THEN finance_receivables_residual($1,$2,d.id,$3::text::date,$4,$6) ELSE 0 END FROM finance_receivables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$7 AND d.kind IN ('invoice','opening_credit') AND d.status='issued' AND d.issue_date<=$3::text::date AND d.ledger_entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_receivables_opening_items i JOIN finance_receivables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_receivables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date)))",&[&s.tenant(),&company,&day_text,&entry,&batch,&settlement,&document]).await.map_err(Error::from)?.ok_or(ReceivableError::DocumentNotFound)?.get(0);
-        let mut record =
-            json!(crate::documents::read(client, s.tenant(), company, document).await?);
-        let amount =
-            Money::new(amount, units).map_err(|e| invalid("document_id", e.to_string()))?;
-        let events:Vec<Value>=client.query("SELECT to_jsonb(e)-'review' FROM finance_receivables_settlements e WHERE e.tenant_id=$1 AND e.company_id=$2 AND (e.credit_document_id=$3 OR e.target_document_id=$3) AND e.effective_date<=$4::text::date AND e.settlement_number<=$5 AND (e.entry_number IS NULL OR e.entry_number<=$6) ORDER BY e.settlement_number",&[&s.tenant(),&company,&document,&day_text,&settlement,&entry]).await.map_err(Error::from)?.iter().map(|r|r.get(0)).collect();
-        let mut receipts: Vec<Payment> = client
-            .query(
-                &format!("{} AND p.payment_date<=$4::text::date AND p.ledger_entry_number<=$5 AND EXISTS(SELECT 1 FROM finance_receivables_allocations a WHERE a.tenant_id=$1 AND a.company_id=$2 AND a.payment_id=p.id AND a.document_id=$3) ORDER BY p.id", crate::posting::PAYMENT_READ),
-                &[&s.tenant(), &company, &document, &day_text, &entry],
-            )
-            .await
-            .map_err(Error::from)?
-            .into_iter()
-            .map(|row| crate::store::decode(row.get(0)).map_err(ReceivableError::from))
-            .collect::<Result<Vec<_>>>()?;
-        for receipt in &mut receipts {
-            if receipt.reversal.as_ref().is_some_and(|reversal| {
-                reversal.reversal_date.as_str() > day_text.as_str()
-                    || reversal.ledger_entry_number > entry
-            }) {
-                receipt.reversal = None;
-            }
-        }
-        let credits: Vec<Document> = client
-            .query(
-                &format!("{} AND d.credited_document_id=$3 AND d.status='issued' AND d.issue_date<=$4::text::date AND d.ledger_entry_number<=$5 ORDER BY d.id", crate::documents::READ),
-                &[&s.tenant(), &company, &document, &day_text, &entry],
-            )
-            .await
-            .map_err(Error::from)?
-            .into_iter()
-            .map(|row| crate::store::decode(row.get(0)).map_err(ReceivableError::from))
-            .collect::<Result<Vec<_>>>()?;
-        if let Some(write_offs) = record["write_offs"].as_array_mut() {
-            write_offs.retain_mut(|write_off| {
-                if write_off["entry_date"]
-                    .as_str()
-                    .is_none_or(|date| date > day_text.as_str())
-                {
-                    return false;
-                }
-                if let Some(events) = write_off["events"].as_array_mut() {
-                    events.retain(|event| {
-                        event["effective_date"]
-                            .as_str()
-                            .is_some_and(|date| date <= day_text.as_str())
-                            && event["ledger_entry_number"]
-                                .as_i64()
-                                .is_some_and(|number| number <= entry)
-                    });
-                    return !events.is_empty();
-                }
-                false
-            });
-        }
-        if record["opening"].is_object() {
-            let opening_batch = record["opening"]["batch_id"].as_i64();
-            record["opening"]["replaced_by_batch_id"] = match opening_batch {
-                Some(opening_batch) => client
-                    .query_opt("SELECT batch_id FROM finance_receivables_opening_decisions WHERE tenant_id=$1 AND company_id=$2 AND replaces_batch_id=$3 AND batch_id<=$4 AND effective_date<=$5::text::date", &[&s.tenant(), &company, &opening_batch, &batch, &day_text])
-                    .await
-                    .map_err(Error::from)?
-                    .map_or(Value::Null, |row| json!(row.get::<_, i64>(0))),
-                None => Value::Null,
-            };
-        }
-        record["settlements"] = json!(events);
-        record["outstanding"] = json!(amount);
-        record["receipts"] = json!(receipts);
-        record["credits"] = json!(credits);
-        record["balance_pins"] = json!({"as_of":day_text,"through_entry_number":entry,"through_opening_batch_id":batch,"through_settlement_number":settlement});
-        Ok(record)
     }
 }

@@ -8,10 +8,11 @@ use crate::{
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{
-    Approval, EntryOwner, Money, NewEntry, NewLine, PostOptions, Preparer, Reversal,
+    Approval, EntryOwner, MinorUnits, Money, NewEntry, PostOptions, Preparer, Reversal,
 };
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -22,6 +23,8 @@ pub struct WriteOff {
     pub entry_date: String,
     #[serde(deserialize_with = "crate::records::money")]
     pub amount: Money,
+    #[serde(deserialize_with = "crate::records::money")]
+    pub functional_amount: Money,
     pub offset_account_id: i64,
     pub reason: String,
     /// A durable collection/assessment evidence reference, not a claim approval.
@@ -36,6 +39,8 @@ pub struct WriteOffEvent {
     pub event: String,
     pub effective_date: String,
     pub reason: String,
+    #[serde(deserialize_with = "crate::records::optional_money")]
+    pub functional_amount: Option<Money>,
     pub ledger_entry_id: Option<i64>,
     pub ledger_entry_number: Option<i64>,
     pub actor_user_id: i64,
@@ -55,6 +60,7 @@ const JOURNALS: Table = Table {
         "document_id",
         "entry_date",
         "amount",
+        "functional_amount",
         "offset_account_id",
         "reason",
         "evidence",
@@ -71,6 +77,7 @@ const EVENTS: Table = Table {
         "event",
         "effective_date",
         "reason",
+        "functional_amount",
         "ledger_entry_id",
         "ledger_entry_number",
         "actor_user_id",
@@ -129,7 +136,7 @@ pub(super) async fn read(
     company: i64,
     write_off: i64,
 ) -> Result<WriteOff> {
-    let row=client.query_opt("SELECT to_jsonb(w) || jsonb_build_object('events', COALESCE((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM finance_receivables_write_off_events e WHERE e.write_off_id=w.id AND e.tenant_id=$1 AND e.company_id=$2),'[]'::jsonb)) FROM finance_receivables_write_offs w WHERE w.tenant_id=$1 AND w.company_id=$2 AND w.id=$3", &[&scope.tenant(), &company, &write_off]).await?.ok_or_else(|| invalid("write_off_id","was not found"))?;
+    let row=client.query_opt("SELECT to_jsonb(w) || jsonb_build_object('functional_amount',COALESCE((SELECT e.functional_amount FROM finance_receivables_write_off_events e WHERE e.write_off_id=w.id AND e.tenant_id=$1 AND e.company_id=$2 AND e.event='approved' ORDER BY e.id DESC LIMIT 1),w.functional_amount),'events', COALESCE((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM finance_receivables_write_off_events e WHERE e.write_off_id=w.id AND e.tenant_id=$1 AND e.company_id=$2),'[]'::jsonb)) FROM finance_receivables_write_offs w WHERE w.tenant_id=$1 AND w.company_id=$2 AND w.id=$3", &[&scope.tenant(), &company, &write_off]).await?.ok_or_else(|| invalid("write_off_id","was not found"))?;
     Ok(store::decode(row.get(0))?)
 }
 /// Refuse backdating across a write-off or restoration. This keeps dated
@@ -202,11 +209,13 @@ async fn validate(
         ));
     }
     let book = service.ledger.get_book_on(client, scope, company).await?;
+    let txn_units =
+        MinorUnits::new(i64::from(invoice.currency_minor_units)).ok_or(Error::Internal)?;
     let amount = Money::parse(
         input["amount"]
             .as_str()
             .ok_or_else(|| invalid("amount", "is required"))?,
-        book.minor_units,
+        txn_units,
     )
     .map_err(|e| invalid("amount", e.to_string()))?;
     if amount <= Money::ZERO
@@ -230,6 +239,29 @@ async fn validate(
             "must be an active allowance asset or bad-debt expense account, not a receivables control or an account receipts are paid into (a bank or cash account)",
         ));
     }
+    let is_book = invoice.currency_code == book.currency_code;
+    let inv_rate = invoice.exchange_rate.ok_or(Error::Internal)?;
+    let rem_row = client
+        .query_opt(
+            "SELECT finance_receivables_outstanding($1), finance_receivables_functional_outstanding($1)",
+            &[&document],
+        )
+        .await?
+        .ok_or(Error::Internal)?;
+    let rem_txn: Decimal = rem_row.get(0);
+    let rem_func: Decimal = rem_row.get(1);
+    let func_amount = if is_book {
+        amount
+    } else {
+        crate::fx::cleared_functional_amount(
+            amount,
+            rem_txn,
+            rem_func,
+            inv_rate,
+            book.minor_units,
+            "amount",
+        )?
+    };
     let mut data = v::merge(
         None,
         input,
@@ -245,8 +277,29 @@ async fn validate(
     v::text(&mut data, "reason", true, 500)?;
     v::text(&mut data, "evidence", true, 500)?;
     data["amount"] = json!(amount.amount().to_string());
+    data["functional_amount"] = json!(func_amount.amount().to_string());
     data["submitted_by_user_id"] = json!(scope.user());
     data["submitted_by_impersonator_id"] = json!(scope.impersonator().map(|p| p.user()));
+    let mut lines = crate::fx::ar_control_lines(
+        offset,
+        false,
+        &invoice.currency_code,
+        &book.currency_code,
+        inv_rate,
+        amount,
+        func_amount,
+        book.minor_units,
+    )?;
+    lines.extend(crate::fx::ar_control_lines(
+        control,
+        true,
+        &invoice.currency_code,
+        &book.currency_code,
+        inv_rate,
+        amount,
+        func_amount,
+        book.minor_units,
+    )?);
     let entry = NewEntry {
         entry_date: day,
         description: format!(
@@ -254,10 +307,7 @@ async fn validate(
             invoice.document_reference.as_deref().unwrap_or_default()
         ),
         reference: invoice.document_reference.clone(),
-        lines: vec![
-            NewLine::debit(offset, amount),
-            NewLine::credit(control, amount),
-        ],
+        lines,
     };
     Ok((
         data,
@@ -265,6 +315,7 @@ async fn validate(
         PostOptions {
             owner: None,
             settlement_account_ids: vec![control],
+            allow_withdrawn_currencies: true,
         },
     ))
 }
@@ -457,16 +508,22 @@ impl Receivables {
         self.ledger
             .check_approval(tx, scope, company, &approval(&w, action))
             .await?;
-        let (event, day, entry) = if action == "approve" {
+        let (event, day, entry, approved_func) = if action == "approve" {
             let mut attrs = serde_json::to_value(&w).map_err(|_| Error::Internal)?;
             attrs["amount"] = json!(w.amount.amount().to_string());
-            let (_, entry, mut options) = validate(tx.sql(), self, scope, company, &attrs).await?;
+            let (validated, entry, mut options) =
+                validate(tx.sql(), self, scope, company, &attrs).await?;
             options.owner = Some(owner(w.id));
             let posted = self
                 .ledger
                 .post_entry_in(tx, scope, company, &entry, &options)
                 .await?;
-            ("approved", w.entry_date.clone(), Some(posted))
+            (
+                "approved",
+                w.entry_date.clone(),
+                Some(posted),
+                Some(validated["functional_amount"].clone()),
+            )
         } else if action == "reverse" {
             let day = date(input, "reversal_date")?;
             let entry = w
@@ -490,11 +547,11 @@ impl Receivables {
                     },
                 )
                 .await?;
-            ("reversed", day.to_string(), Some(posted))
+            ("reversed", day.to_string(), Some(posted), None)
         } else {
-            ("rejected", w.entry_date.clone(), None)
+            ("rejected", w.entry_date.clone(), None, None)
         };
-        let data = json!({"write_off_id":w.id,"event":event,"effective_date":day,"reason":input["reason"].as_str().unwrap_or_default().trim(),"ledger_entry_id":entry.as_ref().map(|e|e.id),"ledger_entry_number":entry.as_ref().map(|e|e.entry_number),"actor_user_id":scope.user(),"actor_impersonator_id":scope.impersonator().map(|p|p.user())});
+        let data = json!({"write_off_id":w.id,"event":event,"effective_date":day,"reason":input["reason"].as_str().unwrap_or_default().trim(),"functional_amount":approved_func,"ledger_entry_id":entry.as_ref().map(|e|e.id),"ledger_entry_number":entry.as_ref().map(|e|e.entry_number),"actor_user_id":scope.user(),"actor_impersonator_id":scope.impersonator().map(|p|p.user())});
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let mut changes = vec![];

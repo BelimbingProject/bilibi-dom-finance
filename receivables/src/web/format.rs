@@ -379,6 +379,13 @@ impl Figures {
         }
     }
 
+    pub(super) fn for_currency(currency: &str, minor_units: i16) -> Self {
+        Self {
+            currency: currency.into(),
+            units: MinorUnits::new(i64::from(minor_units.max(0))),
+        }
+    }
+
     pub(super) fn decimal(&self, value: Decimal) -> String {
         Money::display_decimal(value, self.units)
     }
@@ -461,10 +468,6 @@ pub(super) fn group(id: &str, heading: &str, body: Html) -> Result<Html> {
 impl Figures {
     pub(super) fn units(&self) -> Option<MinorUnits> {
         self.units
-    }
-
-    pub(super) fn with_currency_opt(&self, value: Option<Money>, fallback: &str) -> String {
-        value.map_or_else(|| "—".into(), |m| self.with_currency(m, fallback))
     }
 }
 

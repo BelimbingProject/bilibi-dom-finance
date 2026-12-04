@@ -75,6 +75,26 @@ pub(crate) async fn choose_on_field(
     decide(tx.sql(), scope, code, field).await
 }
 
+pub(crate) async fn mark_used_on_field(
+    tx: &mut bilibi_database::MutationTransaction<'_>,
+    scope: &Scope,
+    code: &str,
+    field: &'static str,
+) -> Result<std::result::Result<(), FieldError>> {
+    if tx
+        .sql()
+        .query_opt(
+            "SELECT 1 FROM currency_tenant_used WHERE tenant_id=$1 AND code=$2",
+            &[&scope.tenant(), &code],
+        )
+        .await?
+        .is_some()
+    {
+        return Ok(Ok(()));
+    }
+    Ok(choose_on_field(tx, scope, code, field).await?.map(|_| ()))
+}
+
 /// How far the list can help: see the module notes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reference {

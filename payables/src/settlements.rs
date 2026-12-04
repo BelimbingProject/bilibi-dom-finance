@@ -568,6 +568,7 @@ impl Payables {
         let options = PostOptions {
             settlement_account_ids: controls.clone(),
             owner: Some(owner(next)),
+            allow_withdrawn_currencies: true,
         };
         let entry = if lines.is_empty() {
             None

@@ -437,6 +437,7 @@ pub(crate) async fn run(
                         record: format!("document:{first}"),
                     }),
                     settlement_account_ids: Vec::new(),
+                    allow_withdrawn_currencies: false,
                 },
             )
             .await

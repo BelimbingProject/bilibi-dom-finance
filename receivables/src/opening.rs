@@ -1,10 +1,16 @@
 //! Conversion residuals use Receivables' settlement records without issuing a
 //! new supply or posting the source control balance again.
+mod classifications;
+mod tax_facts;
+
+pub(crate) use classifications::opening_classifications;
+
 use crate::*;
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Change;
 use bilibi_database::Db;
 use bilibi_finance_ledger::{AccountType, EntryOwner, Money, OpeningContext, PartyLinks};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,6 +30,28 @@ pub(super) const HEADER: &[&str] = &[
     "currency_code",
     "source_tax_facts",
 ];
+pub(super) const FX_HEADER: &[&str] = &[
+    "source_id",
+    "customer_code",
+    "document_reference",
+    "document_date",
+    "due_date",
+    "original_total",
+    "outstanding",
+    "control_account_code",
+    "party_kind",
+    "item_kind",
+    "source_kind",
+    "source_system",
+    "currency_code",
+    "source_tax_facts",
+    "exchange_rate",
+    "functional_outstanding",
+];
+pub(super) fn valid_header(row: &[String]) -> bool {
+    let cols: Vec<&str> = row.iter().map(String::as_str).collect();
+    cols == HEADER || cols == FX_HEADER
+}
 const BATCH: store::Table = store::Table {
     name: "finance_receivables_opening_batches",
     kind: "finance.receivables.opening_batch",
@@ -43,7 +71,20 @@ const BATCH: store::Table = store::Table {
 const ITEM: store::Table = store::Table {
     name: "finance_receivables_opening_items",
     kind: "finance.receivables.opening_item",
-    columns: &["batch_id", "source_id", "document_id", "source_facts"],
+    columns: &[
+        "batch_id",
+        "source_id",
+        "document_id",
+        "currency_code",
+        "currency_minor_units",
+        "functional_currency_code",
+        "exchange_rate",
+        "transaction_original_total",
+        "transaction_outstanding",
+        "functional_original_total",
+        "functional_outstanding",
+        "source_facts",
+    ],
     timestamps: false,
 };
 
@@ -57,133 +98,7 @@ pub(super) struct Prepared {
     existing: Option<Value>,
 }
 
-pub(super) fn opening_classifications(input: &Value) -> Result<BTreeMap<i64, String>> {
-    let value = &input["opening_account_classifications"];
-    let entries: Vec<(i64, &Value)> = if let Some(values) = value.as_object() {
-        values
-            .iter()
-            .map(|(id, value)| {
-                id.parse::<i64>()
-                    .ok()
-                    .filter(|id| *id > 0)
-                    .map(|id| (id, value))
-                    .ok_or_else(|| {
-                        invalid(
-                            "opening_account_classifications",
-                            "account IDs must be positive integers",
-                        )
-                    })
-            })
-            .collect::<Result<_>>()?
-    } else if let Some(values) = value.as_array() {
-        values
-            .iter()
-            .map(|value| {
-                value["account_id"]
-                    .as_i64()
-                    .filter(|id| *id > 0)
-                    .map(|id| (id, &value["classification"]))
-                    .ok_or_else(|| {
-                        invalid(
-                            "opening_account_classifications",
-                            "account IDs must be positive integers",
-                        )
-                    })
-            })
-            .collect::<Result<_>>()?
-    } else {
-        return Err(invalid(
-            "opening_account_classifications",
-            "must classify opening accounts by account ID",
-        ));
-    };
-    if entries.len() > 10_000 {
-        return Err(invalid(
-            "opening_account_classifications",
-            "must contain at most 10000 account classifications",
-        ));
-    }
-    let mut classifications = BTreeMap::new();
-    for (id, value) in entries {
-        let classification = value.as_str().unwrap_or("");
-        if !["receivables_control", "payables_control", "not_a_control"].contains(&classification) {
-            return Err(invalid(
-                "opening_account_classifications",
-                "each account must be a receivables control, payables control, or not a control",
-            ));
-        }
-        if classifications
-            .insert(id, classification.to_owned())
-            .is_some()
-        {
-            return Err(invalid(
-                "opening_account_classifications",
-                format!("account ID {id} is classified more than once"),
-            ));
-        }
-    }
-    Ok(classifications)
-}
-
 impl Receivables {
-    pub(super) async fn validate_opening_classifications(
-        &self,
-        c: &dyn OperationClient,
-        s: &Scope,
-        company: i64,
-        input: &Value,
-    ) -> Result<()> {
-        let classifications = opening_classifications(input)?;
-        let opening = self.ledger.opening_context_on(c, s, company).await?;
-        let book = self.ledger.get_book_on(c, s, company).await?;
-        let chart = self.ledger.list_accounts_on(c, s, company).await?;
-        let mut expected = BTreeSet::new();
-        for account in chart {
-            let balance = opening
-                .balances
-                .get(&account.id)
-                .copied()
-                .unwrap_or(Money::ZERO);
-            if (balance == Money::ZERO && !classifications.contains_key(&account.id))
-                || account.is_group
-                || ![AccountType::Asset, AccountType::Liability].contains(&account.account_type)
-            {
-                continue;
-            }
-            expected.insert(account.id);
-            let classification = classifications.get(&account.id).ok_or_else(|| {
-                invalid(
-                    "opening_account_classifications",
-                    format!(
-                        "classify {} ({}) as a receivables control, payables control, or not a control",
-                        account.code,
-                        balance.display(book.minor_units)
-                    ),
-                )
-            })?;
-            if (classification == "receivables_control"
-                && account.account_type != AccountType::Asset)
-                || (classification == "payables_control"
-                    && account.account_type != AccountType::Liability)
-            {
-                return Err(invalid(
-                    "opening_account_classifications",
-                    format!(
-                        "{} has an incompatible control classification",
-                        account.code
-                    ),
-                ));
-            }
-        }
-        if let Some(id) = classifications.keys().find(|id| !expected.contains(id)) {
-            return Err(invalid(
-                "opening_account_classifications",
-                format!("account ID {id} is not an eligible asset or liability account"),
-            ));
-        }
-        Ok(())
-    }
-
     pub(super) async fn opening_context(
         &self,
         c: &dyn OperationClient,
@@ -220,7 +135,7 @@ impl Receivables {
         let stages = c.query("SELECT to_jsonb(s)-'payload'||jsonb_build_object('part_count',payload->'part_count','csv_bytes',octet_length(payload->>'csv')) FROM finance_receivables_opening_stages s WHERE tenant_id=$1 AND company_id=$2 ORDER BY id", &[&s.tenant(), &company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>();
         let stage_sources = c.query("SELECT jsonb_build_object('source_reference',source_reference,'opening_account_classifications',payload->'opening_account_classifications') FROM (SELECT DISTINCT ON (source_reference) source_reference,payload,id FROM finance_receivables_opening_stages WHERE tenant_id=$1 AND company_id=$2 ORDER BY source_reference,id DESC) source ORDER BY id", &[&s.tenant(), &company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>();
         Ok(
-            json!({"opening":opening,"book":book,"opening_accounts":opening_accounts,"batch":c.query_opt("SELECT to_jsonb(b) || jsonb_build_object('state','reconciled') FROM finance_receivables_opening_batches b WHERE tenant_id=$1 AND company_id=$2 ORDER BY id DESC LIMIT 1",&[&s.tenant(),&company]).await?.map(|r|r.get::<_,Value>(0)),"stages":stages,"stage_sources":stage_sources,"decisions":c.query("SELECT to_jsonb(d) FROM finance_receivables_opening_decisions d WHERE tenant_id=$1 AND company_id=$2 ORDER BY id",&[&s.tenant(),&company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>(),"header":HEADER,"items":items,"item_count":total,"items_next":next}),
+            json!({"opening":opening,"book":book,"opening_accounts":opening_accounts,"batch":c.query_opt("SELECT to_jsonb(b) || jsonb_build_object('state','reconciled') FROM finance_receivables_opening_batches b WHERE tenant_id=$1 AND company_id=$2 ORDER BY id DESC LIMIT 1",&[&s.tenant(),&company]).await?.map(|r|r.get::<_,Value>(0)),"stages":stages,"stage_sources":stage_sources,"decisions":c.query("SELECT to_jsonb(d) FROM finance_receivables_opening_decisions d WHERE tenant_id=$1 AND company_id=$2 ORDER BY id",&[&s.tenant(),&company]).await?.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>(),"header":HEADER,"fx_header":FX_HEADER,"items":items,"item_count":total,"items_next":next}),
         )
     }
 
@@ -301,18 +216,26 @@ impl Receivables {
         let replacement = self.opening_replacement(c, s, company, input).await?;
         let parsed = crate::opening_csv::parse(csv.as_bytes(), ",")
             .map_err(|e| invalid("csv", format!("cannot read CSV: {e:?}")))?;
-        if parsed
+        let header_cols: Vec<&str> = parsed
             .first()
-            .map(|r| r.iter().map(String::as_str).collect::<Vec<_>>())
-            != Some(HEADER.to_vec())
+            .map(|r| r.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let is_fx_header = header_cols == FX_HEADER;
+        let expected_cols = if is_fx_header {
+            FX_HEADER.len()
+        } else {
+            HEADER.len()
+        };
+        if (!is_fx_header && header_cols != HEADER)
             || !(2..=10001).contains(&parsed.len())
             || (input["staged"] != true && (parsed.len() > 501 || csv.len() > 131072))
         {
             return Err(invalid(
                 "csv",
                 format!(
-                    "requires header {} and 1 to 500 rows directly, or up to 10000 rows from staged batches",
-                    HEADER.join(",")
+                    "requires header {} (or {}) and 1 to 500 rows directly, or up to 10000 rows from staged batches",
+                    HEADER.join(","),
+                    FX_HEADER.join(",")
                 ),
             ));
         }
@@ -431,6 +354,9 @@ impl Receivables {
                 );
             }
         }
+        let has_catalog = crate::fx::catalog_installed(c).await?;
+        let mut currency_cache: std::collections::HashMap<String, crate::fx::ResolvedCurrency> =
+            std::collections::HashMap::new();
         let mut seen = BTreeSet::new();
         let mut documents = BTreeSet::new();
         let mut rows = vec![];
@@ -439,7 +365,7 @@ impl Receivables {
         let mut credits = BTreeMap::<i64, Money>::new();
         for (index, row) in parsed.into_iter().enumerate().skip(1) {
             let fail = |text: &str| invalid("csv", format!("row {}: {text}", index + 1));
-            if row.len() != HEADER.len() {
+            if row.len() != expected_cols {
                 return Err(fail("has the wrong number of columns"));
             }
             let row: Vec<_> = row.iter().map(|v| v.trim()).collect();
@@ -482,11 +408,39 @@ impl Receivables {
             if row[11].is_empty() || row[11].chars().count() > 200 {
                 return Err(fail("source_system must contain 1 to 200 characters"));
             }
-            if row[12] != book.currency_code {
+            if row[12].is_empty() {
+                return Err(fail("currency_code is required"));
+            }
+            let norm_code = bilibi_currency::normalize(row[12]).ok_or_else(|| {
+                fail("currency_code must be a three-letter ISO 4217 currency code")
+            })?;
+            let resolved_currency = if norm_code == book.currency_code {
+                crate::fx::ResolvedCurrency {
+                    code: book.currency_code.clone(),
+                    minor_units: book.minor_units,
+                }
+            } else if let Some(cached) = currency_cache.get(&norm_code) {
+                cached.clone()
+            } else {
+                let resolved = self
+                    .resolve_foreign_currency_code(c, s, &norm_code, "csv", false, has_catalog)
+                    .await
+                    .map_err(|e| match e {
+                        ReceivableError::Invalid(fields) => {
+                            fail(&format!("currency_code {}", fields[0].message))
+                        }
+                        other => other,
+                    })?;
+                currency_cache.insert(norm_code, resolved.clone());
+                resolved
+            };
+            let is_book = resolved_currency.code == book.currency_code;
+            if !is_book && !is_fx_header {
                 return Err(fail(
-                    "currency_code must match the book's currency; translation is not supported",
+                    "foreign currency_code requires the exchange_rate and functional_outstanding CSV columns",
                 ));
             }
+            let txn_units = resolved_currency.minor_units;
             let due: jiff::civil::Date = if is_credit && row[4].is_empty() {
                 date
             } else {
@@ -502,16 +456,115 @@ impl Receivables {
                     "document_date must precede conversion and due_date must not precede document_date",
                 ));
             }
-            let original = Money::parse(row[5], book.minor_units)
-                .map_err(|_| fail("original_total must be a book-precision amount"))?;
-            let residual = Money::parse(row[6], book.minor_units)
-                .map_err(|_| fail("outstanding must be a book-precision amount"))?;
+            let original = Money::parse(row[5], txn_units).map_err(|_| {
+                if is_book {
+                    fail("original_total must be a book-precision amount")
+                } else {
+                    fail(&format!(
+                        "original_total must be a {}-precision amount",
+                        resolved_currency.code
+                    ))
+                }
+            })?;
+            let residual = Money::parse(row[6], txn_units).map_err(|_| {
+                if is_book {
+                    fail("outstanding must be a book-precision amount")
+                } else {
+                    fail(&format!(
+                        "outstanding must be a {}-precision amount",
+                        resolved_currency.code
+                    ))
+                }
+            })?;
             if !original.is_positive() || !residual.is_positive() || residual > original {
                 return Err(fail(
                     "outstanding must be positive and no greater than original_total",
                 ));
             }
-            let tax_facts = source_tax_facts(row[13], original, book.minor_units)
+            let (rate, func_original, func_residual) = if is_book {
+                if is_fx_header {
+                    if !row[14].is_empty() {
+                        let parsed_rate =
+                            crate::fx::parse_exchange_rate(Some(&json!(row[14])), "csv")
+                                .map_err(|_| {
+                                    fail("exchange_rate must be 1 when currency_code matches the book currency")
+                                })?;
+                        if parsed_rate != Some(Decimal::ONE) {
+                            return Err(fail(
+                                "exchange_rate must be 1 when currency_code matches the book currency",
+                            ));
+                        }
+                    }
+                    if !row[15].is_empty() {
+                        let supplied = Money::parse(row[15], book.minor_units).map_err(|_| {
+                            fail("functional_outstanding must be a book-precision amount")
+                        })?;
+                        if supplied != residual {
+                            return Err(fail(
+                                "functional_outstanding must equal outstanding when currency_code matches the book currency",
+                            ));
+                        }
+                    }
+                }
+                (Decimal::ONE, original, residual)
+            } else {
+                if row[14].is_empty() {
+                    return Err(fail("exchange_rate is required for a foreign currency row"));
+                }
+                let rate = crate::fx::parse_exchange_rate(Some(&json!(row[14])), "csv")
+                    .map_err(|_| {
+                        fail(
+                            "exchange_rate must be greater than zero with at most 12 decimal places",
+                        )
+                    })?
+                    .ok_or_else(|| fail("exchange_rate is required for a foreign currency row"))?;
+                let expected_func_residual = crate::fx::convert_positive(
+                    residual,
+                    rate,
+                    book.minor_units,
+                    "csv",
+                )
+                .map_err(|_| {
+                    fail("outstanding converts to zero or exceeds precision at exchange_rate")
+                })?;
+                if row[15].is_empty() {
+                    return Err(fail(
+                        "functional_outstanding is required for a foreign currency row",
+                    ));
+                }
+                let supplied = Money::parse(row[15], book.minor_units).map_err(|_| {
+                    fail("functional_outstanding must be a positive book-precision amount")
+                })?;
+                if !supplied.is_positive() {
+                    return Err(fail(
+                        "functional_outstanding must be a positive book-precision amount",
+                    ));
+                }
+                let tolerance = Decimal::new(1, u32::from(book.minor_units.get()));
+                if (supplied - expected_func_residual).abs().amount() > tolerance {
+                    return Err(fail(&format!(
+                        "functional_outstanding ({}) must be within one book minor unit of outstanding converted at exchange_rate ({})",
+                        supplied.display(book.minor_units),
+                        expected_func_residual.display(book.minor_units)
+                    )));
+                }
+                let expected_func_original = crate::fx::convert_positive(
+                    original,
+                    rate,
+                    book.minor_units,
+                    "csv",
+                )
+                .map_err(|_| {
+                    fail("original_total converts to zero or exceeds precision at exchange_rate")
+                })?;
+                let func_original = if supplied > expected_func_original {
+                    supplied
+                } else {
+                    expected_func_original
+                };
+                (rate, func_original, supplied)
+            };
+            let tax_facts = tax_facts::source_tax_facts(row[13], original, txn_units, is_book)
                 .map_err(|message| fail(&message))?;
             let account = chart
                 .iter()
@@ -521,15 +574,21 @@ impl Receivables {
                 })?;
             let balance = balances.entry(account.id).or_insert(Money::ZERO);
             *balance = Money::new(
-                (*balance + if is_credit { -residual } else { residual }).amount(),
+                (*balance
+                    + if is_credit {
+                        -func_residual
+                    } else {
+                        func_residual
+                    })
+                .amount(),
                 book.minor_units,
             )
             .map_err(|e| fail(&e.to_string()))?;
             let gross = if is_credit { &mut credits } else { &mut debits };
             let value = gross.entry(account.id).or_insert(Money::ZERO);
-            *value = Money::new((*value + residual).amount(), book.minor_units)
+            *value = Money::new((*value + func_residual).amount(), book.minor_units)
                 .map_err(|e| fail(&e.to_string()))?;
-            rows.push(json!({"item_kind":row[9],"source_kind":source_kind,"source_system":row[11],"currency_code":row[12],"source_tax_facts":tax_facts,"source_id":row[0],"customer_id":customer_id,"customer_code":row[1],"party_kind":row[8],"customer_name":customer_name,"customer":customer,"document_reference":row[2],"document_date":date.to_string(),"due_date":if is_credit && row[4].is_empty() { Value::Null } else { json!(due.to_string()) },"original_total":original,"outstanding":residual,"settled_before_conversion":original-residual,"account_id":account.id,"account_code":account.code}));
+            rows.push(json!({"item_kind":row[9],"source_kind":source_kind,"source_system":row[11],"currency_code":resolved_currency.code,"currency_minor_units":i16::from(txn_units.get()),"functional_currency_code":book.currency_code,"exchange_rate":rate,"source_tax_facts":tax_facts,"source_id":row[0],"customer_id":customer_id,"customer_code":row[1],"party_kind":row[8],"customer_name":customer_name,"customer":customer,"document_reference":row[2],"document_date":date.to_string(),"due_date":if is_credit && row[4].is_empty() { Value::Null } else { json!(due.to_string()) },"original_total":original,"outstanding":residual,"functional_original_total":func_original,"functional_outstanding":func_residual,"settled_before_conversion":original-residual,"account_id":account.id,"account_code":account.code}));
         }
         let mut reconciliation = Vec::new();
         for &id in &control_accounts {
@@ -647,6 +706,15 @@ impl Receivables {
                     .await?,
             )
             .await?;
+        let distinct_currencies: BTreeSet<String> = p
+            .rows
+            .iter()
+            .filter_map(|r| r["currency_code"].as_str().map(str::to_owned))
+            .collect();
+        for code in &distinct_currencies {
+            self.mark_currency_used(tx, s, code, &p.context.entry.currency_code)
+                .await?;
+        }
         let review = p.review.clone();
         let tenant = s.tenant();
         let actor = s.user();
@@ -666,12 +734,13 @@ impl Receivables {
             for facts in rows {
                 let control = facts["account_id"].as_i64().ok_or(Error::Invalid)?;
                 let total=&facts["outstanding"];
+                let func_total=&facts["functional_outstanding"];
                 let description = format!(
                     "Opening {} {}",
                     if facts["item_kind"] == "customer_credit" { "customer credit" } else { "invoice" },
                     facts["document_reference"].as_str().unwrap_or("")
                 );
-                let old=store::save(sql,store::DOCUMENTS,tenant,company,None,json!({"kind":if facts["item_kind"]=="customer_credit" {"opening_credit"} else {"invoice"},"status":"draft","series_id":series["id"],"customer_id":facts["customer_id"],"currency_code":entry.currency_code,"issue_date":facts["document_date"],"due_date":if facts["due_date"].is_null() { &facts["document_date"] } else { &facts["due_date"] },"description":description,"subtotal":total,"tax_total":"0","total":total}),&mut changes).await?;
+                let old=store::save(sql,store::DOCUMENTS,tenant,company,None,json!({"kind":if facts["item_kind"]=="customer_credit" {"opening_credit"} else {"invoice"},"status":"draft","series_id":series["id"],"customer_id":facts["customer_id"],"currency_code":facts["currency_code"],"currency_minor_units":facts["currency_minor_units"],"functional_currency_code":entry.currency_code,"exchange_rate":facts["exchange_rate"],"rate_type":null,"issue_date":facts["document_date"],"due_date":if facts["due_date"].is_null() { &facts["document_date"] } else { &facts["due_date"] },"description":description,"subtotal":total,"tax_total":"0","total":total,"functional_subtotal":func_total,"functional_tax_total":"0","functional_total":func_total}),&mut changes).await?;
                 let id=old["id"].as_i64().ok_or(Error::Invalid)?;
                 store::save(sql,store::LINES,tenant,company,None,json!({"document_id":id,"line_number":1,"description":"Opening outstanding balance; no new supply","quantity":"1","unit_price":total,"amount":total,"account_id":control,"tax_amount":"0"}),&mut changes).await?;
                 let number:i64=sql.query_one("SELECT COALESCE(max(document_number),0)+1 FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND series_id=$3",&[&tenant,&company,&series["id"].as_i64().ok_or(Error::Invalid)?]).await?.get(0);
@@ -679,7 +748,7 @@ impl Receivables {
                 let name=facts["customer_name"].as_str().ok_or(Error::Invalid)?;
                 let row=sql.query_one("UPDATE finance_receivables_documents d SET status='issued',document_number=$4,document_reference=$5,receivable_account_id=$6,party_name=$7,party_code=$12,issued_by_user_id=$8,issued_by_impersonator_id=$9,ledger_entry_id=$10,ledger_entry_number=$11 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(d)",&[&tenant,&company,&id,&number,&reference,&control,&name,&actor,&imp,&entry.id,&entry.entry_number,&facts["customer_code"].as_str().ok_or(Error::Invalid)?]).await?;
                 let new:Value=row.get(0);changes.push(Change{kind:store::DOCUMENTS.kind.into(),id,old,new});
-                store::save(sql,ITEM,tenant,company,None,json!({"batch_id":batch["id"],"source_id":facts["source_id"],"document_id":id,"source_facts":facts}),&mut changes).await?;
+                store::save(sql,ITEM,tenant,company,None,json!({"batch_id":batch["id"],"source_id":facts["source_id"],"document_id":id,"currency_code":facts["currency_code"],"currency_minor_units":facts["currency_minor_units"],"functional_currency_code":entry.currency_code,"exchange_rate":facts["exchange_rate"],"transaction_original_total":facts["original_total"],"transaction_outstanding":facts["outstanding"],"functional_original_total":facts["functional_original_total"],"functional_outstanding":facts["functional_outstanding"],"source_facts":facts}),&mut changes).await?;
             }
             Ok((batch,changes))
         })).await?;
@@ -726,184 +795,4 @@ pub(crate) async fn settlement_date(
     if c.query_opt("SELECT i.id FROM finance_receivables_opening_items i JOIN finance_receivables_opening_decisions d ON d.replaces_batch_id=i.batch_id AND d.tenant_id=$1 AND d.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=$3",&[&s.tenant(),&company,&document]).await?.is_some() {return Err(invalid("document_id","belongs to a replaced opening register; use the replacement record"));}
     if c.query_opt("SELECT i.id FROM finance_receivables_opening_items i JOIN finance_receivables_opening_batches b ON b.id=i.batch_id AND b.tenant_id=$1 AND b.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=$3 AND b.conversion_date>$4::text::date",&[&s.tenant(),&company,&document,&date.to_string()]).await?.is_some() {return Err(invalid("document_id","cannot be settled before the conversion date"));}
     Ok(())
-}
-
-// Source facts are evidence, never tax lines or a tax calculation on a residual.
-fn source_tax_facts(
-    text: &str,
-    gross: Money,
-    units: bilibi_finance_ledger::MinorUnits,
-) -> std::result::Result<Value, String> {
-    let facts: Value = if ["unknown", "not_applicable"].contains(&text) {
-        json!({"status":text})
-    } else {
-        serde_json::from_str(text)
-            .map_err(|_| "source_tax_facts must be a JSON object".to_owned())?
-    };
-    let object = facts
-        .as_object()
-        .ok_or("source_tax_facts must be a JSON object")?;
-    let status = facts["status"].as_str().unwrap_or("");
-    if ["unknown", "not_applicable"].contains(&status) {
-        if object.len() != 1 {
-            return Err(
-                "unknown or not_applicable tax facts cannot contain supplied amounts".into(),
-            );
-        }
-        return Ok(facts);
-    }
-    if status != "supplied" {
-        return Err("source_tax_facts status must be unknown, not_applicable or supplied".into());
-    }
-    let amount = |value: &Value| -> std::result::Result<Money, String> {
-        let value = value
-            .as_str()
-            .ok_or("source tax amounts must be decimal strings")?;
-        let money =
-            Money::parse(value, units).map_err(|_| "source tax amounts must use book precision")?;
-        if money < Money::ZERO {
-            return Err("source tax amounts cannot be negative".into());
-        }
-        Ok(money)
-    };
-    let tax = facts
-        .get("tax_total")
-        .filter(|v| !v.is_null())
-        .map(amount)
-        .transpose()?;
-    let net = facts
-        .get("net")
-        .filter(|v| !v.is_null())
-        .map(amount)
-        .transpose()?;
-    if tax.zip(net).is_some_and(|(tax, net)| tax + net != gross) {
-        return Err("source net plus tax_total must equal original_total".into());
-    }
-    let mut line_net = Money::ZERO;
-    let mut line_tax = Money::ZERO;
-    let mut line_total = Money::ZERO;
-    let mut complete_net = true;
-    let mut complete_tax = true;
-    if let Some(lines) = facts.get("lines") {
-        let lines = lines
-            .as_array()
-            .filter(|l| !l.is_empty() && l.len() <= 500)
-            .ok_or("source tax lines must contain 1 to 500 lines")?;
-        for (index, line) in lines.iter().enumerate() {
-            let number = index + 1;
-            if !line.is_object() {
-                return Err(format!("source tax line {number} must be an object"));
-            }
-            let line_amount = |key: &str| -> std::result::Result<Option<Money>, String> {
-                line.get(key)
-                    .filter(|value| !value.is_null())
-                    .map(|value| {
-                        amount(value)
-                            .map_err(|message| format!("source tax line {number} {key}: {message}"))
-                    })
-                    .transpose()
-            };
-            let taxable = line_amount("taxable_amount")?;
-            let net = line_amount("net")?;
-            let tax_amount = line_amount("tax_amount")?;
-            let gross = line_amount("gross")?;
-            let add = |total: Money, value: Money| {
-                Money::new((total + value).amount(), units)
-                    .map_err(|error| format!("source tax line {number}: {error}"))
-            };
-            if let Some(value) = net {
-                line_net = add(line_net, value)?;
-            } else {
-                complete_net = false;
-            }
-            if let Some(value) = tax_amount {
-                line_tax = add(line_tax, value)?;
-            } else {
-                complete_tax = false;
-            }
-            if let (Some(net), Some(tax_amount), Some(gross)) = (net, tax_amount, gross) {
-                if net + tax_amount != gross {
-                    return Err(format!(
-                        "source tax line {number}: net plus tax_amount must equal gross"
-                    ));
-                }
-            }
-            let total = match (gross, net, tax_amount) {
-                (Some(gross), _, _) => gross,
-                (None, Some(net), Some(tax_amount)) => add(net, tax_amount)?,
-                _ => {
-                    return Err(format!(
-                        "source tax line {number}: gross or both net and tax_amount are required to reconcile with original_total"
-                    ));
-                }
-            };
-            line_total = add(line_total, total)?;
-            let rate = line
-                .get("rate")
-                .filter(|value| !value.is_null())
-                .map(|rate| {
-                    let rate = rate
-                        .as_str()
-                        .ok_or_else(|| {
-                            format!("source tax line {number} rate must be a decimal string")
-                        })?
-                        .parse::<rust_decimal::Decimal>()
-                        .map_err(|_| {
-                            format!("source tax line {number} rate must be a decimal string")
-                        })?;
-                    if rate < rust_decimal::Decimal::ZERO {
-                        return Err(format!("source tax line {number} rate cannot be negative"));
-                    }
-                    Ok(rate)
-                })
-                .transpose()?;
-            if let (Some(taxable), Some(rate), Some(tax_amount)) = (taxable, rate, tax_amount) {
-                let calculated = taxable
-                    .amount()
-                    .checked_mul(rate)
-                    .and_then(|value| value.checked_div(rust_decimal::Decimal::from(100)))
-                    .ok_or_else(|| {
-                        format!("source tax line {number} rate calculation is too large")
-                    })?
-                    .round_dp_with_strategy(
-                        u32::from(units.get()),
-                        rust_decimal::RoundingStrategy::MidpointAwayFromZero,
-                    );
-                if calculated != tax_amount.amount() {
-                    return Err(format!(
-                        "source tax line {number}: taxable_amount multiplied by rate must round to tax_amount"
-                    ));
-                }
-            }
-        }
-        let line_subject = if lines.len() == 1 {
-            "source tax line 1".to_owned()
-        } else {
-            format!("source tax lines 1 to {}", lines.len())
-        };
-        if net.is_some() && !complete_net {
-            return Err(format!(
-                "{line_subject}: every net amount is required to agree with net"
-            ));
-        }
-        if net.is_some_and(|total| total != line_net) {
-            return Err(format!("{line_subject}: net amounts must equal net"));
-        }
-        if tax.is_some() && !complete_tax {
-            return Err(format!(
-                "{line_subject}: every tax_amount is required to agree with tax_total"
-            ));
-        }
-        if tax.is_some_and(|total| total != line_tax) {
-            return Err(format!("{line_subject}: tax amounts must equal tax_total"));
-        }
-        if line_total != gross {
-            return Err(format!(
-                "{line_subject}: line totals must equal original_total"
-            ));
-        }
-    } else if tax.is_none() && net.is_none() {
-        return Err("supplied tax facts require a net, tax_total or source lines".into());
-    }
-    Ok(facts)
 }

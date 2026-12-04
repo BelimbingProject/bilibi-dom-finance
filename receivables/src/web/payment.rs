@@ -5,7 +5,7 @@
 use super::{
     documents::reference,
     format::{self as f, Errors},
-    render, Account, Flash, Pages, Written, CUSTOMERS, DENIED, INVOICES, RECEIPTS,
+    fx, render, Account, Flash, Pages, Written, CUSTOMERS, DENIED, INVOICES, RECEIPTS,
 };
 use crate::{CashDiscountTerm, Customer, Document, Payment as Record, POST_PAYMENTS};
 use bilibi_database::{Error, Result};
@@ -64,9 +64,10 @@ impl Payment {
                     ("cash", "Cash received"),
                     ("discount", "Cash discount"),
                     ("amount", "Settled"),
+                    ("fx", "Realized FX"),
                     ("term", "Discount term"),
                 ],
-                &["cash", "discount", "amount"],
+                &["cash", "discount", "amount", "fx"],
             )?,
         })
     }
@@ -228,6 +229,7 @@ impl Payment {
             || format!("Customer #{}", p.customer_id),
             |c| c.name.clone(),
         );
+        let is_foreign = fx::is_foreign_code(&p.currency_code, &self.figures.currency);
         let mut fact_items = vec![
             f::fact_html(
                 "Customer",
@@ -237,22 +239,51 @@ impl Payment {
                 "Date received",
                 &bilibi_finance_ledger::dates::display_text(&p.payment_date),
             ),
-            f::fact(
-                "Cash received",
-                &self.figures.with_currency(p.amount, &p.currency_code),
-            ),
         ];
+        if is_foreign {
+            fact_items.push(f::fact("Currency", &p.currency_code));
+            fact_items.push(f::fact(
+                "Exchange rate",
+                &fx::format_rate(
+                    &p.currency_code,
+                    &self.figures.currency,
+                    p.exchange_rate,
+                    p.rate_type.as_deref(),
+                ),
+            ));
+        }
+        fact_items.push(f::fact(
+            "Cash received",
+            &fx::dual_fact_text(
+                p.amount,
+                &p.currency_code,
+                p.currency_minor_units,
+                Some(p.functional_amount),
+                &self.figures,
+            ),
+        ));
         if p.discount_total.is_positive() {
             let settled_total = p.amount + p.discount_total;
+            let func_settled_total = p.functional_amount + p.functional_discount_total;
             fact_items.push(f::fact(
                 "Cash discount",
-                &self
-                    .figures
-                    .with_currency(p.discount_total, &p.currency_code),
+                &fx::dual_fact_text(
+                    p.discount_total,
+                    &p.currency_code,
+                    p.currency_minor_units,
+                    Some(p.functional_discount_total),
+                    &self.figures,
+                ),
             ));
             fact_items.push(f::fact(
                 "Total settled",
-                &self.figures.with_currency(settled_total, &p.currency_code),
+                &fx::dual_fact_text(
+                    settled_total,
+                    &p.currency_code,
+                    p.currency_minor_units,
+                    Some(func_settled_total),
+                    &self.figures,
+                ),
             ));
         }
         fact_items.extend([
@@ -301,16 +332,48 @@ impl Payment {
                         |d| bilibi_finance_ledger::dates::display_text(f::optional(&d.due_date)),
                     )),
                 )
-                .slot("cash", f::tabular(&self.figures.money(a.cash_received))?)
+                .slot(
+                    "cash",
+                    fx::dual_money_cell(
+                        a.cash_received,
+                        &p.currency_code,
+                        p.currency_minor_units,
+                        Some(a.functional_cash_received),
+                        &self.figures,
+                    )?,
+                )
                 .slot(
                     "discount",
                     if a.discount_amount.is_positive() {
-                        f::tabular(&self.figures.money(a.discount_amount))?
+                        fx::dual_money_cell(
+                            a.discount_amount,
+                            &p.currency_code,
+                            p.currency_minor_units,
+                            Some(a.functional_discount_amount),
+                            &self.figures,
+                        )?
                     } else {
                         Html::text("—")
                     },
                 )
-                .slot("amount", f::tabular(&self.figures.money(a.settled_amount))?)
+                .slot(
+                    "amount",
+                    fx::dual_money_cell(
+                        a.settled_amount,
+                        &p.currency_code,
+                        p.currency_minor_units,
+                        Some(a.functional_settled_amount),
+                        &self.figures,
+                    )?,
+                )
+                .slot(
+                    "fx",
+                    match fx::fx_gain_loss_label_value(a.realized_fx_gain_loss, &self.figures) {
+                        Some(("Realized FX gain", val)) => f::tabular(&format!("+{val}"))?,
+                        Some((_, val)) => f::tabular(&format!("−{val}"))?,
+                        None => Html::text("—"),
+                    },
+                )
                 .cell("term", Cell::text(term_text)),
             );
         }
@@ -365,18 +428,23 @@ impl Payment {
                 "Journal",
                 EntryLink::html(Some(p.ledger_entry_id), Some(p.ledger_entry_number))?,
             ),
-            f::fact_html(
-                "Recorded",
-                stamp(
-                    &display,
-                    &people,
-                    p.recorded_by_user_id,
-                    p.recorded_by_impersonator_id,
-                    &p.recorded_at,
-                    "receivables-receipt-recorded-at",
-                )?,
-            ),
         ];
+        if let Some((lbl, val)) =
+            fx::fx_gain_loss_label_value(p.realized_fx_gain_loss, &self.figures)
+        {
+            summary_items.push(f::fact(lbl, &val));
+        }
+        summary_items.push(f::fact_html(
+            "Recorded",
+            stamp(
+                &display,
+                &people,
+                p.recorded_by_user_id,
+                p.recorded_by_impersonator_id,
+                &p.recorded_at,
+                "receivables-receipt-recorded-at",
+            )?,
+        ));
         if let Some(r) = &p.reversal {
             summary_items.extend([
                 f::fact(

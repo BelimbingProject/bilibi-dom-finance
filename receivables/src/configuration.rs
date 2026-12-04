@@ -120,27 +120,28 @@ impl Receivables {
             AccountType::Asset,
         )?;
         v::account(&mut data, "income_account_id", &chart, AccountType::Income)?;
-        if old
-            .as_ref()
-            .and_then(|o| o["cash_discount_account_id"].as_i64())
-            .is_some()
-            && attrs
-                .get("cash_discount_account_id")
-                .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()))
-        {
-            return Err(invalid("cash_discount_account_id", "can't be blank"));
-        }
-        if let Some(discount_account) = v::integer(&mut data, "cash_discount_account_id", false)? {
-            if old
-                .as_ref()
-                .and_then(|o| o["cash_discount_account_id"].as_i64())
-                != Some(discount_account)
+        for field in [
+            "cash_discount_account_id",
+            "realized_fx_gain_account_id",
+            "realized_fx_loss_account_id",
+        ] {
+            if old.as_ref().and_then(|o| o[field].as_i64()).is_some()
+                && attrs
+                    .get(field)
+                    .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()))
             {
-                crate::cash_discounts::validate_discount_account(
-                    &chart,
-                    discount_account,
-                    "cash_discount_account_id",
-                )?;
+                return Err(invalid(field, "can't be blank"));
+            }
+            if let Some(account_id) = v::integer(&mut data, field, false)? {
+                if old.as_ref().and_then(|o| o[field].as_i64()) != Some(account_id) {
+                    if field == "cash_discount_account_id" {
+                        crate::cash_discounts::validate_discount_account(
+                            &chart, account_id, field,
+                        )?;
+                    } else {
+                        crate::fx::validate_fx_account(&chart, account_id, field)?;
+                    }
+                }
             }
         }
         let control = data["receivable_account_id"]
@@ -167,6 +168,8 @@ impl Receivables {
                     "receivable_account_id",
                     "income_account_id",
                     "cash_discount_account_id",
+                    "realized_fx_gain_account_id",
+                    "realized_fx_loss_account_id",
                 ]
                 .iter()
                 .any(|field| data[*field].as_i64() == Some(a.id))

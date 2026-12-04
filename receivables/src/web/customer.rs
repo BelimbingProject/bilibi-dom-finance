@@ -5,6 +5,8 @@
 //! `customer.get`, `document.list`, `payment.list`, `core.address.company.list`
 //! and `core.company.relationship.list`; each edit calls `customer.update`;
 //! every customer permanently names a Core Company or Person.
+mod tables;
+
 use super::{
     company_pick::{self, Relation},
     format::{self as f},
@@ -20,9 +22,9 @@ use bilibi_records::{Reference, Resolved};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BackLink, Button, ButtonVariant, Card, Cell, Combobox, CommitStates, CommitStatus,
-    EmptyState, Facts, Field, FlexRow, Header, Html, InlineChoice, InlineEdit, InputKind,
-    ListColumns, PageVariant, Restricted, SectionHeading, StatusKind,
+    params, BackLink, Button, ButtonVariant, Card, Combobox, CommitStates, CommitStatus,
+    EmptyState, Facts, Field, Header, Html, InlineChoice, InlineEdit, InputKind, ListColumns,
+    PageVariant, Restricted, SectionHeading, StatusKind,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -436,12 +438,15 @@ impl Customer {
             .documents
             .iter()
             .filter(|d| d.kind == "invoice" && d.status == "issued")
-            .filter_map(|d| d.outstanding)
+            .filter_map(|d| d.functional_outstanding.or(d.outstanding))
             .fold(rust_decimal::Decimal::ZERO, |sum, m| sum + m.amount());
-        let currency = self
-            .documents
-            .first()
-            .map_or("", |d| d.currency_code.as_str());
+        let currency = if self.figures.currency.is_empty() {
+            self.documents
+                .first()
+                .map_or("", |d| d.currency_code.as_str())
+        } else {
+            self.figures.currency.as_str()
+        };
         let mut status_editor = Field::named("active")
             .id("receivables-customer-active-editor")
             .label_class("sr-only")
@@ -503,100 +508,7 @@ impl Customer {
             ..Card::default()
         })?];
         parts.push(self.company_card(c, &c.party)?);
-        let mut invoice_rows = Vec::new();
-        for d in &self.documents {
-            let mut row = FlexRow::new(d.id.to_string());
-            row.dom_id = Some(format!("receivables-customer-invoice-{}", d.id));
-            invoice_rows.push(
-                row.slot(
-                    "number",
-                    f::link(
-                        &format!("{INVOICES}/{}", d.id),
-                        &super::documents::reference(d),
-                    )?,
-                )
-                .cell("kind", Cell::text(f::kind_label(&d.kind)))
-                .cell(
-                    "issue_date",
-                    Cell::text(bilibi_finance_ledger::dates::display_text(f::optional(
-                        &d.issue_date,
-                    ))),
-                )
-                .cell(
-                    "due_date",
-                    Cell::text(bilibi_finance_ledger::dates::display_text(f::optional(
-                        &d.due_date,
-                    ))),
-                )
-                .slot("total", f::tabular(&self.figures.money(d.total))?)
-                .slot(
-                    "outstanding",
-                    f::tabular(&self.figures.optional(d.outstanding))?,
-                )
-                .slot("status", f::status_badge(&d.status)?),
-            );
-        }
-        let mut receipt_rows = Vec::new();
-        for p in &self.payments {
-            let mut row = FlexRow::new(p.id.to_string());
-            row.dom_id = Some(format!("receivables-customer-receipt-{}", p.id));
-            receipt_rows.push(
-                row.slot(
-                    "number",
-                    f::link(&format!("{RECEIPTS}/{}", p.id), &p.payment_reference)?,
-                )
-                .cell(
-                    "payment_date",
-                    Cell::text(bilibi_finance_ledger::dates::display_text(&p.payment_date)),
-                )
-                .slot("amount", f::tabular(&self.figures.money(p.amount))?)
-                .slot("status", super::payments::status_badge(p)?),
-            );
-        }
-        parts.push(render(Card {
-            id: "receivables-customer-invoices",
-            role: "region",
-            class: "mt-4",
-            inner_class: "p-0",
-            body: {
-                let mut b = render(SectionHeading {
-                    title: "Invoices and credit notes",
-                    class: "p-5 pb-0",
-                    ..SectionHeading::default()
-                })?;
-                b.push(&f::table(
-                    &self.invoices,
-                    "invoices_grid",
-                    "Invoices and credit notes",
-                    invoice_rows,
-                    "Nothing has been invoiced to this customer yet.",
-                )?);
-                b
-            },
-            ..Card::default()
-        })?);
-        parts.push(render(Card {
-            id: "receivables-customer-receipts",
-            role: "region",
-            class: "mt-4",
-            inner_class: "p-0",
-            body: {
-                let mut b = render(SectionHeading {
-                    title: "Receipts",
-                    class: "p-5 pb-0",
-                    ..SectionHeading::default()
-                })?;
-                b.push(&f::table(
-                    &self.receipts,
-                    "receipts_grid",
-                    "Receipts",
-                    receipt_rows,
-                    "No receipts have been recorded for this customer.",
-                )?);
-                b
-            },
-            ..Card::default()
-        })?);
+        parts.extend(self.document_and_receipt_cards()?);
         // The next step for a customer is to invoice it; a receipt from it
         // is the other thing a person comes here to do.
         let mut items = Vec::new();

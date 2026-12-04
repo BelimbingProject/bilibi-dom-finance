@@ -12,6 +12,7 @@ mod customers;
 mod document;
 mod documents;
 mod format;
+mod fx;
 mod issue;
 mod lines;
 mod opening;

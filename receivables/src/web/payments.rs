@@ -4,9 +4,8 @@
 //! issued invoices of one customer, so the dialog lists that customer's open
 //! invoices and asks how much of the receipt goes to each.
 use super::{
-    documents::reference,
     format::{self as f, Errors},
-    render, Account, Flash, Pages, Written, DENIED, RECEIPTS,
+    fx, render, Account, Flash, Pages, Written, DENIED, RECEIPTS,
 };
 use crate::{CashDiscountTerm, Customer, Document, Payment, Series, POST_PAYMENTS};
 use bilibi_database::{Error, Result};
@@ -14,18 +13,18 @@ use bilibi_finance_ledger::{MoneySeen, RecordAction, RecordActions};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Attrs, BadgeKind, BuiltinColumn, Button, ButtonVariant, Cell, Choice, ColumnsOutcome,
-    Combobox, CreateButton, EmptyState, Field, Filter, FilterToolbar, FlexRow, FlexTable, Form,
-    Header, Html, InputKind, ListColumns, ListSpec, ListState, ModalWidth, PageCounts, PageVariant,
-    Pagination, RecordLink, SectionHeading, SortDir, StatusKind, TableEmpty, ToolbarControl,
+    params, BadgeKind, BuiltinColumn, Cell, Choice, ColumnsOutcome, CreateButton, EmptyState,
+    Filter, FilterToolbar, FlexRow, FlexTable, Header, Html, ListColumns, ListSpec, ListState,
+    PageCounts, PageVariant, Pagination, RecordLink, SortDir, StatusKind, TableEmpty,
+    ToolbarControl,
 };
-use rust_decimal::Decimal;
 use serde_json::json;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
 
+mod dialog;
 mod discounts;
 mod seen;
 
@@ -63,11 +62,12 @@ pub(super) fn status_badge(p: &Payment) -> Result<Html> {
 }
 
 /// The Record receipt dialog while it is open.
-struct Draft {
-    values: HashMap<String, String>,
+pub(super) struct Draft {
+    pub values: HashMap<String, String>,
     /// The chosen customer's issued invoices that still owe something.
-    open: Vec<Document>,
-    errors: Errors,
+    pub open: Vec<Document>,
+    pub fx: fx::FxFormState,
+    pub errors: Errors,
 }
 
 #[derive(askama::Template)]
@@ -75,9 +75,9 @@ struct Draft {
     source = r#"<p id="{{ id }}" class="text-xs text-ink-muted">{{ text }}</p>"#,
     ext = "html"
 )]
-struct Note<'a> {
-    id: &'a str,
-    text: &'a str,
+pub(super) struct Note<'a> {
+    pub id: &'a str,
+    pub text: &'a str,
 }
 
 pub(super) struct Payments {
@@ -89,6 +89,7 @@ pub(super) struct Payments {
     series: Vec<Series>,
     accounts: Vec<Account>,
     cash_discount_terms: Vec<CashDiscountTerm>,
+    fx_catalog: fx::FxCatalog,
     control: Option<i64>,
     discount_account: Option<i64>,
     figures: f::Figures,
@@ -134,6 +135,7 @@ impl Payments {
             series: vec![],
             accounts: vec![],
             cash_discount_terms: vec![],
+            fx_catalog: fx::FxCatalog::default(),
             control: None,
             discount_account: None,
             figures: f::Figures::default(),
@@ -174,6 +176,29 @@ impl Payments {
                 draft
                     .values
                     .insert("customer_id".into(), customer.to_string());
+                let cur = draft
+                    .fx
+                    .effective_currency(&self.figures.currency)
+                    .to_owned();
+                if !open.is_empty() && !open.iter().any(|d| d.currency_code == cur) {
+                    draft.fx.currency_code = open[0].currency_code.clone();
+                    let pay_date = draft
+                        .values
+                        .get("payment_date")
+                        .cloned()
+                        .unwrap_or_default();
+                    draft
+                        .fx
+                        .lookup(
+                            db,
+                            &self.pages,
+                            scope,
+                            &self.fx_catalog,
+                            &self.figures.currency,
+                            &pay_date,
+                        )
+                        .await;
+                }
                 draft.open = open;
             }
         } else if self.seen.is_some() && std::mem::take(&mut self.open_seen) {
@@ -194,8 +219,11 @@ impl Payments {
             self.flash.set(StatusKind::Error, DENIED);
             return Ok(());
         }
-        let mut values =
-            HashMap::from([("payment_date".to_owned(), self.pages.today(db, scope).await)]);
+        self.fx_catalog = fx::FxCatalog::load(db, &self.pages, scope, &self.figures).await;
+        let today = self.pages.today(db, scope).await;
+        let mut values = HashMap::from([("payment_date".to_owned(), today.clone())]);
+        let mut fx_state =
+            fx::FxFormState::new(&self.figures.currency, self.fx_catalog.default_rate_type());
         let mut open = self
             .series
             .iter()
@@ -222,6 +250,19 @@ impl Payments {
                     let customer = customer_id.to_string();
                     owed = self.open_invoices(db, scope, &customer).await?;
                     values.insert("customer_id".into(), customer);
+                    fx_state.currency_code = d.currency_code.clone();
+                    fx_state
+                        .lookup(
+                            db,
+                            &self.pages,
+                            scope,
+                            &self.fx_catalog,
+                            &self.figures.currency,
+                            &today,
+                        )
+                        .await;
+                    let txn_figures =
+                        f::Figures::for_currency(&fx_state.currency_code, d.currency_minor_units);
                     let customer_rec = self.customers.iter().find(|c| c.id == customer_id);
                     let net_cash = discounts::prefill_for_invoice(
                         &mut values,
@@ -229,9 +270,9 @@ impl Payments {
                         customer_rec,
                         &self.cash_discount_terms,
                         self.discount_account,
-                        &self.figures,
+                        &txn_figures,
                     )
-                    .map(|m| self.figures.shown(m))
+                    .map(|m| txn_figures.shown(m))
                     .unwrap_or_default();
                     values.insert("amount".into(), net_cash);
                 }
@@ -257,6 +298,7 @@ impl Payments {
         self.draft = Some(Draft {
             values,
             open: owed,
+            fx: fx_state,
             errors: Errors::default(),
         });
         Ok(())
@@ -370,7 +412,7 @@ impl Payments {
             .collect();
         match self.list.sort_by.as_deref() {
             Some("payment_date") => rows.sort_by(|a, b| a.payment_date.cmp(&b.payment_date)),
-            Some("amount") => rows.sort_by_key(|p| p.amount.amount()),
+            Some("amount") => rows.sort_by_key(|p| p.functional_amount.amount()),
             _ => rows.sort_by_key(|p| p.id),
         }
         if self.list.sort_dir == Some(SortDir::Desc) {
@@ -480,11 +522,26 @@ impl Payments {
                     "payment_date",
                     Cell::text(bilibi_finance_ledger::dates::display_text(&p.payment_date)),
                 )
-                .slot("amount", f::tabular(&self.figures.money(p.amount))?)
+                .slot(
+                    "amount",
+                    fx::dual_money_cell(
+                        p.amount,
+                        &p.currency_code,
+                        p.currency_minor_units,
+                        Some(p.functional_amount),
+                        &self.figures,
+                    )?,
+                )
                 .slot(
                     "discount",
                     if p.discount_total.is_positive() {
-                        f::tabular(&self.figures.money(p.discount_total))?
+                        fx::dual_money_cell(
+                            p.discount_total,
+                            &p.currency_code,
+                            p.currency_minor_units,
+                            Some(p.functional_discount_total),
+                            &self.figures,
+                        )?
                     } else {
                         Html::text("—")
                     },
@@ -564,258 +621,6 @@ impl Payments {
         )
     }
 
-    fn dialog(&self, draft: &Draft) -> Result<Html> {
-        let value = |key: &str| draft.values.get(key).cloned().unwrap_or_default();
-        let mut labels = vec![
-            (
-                "customer_id".to_owned(),
-                "receivables-receipt-customer_id".to_owned(),
-                "Customer".to_owned(),
-            ),
-            (
-                "series_id".into(),
-                "receivables-receipt-series_id".into(),
-                "Series".into(),
-            ),
-            (
-                "payment_date".into(),
-                "receivables-receipt-payment_date".into(),
-                "Date received".into(),
-            ),
-            (
-                "amount".into(),
-                "receivables-receipt-amount".into(),
-                "Amount received".into(),
-            ),
-            (
-                "deposit_account_id".into(),
-                "receivables-receipt-deposit_account_id".into(),
-                "Deposited to".into(),
-            ),
-        ];
-        labels.push((
-            "allocations".into(),
-            "receivables-receipt-total".into(),
-            "The amounts applied".into(),
-        ));
-        for (i, d) in draft.open.iter().enumerate() {
-            labels.push((
-                format!("allocations.{i}.amount"),
-                format!("receivables-receipt-alloc-{}", d.id),
-                format!("Settled amount for {}", reference(d)),
-            ));
-            labels.push((
-                format!("allocations.{i}.cash_discount_term_id"),
-                format!("receivables-receipt-term-{}", d.id),
-                format!("Cash discount term for {}", reference(d)),
-            ));
-            labels.push((
-                format!("allocations.{i}.discount_amount"),
-                format!("receivables-receipt-disc-{}", d.id),
-                format!("Cash discount for {}", reference(d)),
-            ));
-        }
-        let mut body = render(draft.errors.summary("receivables-receipt-errors", &labels))?;
-        let customers: Vec<Choice> = self
-            .customers
-            .iter()
-            .map(|c| Choice::new(&c.name, c.id.to_string()).detail(&c.code))
-            .collect();
-        let series: Vec<Choice> = self
-            .series
-            .iter()
-            .filter(|s| s.kind == "payment" && s.active)
-            .map(|s| Choice::new(format!("{} ({})", s.name, s.code), s.id.to_string()))
-            .collect();
-        let deposits: Vec<Choice> = self
-            .deposit_accounts()
-            .into_iter()
-            .map(Account::choice)
-            .collect();
-        let mut who = Html::EMPTY;
-        who.push(&render(
-            Combobox::new("receivables-receipt-customer_id", "receipt[customer_id]")
-                .label("Customer *")
-                .aria_label("Customer")
-                .placeholder("Choose a customer")
-                .options(customers)
-                .value(value("customer_id"))
-                .errors(draft.errors.under("customer_id", "Customer"))
-                .attrs(Attrs {
-                    required: true,
-                    ..Attrs::default()
-                }),
-        )?);
-        who.push(&render(
-            Field::in_form("receipt", "series_id")
-                .id("receivables-receipt-series_id")
-                .label("Series")
-                .kind(InputKind::Select)
-                .prompt(if series.is_empty() {
-                    "No receipt series yet — add one in Settings"
-                } else {
-                    "Choose a series"
-                })
-                .options(series)
-                .value(value("series_id"))
-                .required()
-                .errors(draft.errors.under("series_id", "Series")),
-        )?);
-        body.push(&f::two(who)?);
-        let mut money = Html::EMPTY;
-        money.push(&render(
-            Field::in_form("receipt", "payment_date")
-                .id("receivables-receipt-payment_date")
-                .label("Date received")
-                .kind(InputKind::Date)
-                .value(value("payment_date"))
-                .required()
-                .hint("A receipt cannot settle an invoice dated after it.")
-                .errors(draft.errors.under("payment_date", "Date received")),
-        )?);
-        money.push(&render(
-            Field::in_form("receipt", "amount")
-                .id("receivables-receipt-amount")
-                .label("Amount received")
-                .attr("inputmode", "decimal")
-                .value(value("amount"))
-                .required()
-                .errors(draft.errors.under("amount", "Amount received")),
-        )?);
-        body.push(&f::two(money)?);
-        let mut deposit = Html::EMPTY;
-        deposit.push(&render(
-            Combobox::new(
-                "receivables-receipt-deposit_account_id",
-                "receipt[deposit_account_id]",
-            )
-            .label("Deposited to *")
-            .aria_label("Deposited to")
-            .placeholder("Choose the bank or cash account")
-            .options(deposits)
-            .value(value("deposit_account_id"))
-            .errors(draft.errors.under("deposit_account_id", "Deposited to"))
-            .attrs(Attrs {
-                required: true,
-                ..Attrs::default()
-            }),
-        )?);
-        deposit.push(&render(
-            Field::in_form("receipt", "reference")
-                .id("receivables-receipt-reference")
-                .label("Reference")
-                .attr("maxlength", "100")
-                .hint("A cheque or transfer number, if there is one.")
-                .value(value("reference"))
-                .errors(draft.errors.under("reference", "Reference")),
-        )?);
-        body.push(&f::two(deposit)?);
-        body.push(&render(
-            Field::in_form("receipt", "description")
-                .id("receivables-receipt-description")
-                .label("Description")
-                .attr("maxlength", "500")
-                .value(value("description"))
-                .errors(draft.errors.under("description", "Description")),
-        )?);
-        body.push(&render(SectionHeading {
-            title: "Apply to invoices",
-            description: "The whole receipt must be applied. Give each invoice it settles an amount, up to what it still owes.",
-            ..SectionHeading::default()
-        })?);
-        if value("customer_id").is_empty() {
-            body.push(&render(Note {
-                id: "receivables-receipt-pick",
-                text: "Choose a customer to see what they owe.",
-            })?);
-        } else if draft.open.is_empty() {
-            body.push(&render(Note {
-                id: "receivables-receipt-none",
-                text: "This customer has no issued invoice that is still owed.",
-            })?);
-        }
-        let selected_customer = value("customer_id")
-            .parse::<i64>()
-            .ok()
-            .and_then(|id| self.customers.iter().find(|c| c.id == id));
-        for (i, d) in draft.open.iter().enumerate() {
-            body.push(&discounts::render_invoice_row(
-                d,
-                i,
-                selected_customer,
-                &draft.values,
-                &draft.errors,
-                &self.cash_discount_terms,
-                self.discount_account,
-                &self.figures,
-            )?);
-        }
-        let (settled, discount, cash_applied, received) =
-            discounts::totals(&draft.values, &draft.open);
-        let summary_text = if discount > Decimal::ZERO {
-            format!(
-                "Settled {} · Cash discount {} · Cash applied {} of {} received.",
-                self.figures.decimal(settled),
-                self.figures.decimal(discount),
-                self.figures.decimal(cash_applied),
-                self.figures.decimal(received)
-            )
-        } else {
-            format!(
-                "Applied {} of {} received.",
-                self.figures.decimal(cash_applied),
-                self.figures.decimal(received)
-            )
-        };
-        body.push(&render(Note {
-            id: "receivables-receipt-total",
-            text: &summary_text,
-        })?);
-        let form = render(Form {
-            id: "receivables-receipt-form",
-            event: "receipt_change",
-            change: true,
-            class: "mt-4",
-            body,
-            actions: Html::EMPTY,
-        })?;
-        let mut buttons = render(Button {
-            id: "receivables-receipt-fill",
-            button_type: "button",
-            event: "apply_oldest",
-            body: Html::text("Apply to oldest first"),
-            ..Button::default()
-        })?;
-        buttons.push(&render(Button {
-            id: "receivables-receipt-cancel",
-            button_type: "button",
-            event: "cancel_record",
-            class: "ml-auto",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?);
-        buttons.push(&render(Button {
-            id: "receivables-receipt-save",
-            button_type: "button",
-            event: "save_receipt",
-            variant: ButtonVariant::Primary,
-            working: "Recording…",
-            body: Html::text("Record receipt"),
-            ..Button::default()
-        })?);
-        let mut inner = form;
-        inner.push(&f::buttons(buttons)?);
-        f::modal(
-            "receivables-receipt-modal",
-            "Record receipt",
-            "Recording numbers the receipt and posts it to the ledger.",
-            "cancel_record",
-            ModalWidth::Wide,
-            &self.flash,
-            inner,
-        )
-    }
-
     /// The issued invoices of one customer that still owe something, oldest due first.
     async fn open_invoices(
         &self,
@@ -885,9 +690,56 @@ impl Payments {
                     None
                 };
                 if let Some(draft) = &mut self.draft {
+                    let prev_date = draft
+                        .values
+                        .get("payment_date")
+                        .cloned()
+                        .unwrap_or_default();
+                    let next_date = form.get("payment_date").cloned().unwrap_or_default();
+                    let date_changed = prev_date != next_date;
+                    let default_rt = self.fx_catalog.default_rate_type();
+                    let mut next_currency = form.get("currency_code").cloned();
                     if let Some(open) = open {
+                        let current_cur = draft
+                            .fx
+                            .effective_currency(&self.figures.currency)
+                            .to_owned();
+                        let user_picked_cur = next_currency
+                            .as_deref()
+                            .is_some_and(|c| !c.eq_ignore_ascii_case(&current_cur));
+                        if !user_picked_cur
+                            && !open.is_empty()
+                            && !open
+                                .iter()
+                                .any(|d| d.currency_code.eq_ignore_ascii_case(&current_cur))
+                        {
+                            next_currency = Some(open[0].currency_code.clone());
+                        }
                         draft.open = open;
                     }
+                    let (_, needs_lookup) = draft.fx.apply_change(
+                        next_currency.as_deref(),
+                        form.get("rate_type").map(String::as_str),
+                        form.get("exchange_rate").map(String::as_str),
+                        &self.figures.currency,
+                        &default_rt,
+                        date_changed,
+                    );
+                    if needs_lookup {
+                        draft
+                            .fx
+                            .lookup(
+                                db,
+                                &self.pages,
+                                scope,
+                                &self.fx_catalog,
+                                &self.figures.currency,
+                                &next_date,
+                            )
+                            .await;
+                    }
+                    let open_cur = draft.open_for_currency(&self.figures.currency);
+                    let txn_figures = draft.txn_figures(&self.fx_catalog, &self.figures);
                     let customer = after
                         .parse::<i64>()
                         .ok()
@@ -895,17 +747,19 @@ impl Payments {
                     discounts::sync_on_change(
                         &draft.values,
                         &mut form,
-                        &draft.open,
+                        &open_cur,
                         customer,
                         &self.cash_discount_terms,
                         self.discount_account,
-                        &self.figures,
+                        &txn_figures,
                     );
                     draft.values = form;
                 }
             }
             "apply_oldest" => {
                 if let Some(draft) = &mut self.draft {
+                    let open_cur = draft.open_for_currency(&self.figures.currency);
+                    let txn_figures = draft.txn_figures(&self.fx_catalog, &self.figures);
                     let customer = draft
                         .values
                         .get("customer_id")
@@ -913,11 +767,11 @@ impl Payments {
                         .and_then(|id| self.customers.iter().find(|c| c.id == id));
                     discounts::apply_oldest(
                         &mut draft.values,
-                        &draft.open,
+                        &open_cur,
                         customer,
                         &self.cash_discount_terms,
                         self.discount_account,
-                        &self.figures,
+                        &txn_figures,
                     );
                 }
             }
@@ -950,7 +804,11 @@ impl Payments {
                     for key in ["reference", "description"] {
                         f::put(&mut input, key, f::posted(&draft.values, key));
                     }
-                    let allocations = discounts::build_allocations(&draft.values, &draft.open);
+                    draft
+                        .fx
+                        .put_contract_input(&mut input, &self.figures.currency);
+                    let open_cur = draft.open_for_currency(&self.figures.currency);
+                    let allocations = discounts::build_allocations(&draft.values, &open_cur);
                     input["allocations"] = json!(allocations);
                     if !local.is_empty() {
                         draft.errors = local;

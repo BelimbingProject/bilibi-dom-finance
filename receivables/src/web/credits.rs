@@ -138,14 +138,14 @@ impl Credits {
         pages: &Pages,
         record: i64,
         kind: &str,
+        doc_currency: &str,
+        doc_units: i16,
         events: &[Value],
-        units: Option<MinorUnits>,
+        book_figures: &super::format::Figures,
     ) -> Result<Html> {
-        let units = units.or_else(|| {
-            self.context["book"]["minor_units"]
-                .as_i64()
-                .and_then(MinorUnits::new)
-        });
+        let txn_units =
+            MinorUnits::new(i64::from(doc_units.max(0))).or_else(|| book_figures.units());
+        let is_foreign = super::fx::is_foreign_code(doc_currency, &book_figures.currency);
         let mut actions = Html::EMPTY;
         if kind == "opening_credit" && self.allowed {
             for (action, label) in [("apply", "Apply credit"), ("refund", "Refund credit")] {
@@ -199,12 +199,24 @@ impl Credits {
                     .cell("kind", Cell::text(text(&e["kind"])))
                     .cell(
                         "amount",
-                        Cell::text(
-                            text(&e["amount"])
+                        Cell::text({
+                            let txn_text = text(&e["amount"])
                                 .parse()
-                                .map(|amount| Money::display_decimal(amount, units))
-                                .unwrap_or_else(|_| "—".into()),
-                        ),
+                                .map(|amount| Money::display_decimal(amount, txn_units))
+                                .unwrap_or_else(|_| "—".into());
+                            if is_foreign {
+                                match text(&e["functional_amount"]).parse() {
+                                    Ok(func_amt) => format!(
+                                        "{txn_text} {doc_currency} ({} {})",
+                                        book_figures.decimal(func_amt),
+                                        book_figures.currency
+                                    ),
+                                    Err(_) => format!("{txn_text} {doc_currency}"),
+                                }
+                            } else {
+                                txn_text
+                            }
+                        }),
                     )
                     .cell("target", Cell::text(text(&e["target_document_id"])))
                     .cell("reference", Cell::text(text(&e["reference"])))
@@ -249,17 +261,48 @@ impl Credits {
                         },
                     ),
                 ];
-                if let Some(units) = units {
-                    items.push(fact("Amount", money(&f["amount"], units)));
+                if let Some(units) = txn_units {
+                    let suffix = if is_foreign {
+                        format!(" {doc_currency}")
+                    } else {
+                        String::new()
+                    };
+                    items.push(fact(
+                        "Amount",
+                        format!("{}{suffix}", money(&f["amount"], units)),
+                    ));
                     items.push(fact(
                         "Available credit",
-                        money(&f["available_credit"], units),
+                        format!("{}{suffix}", money(&f["available_credit"], units)),
                     ));
                     if !f["available_target"].is_null() {
                         items.push(fact(
                             "Available invoice or bill",
-                            money(&f["available_target"], units),
+                            format!("{}{suffix}", money(&f["available_target"], units)),
                         ));
+                    }
+                    if is_foreign {
+                        if let Some(book_u) = book_figures.units() {
+                            if !f["functional_amount"].is_null() {
+                                items.push(fact(
+                                    "Book amount",
+                                    format!(
+                                        "{} {}",
+                                        money(&f["functional_amount"], book_u),
+                                        book_figures.currency
+                                    ),
+                                ));
+                            }
+                            if let Ok(fx_m) =
+                                Money::parse(&text(&f["realized_fx_gain_loss"]), book_u)
+                            {
+                                if let Some((lbl, val)) =
+                                    super::fx::fx_gain_loss_label_value(fx_m, book_figures)
+                                {
+                                    items.push(fact(lbl, val));
+                                }
+                            }
+                        }
                     }
                 }
                 for account in f["controls"].as_array().into_iter().flatten() {
@@ -303,6 +346,20 @@ impl Credits {
                         field = field.kind(InputKind::Date);
                     }
                     form_body.push(&render(field)?);
+                }
+                if d.action == "refund" && is_foreign {
+                    form_body.push(&render(
+                        Field::named("credit[exchange_rate]")
+                            .label(format!(
+                                "Exchange rate (1 {doc_currency} → {})",
+                                book_figures.currency
+                            ))
+                            .id("credit-exchange_rate")
+                            .attr("inputmode", "decimal")
+                            .hint("Optional override; leave empty to use the recorded spot rate for the refund date.")
+                            .value(d.values.get("exchange_rate").cloned().unwrap_or_default())
+                            .errors(d.fields.get("exchange_rate").cloned().unwrap_or_default()),
+                    )?);
                 }
                 let key = if d.action == "apply" {
                     "target_document_id"
@@ -372,6 +429,7 @@ impl Credits {
                             "amount",
                             "reference",
                             "override_reason",
+                            "exchange_rate",
                             "target_document_id",
                             "cash_account_id",
                         ]

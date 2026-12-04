@@ -1,5 +1,8 @@
 //! Bilimbi Receivables.Documents, NR1: unnumbered drafts with whole-line
 //! replacement, per-line half-up tax, and a kept discard (never deletion).
+mod calculation;
+
+use self::calculation::{apply_functional_taxes, calculate, stored_money};
 use crate::{
     authorize, invalid,
     store::{self, CUSTOMERS, DOCUMENTS, LINES, SERIES, SETUPS, TAX, TAX_LINES},
@@ -8,16 +11,16 @@ use crate::{
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
-use bilibi_finance_ledger::{Account, AccountType, MinorUnits, Money};
+use bilibi_finance_ledger::Money;
 use bilibi_tenancy::Scope;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 pub(super) struct Prepared {
     pub before: Option<Value>,
     pub after: Value,
     pub replacement: Option<(Vec<Value>, Vec<Value>)>,
+    pub tax_updates: Vec<(Value, Value)>,
     pub facts: Value,
 }
 
@@ -26,8 +29,9 @@ pub(crate) const READ: &str = "SELECT to_jsonb(d) || jsonb_build_object(
  'sales_order',(SELECT to_jsonb(o) FROM finance_receivables_sales_orders o WHERE o.tenant_id=$1 AND o.company_id=$2 AND o.document_id=d.id),
  'settlements',COALESCE((SELECT jsonb_agg(to_jsonb(e)-'review' ORDER BY e.settlement_number) FROM finance_receivables_settlements e WHERE e.tenant_id=$1 AND e.company_id=$2 AND (e.credit_document_id=d.id OR e.target_document_id=d.id)),'[]'::jsonb),
  'opening',(SELECT i.source_facts || jsonb_build_object('source_reference',b.source_reference,'conversion_date',b.conversion_date::text,'batch_id',b.id,'replaced_by_batch_id',(SELECT x.batch_id FROM finance_receivables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=b.id)) FROM finance_receivables_opening_items i JOIN finance_receivables_opening_batches b ON b.id=i.batch_id AND b.tenant_id=$1 AND b.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id),
- 'write_offs',COALESCE((SELECT jsonb_agg(to_jsonb(w) || jsonb_build_object('events',COALESCE((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM finance_receivables_write_off_events e WHERE e.write_off_id=w.id AND e.tenant_id=$1 AND e.company_id=$2),'[]'::jsonb)) ORDER BY w.id) FROM finance_receivables_write_offs w WHERE w.document_id=d.id AND w.tenant_id=$1 AND w.company_id=$2),'[]'::jsonb),
+ 'write_offs',COALESCE((SELECT jsonb_agg(to_jsonb(w) || jsonb_build_object('functional_amount',COALESCE((SELECT e.functional_amount FROM finance_receivables_write_off_events e WHERE e.write_off_id=w.id AND e.tenant_id=$1 AND e.company_id=$2 AND e.event='approved' ORDER BY e.id DESC LIMIT 1),w.functional_amount),'events',COALESCE((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM finance_receivables_write_off_events e WHERE e.write_off_id=w.id AND e.tenant_id=$1 AND e.company_id=$2),'[]'::jsonb)) ORDER BY w.id) FROM finance_receivables_write_offs w WHERE w.document_id=d.id AND w.tenant_id=$1 AND w.company_id=$2),'[]'::jsonb),
  'outstanding',CASE WHEN EXISTS(SELECT 1 FROM finance_receivables_opening_items i JOIN finance_receivables_opening_decisions x ON x.replaces_batch_id=i.batch_id AND x.tenant_id=$1 AND x.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id) THEN 0 WHEN d.kind IN ('invoice','opening_credit') AND d.status='issued' THEN finance_receivables_outstanding(d.id) ELSE NULL END,
+ 'functional_outstanding',CASE WHEN EXISTS(SELECT 1 FROM finance_receivables_opening_items i JOIN finance_receivables_opening_decisions x ON x.replaces_batch_id=i.batch_id AND x.tenant_id=$1 AND x.company_id=$2 WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id) THEN 0 WHEN d.kind IN ('invoice','opening_credit') AND d.status='issued' THEN finance_receivables_functional_outstanding(d.id) ELSE NULL END,
  'lines',COALESCE((SELECT jsonb_agg(to_jsonb(l) ORDER BY line_number) FROM finance_receivables_document_lines l WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.document_id=d.id),'[]'::jsonb),
  'tax_lines',COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY tax_code) FROM finance_receivables_document_tax_lines t WHERE t.tenant_id=$1 AND t.company_id=$2 AND t.document_id=d.id),'[]'::jsonb))
  FROM finance_receivables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2";
@@ -231,6 +235,9 @@ impl Receivables {
             "series_id",
             "customer_id",
             "cash_discount_term_id",
+            "currency_code",
+            "exchange_rate",
+            "rate_type",
             "issue_date",
             "due_date",
             "description",
@@ -238,7 +245,7 @@ impl Receivables {
         if id.is_none() {
             fields.push("kind");
         }
-        let defaults = json!({"status":"draft","currency_code":book.currency_code,"subtotal":"0","tax_total":"0","total":"0","cash_discount_term_id":null});
+        let defaults = json!({"status":"draft","currency_code":book.currency_code,"currency_minor_units":i16::from(book.minor_units.get()),"functional_currency_code":book.currency_code,"exchange_rate":"1","rate_type":null,"subtotal":"0","tax_total":"0","total":"0","functional_subtotal":"0","functional_tax_total":"0","functional_total":"0","cash_discount_term_id":null});
         let mut data = v::merge(Some(old.as_ref().unwrap_or(&defaults)), attrs, &fields)?;
         v::choice(&mut data, "kind", Self::document_kinds())?;
         if data["kind"] == "credit_note" {
@@ -279,6 +286,7 @@ impl Receivables {
         )
         .await?
         .ok_or_else(|| invalid("customer_id", "is not a customer of this company"))?;
+        let mut credited_doc: Option<Value> = None;
         if data["kind"] == "invoice" {
             // A new invoice needs an active customer and Core party; a credit
             // note may name any customer.
@@ -344,25 +352,149 @@ impl Receivables {
                 data["credited_document_id"].as_i64(),
             )
             .await?;
-            if !credited.is_some_and(|d| {
+            let Some(credited) = credited.filter(|d| {
                 d["kind"] == "invoice"
                     && d["status"] == "issued"
                     && d["customer_id"] == data["customer_id"]
-            }) {
+            }) else {
                 return Err(invalid(
                     "credited_document_id",
                     "is not an issued invoice of this customer",
                 ));
+            };
+            credited_doc = Some(credited);
+        }
+        let default_currency = credited_doc
+            .as_ref()
+            .and_then(|d| d["currency_code"].as_str())
+            .or_else(|| old.as_ref().and_then(|o| o["currency_code"].as_str()))
+            .unwrap_or(&book.currency_code);
+        let raw_currency = attrs.get("currency_code").or_else(|| {
+            if credited_doc.is_some() && id.is_none() {
+                None
+            } else {
+                old.as_ref().map(|o| &o["currency_code"])
+            }
+        });
+        let saved_currency = credited_doc.as_ref().or(old.as_ref()).and_then(|record| {
+            Some((
+                record["currency_code"].as_str()?,
+                record["currency_minor_units"].as_i64()?,
+            ))
+        });
+        let resolved_currency = self
+            .resolve_currency_with_saved(
+                client,
+                scope,
+                raw_currency,
+                default_currency,
+                &book.currency_code,
+                book.minor_units,
+                "currency_code",
+                saved_currency,
+            )
+            .await?;
+        if let Some(ref credited) = credited_doc {
+            let inv_currency = credited["currency_code"].as_str().unwrap_or("");
+            if resolved_currency.code != inv_currency {
+                return Err(invalid(
+                    "currency_code",
+                    format!("must match the credited invoice's currency ({inv_currency})"),
+                ));
             }
         }
+        let txn_units = resolved_currency.minor_units;
+        let currency_unchanged = old
+            .as_ref()
+            .and_then(|o| o["currency_code"].as_str())
+            .is_some_and(|c| c == resolved_currency.code);
+        let parsed_rate =
+            crate::fx::parse_exchange_rate(attrs.get("exchange_rate"), "exchange_rate")?;
+        let parsed_rate_type = crate::fx::parse_rate_type(attrs.get("rate_type"), "rate_type")?;
+        let (explicit_rate, explicit_rate_type) =
+            if parsed_rate.is_some() || parsed_rate_type.is_some() {
+                (parsed_rate, parsed_rate_type)
+            } else if currency_unchanged {
+                let old_ref = old.as_ref().expect("existing draft");
+                if old_ref["rate_type"].is_null() && !old_ref["exchange_rate"].is_null() {
+                    (
+                        Some(store::decode::<Decimal>(old_ref["exchange_rate"].clone())?),
+                        None,
+                    )
+                } else {
+                    (None, old_ref["rate_type"].as_str().map(str::to_owned))
+                }
+            } else {
+                (None, None)
+            };
+        let issue_date_parsed = data["issue_date"]
+            .as_str()
+            .and_then(|d| d.parse::<jiff::civil::Date>().ok());
+        let resolved_rate = self
+            .resolve_draft_rate(
+                client,
+                scope,
+                company,
+                &resolved_currency.code,
+                &book.currency_code,
+                explicit_rate,
+                explicit_rate_type,
+                issue_date_parsed,
+            )
+            .await?;
+        let before = if let Some(id) = id {
+            Some(read(client, tenant, company, id).await?)
+        } else {
+            None
+        };
+        let mut tax_updates = Vec::new();
+        let mut computed_func_tax = Money::ZERO;
         // None preserves the stored lines AND their frozen tax/account snapshots.
         let replacement = if !attrs["lines"].is_null() || id.is_none() {
             let tax_codes = store::list(client, TAX, tenant, company).await?;
-            let (lines, taxes, subtotal, tax_total, total) = calculate(
-                &attrs["lines"],
+            let (lines, mut taxes, subtotal, tax_total, total) =
+                calculate(&attrs["lines"], &setup, &chart, &tax_codes, txn_units)?;
+            computed_func_tax = apply_functional_taxes(
+                &mut taxes,
+                &resolved_currency.code,
+                &book.currency_code,
+                resolved_rate.exchange_rate,
+                txn_units,
+                book.minor_units,
+            )?;
+            data["subtotal"] = json!(subtotal);
+            data["tax_total"] = json!(tax_total);
+            data["total"] = json!(total);
+            Some((lines, taxes))
+        } else if !currency_unchanged {
+            let prev = before.as_ref().expect("existing document");
+            let rebuilt_inputs: Vec<Value> = prev
+                .lines
+                .iter()
+                .map(|l| {
+                    json!({
+                        "description": l.description,
+                        "quantity": l.quantity.to_string(),
+                        "unit_price": l.unit_price.to_string(),
+                        "account_id": l.account_id,
+                        "tax_code_id": l.tax_code_id,
+                    })
+                })
+                .collect();
+            let tax_codes = store::list(client, TAX, tenant, company).await?;
+            let (lines, mut taxes, subtotal, tax_total, total) = calculate(
+                &Value::Array(rebuilt_inputs),
                 &setup,
                 &chart,
                 &tax_codes,
+                txn_units,
+            )?;
+            computed_func_tax = apply_functional_taxes(
+                &mut taxes,
+                &resolved_currency.code,
+                &book.currency_code,
+                resolved_rate.exchange_rate,
+                txn_units,
                 book.minor_units,
             )?;
             data["subtotal"] = json!(subtotal);
@@ -370,13 +502,64 @@ impl Receivables {
             data["total"] = json!(total);
             Some((lines, taxes))
         } else {
+            let old_ref = old.as_ref().expect("existing draft");
+            data["subtotal"] = old_ref["subtotal"].clone();
+            data["tax_total"] = old_ref["tax_total"].clone();
+            data["total"] = old_ref["total"].clone();
+            if let Some(doc_id) = id {
+                let existing_rows = client
+                    .query(
+                        "SELECT to_jsonb(t) FROM finance_receivables_document_tax_lines t WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY id",
+                        &[&tenant, &company, &doc_id],
+                    )
+                    .await?;
+                let before_taxes: Vec<Value> =
+                    existing_rows.into_iter().map(|r| r.get(0)).collect();
+                let mut after_taxes = before_taxes.clone();
+                computed_func_tax = apply_functional_taxes(
+                    &mut after_taxes,
+                    &resolved_currency.code,
+                    &book.currency_code,
+                    resolved_rate.exchange_rate,
+                    txn_units,
+                    book.minor_units,
+                )?;
+                for (b, a) in before_taxes.into_iter().zip(after_taxes) {
+                    if a != b {
+                        tax_updates.push((b, a));
+                    }
+                }
+            }
             None
         };
-        let before = if let Some(id) = id {
-            Some(read(client, tenant, company, id).await?)
+        let subtotal = stored_money(&data["subtotal"], txn_units)?;
+        let tax_total = stored_money(&data["tax_total"], txn_units)?;
+        let total = stored_money(&data["total"], txn_units)?;
+        let (func_sub, func_tax, func_tot) = if resolved_currency.code == book.currency_code {
+            (subtotal, tax_total, total)
+        } else if let Some(rate) = resolved_rate.exchange_rate {
+            if total.is_zero() {
+                (Money::ZERO, Money::ZERO, Money::ZERO)
+            } else {
+                crate::fx::convert_document_totals(
+                    subtotal,
+                    total,
+                    computed_func_tax,
+                    rate,
+                    book.minor_units,
+                )?
+            }
         } else {
-            None
+            (Money::ZERO, Money::ZERO, Money::ZERO)
         };
+        data["currency_code"] = json!(resolved_currency.code);
+        data["currency_minor_units"] = json!(i16::from(txn_units.get()));
+        data["functional_currency_code"] = json!(book.currency_code);
+        data["exchange_rate"] = json!(resolved_rate.exchange_rate);
+        data["rate_type"] = json!(resolved_rate.rate_type);
+        data["functional_subtotal"] = json!(func_sub);
+        data["functional_tax_total"] = json!(func_tax);
+        data["functional_total"] = json!(func_tot);
         let accounts: Vec<_> = chart
             .into_iter()
             .filter(|a| {
@@ -392,6 +575,7 @@ impl Receivables {
             before: old,
             after: data,
             replacement,
+            tax_updates,
             // Normalized replacement lines already bind any defaults used.
             // Header-only edits never depend on the setup's account choices.
             facts: json!({"book":book,"accounts":accounts,"series":series,"customer":customer,"document":before}),
@@ -410,10 +594,25 @@ impl Receivables {
             before: old,
             after: data,
             replacement,
+            tax_updates,
             ..
         } = self
             .prepare_draft(tx.sql(), scope, company, id, attrs)
             .await?;
+        let currency_code = data["currency_code"].as_str().unwrap_or("").to_owned();
+        let book_currency = data["functional_currency_code"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        let currency_changed = old
+            .as_ref()
+            .and_then(|record| record["currency_code"].as_str())
+            != Some(currency_code.as_str());
+        let inherited_credit = data["kind"] == "credit_note";
+        if currency_changed && !inherited_credit {
+            self.mark_currency_used(tx, scope, &currency_code, &book_currency)
+                .await?;
+        }
         let tenant = scope.tenant();
         let id = tx
             .mutate(move |sql| {
@@ -433,6 +632,19 @@ impl Receivables {
                                 store::save(sql, table, tenant, company, None, row, &mut changes)
                                     .await?;
                             }
+                        }
+                    } else {
+                        for (old_tax, new_tax) in tax_updates {
+                            store::save(
+                                sql,
+                                TAX_LINES,
+                                tenant,
+                                company,
+                                Some(old_tax),
+                                new_tax,
+                                &mut changes,
+                            )
+                            .await?;
                         }
                     }
                     Ok((id, changes))
@@ -469,149 +681,4 @@ pub(crate) async fn read(
         .await?
         .ok_or(R::DocumentNotFound)?;
     Ok(store::decode(row.get(0))?)
-}
-
-type Calculation = (Vec<Value>, Vec<Value>, Money, Money, Money);
-fn calculate(
-    input: &Value,
-    setup: &Value,
-    chart: &[Account],
-    codes: &[Value],
-    units: MinorUnits,
-) -> Result<Calculation> {
-    let inputs = match input {
-        Value::Null => Vec::new(),
-        Value::Array(rows) => rows.clone(),
-        other => vec![other.clone()],
-    };
-    let mut lines = Vec::new();
-    let mut taxes: BTreeMap<String, Value> = BTreeMap::new();
-    let mut subtotal = Money::ZERO;
-    let mut tax_total = Money::ZERO;
-    for (index, input) in inputs.iter().enumerate() {
-        let line =
-            calculate_line(input, setup, chart, codes, units, index + 1).map_err(|e| match e {
-                R::Invalid(mut errors) => {
-                    for error in &mut errors {
-                        error.line = Some(index + 1);
-                    }
-                    R::Invalid(errors)
-                }
-                other => other,
-            })?;
-        let amount = stored_money(&line["amount"], units)?;
-        let tax = stored_money(&line["tax_amount"], units)?;
-        subtotal = add(subtotal, amount, units)?;
-        tax_total = add(tax_total, tax, units)?;
-        if let Some(id) = line["tax_code_id"].as_i64() {
-            let code = codes
-                .iter()
-                .find(|c| c["id"] == id)
-                .expect("validated tax code");
-            let group = taxes.entry(code["code"].as_str().expect("stored code").into()).or_insert_with(|| json!({"tax_code_id": id, "tax_code": code["code"], "tax_rate": code["rate"], "account_id": code["account_id"], "taxable_amount":"0", "tax_amount":"0"}));
-            group["taxable_amount"] = json!(add(
-                stored_money(&group["taxable_amount"], units)?,
-                amount,
-                units
-            )?);
-            group["tax_amount"] =
-                json!(add(stored_money(&group["tax_amount"], units)?, tax, units)?);
-        }
-        lines.push(line);
-    }
-    let total = add(subtotal, tax_total, units)?;
-    Ok((
-        lines,
-        taxes.into_values().collect(),
-        subtotal,
-        tax_total,
-        total,
-    ))
-}
-fn calculate_line(
-    input: &Value,
-    setup: &Value,
-    chart: &[Account],
-    codes: &[Value],
-    units: MinorUnits,
-    number: usize,
-) -> Result<Value> {
-    let empty = json!({});
-    let mut line = v::merge(
-        None,
-        if input.is_object() { input } else { &empty },
-        &[
-            "description",
-            "quantity",
-            "unit_price",
-            "account_id",
-            "tax_code_id",
-        ],
-    )?;
-    v::text(&mut line, "description", true, 500)?;
-    let limit = Decimal::from(10_000_000_000_000_000_i64);
-    let quantity = v::decimal(&mut line, "quantity", true, limit, 4)?;
-    let price = v::decimal(&mut line, "unit_price", false, limit, 4)?;
-    v::integer(&mut line, "account_id", false)?;
-    if line["account_id"].is_null() {
-        line["account_id"] = setup["income_account_id"].clone();
-    }
-    v::account(&mut line, "account_id", chart, AccountType::Income)?;
-    let tax_id = v::integer(&mut line, "tax_code_id", false)?;
-    let rate = if let Some(id) = tax_id {
-        let code = codes
-            .iter()
-            .find(|c| c["id"] == id)
-            .ok_or_else(|| invalid("tax_code_id", "is not a tax code of this company"))?;
-        if code["active"] != true {
-            return Err(invalid("tax_code_id", "is an inactive tax code"));
-        }
-        Some(store::decode::<Decimal>(code["rate"].clone())?)
-    } else {
-        None
-    };
-    let product = quantity
-        .checked_mul(price)
-        .ok_or_else(|| invalid("amount", "must be less than 1E+16"))?;
-    let amount = rounded(product, units, "amount")?;
-    let tax = if let Some(rate) = rate {
-        rounded(
-            amount
-                .amount()
-                .checked_mul(rate)
-                .and_then(|v| v.checked_div(Decimal::from(100)))
-                .ok_or_else(|| invalid("total", "must be less than 1E+16"))?,
-            units,
-            "total",
-        )?
-    } else {
-        Money::ZERO
-    };
-    line["line_number"] = json!(number);
-    line["amount"] = json!(amount);
-    line["tax_rate"] = json!(rate);
-    line["tax_amount"] = json!(tax);
-    Ok(line)
-}
-fn rounded(value: Decimal, units: MinorUnits, field: &str) -> Result<Money> {
-    Money::new(
-        value.round_dp_with_strategy(
-            u32::from(units.get()),
-            RoundingStrategy::MidpointAwayFromZero,
-        ),
-        units,
-    )
-    .map_err(|e| invalid(field, e.to_string()))
-}
-fn stored_money(value: &Value, units: MinorUnits) -> Result<Money> {
-    Money::new(store::decode(value.clone())?, units).map_err(|_| R::Failed(Error::Internal))
-}
-fn add(left: Money, right: Money, units: MinorUnits) -> Result<Money> {
-    Money::new(
-        left.amount()
-            .checked_add(right.amount())
-            .ok_or_else(|| invalid("total", "must be less than 1E+16"))?,
-        units,
-    )
-    .map_err(|e| invalid("total", e.to_string()))
 }

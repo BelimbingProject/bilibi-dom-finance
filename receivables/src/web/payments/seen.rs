@@ -40,7 +40,7 @@ impl Payments {
             .map(|c| {
                 let amounts = unpaid
                     .iter()
-                    .filter(|d| d.customer_id == c.id)
+                    .filter(|d| d.customer_id == c.id && d.currency_code == self.figures.currency)
                     .filter_map(|d| d.outstanding.filter(|m| m.is_positive()))
                     .map(|m| m.amount())
                     .collect();

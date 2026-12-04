@@ -61,12 +61,21 @@ pub struct CashDiscountTerm {
 pub struct CashDiscountAllocationFact {
     pub document_id: i64,
     pub document_reference: Option<String>,
+    pub invoice_exchange_rate: Decimal,
     #[serde(deserialize_with = "crate::records::money")]
     pub settled_amount: Money,
     #[serde(deserialize_with = "crate::records::money")]
     pub cash_received: Money,
     #[serde(deserialize_with = "crate::records::money")]
     pub discount_amount: Money,
+    #[serde(deserialize_with = "crate::records::money")]
+    pub functional_settled_amount: Money,
+    #[serde(deserialize_with = "crate::records::money")]
+    pub functional_cash_received: Money,
+    #[serde(deserialize_with = "crate::records::money")]
+    pub functional_discount_amount: Money,
+    #[serde(deserialize_with = "crate::records::money")]
+    pub realized_fx_gain_loss: Money,
     pub cash_discount_term_id: Option<i64>,
     pub discount_account_id: i64,
 }
@@ -80,10 +89,18 @@ pub struct CashDiscountSettlement {
     pub payment_date: String,
     pub customer_id: i64,
     pub currency_code: String,
+    pub functional_currency_code: String,
+    pub exchange_rate: Decimal,
     #[serde(deserialize_with = "crate::records::money")]
     pub cash_received: Money,
     #[serde(deserialize_with = "crate::records::money")]
     pub discount_total: Money,
+    #[serde(deserialize_with = "crate::records::money")]
+    pub functional_cash_received: Money,
+    #[serde(deserialize_with = "crate::records::money")]
+    pub functional_discount_total: Money,
+    #[serde(deserialize_with = "crate::records::money")]
+    pub realized_fx_gain_loss: Money,
     pub ledger_entry_id: i64,
     pub ledger_entry_number: i64,
     pub reversed: bool,
@@ -141,12 +158,13 @@ pub(crate) async fn load_terms_map(
     Ok(map)
 }
 
-/// Batch-loads dated, unreversed allocation history for `document_ids` in one query.
+/// Batch-loads dated, unreversed allocation history for `document_ids` in `currency_code`.
 pub(crate) async fn load_prior_allocations(
     client: &dyn OperationClient,
     tenant: i64,
     company: i64,
     document_ids: &[i64],
+    currency_code: &str,
     units: MinorUnits,
 ) -> Result<HashMap<i64, Vec<PriorAllocation>>> {
     let mut map: HashMap<i64, Vec<PriorAllocation>> = HashMap::new();
@@ -155,21 +173,15 @@ pub(crate) async fn load_prior_allocations(
     }
     let rows = client
         .query(
-            "SELECT a.document_id, p.payment_date::text, a.settled_amount::text, a.discount_amount::text
-             FROM finance_receivables_allocations a
-             JOIN finance_receivables_payments p
-               ON p.id = a.payment_id AND p.tenant_id = $1 AND p.company_id = $2
-             WHERE a.tenant_id = $1 AND a.company_id = $2
-               AND a.document_id = ANY($3::bigint[])
-               AND NOT EXISTS (
-                 SELECT 1 FROM finance_receivables_payment_reversals r
-                 WHERE r.tenant_id = $1 AND r.company_id = $2 AND r.payment_id = p.id
-               )",
-            &[&tenant, &company, &document_ids],
+            "SELECT a.document_id, p.payment_date::text, a.settled_amount::text, a.discount_amount::text \
+             FROM finance_receivables_allocations a \
+             JOIN finance_receivables_payments p ON p.id = a.payment_id AND p.tenant_id = $1 AND p.company_id = $2 \
+             WHERE a.tenant_id = $1 AND a.company_id = $2 AND a.document_id = ANY($3::bigint[]) AND p.currency_code = $4 \
+               AND NOT EXISTS (SELECT 1 FROM finance_receivables_payment_reversals r WHERE r.tenant_id = $1 AND r.company_id = $2 AND r.payment_id = p.id)",
+            &[&tenant, &company, &document_ids, &currency_code],
         )
         .await?;
     for row in rows {
-        let doc_id: i64 = row.get(0);
         let payment_date: Date = row
             .get::<_, String>(1)
             .parse()
@@ -178,7 +190,7 @@ pub(crate) async fn load_prior_allocations(
             Money::parse(row.get::<_, &str>(2), units).map_err(|_| Error::Internal)?;
         let discount_amount =
             Money::parse(row.get::<_, &str>(3), units).map_err(|_| Error::Internal)?;
-        map.entry(doc_id).or_default().push(PriorAllocation {
+        map.entry(row.get(0)).or_default().push(PriorAllocation {
             payment_date,
             settled_amount,
             discount_amount,
@@ -456,14 +468,23 @@ pub(crate) fn resolve_allocation_discount(
 const SETTLEMENT_FACT_SQL: &str = "SELECT jsonb_build_object(
  'payment_id',p.id,'payment_reference',p.payment_reference,'payment_date',p.payment_date::text,
  'customer_id',p.customer_id,'currency_code',p.currency_code,
+ 'functional_currency_code',p.functional_currency_code,'exchange_rate',p.exchange_rate,
  'cash_received',p.amount,'discount_total',p.discount_total,
+ 'functional_cash_received',p.functional_amount,'functional_discount_total',p.functional_discount_total,
+ 'realized_fx_gain_loss',p.realized_fx_gain_loss,
  'ledger_entry_id',p.ledger_entry_id,'ledger_entry_number',p.ledger_entry_number,
  'reversed',r.id IS NOT NULL,'reversal_date',r.reversal_date::text,
  'reversal_ledger_entry_id',r.ledger_entry_id,'reversal_ledger_entry_number',r.ledger_entry_number,
  'allocations',COALESCE((SELECT jsonb_agg(jsonb_build_object(
    'document_id',a.document_id,'document_reference',d.document_reference,
+   'invoice_exchange_rate',a.invoice_exchange_rate,
    'settled_amount',a.settled_amount,'cash_received',a.cash_received,
-   'discount_amount',a.discount_amount,'cash_discount_term_id',a.cash_discount_term_id,
+   'discount_amount',a.discount_amount,
+   'functional_settled_amount',a.functional_settled_amount,
+   'functional_cash_received',a.functional_cash_received,
+   'functional_discount_amount',a.functional_discount_amount,
+   'realized_fx_gain_loss',a.realized_fx_gain_loss,
+   'cash_discount_term_id',a.cash_discount_term_id,
    'discount_account_id',a.discount_account_id) ORDER BY a.id)
   FROM finance_receivables_allocations a
   JOIN finance_receivables_documents d ON d.id=a.document_id AND d.tenant_id=$1 AND d.company_id=$2
@@ -606,8 +627,13 @@ impl Receivables {
             "payment_date": fact.payment_date,
             "customer_id": fact.customer_id,
             "currency_code": fact.currency_code,
+            "functional_currency_code": fact.functional_currency_code,
+            "exchange_rate": fact.exchange_rate,
             "cash_received": fact.cash_received,
             "discount_total": fact.discount_total,
+            "functional_cash_received": fact.functional_cash_received,
+            "functional_discount_total": fact.functional_discount_total,
+            "realized_fx_gain_loss": fact.realized_fx_gain_loss,
             "ledger_entry_id": fact.ledger_entry_id,
             "ledger_entry_number": fact.ledger_entry_number,
             "allocations": fact.allocations,

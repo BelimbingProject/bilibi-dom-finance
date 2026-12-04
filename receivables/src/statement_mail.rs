@@ -341,7 +341,8 @@ impl Receivables {
     ) -> Result<PdfFile> {
         let units = MinorUnits::new(data["minor_units"].as_i64().ok_or(Error::Invalid)?)
             .ok_or(Error::Invalid)?;
-        let amount = |value: &Value| -> Result<String> {
+        let book_currency = data["currency"].as_str().ok_or(Error::Invalid)?;
+        let decimal = |value: &Value, dp: MinorUnits| -> Result<String> {
             let text = value
                 .as_str()
                 .map(str::to_owned)
@@ -349,12 +350,29 @@ impl Receivables {
             let value = text
                 .parse::<rust_decimal::Decimal>()
                 .map_err(|_| Error::Invalid)?;
-            Ok(Money::display_decimal(value, units))
+            Ok(Money::display_decimal(value, dp))
         };
         let customer = &data["customer"];
         let mut rows = Vec::new();
         for key in ["documents", "credits"] {
             for item in customer[key].as_array().ok_or(Error::Invalid)? {
+                let sign = if key == "credits" { "−" } else { "" };
+                let item_currency = item["currency_code"]
+                    .as_str()
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or(book_currency);
+                let amount_text = if item_currency == book_currency {
+                    format!("{sign}{}", decimal(&item["outstanding"], units)?)
+                } else {
+                    let item_units = item["currency_minor_units"]
+                        .as_i64()
+                        .and_then(MinorUnits::new)
+                        .ok_or(Error::Invalid)?;
+                    let txn_text = decimal(&item["outstanding"], item_units)?;
+                    let func_val = item.get("functional_outstanding").ok_or(Error::Invalid)?;
+                    let func_text = decimal(func_val, units)?;
+                    format!("{sign}{txn_text} {item_currency} ({sign}{func_text} {book_currency})")
+                };
                 rows.push(StatementRow {
                     reference: format!(
                         "{}{}",
@@ -367,11 +385,7 @@ impl Receivables {
                     due: bilibi_finance_ledger::dates::display_text(
                         item["due_date"].as_str().unwrap_or(""),
                     ),
-                    amount: format!(
-                        "{}{}",
-                        if key == "credits" { "−" } else { "" },
-                        amount(&item["outstanding"])?
-                    ),
+                    amount: amount_text,
                 });
             }
         }
@@ -395,9 +409,9 @@ impl Receivables {
             date: bilibi_finance_ledger::dates::display_text(
                 data["as_of"].as_str().ok_or(Error::Invalid)?,
             ),
-            currency: data["currency"].as_str().ok_or(Error::Invalid)?.into(),
+            currency: book_currency.into(),
             rows,
-            total: amount(&customer["total"])?,
+            total: decimal(&customer["total"], units)?,
         };
         let owner = StatementOwner {
             html: template

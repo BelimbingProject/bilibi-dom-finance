@@ -3,7 +3,7 @@ use crate::{authorize, print_layouts, print_values, ReceivableError, Receivables
 use bilibi_artifacts::{Operation, Owner, PdfOptions, Reference};
 use bilibi_database::Db;
 use bilibi_database::Error;
-use bilibi_finance_ledger::Money;
+use bilibi_finance_ledger::{MinorUnits, Money};
 use bilibi_module_registry::{
     contributions::{Access, Download, DOWNLOADS},
     Contribution, Provenance,
@@ -163,11 +163,8 @@ impl Receivables {
             None
         };
         let balance = if let Some(on) = balance_date {
-            let units = self
-                .ledger
-                .book_figures_on(&**client, scope, company, VIEW)
-                .await?
-                .minor_units;
+            let units = MinorUnits::new(i64::from(document.currency_minor_units))
+                .ok_or(ReceivableError::Pdf("currency_units"))?;
             let row = client
                 .query_one(
                     "SELECT COALESCE((

@@ -76,17 +76,27 @@ impl Issue {
             })
         };
         let credit = text("kind") == Some("credit_note");
+        let doc_currency = text("currency_code").unwrap_or(&figures.currency);
+        let doc_units = after["currency_minor_units"]
+            .as_i64()
+            .and_then(|u| i16::try_from(u).ok())
+            .ok_or(Error::Internal)?;
+        let doc_figures = if super::fx::is_foreign_code(doc_currency, &figures.currency) {
+            f::Figures::for_currency(doc_currency, doc_units)
+        } else {
+            figures.clone()
+        };
         let total = after["total"]
             .as_str()
             .and_then(|total| total.parse::<rust_decimal::Decimal>().ok())
             .map_or_else(String::new, |total| {
                 format!(
                     "{} {}",
-                    figures.decimal(total),
-                    if figures.currency.is_empty() {
-                        text("currency_code").unwrap_or("")
-                    } else {
+                    doc_figures.decimal(total),
+                    if doc_currency.is_empty() {
                         &figures.currency
+                    } else {
+                        doc_currency
                     }
                 )
             });
@@ -107,6 +117,45 @@ impl Issue {
                 if today { " (today)" } else { "" }
             ),
         )];
+        if super::fx::is_foreign_code(doc_currency, &figures.currency) {
+            if let Some(rate) = after["exchange_rate"]
+                .as_str()
+                .and_then(|s| s.parse::<rust_decimal::Decimal>().ok())
+            {
+                items.push(f::fact(
+                    "Exchange rate",
+                    &super::fx::format_rate(
+                        doc_currency,
+                        &figures.currency,
+                        rate,
+                        text("rate_type"),
+                    ),
+                ));
+            }
+            if let Some(func_total) = after["functional_total"]
+                .as_str()
+                .and_then(|s| s.parse::<rust_decimal::Decimal>().ok())
+            {
+                items.push(f::fact(
+                    "Book total",
+                    &format!("{} {}", figures.decimal(func_total), figures.currency),
+                ));
+            }
+            if let Some(fx_val) = after["realized_fx_gain_loss"]
+                .as_str()
+                .and_then(|s| s.parse::<rust_decimal::Decimal>().ok())
+                .filter(|d| !d.is_zero())
+                .and_then(|d| {
+                    let u = figures
+                        .units()
+                        .or_else(|| bilibi_finance_ledger::MinorUnits::new(2))?;
+                    bilibi_finance_ledger::Money::new(d, u).ok()
+                })
+                .and_then(|m| super::fx::fx_gain_loss_label_value(m, figures))
+            {
+                items.push(f::fact(fx_val.0, &fx_val.1));
+            }
+        }
         for (key, label) in [
             ("party_tax_identifier", "Tax ID"),
             ("party_registration_identifier", "Registration number"),

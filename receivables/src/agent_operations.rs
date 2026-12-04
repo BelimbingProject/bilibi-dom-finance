@@ -1,5 +1,7 @@
 //! H2 reach for Bilimbi.Finance.Receivables's facade-only actions. Transport,
 //! consent codes and the outer audited commit belong to Base Agent API.
+mod schemas;
+
 use super::*;
 use crate::store::{self, Table, CUSTOMERS, HISTORY, SERIES, SETUPS, TAX};
 use bilibi_agent_api::{
@@ -7,6 +9,13 @@ use bilibi_agent_api::{
     ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
+use schemas::{
+    aging, codes, configure, customer, customer_create, customer_update, customers, dated_document,
+    document, document_issue, document_page, document_summary, documents, draft_create,
+    draft_update, history, output, payment, payment_record, payment_reverse, payments,
+    send_invoice, series_create, series_update, target, tax_create, tax_update, write_off_decide,
+    write_off_reverse, write_off_submit,
+};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::OnceLock};
 
@@ -220,7 +229,7 @@ impl Write {
             }
             Self::Issue => {
                 let p = service
-                    .prepare_issue(client, scope, company, id(input, "document_id")?)
+                    .prepare_issue(client, scope, company, id(input, "document_id")?, input)
                     .await?;
                 let posting = service
                     .ledger
@@ -274,6 +283,8 @@ pub(super) fn decimal_text(value: &mut Value) {
                 if matches!(
                     key.as_str(),
                     "rate"
+                        | "exchange_rate"
+                        | "invoice_exchange_rate"
                         | "quantity"
                         | "unit_price"
                         | "amount"
@@ -284,10 +295,26 @@ pub(super) fn decimal_text(value: &mut Value) {
                         | "tax_rate"
                         | "tax_amount"
                         | "taxable_amount"
+                        | "functional_tax_amount"
+                        | "functional_taxable_amount"
                         | "subtotal"
                         | "tax_total"
                         | "total"
                         | "outstanding"
+                        | "functional_subtotal"
+                        | "functional_tax_total"
+                        | "functional_total"
+                        | "functional_settled_amount"
+                        | "functional_outstanding"
+                        | "functional_amount"
+                        | "functional_discount_total"
+                        | "functional_cash_received"
+                        | "functional_discount_amount"
+                        | "realized_fx_gain_loss"
+                        | "transaction_original_total"
+                        | "transaction_outstanding"
+                        | "functional_original_total"
+                        | "target_functional_amount"
                 ) && v.is_number()
                 {
                     *v = Value::String(v.to_string());
@@ -601,243 +628,6 @@ impl ReadHandler for Read {
     }
 }
 
-fn identifier() -> Value {
-    json!({"type":"integer","minimum":1})
-}
-fn string(max: usize) -> Value {
-    json!({"type":"string","maxLength":max})
-}
-fn boolean() -> Value {
-    json!({"type":"boolean"})
-}
-fn day() -> Value {
-    json!({"type":"string","format":"date"})
-}
-fn choice(values: &[&str]) -> Value {
-    json!({"type":"string","enum":values})
-}
-fn object(required: &[&str], properties: Value) -> Value {
-    json!({"type":"object","required":required,"properties":properties})
-}
-fn schema(required: &[&str], properties: Value) -> Value {
-    let mut properties = properties.as_object().cloned().unwrap_or_default();
-    properties.insert("company_id".into(), identifier());
-    let required: Vec<_> = std::iter::once("company_id")
-        .chain(required.iter().copied())
-        .collect();
-    object(&required, Value::Object(properties))
-}
-fn complete_pins(value: Value) -> Value {
-    // The operation schema dialect has no cross-field combinators. The facade
-    // validates that callers supply all three accounting pins or none.
-    value
-}
-fn output() -> Value {
-    json!({"type":"object","description":"Receivables record, cursor page, or deterministic review facts. Exact decimals are strings; dates are ISO. Committed path is the page of the record written, or the settings page for setup, series and tax codes."})
-}
-fn target() -> Value {
-    schema(&[], json!({}))
-}
-fn configure() -> Value {
-    schema(
-        &[],
-        json!({"receivable_account_id":identifier(),"income_account_id":identifier(),"cash_discount_account_id":identifier(),"invoice_layout":object(&[], json!({"company_name":string(200),"registration_number":string(100),"tax_number":string(100),"payment_terms":string(2000),"bank_details":string(2000),"address":string(2000),"contact":string(500),"footer":string(4000)}))}),
-    )
-}
-fn series_create() -> Value {
-    schema(
-        &["code", "name", "kind"],
-        json!({"code":string(50),"name":string(200),"kind":choice(Receivables::series_kinds()),"prefix":string(20),"number_width":{"type":"integer","minimum":1,"maximum":12},"active":boolean()}),
-    )
-}
-fn series_update() -> Value {
-    schema(
-        &["series_id"],
-        json!({"series_id":identifier(),"name":string(200),"active":boolean()}),
-    )
-}
-fn tax_create() -> Value {
-    schema(
-        &["code", "name", "rate", "account_id"],
-        json!({"code":string(50),"name":string(200),"rate":string(40),"account_id":identifier(),"active":boolean()}),
-    )
-}
-fn tax_update() -> Value {
-    schema(
-        &["tax_code_id"],
-        json!({"tax_code_id":identifier(),"name":string(200),"account_id":identifier(),"active":boolean()}),
-    )
-}
-fn customer_own_fields() -> Value {
-    json!({"payment_terms_days":{"type":"integer","minimum":0,"maximum":3650},"cash_discount_term_id":identifier(),"clear_cash_discount_term":boolean(),"active":boolean()})
-}
-/// A new Core company to create and link in the same transaction.
-fn company_creation() -> Value {
-    object(
-        &["name"],
-        json!({
-            "name":string(160),"code":string(255),"status":choice(&["active","pending"]),
-            "legal_name":string(255),"registration_number":string(255),"tax_id":string(64),
-            "email":string(254),"phone":string(64),"website":string(255),"jurisdiction":string(2),
-            "parent_id":identifier(),"legal_entity_type_id":identifier(),
-            "create_anyway":object(&["candidate_ids","reason"],json!({"candidate_ids":{"type":"array","items":identifier()},"reason":string(500)}))
-        }),
-    )
-}
-fn person_creation() -> Value {
-    object(
-        &["name", "kind"],
-        json!({"name":string(160),"kind":choice(&["human","agent"]),"email":string(254),"phone":string(64)}),
-    )
-}
-fn customer_create() -> Value {
-    let mut p = customer_own_fields();
-    p["record_kind"] = choice(&["company", "person"]);
-    p["record_id"] = identifier();
-    p["new_company"] = company_creation();
-    p["new_person"] = person_creation();
-    schema(&[], p)
-}
-fn customer_update() -> Value {
-    let mut p = customer_own_fields();
-    p["customer_id"] = identifier();
-    schema(&["customer_id"], p)
-}
-fn customers() -> Value {
-    schema(
-        &[],
-        json!({"after":identifier(),"page_size":{"type":"integer","minimum":1,"maximum":100}}),
-    )
-}
-fn draft_fields() -> Value {
-    // Empty text clears an optional date; the facade validates ISO dates.
-    // Required settlement dates retain the strict date schema.
-    json!({"series_id":identifier(),"customer_id":identifier(),"cash_discount_term_id":identifier(),"clear_cash_discount_term":boolean(),"credited_document_id":identifier(),"issue_date":string(10),"due_date":string(10),"description":string(500),"lines":{"type":"array","items":object(&["description","quantity","unit_price"],json!({"description":string(500),"quantity":string(40),"unit_price":string(40),"account_id":identifier(),"tax_code_id":identifier()}))}})
-}
-fn draft_create() -> Value {
-    let mut p = draft_fields();
-    p["kind"] = choice(Receivables::document_kinds());
-    schema(&["kind", "series_id", "customer_id"], p)
-}
-fn draft_update() -> Value {
-    let mut p = draft_fields();
-    p["document_id"] = identifier();
-    schema(&["document_id"], p)
-}
-fn document() -> Value {
-    schema(&["document_id"], json!({"document_id":identifier()}))
-}
-fn payment() -> Value {
-    schema(&["payment_id"], json!({"payment_id":identifier()}))
-}
-fn customer() -> Value {
-    schema(&["customer_id"], json!({"customer_id":identifier()}))
-}
-fn payment_record() -> Value {
-    schema(
-        &[
-            "series_id",
-            "customer_id",
-            "payment_date",
-            "amount",
-            "deposit_account_id",
-            "allocations",
-        ],
-        json!({"series_id":identifier(),"customer_id":identifier(),"payment_date":day(),"amount":string(40),"deposit_account_id":identifier(),"reference":string(100),"description":string(500),"allocations":{"type":"array","items":object(&["document_id","amount"],json!({"document_id":identifier(),"amount":string(40),"discount_amount":string(40),"cash_discount_term_id":identifier(),"apply_cash_discount":boolean()}))}}),
-    )
-}
-fn payment_reverse() -> Value {
-    schema(
-        &["payment_id", "reversal_date", "reason"],
-        json!({"payment_id":identifier(),"reversal_date":day(),"reason":string(500)}),
-    )
-}
-fn write_off_submit() -> Value {
-    schema(
-        &[
-            "document_id",
-            "entry_date",
-            "amount",
-            "offset_account_id",
-            "reason",
-            "evidence",
-        ],
-        json!({"document_id":identifier(),"entry_date":day(),"amount":string(40),"offset_account_id":identifier(),"reason":string(500),"evidence":string(500)}),
-    )
-}
-fn write_off_decide() -> Value {
-    schema(
-        &["write_off_id", "reason"],
-        json!({"write_off_id":identifier(),"reason":string(500)}),
-    )
-}
-fn write_off_reverse() -> Value {
-    schema(
-        &["write_off_id", "reason", "reversal_date"],
-        json!({"write_off_id":identifier(),"reason":string(500),"reversal_date":day()}),
-    )
-}
-fn codes() -> Value {
-    schema(
-        &[],
-        json!({"after_code":string(50),"page_size":{"type":"integer","minimum":1,"maximum":100}}),
-    )
-}
-fn page_fields() -> Value {
-    json!({"after":identifier(),"page_size":{"type":"integer","minimum":1,"maximum":100}})
-}
-fn history() -> Value {
-    schema(&[], page_fields())
-}
-fn documents() -> Value {
-    let mut p = page_fields();
-    p["source"] = choice(&["ordinary", "opening", "sales_order"]);
-    p["kind"] = choice(&["invoice", "credit_note", "opening_credit"]);
-    p["status"] = choice(&["draft", "issued", "discarded"]);
-    p["customer_id"] = identifier();
-    schema(&[], p)
-}
-fn document_page() -> Value {
-    schema(
-        &[],
-        json!({
-            "source":choice(&["ordinary","opening","sales_order"]),
-            "kind":choice(&["invoice","credit_note","opening_credit"]),
-            "status":{"type":"string","enum":["draft","issued","unpaid","overdue","paid","discarded"],"description":"unpaid: issued invoices still owed, overdue ones included. overdue: unpaid and due before as_of. paid: issued invoices with nothing owed."},
-            "as_of":{"type":"string","format":"date","description":"The day overdue is counted against: today where the company is. Defaults to today in UTC."},
-            "customer_id":identifier(),
-            "search":string(255),
-            "sort":choice(&["number","issue_date","due_date","total"]),
-            "direction":choice(&["asc","desc"]),
-            "page":{"type":"integer","minimum":1},
-            "page_size":{"type":"integer","enum":[25,50,100]}
-        }),
-    )
-}
-fn document_summary() -> Value {
-    schema(
-        &[],
-        json!({"as_of":{"type":"string","format":"date","description":"The day overdue is counted against: today where the company is. Defaults to today in UTC."}}),
-    )
-}
-fn send_invoice() -> Value {
-    schema(
-        &["document_id", "recipient", "subject", "body"],
-        json!({"document_id":identifier(), "recipient":string(254), "subject":string(200), "body":string(16000)}),
-    )
-}
-fn aging() -> Value {
-    complete_pins(schema(
-        &["as_of"],
-        json!({"as_of":day(),"through_entry_number":{"type":"integer","minimum":0},"through_opening_batch_id":{"type":"integer","minimum":0},"through_settlement_number":{"type":"integer","minimum":0},"bucket_days":{"type":"array","items":{"type":"integer","minimum":1,"maximum":36500}}}),
-    ))
-}
-fn payments() -> Value {
-    let mut p = page_fields();
-    p["customer_id"] = identifier();
-    schema(&[], p)
-}
-
 inventory::submit! { Contribution::new(DEFINITIONS,"finance/receivables.operations",Provenance {module:MODULE,source:file!(),line:line!()},&Definitions {
     operations:&[
         Operation {key:"finance.receivables.write_off.accounts",title:"Read bad-debt journal accounts",summary:"Active allowance assets and expense accounts, excluding every current or historical receivables control and every account receipts are paid into.",keywords:&[],capability:VIEW,input:target,output,handler:Handler::Read(&Read::WriteOffAccounts),channels:Channels::Every,step_up:&[]},
@@ -854,7 +644,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/receivables.operatio
         Operation {key:"finance.receivables.customer.get",title:"Read a customer",summary:"Read one customer with its linked company (name, status, tax ID, registration number, email, phone as you may see them) and its own payment terms and availability.",keywords:&[],capability:VIEW,input:customer,output,handler:Handler::Read(&Read::Customer),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.list",title:"List receivables documents",summary:"Read drafts, issued invoices and credit notes, or discarded drafts by identifier with optional filters.",keywords:&[],capability:VIEW,input:documents,output,handler:Handler::Read(&Read::Documents),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.page",title:"Read invoices page",summary:"Read a bounded invoices page after applying source, type, status, customer and search filters, stable sorting, count and offset in SQL. Each issued invoice says where its money is: payment_status (awaiting_payment, part_paid, paid) and days_overdue.",keywords:&["opening","overdue","unpaid","paid"],capability:VIEW,input:document_page,output,handler:Handler::Read(&Read::DocumentPage),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.receivables.document.summary",title:"Read what customers owe in three figures",summary:"Read the count and amount of draft invoices, of issued invoices still owed, and of those past their due date with the oldest days late.",keywords:&["overdue","unpaid","awaiting payment"],capability:VIEW,input:document_summary,output,handler:Handler::Read(&Read::DocumentSummary),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.receivables.document.summary",title:"Read what customers owe in three figures",summary:"Read the count and amount of priced draft invoices, the separate count of foreign drafts not priced yet, issued invoices still owed, and those past their due date with the oldest days late.",keywords:&["overdue","unpaid","awaiting payment"],capability:VIEW,input:document_summary,output,handler:Handler::Read(&Read::DocumentSummary),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.get",title:"Read a receivables document",summary:"Read saved lines, tax and party snapshots, and either current or pinned outstanding and activity.",keywords:&[],capability:VIEW,input:dated_document,output,handler:Handler::Read(&Read::Document),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.payment.list",title:"List receipts",summary:"Read numbered receipts with allocations and reversal, by identifier and optional customer.",keywords:&[],capability:VIEW,input:payments,output,handler:Handler::Read(&Read::Payments),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.payment.get",title:"Read a receipt",summary:"Read the original receipt, its allocations and optional dated reversal.",keywords:&[],capability:VIEW,input:payment,output,handler:Handler::Read(&Read::Payment),channels:Channels::Every,step_up:&[]},
@@ -870,22 +660,9 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/receivables.operatio
         Operation {key:"finance.receivables.draft.update",title:"Change a receivables draft",summary:"Change header or atomically replace lines; omit lines to keep snapshots. Also requires ledger view.",keywords:&[],capability:MANAGE_DOCUMENTS,input:draft_update,output,handler:Handler::SafeWrite(&Write::Draft(true)),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.draft.discard",title:"Discard a receivables draft",summary:"Keep the draft and its lines permanently as discarded, without numbering or posting.",keywords:&[],capability:MANAGE_DOCUMENTS,input:document,output,handler:Handler::SafeWrite(&Write::Discard),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.send",title:"Send an invoice",summary:"Queue an email with the issued invoice PDF.",keywords:&[],capability:ISSUE,input:send_invoice,output,handler:Handler::SafeWrite(&Write::SendInvoice),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.receivables.document.issue",title:"Issue an invoice or credit note",summary:"Freeze the saved draft, number it and post its owned entry atomically. Also requires ledger view and entries.post.",keywords:&[],capability:ISSUE,input:document,output,handler:Handler::SafeWrite(&Write::Issue),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.receivables.document.issue",title:"Issue an invoice or credit note",summary:"Freeze the saved draft, number it and post its owned entry atomically. Also requires ledger view and entries.post.",keywords:&[],capability:ISSUE,input:document_issue,output,handler:Handler::SafeWrite(&Write::Issue),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.payment.record",title:"Record a receipt",summary:"Number and post a fully allocated payment using each invoice's original control. Also requires ledger view and entries.post.",keywords:&[],capability:POST_PAYMENTS,input:payment_record,output,handler:Handler::SafeWrite(&Write::Payment),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.payment.reverse",title:"Reverse a receipt",summary:"Correct a payment once with a dated owned mirror entry and reason. Also requires ledger entries.post, not ledger view.",keywords:&[],capability:POST_PAYMENTS,input:payment_reverse,output,handler:Handler::SafeWrite(&Write::Reverse),channels:Channels::Every,step_up:&[]},
     ],
     guides:&[Guide {key:"finance.receivables",title:"Receivables drafts, issuance and receipts",summary:"Configure, draft, review and issue invoices or credit notes; settle and correct receipts without editing posted evidence.",keywords:&[],capability:VIEW,body:include_str!("../guide.md")}],
 }) }
-
-fn dated_document() -> Value {
-    let mut s = document();
-    s["properties"]["as_of"] = json!({"type":"string","format":"date"});
-    for key in [
-        "through_entry_number",
-        "through_opening_batch_id",
-        "through_settlement_number",
-    ] {
-        s["properties"][key] = json!({"type":"integer","minimum":0});
-    }
-    complete_pins(s)
-}

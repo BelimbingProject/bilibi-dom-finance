@@ -305,7 +305,9 @@ fn credit_schema(action: &str) -> Value {
         "settlement_id":{"type":"integer","minimum":1},
         "cash_account_id":{"type":"integer","minimum":1},
         "effective_date":{"type":"string","format":"date"},
-        "amount":{"type":"string","description":"Positive amount in book minor units."},
+        "amount":{"type":"string","description":"Positive amount in the credit's currency minor units."},
+        "exchange_rate":{"type":"string","maxLength":40},
+        "rate_type":{"type":"string","maxLength":32},
         "reference":{"type":"string","maxLength":100},
         "override_reason":{"type":"string","maxLength":500}
     }})

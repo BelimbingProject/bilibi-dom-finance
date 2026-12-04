@@ -172,21 +172,32 @@ impl Receivables {
             && document.currency_code != "MYR"
             && (seller_sst.sales.is_some() || seller_sst.service.is_some())
         {
-            let currencies = &self.currencies;
-            let amounts = match client.transaction() {
-                Some(sql) => Ringgit::from_currency(sql, scope, currencies, document, date).await?,
-                None => {
-                    Ringgit::from_currency(
-                        client.sql_client().await?,
-                        scope,
-                        currencies,
-                        document,
-                        date,
-                    )
-                    .await?
-                }
-            };
-            Some(amounts)
+            if document.functional_currency_code == "MYR" {
+                document.exchange_rate.map(|rate| Ringgit {
+                    net: document.functional_subtotal.amount(),
+                    tax: document.functional_tax_total.amount(),
+                    total: document.functional_total.amount(),
+                    rate,
+                })
+            } else {
+                let currencies = &self.currencies;
+                let amounts = match client.transaction() {
+                    Some(sql) => {
+                        Ringgit::from_currency(sql, scope, currencies, document, date).await?
+                    }
+                    None => {
+                        Ringgit::from_currency(
+                            client.sql_client().await?,
+                            scope,
+                            currencies,
+                            document,
+                            date,
+                        )
+                        .await?
+                    }
+                };
+                Some(amounts)
+            }
         } else {
             None
         };

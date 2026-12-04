@@ -12,7 +12,9 @@
 //! configured needs both accounts in one `setup.configure`, so the first
 //! choice is kept on the page (never persisted) until the second arrives.
 mod cash_discounts;
+mod dialogs;
 
+use self::dialogs::Dialog;
 use super::{
     format::{self as f, Errors},
     render, Account, Flash, Pages, Written, DENIED, READ_LIMIT,
@@ -22,10 +24,9 @@ use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Alert, Attrs, Badge, BadgeKind, Button, ButtonVariant, Card, Cell, Choice, Combobox,
-    CommitStates, CommitStatus, ConfirmDialog, Facts, Field, FlexRow, Fold, Form, Header, Html,
-    InlineChoice, InlineEdit, InlineField, InlineLongText, InputKind, ListColumns, ModalWidth,
-    PageVariant, SectionHeading, StatusKind, Toggle,
+    params, Alert, Badge, BadgeKind, Button, Card, Cell, Choice, Combobox, CommitStates,
+    CommitStatus, Facts, FlexRow, Fold, Header, Html, InlineChoice, InlineEdit, InlineField,
+    InlineLongText, ListColumns, PageVariant, SectionHeading, StatusKind, Toggle,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -40,18 +41,6 @@ const SERIES_KINDS: [(&str, &str); 3] = [
     ("credit_note", "credit notes"),
     ("payment", "receipts"),
 ];
-
-/// A dialog for a new series or tax code; existing ones are edited in place.
-enum Dialog {
-    Series {
-        values: HashMap<String, String>,
-        errors: Errors,
-    },
-    Tax {
-        values: HashMap<String, String>,
-        errors: Errors,
-    },
-}
 
 pub(super) struct Settings {
     pages: Pages,
@@ -257,6 +246,12 @@ impl Settings {
         match &self.setup {
             Some(setup) if key == "receivable_account_id" => Some(setup.receivable_account_id),
             Some(setup) if key == "cash_discount_account_id" => setup.cash_discount_account_id,
+            Some(setup) if key == "realized_fx_gain_account_id" => {
+                setup.realized_fx_gain_account_id
+            }
+            Some(setup) if key == "realized_fx_loss_account_id" => {
+                setup.realized_fx_loss_account_id
+            }
             Some(setup) => Some(setup.income_account_id),
             None => self.pending.get(key).copied(),
         }
@@ -286,14 +281,20 @@ impl Settings {
         }
         let waiting = self.setup.is_none() && current.is_some();
         field = field.hint(if waiting {
-            format!(
-                "Chosen. Both accounts are saved together once the {} is chosen too.",
-                if key == "receivable_account_id" {
-                    "default income account"
-                } else {
-                    "receivable account"
+            match key {
+                "receivable_account_id" => {
+                    "Chosen. Both accounts are saved together once the default income account is chosen too."
+                        .to_owned()
                 }
-            )
+                "income_account_id" => {
+                    "Chosen. Both accounts are saved together once the receivable account is chosen too."
+                        .to_owned()
+                }
+                _ => {
+                    "Chosen. Saved once both the receivable account and default income account are chosen."
+                        .to_owned()
+                }
+            }
         } else if key == "receivable_account_id" && self.receipts_cut {
             format!(
                 "{hint} Only the first {READ_LIMIT} receipts were checked for accounts receipts are paid into; the ledger refuses such an account."
@@ -313,7 +314,12 @@ impl Settings {
             .value(current.map(|id| id.to_string()).unwrap_or_default())
             .options(if key == "receivable_account_id" {
                 self.receivable_choices()
-            } else if key == "cash_discount_account_id" {
+            } else if matches!(
+                key,
+                "cash_discount_account_id"
+                    | "realized_fx_gain_account_id"
+                    | "realized_fx_loss_account_id"
+            ) {
                 cash_discounts::CashDiscounts::discount_account_choices(&self.accounts, false)
             } else {
                 self.account_choices(kind)
@@ -503,6 +509,18 @@ impl Settings {
                     "Cash discount account",
                     "income",
                     "Optional income or expense account used for early-payment cash discounts when a term does not set its own.",
+                )?,
+                self.default_fact(
+                    "realized_fx_gain_account_id",
+                    "Realized FX gain account",
+                    "income",
+                    "Optional income or expense account credited when a foreign-currency settlement realizes an exchange gain.",
+                )?,
+                self.default_fact(
+                    "realized_fx_loss_account_id",
+                    "Realized FX loss account",
+                    "expense",
+                    "Optional expense or income account debited when a foreign-currency settlement realizes an exchange loss.",
                 )?,
             ],
         })?);
@@ -782,6 +800,8 @@ impl Settings {
                     Cell::text(match c.field.as_str() {
                         "income_account_id" => "Default income account",
                         "cash_discount_account_id" => "Cash discount account",
+                        "realized_fx_gain_account_id" => "Realized FX gain account",
+                        "realized_fx_loss_account_id" => "Realized FX loss account",
                         _ => "Receivable account",
                     }),
                 )
@@ -823,173 +843,6 @@ impl Settings {
         })
     }
 
-    /// The confirmation before the receivable account is changed: the new
-    /// account applies to new invoices only.
-    fn switch_dialog(&self) -> Result<Option<Html>> {
-        let (Some(setup), Some(picked)) = (&self.setup, self.switching) else {
-            return Ok(None);
-        };
-        let named = |id: i64| {
-            self.accounts.iter().find(|a| a.id == id).map_or_else(
-                || "an account that is not shown".into(),
-                Account::choice_label,
-            )
-        };
-        render(ConfirmDialog {
-            id: "receivables-receivable-confirm",
-            consequence: &format!(
-                "Change the receivable account from {} to {}?",
-                named(setup.receivable_account_id),
-                named(picked)
-            ),
-            detail: "It applies to new invoices only. Invoices already issued keep the receivable account they were issued with.",
-            confirm: "Change account",
-            working: "Changing…",
-            confirm_event: "confirm_receivable",
-            cancel_event: "cancel_receivable",
-        })
-        .map(Some)
-    }
-
-    fn dialog_html(&self) -> Result<Option<Html>> {
-        let Some(dialog) = &self.dialog else {
-            return Ok(None);
-        };
-        let (title, kind, fixed, values, errors) = match dialog {
-            Dialog::Series { values, errors } => (
-                "Add numbering series",
-                "series",
-                "Code, use, prefix and digits cannot be changed after saving.",
-                values,
-                errors,
-            ),
-            Dialog::Tax { values, errors } => (
-                "Add tax code",
-                "tax",
-                "Code and rate cannot be changed after saving.",
-                values,
-                errors,
-            ),
-        };
-        let description = format!("{}. {fixed}", self.company);
-        let value = |key: &str| values.get(key).cloned().unwrap_or_default();
-        let specs = std::cell::RefCell::new(Vec::<(String, String)>::new());
-        let mut body = Html::EMPTY;
-        let field = |key: &str, label: &str| -> Field {
-            specs.borrow_mut().push((key.to_owned(), label.to_owned()));
-            Field::in_form(kind, key)
-                .id(format!("receivables-{kind}-{key}"))
-                .label(label)
-                .value(value(key))
-                .errors(errors.under(key, label))
-        };
-        if kind == "series" {
-            body.push(&render(
-                field("code", "Code")
-                    .attr("maxlength", "50")
-                    .required()
-                    .hint("A short identifier, such as INV."),
-            )?);
-            body.push(&render(
-                field("name", "Name").attr("maxlength", "200").required(),
-            )?);
-            body.push(&render(
-                field("kind", "Used for")
-                    .kind(InputKind::Select)
-                    .options(vec![
-                        Choice::new("Invoices", "invoice"),
-                        Choice::new("Credit notes", "credit_note"),
-                        Choice::new("Receipts", "payment"),
-                    ])
-                    .prompt("Choose what it numbers")
-                    .required(),
-            )?);
-            body.push(&render(
-                field("prefix", "Prefix")
-                    .attr("maxlength", "20")
-                    .hint("Printed before the number, such as INV-."),
-            )?);
-            body.push(&render(
-                field("number_width", "Digits")
-                    .kind(InputKind::Number)
-                    .attr("min", "1")
-                    .attr("max", "12")
-                    .hint("Numbers are padded to this many digits: prefix INV- with 5 digits gives INV-00001, then INV-00002. Empty means no padding: INV-1."),
-            )?);
-        } else {
-            body.push(&render(
-                field("code", "Code")
-                    .attr("maxlength", "50")
-                    .required()
-                    .hint("A short identifier, such as SST."),
-            )?);
-            body.push(&render(
-                field("name", "Name").attr("maxlength", "200").required(),
-            )?);
-            body.push(&render(
-                field("rate", "Rate (percent)")
-                    .attr("inputmode", "decimal")
-                    .required()
-                    .hint("6 means 6%."),
-            )?);
-            let account = field("account_id", "Tax account");
-            body.push(&render(
-                Combobox::new(account.id.clone(), account.name.clone())
-                    .label("Tax account *")
-                    .aria_label("Tax account")
-                    .value(account.value.clone())
-                    .placeholder("Search liability accounts")
-                    .options(self.account_choices("liability"))
-                    .errors(account.errors.clone())
-                    .attrs(Attrs { required: true, ..Attrs::default() })
-                    .hint("Records tax payable to the tax authority. Tax timing depends on the tax type and applicable basis. Choosing an account does not determine your tax treatment."),
-            )?);
-        }
-        let labels: Vec<_> = specs
-            .borrow()
-            .iter()
-            .map(|(k, l)| (k.clone(), format!("receivables-{kind}-{k}"), l.clone()))
-            .collect();
-        let mut inner = render(errors.summary(&format!("receivables-{kind}-errors"), &labels))?;
-        inner.push(&body);
-        let mut actions = render(Button {
-            id: &format!("receivables-{kind}-cancel"),
-            button_type: "button",
-            event: "cancel_dialog",
-            body: Html::text("Cancel"),
-            ..Button::default()
-        })?;
-        actions.push(&render(Button {
-            id: &format!("receivables-{kind}-save"),
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            working: "Saving…",
-            body: Html::text("Save"),
-            ..Button::default()
-        })?);
-        let form = render(Form {
-            id: &format!("receivables-{kind}-form"),
-            event: if kind == "series" {
-                "save_series"
-            } else {
-                "save_tax"
-            },
-            change: false,
-            class: "mt-4",
-            body: inner,
-            actions: f::actions(actions)?,
-        })?;
-        Ok(Some(f::modal(
-            &format!("receivables-{kind}"),
-            title,
-            &description,
-            "cancel_dialog",
-            ModalWidth::Narrow,
-            &self.flash,
-            form,
-        )?))
-    }
-
     /// One default account chosen in place. With the setup configured it is
     /// saved alone; before that it waits on the page until both are chosen,
     /// then both go in one `setup.configure`, so nothing half-set is kept.
@@ -1004,11 +857,15 @@ impl Settings {
             Some("receivable_account_id") => "receivable_account_id",
             Some("income_account_id") => "income_account_id",
             Some("cash_discount_account_id") => "cash_discount_account_id",
+            Some("realized_fx_gain_account_id") => "realized_fx_gain_account_id",
+            Some("realized_fx_loss_account_id") => "realized_fx_loss_account_id",
             _ => return Err(Error::Invalid),
         };
         let label = match key {
             "receivable_account_id" => "Receivable account",
             "cash_discount_account_id" => "Cash discount account",
+            "realized_fx_gain_account_id" => "Realized FX gain account",
+            "realized_fx_loss_account_id" => "Realized FX loss account",
             _ => "Default income account",
         };
         let submitted = v["value"].as_str().ok_or(Error::Invalid)?.trim().to_owned();
@@ -1059,6 +916,12 @@ impl Settings {
         let mut payload = json!({"receivable_account_id": receivable, "income_account_id": income});
         if let Some(discount) = self.pending.get("cash_discount_account_id").copied() {
             payload["cash_discount_account_id"] = json!(discount);
+        }
+        if let Some(fx_gain) = self.pending.get("realized_fx_gain_account_id").copied() {
+            payload["realized_fx_gain_account_id"] = json!(fx_gain);
+        }
+        if let Some(fx_loss) = self.pending.get("realized_fx_loss_account_id").copied() {
+            payload["realized_fx_loss_account_id"] = json!(fx_loss);
         }
         let written = self
             .pages
@@ -1233,114 +1096,6 @@ impl Settings {
             .await?;
         self.statuses
             .put(key, f::commit_status(&written, field, label, &shown));
-        Ok(())
-    }
-
-    /// The dialog's new series or tax code.
-    async fn save_new(
-        &mut self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-        credential: &str,
-        series: bool,
-        v: &Value,
-    ) -> Result<()> {
-        let form = params::form_values_checked(
-            v,
-            if series { "series" } else { "tax" },
-            params::FIELD_LIMIT,
-        )
-        .map_err(bilibi_database::Error::refused)?;
-        let (keys, contract): (&[&str], _) = match &self.dialog {
-            Some(Dialog::Series { .. }) if series => (
-                &["code", "name", "kind", "prefix"][..],
-                "finance.receivables.series.create",
-            ),
-            Some(Dialog::Tax { .. }) if !series => (
-                &["code", "name", "rate"][..],
-                "finance.receivables.tax_code.create",
-            ),
-            _ => return Err(Error::Invalid),
-        };
-        let mut input = json!({});
-        let mut local = Errors::default();
-        for key in keys {
-            // A prefix is the one text that keeps its spaces.
-            let text = if *key == "prefix" {
-                form.get(*key).map_or("", String::as_str)
-            } else {
-                f::posted(&form, key)
-            };
-            f::put(&mut input, key, text);
-        }
-        input["active"] = json!(true);
-        if series {
-            match f::posted(&form, "number_width") {
-                "" => {}
-                w => match w.parse::<i64>() {
-                    Ok(n) => input["number_width"] = json!(n),
-                    Err(_) => local
-                        .0
-                        .entry("number_width".into())
-                        .or_default()
-                        .push("must be a whole number".into()),
-                },
-            }
-        } else if let Ok(account) = f::posted(&form, "account_id").parse::<i64>() {
-            input["account_id"] = json!(account);
-        } else {
-            local
-                .0
-                .entry("account_id".into())
-                .or_default()
-                .push("can't be blank".into());
-        }
-        let restore = |this: &mut Self, errors: Errors, form: HashMap<String, String>| {
-            this.dialog = Some(if series {
-                Dialog::Series {
-                    values: form,
-                    errors,
-                }
-            } else {
-                Dialog::Tax {
-                    values: form,
-                    errors,
-                }
-            });
-        };
-        if !local.is_empty() {
-            restore(self, local, form);
-            return Ok(());
-        }
-        let event = if series { "save_series" } else { "save_tax" };
-        match self
-            .pages
-            .write(db, scope, credential, event, contract, input)
-            .await?
-        {
-            Written::Done(_) => {
-                self.dialog = None;
-                self.flash.set(
-                    StatusKind::Success,
-                    if series {
-                        "Numbering series saved."
-                    } else {
-                        "Tax code saved."
-                    },
-                );
-            }
-            Written::Invalid(fields) => restore(self, Errors(fields), form),
-            Written::Refused(message) => {
-                self.dialog = None;
-                self.flash.set(
-                    StatusKind::Error,
-                    super::worded(
-                        message,
-                        "You do not have permission to change the receivables setup.",
-                    ),
-                );
-            }
-        }
         Ok(())
     }
 

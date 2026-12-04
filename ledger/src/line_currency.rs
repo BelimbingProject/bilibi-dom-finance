@@ -20,8 +20,9 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 /// Whether a line currency validation allows ISO-withdrawn currencies
-/// (true when reversing a historical entry or approving an already-submitted
-/// journal; false when submitting or posting new transactions).
+/// (true when reversing a historical entry, approving an already-submitted
+/// journal, or posting an already-saved record; false for a newly chosen
+/// currency).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CurrencyPolicy {
     CurrentOnly,
@@ -322,7 +323,7 @@ pub(crate) async fn mark_used_on(
         .collect();
     for code in foreign {
         if let Err(err) =
-            currency::choose_on_field(tx, scope, code, "transaction_currency_code").await?
+            currency::mark_used_on_field(tx, scope, code, "transaction_currency_code").await?
         {
             return Err(LedgerError::Invalid(vec![err]));
         }
