@@ -12,10 +12,9 @@
 //! company administrator who holds it and a desk in the company can view and
 //! edit credentials and the certificate on the Settings screen without
 //! `base.settings.global.manage`. The client secrets, certificate and private
-//! key are encrypted settings: masked on screen and revealable only through
-//! Base Settings' password-checked reveal. Nothing here reads a secret back:
-//! the facade asks Base Settings for the masked value and learns only whether
-//! one is set.
+//! key are encrypted settings, masked on screen and write-only. Nothing here
+//! reads a secret back: the facade asks Base Settings for the masked value
+//! and learns only whether one is set.
 //!
 //! Each company registers with the authority and holds its own certificate; no
 //! value has a default that names a country, a tax number or a credential. The
