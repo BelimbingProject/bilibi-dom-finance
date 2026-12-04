@@ -513,6 +513,7 @@ impl Write {
                         None,
                         entries::Inactive::Listed(&[]),
                         policy,
+                        true,
                     )
                     .await?
                     .map_err(LedgerError::Invalid)?;
@@ -701,6 +702,7 @@ impl Write {
                             None,
                             entries::Inactive::Any,
                             line_currency::CurrencyPolicy::AllowWithdrawn,
+                            false,
                         )
                         .await?
                         .map_err(LedgerError::Invalid)?,
@@ -1495,7 +1497,8 @@ fn line_schema() -> Value {
                 "transaction_debit": string(25),
                 "transaction_credit": string(25),
                 "balance": balance(),
-                "description": string(500)
+                "description": string(500),
+                "dimensions": {"type":"array","description":"Active analytical dimension values for this line. Checked against the account's requirement rules when the journal is submitted and again when it posts.","items":{"type":"object","required":["dimension_id","value_id"],"properties":{"dimension_id":identifier(),"value_id":identifier()}}}
             }
         }
     })

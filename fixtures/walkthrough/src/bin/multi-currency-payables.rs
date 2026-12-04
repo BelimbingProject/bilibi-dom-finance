@@ -219,6 +219,8 @@ async fn main() -> Outcome<()> {
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },
@@ -263,6 +265,8 @@ async fn main() -> Outcome<()> {
                         external_order_line_id: None,
                         order_line_id: None,
                         quantity: None,
+
+                        dimensions: Vec::new(),
                     },
                     DocumentLineInput {
                         description: "Batch B".into(),
@@ -272,6 +276,8 @@ async fn main() -> Outcome<()> {
                         external_order_line_id: None,
                         order_line_id: None,
                         quantity: None,
+
+                        dimensions: Vec::new(),
                     },
                     DocumentLineInput {
                         description: "Batch C".into(),
@@ -281,6 +287,8 @@ async fn main() -> Outcome<()> {
                         external_order_line_id: None,
                         order_line_id: None,
                         quantity: None,
+
+                        dimensions: Vec::new(),
                     },
                 ],
                 tax_lines: None,
@@ -314,6 +322,8 @@ async fn main() -> Outcome<()> {
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },
@@ -348,6 +358,8 @@ async fn main() -> Outcome<()> {
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },
@@ -378,6 +390,8 @@ async fn main() -> Outcome<()> {
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },
@@ -421,6 +435,8 @@ async fn main() -> Outcome<()> {
                         external_order_line_id: None,
                         order_line_id: Some(77001),
                         quantity: Some(dec("5")),
+
+                        dimensions: Vec::new(),
                     }],
                     tax_lines: None,
                 },
@@ -634,6 +650,8 @@ async fn main() -> Outcome<()> {
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },

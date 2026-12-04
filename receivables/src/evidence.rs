@@ -339,6 +339,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "tax_rate",
             "tax_amount",
             "quantity",
+            "dimensions",
         ],
     ),
     (

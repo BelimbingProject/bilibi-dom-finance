@@ -419,6 +419,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             exchange_rate: None,
             transaction_debit: None,
             transaction_credit: None,
+            dimensions: Vec::new(),
         })
         .collect();
     for line in &mut lines {

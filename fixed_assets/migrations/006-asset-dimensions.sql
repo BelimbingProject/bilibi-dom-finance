@@ -1,0 +1,32 @@
+-- finance/fixed_assets 006: analytical dimension tags stored on an asset.
+--
+-- Registration keeps the tags from the caller, or the source line's tags when
+-- the caller omits them. Depreciation and disposal copy those tags onto the
+-- lines they post. The acquisition entry itself is left unchanged.
+
+ALTER TABLE finance_fixed_assets_assets
+  ADD COLUMN dimensions jsonb;
+
+CREATE FUNCTION finance_fixed_assets_default_asset_dimensions() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.dimensions IS NULL THEN
+    NEW.dimensions := '[]'::jsonb;
+  END IF;
+  IF jsonb_typeof(NEW.dimensions) <> 'array' THEN
+    RAISE EXCEPTION 'asset dimensions must be a list' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER finance_fixed_assets_assets_dimensions
+  BEFORE INSERT ON finance_fixed_assets_assets
+  FOR EACH ROW EXECUTE FUNCTION finance_fixed_assets_default_asset_dimensions();
+
+ALTER TABLE finance_fixed_assets_assets
+  ALTER COLUMN dimensions SET NOT NULL;
+
+ALTER TABLE finance_fixed_assets_assets
+  ADD CONSTRAINT finance_fixed_assets_assets_dimensions_array
+  CHECK (jsonb_typeof(dimensions) = 'array');

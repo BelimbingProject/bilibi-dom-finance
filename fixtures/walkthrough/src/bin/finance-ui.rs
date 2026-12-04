@@ -550,6 +550,8 @@ async fn main() -> Outcome<()> {
                         external_order_line_id: None,
                         order_line_id: None,
                         quantity: None,
+
+                        dimensions: Vec::new(),
                     }],
                     tax_lines: None,
                 },
@@ -633,6 +635,8 @@ async fn main() -> Outcome<()> {
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },
@@ -704,6 +708,8 @@ async fn main() -> Outcome<()> {
                 method: None,
                 life_months: None,
                 annual_rate: None,
+
+                dimensions: Vec::new(),
             },
         )
         .await?;

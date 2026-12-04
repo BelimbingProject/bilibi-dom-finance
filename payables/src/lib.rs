@@ -63,7 +63,7 @@ mod web;
 
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Error, MutationTransaction};
-use bilibi_finance_ledger::{FieldError, Ledger, LedgerError, Money};
+use bilibi_finance_ledger::{FieldError, Ledger, LedgerError, LineDimensionTag, Money};
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_tenancy::Scope;
 pub use contributions::{
@@ -99,6 +99,7 @@ inventory::submit! { Module {
             ("finance-payables-011-drop-vendor-keys", include_str!("../migrations/011-drop-vendor-keys.sql")),
             ("finance-payables-012-payment-batches", include_str!("../migrations/012-payment-batches.sql")),
             ("finance-payables-013-multi-currency", include_str!("../migrations/013-multi-currency.sql")),
+            ("finance-payables-014-line-dimensions", include_str!("../migrations/014-line-dimensions.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
@@ -301,6 +302,8 @@ pub struct DocumentLineInput {
     pub external_order_line_id: Option<String>,
     pub order_line_id: Option<i64>,
     pub quantity: Option<Decimal>,
+    /// Active dimension values for this expense line. Empty when it has none.
+    pub dimensions: Vec<LineDimensionTag>,
 }
 #[derive(Clone, Debug)]
 pub struct TaxAmountInput {
@@ -321,6 +324,9 @@ pub struct DocumentLine {
     pub external_order_line_id: Option<String>,
     pub order_line_id: Option<i64>,
     pub quantity: Option<Decimal>,
+    /// Active dimension values stored with this expense line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<LineDimensionTag>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaxLine {

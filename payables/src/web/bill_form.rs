@@ -33,6 +33,23 @@ struct Line {
     /// What the vendor's defaults last put in `account` and `tax`.
     filled_account: String,
     filled_tax: String,
+    /// Chosen value id for each dimension, as the combobox posted it.
+    tags: BTreeMap<i64, String>,
+}
+
+/// One active analytical dimension and the values a bill line may carry.
+#[derive(Clone)]
+struct DimensionOffer {
+    id: i64,
+    name: String,
+    values: Vec<DimensionValueOffer>,
+}
+
+#[derive(Clone)]
+struct DimensionValueOffer {
+    id: i64,
+    name: String,
+    code: String,
 }
 
 #[derive(Default)]
@@ -81,6 +98,7 @@ pub(super) struct BillForm {
     units: Option<MinorUnits>,
     currency: String,
     unavailable: Option<&'static str>,
+    dimensions: Vec<DimensionOffer>,
 }
 
 impl BillForm {
@@ -104,6 +122,7 @@ impl BillForm {
             units: None,
             currency: String::new(),
             unavailable: None,
+            dimensions: Vec::new(),
         })
     }
 
@@ -171,6 +190,7 @@ impl BillForm {
                 a.postable() && matches!(a.account_type, AccountType::Asset | AccountType::Expense)
             })
             .collect();
+        self.dimensions = dimension_offers(&self.pages, db, scope).await;
         self.taxes = self
             .pages
             .payables
@@ -276,6 +296,9 @@ impl BillForm {
                     line.account = l.account_id.to_string();
                     line.tax = l.tax_code_id.map(|t| t.to_string()).unwrap_or_default();
                     line.amount = l.amount.shown(doc_units);
+                    for tag in &l.dimensions {
+                        line.tags.insert(tag.dimension_id, tag.value_id.to_string());
+                    }
                 }
             }
             (Some(b), true) => {
@@ -326,6 +349,13 @@ impl BillForm {
                     "account" => line.account = text.into(),
                     "tax" => line.tax = text.into(),
                     "amount" => line.amount = text.into(),
+                    field if field.starts_with("dim_") => {
+                        if let Ok(id) = field.trim_start_matches("dim_").parse::<i64>() {
+                            if !text.trim().is_empty() {
+                                line.tags.insert(id, text.into());
+                            }
+                        }
+                    }
                     _ => {}
                 }
             } else {
@@ -488,6 +518,18 @@ impl BillForm {
                 if !l.amount.trim().is_empty() {
                     line["amount"] = json!(l.amount.trim());
                 }
+                let tags: Vec<Value> = l
+                    .tags
+                    .iter()
+                    .filter_map(|(dimension_id, value)| {
+                        let value_id = value.parse::<i64>().ok()?;
+                        (value_id > 0)
+                            .then(|| json!({"dimension_id": dimension_id, "value_id": value_id}))
+                    })
+                    .collect();
+                if !tags.is_empty() {
+                    line["dimensions"] = json!(tags);
+                }
                 line
             })
             .collect::<Vec<_>>());
@@ -555,10 +597,14 @@ impl BillForm {
                 let (index, field) = rest.split_once('.')?;
                 let line = self.draft.lines.get(index.parse::<usize>().ok()?)?;
                 let (element, label) = match field {
-                    "description" => ("description", "description"),
-                    "account_id" => ("account", "account"),
-                    "tax_code_id" => ("tax", "tax code"),
-                    "amount" => ("amount", "amount"),
+                    "description" => ("description".to_owned(), "description".to_owned()),
+                    "account_id" => ("account".to_owned(), "account".to_owned()),
+                    "tax_code_id" => ("tax".to_owned(), "tax code".to_owned()),
+                    "amount" => ("amount".to_owned(), "amount".to_owned()),
+                    "dimensions" => {
+                        let offer = self.dimensions.first()?;
+                        (format!("dim-{}", offer.id), offer.name.to_lowercase())
+                    }
                     _ => return None,
                 };
                 Some((
@@ -868,6 +914,35 @@ impl BillForm {
                     .attr("inputmode", "decimal")
                     .attr("data-debounce", "400")
                     .required(),
+                dimensions: self
+                    .dimensions
+                    .iter()
+                    .map(|offer| {
+                        let selected = l.tags.get(&offer.id).map(String::as_str).unwrap_or("");
+                        let mut options: Vec<Choice> = offer
+                            .values
+                            .iter()
+                            .map(|value| {
+                                Choice::new(&value.name, value.id.to_string()).detail(&value.code)
+                            })
+                            .collect();
+                        if !selected.is_empty()
+                            && options.iter().all(|choice| choice.value != selected)
+                        {
+                            options.insert(0, Choice::new(selected, selected));
+                        }
+                        Combobox::new(
+                            at(&format!("dim-{}", offer.id)),
+                            format!("{PREFIX}[line_{}_dim_{}]", l.id, offer.id),
+                        )
+                        .label(&offer.name)
+                        .aria_label(&offer.name)
+                        .placeholder("None")
+                        .options(options)
+                        .value(selected)
+                        .errors(self.errors_for(&at(&format!("dim-{}", offer.id))))
+                    })
+                    .collect(),
                 remove: if d.lines.len() > 1 {
                     Some(render(Button {
                         id: &at("remove"),
@@ -1069,6 +1144,73 @@ fn put(v: &mut Value, key: &str, text: &str) {
     }
 }
 
+/// Active dimensions and their active values. A refused catalog read leaves
+/// the bill form without tag choices; posting still checks required rules.
+async fn dimension_offers(
+    pages: &Pages,
+    db: &mut bilibi_database::Db,
+    scope: &Scope,
+) -> Vec<DimensionOffer> {
+    let Some(company) = company(scope) else {
+        return Vec::new();
+    };
+    let Ok(listed) = pages
+        .contracts
+        .read(
+            db,
+            scope,
+            "finance.ledger.dimension.list",
+            &json!({"company_id": company}),
+        )
+        .await
+    else {
+        return Vec::new();
+    };
+    let mut offers = Vec::new();
+    for record in listed["result"]["records"].as_array().into_iter().flatten() {
+        if record["is_active"] != json!(true) {
+            continue;
+        }
+        let Some(id) = record["id"].as_i64() else {
+            continue;
+        };
+        let Ok(detail) = pages
+            .contracts
+            .read(
+                db,
+                scope,
+                "finance.ledger.dimension.get",
+                &json!({"company_id": company, "dimension_id": id}),
+            )
+            .await
+        else {
+            return offers;
+        };
+        let mut values = Vec::new();
+        for row in detail["result"]["values"].as_array().into_iter().flatten() {
+            if row["is_active"] != json!(true) {
+                continue;
+            }
+            let Some(value_id) = row["id"].as_i64() else {
+                continue;
+            };
+            values.push(DimensionValueOffer {
+                id: value_id,
+                name: row["name"].as_str().unwrap_or("Value").to_owned(),
+                code: row["code"].as_str().unwrap_or("").to_owned(),
+            });
+        }
+        values.sort_by(|left, right| left.name.cmp(&right.name));
+        offers.push(DimensionOffer {
+            id,
+            name: record["name"].as_str().unwrap_or("Dimension").to_owned(),
+            values,
+        });
+    }
+    offers.sort_by(|left, right| left.name.cmp(&right.name));
+    offers
+}
+
 fn plain(title: &'static str, value: &str) -> Fact<'static> {
     Fact {
         title,
@@ -1084,6 +1226,7 @@ struct LineView {
     account: Combobox,
     tax: Field,
     amount: Field,
+    dimensions: Vec<Combobox>,
     remove: Option<Html>,
 }
 

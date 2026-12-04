@@ -169,10 +169,13 @@ fn calculate_line(
     } else {
         Money::ZERO
     };
+    let dimensions = bilibi_finance_ledger::parse_dimension_tags(input.get("dimensions"))
+        .map_err(|message| invalid("dimensions", message))?;
     line["line_number"] = json!(number);
     line["amount"] = json!(amount);
     line["tax_rate"] = json!(rate);
     line["tax_amount"] = json!(tax);
+    line["dimensions"] = json!(dimensions);
     Ok(line)
 }
 

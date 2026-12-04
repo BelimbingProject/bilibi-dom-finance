@@ -8,8 +8,8 @@
 //! amounts against the transaction currency's minor units, enforce positive
 //! rates and side matching, and mark foreign currencies used on commit.
 use crate::{
-    currency, entries::ValidEntry, exchange_rates, Book, FieldError, LedgerError, MinorUnits,
-    Money, MoneyError, NewEntry, NewLine, Result,
+    currency, entries::ValidEntry, exchange_rates, Book, FieldError, LedgerError, LineDimensionTag,
+    MinorUnits, Money, MoneyError, NewEntry, NewLine, Result,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::MutationTransaction;
@@ -331,6 +331,12 @@ pub(crate) async fn mark_used_on(
     Ok(())
 }
 
+fn parse_line_dimensions(line: &Value, number: usize) -> Result<Vec<LineDimensionTag>> {
+    crate::dimensions::parse_dimension_tags(line.get("dimensions")).map_err(|message| {
+        LedgerError::Invalid(vec![FieldError::new("dimensions", message).on_line(number)])
+    })
+}
+
 /// Parses and resolves an agent contract's `journal.submit` / `journal.replace`
 /// input into a [`NewEntry`], supporting optional foreign-currency lines,
 /// company exchange-rate lookup via `rate_type`, automatic functional-currency
@@ -577,6 +583,7 @@ pub(crate) async fn resolve_contract_entry(
             exchange_rate,
             transaction_debit: txn_debit,
             transaction_credit: txn_credit,
+            dimensions: parse_line_dimensions(line, number)?,
         });
     }
 

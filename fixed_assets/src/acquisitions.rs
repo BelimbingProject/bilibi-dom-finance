@@ -2,7 +2,7 @@
 //! with source reversal and duplicate registration. Sources keep their owners.
 use crate::*;
 use bilibi_database::Db;
-use bilibi_finance_ledger::Entry;
+use bilibi_finance_ledger::{Entry, LineDimensionTag};
 use jiff::ToSpan;
 use serde_json::json;
 use store::Table;
@@ -145,7 +145,26 @@ impl FixedAssets {
             .checked_add((a.life_months - 1).months())
             .map_err(|_| invalid("in_service_date", "is invalid"))?;
 
-        let values = json!({"category_revision_id":revision.id,"description":description,"acquisition_date":entry.entry_date.to_string(),"in_service_date":input.in_service_date.to_string(),"cost":cost,"residual_value":residual,"method":a.method,"life_months":a.life_months,"annual_rate":a.annual_rate,"entry_id":entry.id,"entry_number":entry.entry_number,"entry_line_number":line_number,"bill_id":bill.then_some(source_id),"bill_line_number":bill.then_some(line_number)});
+        let copied = entry
+            .lines
+            .iter()
+            .find(|line| line.line_number == line_number)
+            .map(|line| {
+                line.dimensions
+                    .iter()
+                    .map(|tag| LineDimensionTag {
+                        dimension_id: tag.dimension_id,
+                        value_id: tag.value_id,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let dimensions = if input.dimensions.is_empty() {
+            copied
+        } else {
+            input.dimensions.clone()
+        };
+        let values = json!({"category_revision_id":revision.id,"description":description,"acquisition_date":entry.entry_date.to_string(),"in_service_date":input.in_service_date.to_string(),"cost":cost,"residual_value":residual,"method":a.method,"life_months":a.life_months,"annual_rate":a.annual_rate,"entry_id":entry.id,"entry_number":entry.entry_number,"entry_line_number":line_number,"bill_id":bill.then_some(source_id),"bill_line_number":bill.then_some(line_number),"dimensions":dimensions});
         Ok(values)
     }
     pub(super) async fn acquire_on(

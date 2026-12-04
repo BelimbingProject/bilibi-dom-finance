@@ -127,6 +127,8 @@ async fn main() -> Outcome<()> {
                 external_order_line_id: order.is_none().then(|| "PO-REF-17".into()),
                 order_line_id: order,
                 quantity: order.map(|_| rust_decimal::Decimal::from(9)),
+
+                dimensions: Vec::new(),
             }],
             tax_lines: None,
         })

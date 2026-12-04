@@ -450,6 +450,7 @@ async fn main() -> Outcome<()> {
                             exchange_rate: Some(dec("4.42")),
                             transaction_debit: None,
                             transaction_credit: Some(dec("100.00")),
+                            dimensions: Vec::new(),
                         },
                         NewLine::credit(sales, Money::parse("442.00", units)?),
                     ],

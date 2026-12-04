@@ -9,8 +9,11 @@
 //! exported in [`crate::Ledger::evidence_page`], and
 //! [`Ledger::validate_line_dimensions`] exposes a standalone catalog validator.
 //!
-//! Configuration catalog only: journal, entry, and subledger posting paths do
-//! not yet accept, enforce, or persist analytical dimension tags.
+//! Posting stores one value of each dimension on a journal line and on the
+//! entry line it becomes. [`crate::entries`] checks the catalog in the same
+//! transaction as the post. A reversal copies the stored tags and does not
+//! re-check them.
+mod assignments;
 mod evaluator;
 mod operations;
 mod schemas;
@@ -18,9 +21,14 @@ mod store;
 mod types;
 mod validation;
 
+pub(crate) use assignments::{
+    enforce as enforce_line_dimensions, for_entries as entry_line_dimensions,
+    for_journals as journal_line_dimensions, insert_entry_line, insert_journal_line, tags_of,
+    TaggedLine,
+};
 pub use evaluator::{
-    evaluate_account_rules, validate_line_dimensions_pure, AccountDimensionRequirement,
-    LineDimensionTag,
+    evaluate_account_rules, parse_dimension_tags, validate_line_dimensions_pure,
+    AccountDimensionRequirement, LineDimensionTag,
 };
 pub(crate) use evaluator::{evaluate_for_account_on, validate_line_dimensions_on};
 pub(crate) use store::{
@@ -28,8 +36,9 @@ pub(crate) use store::{
 };
 pub use types::{
     Dimension, DimensionChange, DimensionRequirement, DimensionRule, DimensionRuleChange,
-    DimensionRuleTarget, DimensionSummary, DimensionValue, DimensionValueChange, NewDimension,
-    NewDimensionRule, NewDimensionValue, DEFAULT_RULE_PRIORITY,
+    DimensionRuleTarget, DimensionSummary, DimensionValue, DimensionValueChange,
+    LineDimensionAssignment, NewDimension, NewDimensionRule, NewDimensionValue,
+    DEFAULT_RULE_PRIORITY,
 };
 pub(crate) use validation::{
     validate_dimension_change, validate_new_dimension, validate_new_rule, validate_new_value,
@@ -214,7 +223,8 @@ impl Ledger {
     }
 
     /// Deactivates a dimension (`finance.ledger.dimensions.manage`) without
-    /// deleting its values or rules. Posting paths do not yet use the catalog.
+    /// deleting its values or rules. A deactivated dimension is not offered
+    /// on a new posting. A reversal keeps the values the original line stored.
     pub async fn deactivate_dimension(
         &self,
         db: &mut Db,
@@ -379,9 +389,10 @@ impl Ledger {
         Ok(updated)
     }
 
-    /// Deactivates a dimension value (`finance.ledger.dimensions.manage`) in
-    /// the catalog without deleting the row. Posting paths do not yet enforce
-    /// or store dimension values.
+    /// Deactivates a dimension value (`finance.ledger.dimensions.manage`)
+    /// without deleting the row. A deactivated value cannot be chosen on a
+    /// new posting. A reversal keeps a value that was active when the
+    /// original line posted.
     pub async fn deactivate_dimension_value(
         &self,
         db: &mut Db,
@@ -600,8 +611,8 @@ impl Ledger {
     }
 
     /// Returns the active analytical dimensions configured as required for
-    /// `account_id` (`finance.ledger.view`). Catalog evaluation only; posting
-    /// paths do not yet enforce dimension rules.
+    /// `account_id` (`finance.ledger.view`). Posting checks the same rules
+    /// when a line is recorded.
     pub async fn required_dimensions_for_account(
         &self,
         db: &Db,
@@ -619,8 +630,9 @@ impl Ledger {
 
     /// Evaluates candidate analytical dimension tags against the company's
     /// active dimensions, active values, and account rules
-    /// (`finance.ledger.view`). Standalone catalog validator only; journal,
-    /// entry, and subledger posting paths do not yet call it or persist tags.
+    /// (`finance.ledger.view`). Posting runs the same check and stores the
+    /// tags on the line. A reversal copies the stored identifiers without
+    /// asking again.
     pub async fn validate_line_dimensions(
         &self,
         db: &Db,

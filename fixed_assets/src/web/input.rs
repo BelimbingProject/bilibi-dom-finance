@@ -1,7 +1,7 @@
 //! Form decoding only; accounting validation remains in the facade.
 use super::*;
 use crate::{AcquisitionInput, Assumptions, Method, RevisionInput};
-use bilibi_finance_ledger::{FieldError, MinorUnits, Money};
+use bilibi_finance_ledger::{FieldError, LineDimensionTag, MinorUnits, Money};
 use bilibi_ui::{Choice, InputKind};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -166,6 +166,7 @@ impl Draft {
         } else {
             self.money("residual_value", units).map(Some)
         })?;
+        let dimensions = c.take(self.dimension_tags())?;
         c.finish()?;
         Ok(AcquisitionInput {
             category_revision_id: got(revision)?,
@@ -175,7 +176,38 @@ impl Draft {
             method: None,
             life_months: None,
             annual_rate: None,
+            dimensions: got(dimensions)?,
         })
+    }
+    /// Chosen tags. An empty list means the purchase line's values are kept.
+    fn dimension_tags(&self) -> crate::Result<Vec<LineDimensionTag>> {
+        let mut tags = Vec::new();
+        for (key, value) in &self.values {
+            let Some(id) = key
+                .strip_prefix("dim_")
+                .and_then(|rest| rest.strip_suffix("_id"))
+            else {
+                continue;
+            };
+            if value.trim().is_empty() {
+                continue;
+            }
+            let dimension_id = id
+                .parse::<i64>()
+                .map_err(|_| crate::invalid("dimensions", "is invalid"))?;
+            let value_id = value
+                .trim()
+                .parse::<i64>()
+                .map_err(|_| crate::invalid("dimensions", "is invalid"))?;
+            if dimension_id > 0 && value_id > 0 {
+                tags.push(LineDimensionTag {
+                    dimension_id,
+                    value_id,
+                });
+            }
+        }
+        tags.sort_by_key(|tag| tag.dimension_id);
+        Ok(tags)
     }
     pub fn event_values(&self) -> serde_json::Value {
         serde_json::json!({"effective_date":self.value("effective_date"),"reason":self.value("reason")})

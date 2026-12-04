@@ -4,12 +4,13 @@
 //! validation, insertion and reading here; the facade authorizes and holds
 //! the company lock, and these run inside it.
 use crate::{
+    dimensions::{self, TaggedLine},
     line_currency::{self, CurrencyPolicy},
-    periods, Book, Entry, EntryLine, EntryOwner, EntryQuery, FieldError, LedgerError, Money,
-    NewEntry, NewLine,
+    periods, AccountType, Book, Entry, EntryLine, EntryOwner, EntryQuery, FieldError, LedgerError,
+    Money, NewEntry, NewLine,
 };
 use bilibi_agent_api::OperationClient;
-use bilibi_database::Result;
+use bilibi_database::{Change, Result};
 use bilibi_tenancy::Scope;
 use jiff::{civil::Date, Timestamp};
 use rust_decimal::Decimal;
@@ -118,6 +119,7 @@ pub(crate) fn mirror(original: &Entry, entry_date: Date, description: String) ->
                 exchange_rate: Some(line.exchange_rate),
                 transaction_debit: Some(line.transaction_credit.amount()),
                 transaction_credit: Some(line.transaction_debit.amount()),
+                dimensions: dimensions::tags_of(&line.dimensions),
             })
             .collect(),
     }
@@ -133,6 +135,8 @@ pub(crate) struct ValidLine {
     pub transaction_debit: Money,
     pub transaction_credit: Money,
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<crate::LineDimensionTag>,
 }
 
 /// The shape `post_entry`'s `owner` option must have: a module's descriptor
@@ -172,10 +176,20 @@ pub(crate) async fn validate(
     owner: Option<&EntryOwner>,
     inactive: Inactive<'_>,
     policy: CurrencyPolicy,
+    enforce_dimensions: bool,
 ) -> Result<std::result::Result<ValidEntry, Vec<FieldError>>> {
     let refusal = periods::date_refusal(client, scope.tenant(), company_id, new.entry_date).await?;
     validate_values(
-        client, scope, company_id, book, new, owner, inactive, policy, refusal,
+        client,
+        scope,
+        company_id,
+        book,
+        new,
+        owner,
+        inactive,
+        policy,
+        refusal,
+        enforce_dimensions,
     )
     .await
 }
@@ -209,6 +223,7 @@ pub(crate) async fn validate_reopening(
         Inactive::Any,
         CurrencyPolicy::AllowWithdrawn,
         None,
+        false,
     )
     .await
 }
@@ -224,6 +239,7 @@ async fn validate_values(
     inactive: Inactive<'_>,
     policy: CurrencyPolicy,
     date_refusal: Option<String>,
+    enforce_dimensions: bool,
 ) -> Result<std::result::Result<ValidEntry, Vec<FieldError>>> {
     let tenant = scope.tenant();
     let units = book.minor_units;
@@ -310,6 +326,7 @@ async fn validate_values(
             transaction_debit: currency_fields.transaction_debit,
             transaction_credit: currency_fields.transaction_credit,
             description: line_description,
+            dimensions: line.dimensions.clone(),
         });
     }
     if lines.len() < 2 {
@@ -336,28 +353,57 @@ async fn validate_values(
         .collect();
     let rows = client
         .query(
-            "SELECT id,active,is_group FROM finance_ledger_accounts WHERE tenant_id=$1 AND company_id=$2 AND id = ANY($3)",
+            "SELECT id,active,is_group,code,account_type FROM finance_ledger_accounts WHERE tenant_id=$1 AND company_id=$2 AND id = ANY($3)",
             &[&tenant, &company_id, &ids],
         )
         .await?;
-    let accounts: BTreeMap<i64, (bool, bool)> = rows
-        .iter()
-        .map(|r| (r.get(0), (r.get(1), r.get(2))))
-        .collect();
+    let mut accounts: BTreeMap<i64, (bool, bool, String, AccountType)> = BTreeMap::new();
+    for row in &rows {
+        let kind =
+            AccountType::parse(row.get("account_type")).ok_or(bilibi_database::Error::Internal)?;
+        accounts.insert(
+            row.get("id"),
+            (
+                row.get("active"),
+                row.get("is_group"),
+                row.get("code"),
+                kind,
+            ),
+        );
+    }
     for (index, line) in lines.iter().enumerate() {
         match accounts.get(&line.account_id) {
             None => errors.push(
                 FieldError::new("account_id", "is not an account of this company")
                     .on_line(index + 1),
             ),
-            Some((_, true)) => errors.push(
+            Some((_, true, _, _)) => errors.push(
                 FieldError::new("account_id", "is an account group and takes no postings")
                     .on_line(index + 1),
             ),
-            Some((false, _)) if matches!(inactive, Inactive::Listed(ids) if !ids.contains(&line.account_id)) => {
+            Some((false, _, _, _)) if matches!(inactive, Inactive::Listed(ids) if !ids.contains(&line.account_id)) => {
                 errors.push(FieldError::new("account_id", "is inactive").on_line(index + 1))
             }
             Some(_) => {}
+        }
+    }
+    if enforce_dimensions {
+        let tagged: Vec<TaggedLine<'_>> = lines
+            .iter()
+            .filter_map(|line| {
+                let (_, _, code, kind) = accounts.get(&line.account_id)?;
+                Some(TaggedLine {
+                    account_code: code.as_str(),
+                    account_type: *kind,
+                    tags: &line.dimensions,
+                })
+            })
+            .collect();
+        // A missing account is already refused above. Check the lines that name one.
+        if tagged.len() == lines.len() {
+            errors.extend(
+                dimensions::enforce_line_dimensions(client, tenant, company_id, &tagged).await?,
+            );
         }
     }
 
@@ -393,6 +439,7 @@ pub(crate) struct Inserted {
     pub entry: Entry,
     pub entry_json: Value,
     pub lines: Vec<(i64, Value)>,
+    pub dimension_changes: Vec<Change>,
 }
 
 /// Inserts the entry and its lines; the database numbers and stamps the entry,
@@ -434,6 +481,7 @@ pub(crate) async fn insert(
         .await?;
     let entry_id: i64 = row.get(0);
     let mut lines = Vec::new();
+    let mut dimension_changes = Vec::new();
     for (index, line) in entry.lines.iter().enumerate() {
         let number = i32::try_from(index + 1).unwrap_or(i32::MAX);
         let row = client
@@ -457,8 +505,13 @@ pub(crate) async fn insert(
                 ],
             )
             .await?;
+        let line_id: i64 = row.get(0);
+        dimension_changes.extend(
+            dimensions::insert_entry_line(client, tenant, company_id, line_id, &line.dimensions)
+                .await?,
+        );
         lines.push((
-            row.get::<_, i64>(0),
+            line_id,
             json!({
                 "entry_id": entry_id, "line_number": number, "account_id": line.account_id,
                 "debit": line.debit.amount().to_string(), "credit": line.credit.amount().to_string(),
@@ -478,6 +531,7 @@ pub(crate) async fn insert(
         entry: stored,
         entry_json,
         lines,
+        dimension_changes,
     })
 }
 
@@ -584,7 +638,16 @@ async fn hydrate(
             transaction_debit: Money::stored(row.get::<_, Decimal>("transaction_debit")),
             transaction_credit: Money::stored(row.get::<_, Decimal>("transaction_credit")),
             description: row.get("description"),
+            dimensions: Vec::new(),
         });
+    }
+    let assignments = dimensions::entry_line_dimensions(client, tenant, &ids).await?;
+    for (entry_id, entry_lines) in &mut lines {
+        for line in entry_lines.iter_mut() {
+            if let Some(found) = assignments.get(&(*entry_id, line.line_number)) {
+                line.dimensions = found.clone();
+            }
+        }
     }
     let reversals: BTreeMap<i64, i64> = client
         .query(

@@ -8,7 +8,7 @@
 //! journal decision and entry (see `012-workflow-approvals.sql`). The facade authorizes and holds the company lock;
 //! these run inside it.
 use crate::{
-    entries::ValidEntry, EntryLine, FieldError, Journal, JournalDecision, JournalQuery,
+    dimensions, entries::ValidEntry, EntryLine, FieldError, Journal, JournalDecision, JournalQuery,
     JournalStatus, LedgerError, Money, NewEntry, NewLine,
 };
 use bilibi_agent_api::OperationClient;
@@ -90,9 +90,14 @@ pub(crate) async fn insert(
                 ],
             )
             .await?;
+        let line_id: i64 = row.get(0);
+        changes.extend(
+            dimensions::insert_journal_line(client, tenant, company_id, line_id, &line.dimensions)
+                .await?,
+        );
         changes.push(Change {
             kind: "finance.ledger.journal_line".into(),
-            id: row.get(0),
+            id: line_id,
             old: Value::Null,
             new: json!({
                 "journal_id": journal_id, "line_number": number, "account_id": line.account_id,
@@ -234,6 +239,7 @@ pub(crate) fn entry(journal: &Journal) -> NewEntry {
                 exchange_rate: Some(line.exchange_rate),
                 transaction_debit: Some(line.transaction_debit.amount()),
                 transaction_credit: Some(line.transaction_credit.amount()),
+                dimensions: crate::dimensions::tags_of(&line.dimensions),
             })
             .collect(),
     }
@@ -322,7 +328,16 @@ async fn hydrate(
             transaction_debit: Money::stored(row.get::<_, Decimal>(7)),
             transaction_credit: Money::stored(row.get::<_, Decimal>(8)),
             description: row.get(9),
+            dimensions: Vec::new(),
         });
+    }
+    let assignments = dimensions::journal_line_dimensions(client, tenant, &ids).await?;
+    for (journal_id, journal_lines) in &mut lines {
+        for line in journal_lines.iter_mut() {
+            if let Some(found) = assignments.get(&(*journal_id, line.line_number)) {
+                line.dimensions = found.clone();
+            }
+        }
     }
     rows.iter()
         .map(|row| {

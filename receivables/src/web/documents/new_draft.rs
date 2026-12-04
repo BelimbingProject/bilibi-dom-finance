@@ -81,6 +81,9 @@ impl Documents {
             &self.figures.currency,
             default_rate_type,
         ));
+        if let Some(form) = &mut self.create {
+            form.load_dimensions(db, scope, &self.pages).await?;
+        }
         Ok(true)
     }
 

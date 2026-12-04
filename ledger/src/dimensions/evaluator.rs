@@ -3,14 +3,47 @@
 //! Pure helpers (`evaluate_account_rules`, `validate_line_dimensions_pure`)
 //! evaluate account-kind and account-code-range rules deterministically; the
 //! DB-backed helpers (`evaluate_for_account_on`, `validate_line_dimensions_on`)
-//! load the company's catalog on a supplied `OperationClient`. These are
-//! standalone catalog helpers; posting paths do not yet accept, enforce, or
-//! persist analytical dimension tags.
+//! load the company's catalog on a supplied `OperationClient`. Posting calls
+//! the same checks inside the ledger write. [`parse_dimension_tags`] reads the
+//! tag list a contract or a sibling record stores.
 use super::{store, Dimension, DimensionRequirement, DimensionRule, DimensionValue};
 use crate::{Account, AccountType, FieldError, LedgerError, Result};
 use bilibi_agent_api::OperationClient;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Reads `dimensions` from a contract or a stored line. Missing and null are
+/// no tags. Anything else must be a list of `{dimension_id, value_id}`.
+pub fn parse_dimension_tags(
+    value: Option<&Value>,
+) -> std::result::Result<Vec<LineDimensionTag>, &'static str> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut tags = Vec::with_capacity(items.len());
+            for item in items {
+                let dimension_id = item
+                    .get("dimension_id")
+                    .and_then(Value::as_i64)
+                    .filter(|id| *id > 0);
+                let value_id = item
+                    .get("value_id")
+                    .and_then(Value::as_i64)
+                    .filter(|id| *id > 0);
+                let (Some(dimension_id), Some(value_id)) = (dimension_id, value_id) else {
+                    return Err("each tag names a dimension and a value");
+                };
+                tags.push(LineDimensionTag {
+                    dimension_id,
+                    value_id,
+                });
+            }
+            Ok(tags)
+        }
+        Some(_) => Err("must be a list of dimension values"),
+    }
+}
 
 /// One candidate analytical dimension tag passed to the catalog validator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

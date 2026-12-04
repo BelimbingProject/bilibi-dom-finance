@@ -216,6 +216,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "order_line_id",
             "quantity",
             "functional_amount",
+            "dimensions",
         ],
     ),
     (

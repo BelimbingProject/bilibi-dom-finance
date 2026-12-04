@@ -658,6 +658,8 @@ pub async fn prove_fx_bill_refusals(
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },
@@ -686,6 +688,8 @@ pub async fn prove_fx_bill_refusals(
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },
@@ -714,6 +718,8 @@ pub async fn prove_fx_bill_refusals(
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },
@@ -742,6 +748,8 @@ pub async fn prove_fx_bill_refusals(
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },

@@ -204,7 +204,7 @@ impl DimensionDetail {
             id: "ledger-dimension-catalog-notice",
             kind: StatusKind::Info,
             body: Html::text(
-                "Configuration catalog only: dimensions, values and account rules are not yet applied to, enforced on or stored on postings.",
+                "Posting lines can carry one active value of each dimension. Requirement rules are checked when the line posts. A reversal keeps the original values.",
             ),
             ..Alert::default()
         })?;
@@ -316,13 +316,13 @@ impl DimensionDetail {
             id: "ledger-dimension-values-heading",
             title: "Values",
             count: Some(data.values.len()),
-            description: "Codes are permanent and never deleted. Deactivating marks a value inactive in the catalog; values are not yet applied to or stored on postings.",
+            description: "Codes are permanent and never deleted. Deactivating a value stops it being chosen on a new posting. A reversal keeps a value that was active when the original line posted.",
             actions: add_value_btn,
             ..SectionHeading::default()
         })?;
         if data.values.is_empty() {
             let empty_hint = if dim.is_active {
-                "Add codes under this dimension to build the company catalog. Values are not yet stored on postings."
+                "Add a code such as a department or a project. Posting lines can carry one active value."
             } else {
                 "Activate this dimension before adding values."
             };
@@ -456,7 +456,7 @@ impl DimensionDetail {
             id: "ledger-dimension-rules-heading",
             title: "Account rules",
             count: Some(data.rules.len()),
-            description: "Configure required, optional or forbidden rules by account type or code range. Higher priority wins. Rules are configuration only and are not yet enforced on postings.",
+            description: "Say whether this dimension is required, optional or forbidden by account type or code range. Higher priority wins. The rule is checked when a line posts.",
             actions: add_rule_btn,
             ..SectionHeading::default()
         })?;

@@ -1,6 +1,6 @@
 //! Plain facade answers, mirroring Bilimbi Receivables record views.
 use crate::{ReceivableError, Result};
-use bilibi_finance_ledger::{MinorUnits, Money};
+use bilibi_finance_ledger::{LineDimensionTag, MinorUnits, Money};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -74,6 +74,9 @@ pub struct DocumentLine {
     pub tax_rate: Option<Decimal>,
     #[serde(deserialize_with = "money")]
     pub tax_amount: Money,
+    /// Active dimension values chosen for this line. Empty when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<LineDimensionTag>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaxLine {

@@ -169,6 +169,18 @@ impl InvoiceForm {
         }
         self.errors.is_empty().then_some(input)
     }
+
+    /// Loads the company's active dimension values for the line comboboxes.
+    pub(super) async fn load_dimensions(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        pages: &crate::web::Pages,
+    ) -> Result<()> {
+        self.lines
+            .set_offers(crate::web::lines::dimension_offers(pages, db, scope).await?);
+        Ok(())
+    }
 }
 
 impl Documents {

@@ -1,7 +1,7 @@
 //! Manual journal modal form rendering (account, currency, live FX rate row,
 //! book-currency totals and dialog actions).
 use super::super::{dialog_actions, error_text, render, view};
-use super::draft::{Draft, RateTypeOption, Side, MAX_LINES};
+use super::draft::{DimensionOffer, Draft, RateTypeOption, Side, MAX_LINES};
 use askama::Template;
 use bilibi_database::Result;
 use bilibi_ui::{
@@ -14,6 +14,7 @@ impl Draft {
         accounts: &[view::Account],
         currencies: &view::CurrencyOptions,
         rate_types: &[RateTypeOption],
+        dimensions: &[DimensionOffer],
     ) -> Result<Html> {
         let errors = |name: &str| -> Vec<String> {
             self.refusal
@@ -43,6 +44,7 @@ impl Draft {
             "rate_type",
             "transaction_debit",
             "transaction_credit",
+            "dimensions",
         ]);
         if !self.notice.is_empty() {
             messages.push(self.notice.clone());
@@ -303,6 +305,31 @@ impl Draft {
                 })?;
             }
 
+            let mut dimension_fields = Html::EMPTY;
+            for offer in dimensions {
+                let selected = line.tags.get(&offer.id).map(String::as_str).unwrap_or("");
+                let mut options: Vec<Choice> = offer
+                    .values
+                    .iter()
+                    .map(|value| Choice::new(&value.name, value.id.to_string()).detail(&value.code))
+                    .collect();
+                if !selected.is_empty() && options.iter().all(|choice| choice.value != selected) {
+                    options.insert(0, Choice::new(selected, selected));
+                }
+                dimension_fields.push(&render(
+                    Combobox::new(
+                        format!("ledger-journal-line{i}-dim-{}", offer.id),
+                        format!("journal[line{i}_dim_{}]", offer.id),
+                    )
+                    .label(&offer.name)
+                    .aria_label(&offer.name)
+                    .placeholder("None")
+                    .wrapper_class("mb-0")
+                    .options(options)
+                    .value(selected)
+                    .errors(self.line_errors(i, &["dimensions"])),
+                )?);
+            }
             body.push(&render(LineRow {
                 n: i,
                 account,
@@ -310,6 +337,7 @@ impl Draft {
                 debit,
                 credit,
                 fx_row,
+                dimensions: dimension_fields,
                 note,
                 fill,
                 remove,
@@ -389,7 +417,7 @@ impl Draft {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div id="ledger-journal-line-{{ n }}" class="mt-3 rounded-lg border border-low-contrast-line p-3"><div class="grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ account|safe }}{{ currency|safe }}</div><div class="mt-2 grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ debit|safe }}{{ credit|safe }}</div>{{ fx_row|safe }}<div class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-start"><div class="min-w-0 flex-1">{{ note|safe }}</div>{% if !fill.is_empty() || !remove.is_empty() %}<div class="flex flex-wrap items-center gap-2">{{ fill|safe }}{{ remove|safe }}</div>{% endif %}</div></div>"#,
+    source = r#"<div id="ledger-journal-line-{{ n }}" class="mt-3 rounded-lg border border-low-contrast-line p-3"><div class="grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ account|safe }}{{ currency|safe }}</div><div class="mt-2 grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ debit|safe }}{{ credit|safe }}</div>{{ fx_row|safe }}{% if !dimensions.is_empty() %}<div class="mt-2 grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ dimensions|safe }}</div>{% endif %}<div class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-start"><div class="min-w-0 flex-1">{{ note|safe }}</div>{% if !fill.is_empty() || !remove.is_empty() %}<div class="flex flex-wrap items-center gap-2">{{ fill|safe }}{{ remove|safe }}</div>{% endif %}</div></div>"#,
     ext = "html"
 )]
 struct LineRow {
@@ -399,6 +427,7 @@ struct LineRow {
     debit: Html,
     credit: Html,
     fx_row: Html,
+    dimensions: Html,
     note: Html,
     fill: Html,
     remove: Html,

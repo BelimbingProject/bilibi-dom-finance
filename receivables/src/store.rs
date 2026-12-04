@@ -117,6 +117,7 @@ pub(crate) const LINES: Table = Table {
         "tax_code_id",
         "tax_rate",
         "tax_amount",
+        "dimensions",
     ],
     timestamps: false,
 };

@@ -35,7 +35,11 @@ pub(crate) fn document_entry_lines(
         let mut lines: Vec<NewLine> = d
             .lines
             .iter()
-            .map(|l| side(l.account_id, l.amount).described(&l.description))
+            .map(|l| {
+                side(l.account_id, l.amount)
+                    .described(&l.description)
+                    .tagged(l.dimensions.iter().copied())
+            })
             .collect();
         lines.extend(
             d.tax_lines
@@ -63,7 +67,8 @@ pub(crate) fn document_entry_lines(
 
     let mut lines = Vec::with_capacity(d.lines.len() + d.tax_lines.len() + 2);
     let mut sum_side = Money::ZERO;
-    let mut largest_expense: Option<(Money, i64)> = None;
+    let mut largest_expense: Option<(Money, i64, Vec<bilibi_finance_ledger::LineDimensionTag>)> =
+        None;
 
     for l in &d.lines {
         let func = currency::convert_to_functional(l.amount.amount(), rate, book_units, "amount")?;
@@ -74,10 +79,17 @@ pub(crate) fn document_entry_lines(
             ));
         }
         sum_side = sum_side + func;
-        if largest_expense.is_none_or(|(max, _)| func > max) {
-            largest_expense = Some((func, l.account_id));
+        if largest_expense
+            .as_ref()
+            .is_none_or(|(max, _, _)| func > *max)
+        {
+            largest_expense = Some((func, l.account_id, l.dimensions.clone()));
         }
-        lines.push(foreign_side(l.account_id, l.amount.amount(), func).described(&l.description));
+        lines.push(
+            foreign_side(l.account_id, l.amount.amount(), func)
+                .described(&l.description)
+                .tagged(l.dimensions.iter().copied()),
+        );
     }
 
     for t in &d.tax_lines {
@@ -106,8 +118,8 @@ pub(crate) fn document_entry_lines(
     // expense account so every foreign line matches Money::convert exactly.
     let diff = ap_func - sum_side;
     if !diff.is_zero() {
-        let adj_account = largest_expense
-            .map(|(_, id)| id)
+        let (adj_account, adj_tags) = largest_expense
+            .map(|(_, id, tags)| (id, tags))
             .ok_or(PayablesError::InvalidOption)?;
         let adj_amount = diff.abs();
         let add_to_expense_side = diff.is_positive();
@@ -116,7 +128,11 @@ pub(crate) fn document_entry_lines(
         } else {
             NewLine::credit(adj_account, adj_amount)
         };
-        lines.push(adj_line.described("Currency conversion rounding"));
+        lines.push(
+            adj_line
+                .described("Currency conversion rounding")
+                .tagged(adj_tags),
+        );
     }
 
     lines.push(if is_bill {

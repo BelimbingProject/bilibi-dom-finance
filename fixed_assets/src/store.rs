@@ -201,6 +201,7 @@ impl Table {
                 "recorded_by_user_id",
                 "recorded_by_impersonator_id",
                 "recorded_at",
+                "dimensions",
             ],
         }
     }
@@ -342,7 +343,16 @@ pub(crate) fn asset(v: &Value, units: MinorUnits) -> DbResult<Asset> {
         recorded_by_user_id: int(v, "recorded_by_user_id")?,
         recorded_by_impersonator_id: v["recorded_by_impersonator_id"].as_i64(),
         recorded_at: string(v, "recorded_at")?,
+        dimensions: dimension_tags(&v["dimensions"])?,
     })
+}
+fn dimension_tags(value: &Value) -> DbResult<Vec<bilibi_finance_ledger::LineDimensionTag>> {
+    match value {
+        Value::Null => Ok(Vec::new()),
+        other => {
+            bilibi_finance_ledger::parse_dimension_tags(Some(other)).map_err(|_| Error::Invalid)
+        }
+    }
 }
 pub(crate) async fn revision(
     c: &dyn OperationClient,

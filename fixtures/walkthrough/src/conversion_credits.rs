@@ -925,6 +925,8 @@ pub(super) async fn prove(
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },

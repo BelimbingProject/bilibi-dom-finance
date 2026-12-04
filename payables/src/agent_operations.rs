@@ -337,6 +337,8 @@ fn document_input(
                         Decimal::from_str_exact(&q).map_err(|_| invalid("quantity", "is invalid"))
                     })
                     .transpose()?,
+                dimensions: bilibi_finance_ledger::parse_dimension_tags(l.get("dimensions"))
+                    .map_err(|message| invalid("dimensions", message))?,
             })
         })()
         .map_err(|e| match e {
@@ -1150,7 +1152,7 @@ fn tax_schema(update: bool) -> Value {
 fn document_schema(note: bool) -> Value {
     let line = object(
         &["description", "account_id", "amount"],
-        json!({"description":string(500),"account_id":identifier(),"amount":string(25),"tax_code_id":identifier(),"external_order_line_id":string(100),"order_line_id":identifier(),"quantity":string(25)}),
+        json!({"description":string(500),"account_id":identifier(),"amount":string(25),"tax_code_id":identifier(),"external_order_line_id":string(100),"order_line_id":identifier(),"quantity":string(25),"dimensions":{"type":"array","description":"Active analytical dimension values for this expense line. Checked against the account's requirement rules when the document posts.","items":{"type":"object","required":["dimension_id","value_id"],"properties":{"dimension_id":identifier(),"value_id":identifier()}}}}),
     );
     let tax = object(
         &["tax_code_id", "tax_amount"],
