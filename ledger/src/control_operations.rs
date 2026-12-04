@@ -5,7 +5,7 @@ use crate::{
     agent_operations::{fence, invalid},
     bookkeeping, controlled_view, duties, join, people, same_person, separation_view, FieldError,
     Ledger, LedgerError, Result, MANAGE_CONTROLLED_BOOKKEEPING, MANAGE_DUTY_SEPARATION, MODULE,
-    REVIEW_EXCEPTIONS,
+    REVIEW_EXCEPTIONS, VIEW,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
@@ -146,6 +146,18 @@ async fn checked_review(
     }
     let note = duties::validate_note(note).map_err(LedgerError::Invalid)?;
     Ok((exception, note))
+}
+
+async fn can_read(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+) -> bilibi_agent_api::Result<bool> {
+    match crate::agent_operations::authorize_on(client, scope, company_id, VIEW).await {
+        Ok(()) => Ok(true),
+        Err(LedgerError::Unauthorized) => Ok(false),
+        Err(error) => Err(invalid(error)),
+    }
 }
 
 impl Ledger {
@@ -356,12 +368,29 @@ impl WriteHandler for Control {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let review = self.review(client, scope, input).await.map_err(invalid)?;
+            let company = company_id(input).map_err(invalid)?;
+            let can_read = can_read(client, scope, company).await?;
             fence(
                 client,
                 &json!({"action": self.capability(), "input": input, "review": review}),
                 false,
             )
             .await?;
+            let review = if can_read {
+                review
+            } else {
+                match self {
+                    Self::Bookkeeping => {
+                        json!({"company_id": company, "controlled": review["controlled"]})
+                    }
+                    Self::Separation => {
+                        json!({"company_id": company, "required": review["required"]})
+                    }
+                    Self::Review => {
+                        json!({"company_id": company, "exception_id": input["exception_id"], "outcome": "reviewed"})
+                    }
+                }
+            };
             Ok(json!({"changes": review}).into())
         })
     }
@@ -375,13 +404,14 @@ impl WriteHandler for Control {
             // Authorize before the fence, so a caller without the capability
             // is refused even when this step was not previewed.
             let review = self.review(tx.sql(), scope, input).await.map_err(invalid)?;
+            let company = company_id(input).map_err(invalid)?;
+            let can_read = can_read(tx.sql(), scope, company).await?;
             fence(
                 tx.sql(),
                 &json!({"action": self.capability(), "input": input, "review": review}),
                 true,
             )
             .await?;
-            let company = company_id(input).map_err(invalid)?;
             let record = match self {
                 Self::Bookkeeping => {
                     let (view, _) = Ledger::set_controlled_bookkeeping_on(
@@ -393,7 +423,11 @@ impl WriteHandler for Control {
                     )
                     .await
                     .map_err(invalid)?;
-                    json!(view)
+                    if can_read {
+                        json!(view)
+                    } else {
+                        json!({"company_id": company, "controlled": view.controlled})
+                    }
                 }
                 Self::Separation => {
                     let (view, _) = Ledger::set_duty_separation_on(
@@ -405,7 +439,11 @@ impl WriteHandler for Control {
                     )
                     .await
                     .map_err(invalid)?;
-                    json!(view)
+                    if can_read {
+                        json!(view)
+                    } else {
+                        json!({"company_id": company, "required": view.required})
+                    }
                 }
                 Self::Review => {
                     let exception_id = input["exception_id"]
@@ -417,7 +455,7 @@ impl WriteHandler for Control {
                                 "is required",
                             )]))
                         })?;
-                    json!(Ledger::review_approval_exception_on(
+                    let exception = Ledger::review_approval_exception_on(
                         tx,
                         scope,
                         company,
@@ -425,7 +463,12 @@ impl WriteHandler for Control {
                         note(input),
                     )
                     .await
-                    .map_err(invalid)?)
+                    .map_err(invalid)?;
+                    if can_read {
+                        json!(exception)
+                    } else {
+                        json!({"id": exception.id, "outcome": "reviewed"})
+                    }
                 }
             };
             Ok(json!({"record": record}).into())

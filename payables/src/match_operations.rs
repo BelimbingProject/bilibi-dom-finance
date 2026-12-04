@@ -1,7 +1,7 @@
 //! Approving a held bill's match exceptions. The page and an agent plan call
 //! the same reviewed write; the transaction-local fence keeps one plan ordered
 //! with the other Payables reviews.
-use crate::agent_operations::error;
+use crate::agent_operations::{authorize_on, error, fence};
 use crate::*;
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 
 static OWNER: OnceLock<Arc<Payables>> = OnceLock::new();
+const KEY: &str = "finance.payables.match_exception.approve";
 
 pub(super) fn bind(owner: Arc<Payables>) -> bilibi_module_registry::Result<()> {
     OWNER
@@ -72,35 +73,16 @@ fn output() -> Value {
     json!({"type": "object"})
 }
 
-async fn fence(
+async fn can_read(
     c: &dyn OperationClient,
-    facts: &Value,
-    consume: bool,
-) -> bilibi_agent_api::Result<()> {
-    let row = c
-        .query_opt(
-            "SELECT encode(sha256(convert_to($1,'UTF8')),'hex'),COALESCE(NULLIF(current_setting('finance.payables_reviews',true),''),'[]')::jsonb",
-            &[&facts.to_string()],
-        )
-        .await?
-        .ok_or(Error::Internal)?;
-    let digest: String = row.get(0);
-    let mut pending: Vec<String> =
-        serde_json::from_value(row.get(1)).map_err(|_| Error::Internal)?;
-    if consume {
-        if pending.first() != Some(&digest) {
-            return Err(bilibi_agent_api::Error::Backend(Error::Conflict));
-        }
-        pending.remove(0);
-    } else {
-        pending.push(digest);
+    s: &Scope,
+    company: i64,
+) -> bilibi_agent_api::Result<bool> {
+    match authorize_on(c, s, company, VIEW).await {
+        Ok(()) => Ok(true),
+        Err(PayablesError::Unauthorized) => Ok(false),
+        Err(error) => Err(failure(error)),
     }
-    c.query_opt(
-        "SELECT set_config('finance.payables_reviews',$1,true)",
-        &[&json!(pending).to_string()],
-    )
-    .await?;
-    Ok(())
 }
 
 struct Approve;
@@ -117,18 +99,25 @@ impl WriteHandler for Approve {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
+            let company = company(input).map_err(failure)?;
+            let id = document_id(input).map_err(failure)?;
             let approval = approval_of(input).map_err(failure)?;
             let review = owner
-                .prepare_match_exception(
-                    c,
-                    s,
-                    company(input).map_err(failure)?,
-                    document_id(input).map_err(failure)?,
-                    &approval,
-                )
+                .prepare_match_exception(c, s, company, id, &approval)
                 .await
                 .map_err(failure)?;
-            fence(c, &json!({"input": input, "review": review}), false).await?;
+            let can_read = can_read(c, s, company).await?;
+            fence(
+                c,
+                &json!({"operation": KEY, "input": input, "review": review}),
+                false,
+            )
+            .await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({"document_id": id, "held_event_id": approval.held_event_id, "outcome": "exception_approved"})
+            };
             Ok(json!({"changes": review}).into())
         })
     }
@@ -149,11 +138,22 @@ impl WriteHandler for Approve {
                 .prepare_match_exception(tx.sql(), s, company, id, &approval)
                 .await
                 .map_err(failure)?;
-            fence(tx.sql(), &json!({"input": input, "review": review}), true).await?;
+            let can_read = can_read(tx.sql(), s, company).await?;
+            fence(
+                tx.sql(),
+                &json!({"operation": KEY, "input": input, "review": review}),
+                true,
+            )
+            .await?;
             let record = owner
                 .approve_match_exception_on(tx, s, company, id, &approval)
                 .await
                 .map_err(failure)?;
+            let record = if can_read {
+                json!(record)
+            } else {
+                json!({"id": record.id, "held_event_id": approval.held_event_id, "outcome": "exception_approved"})
+            };
             Ok(json!({"record": record}).into())
         })
     }
@@ -161,7 +161,7 @@ impl WriteHandler for Approve {
 
 inventory::submit! { Contribution::new(DEFINITIONS, "finance/payables.match", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions { operations: &[
     Operation {
-        key: "finance.payables.match_exception.approve",
+        key: KEY,
         title: "Approve match exceptions",
         summary: "Approve a held bill's match exceptions with the reason and the hold the approver saw, so the next posting may post over them. Separation of duties applies.",
         keywords: &["bill", "match", "approval"],

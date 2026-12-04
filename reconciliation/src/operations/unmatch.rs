@@ -1,6 +1,6 @@
 //! Ordinary (not opening) unmatch. The matching page and an agent plan call it.
 use super::{authorize_op, company, failure, fence, owner, positive_id, require_writable_op};
-use crate::{matching, ReconciliationError, MANAGE_MATCHES, MODULE};
+use crate::{matching, ReconciliationError, MANAGE_MATCHES, MODULE, VIEW};
 use bilibi_agent_api::{OperationClient, OperationFuture, WriteHandler};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_tenancy::Scope;
@@ -90,12 +90,22 @@ impl WriteHandler for Unmatch {
             prepare(tx.sql(), scope, company_id, match_id, reason)
                 .await
                 .map_err(failure)?;
+            let can_read = match authorize_op(tx.sql(), scope, company_id, VIEW).await {
+                Ok(()) => true,
+                Err(ReconciliationError::Unauthorized) => false,
+                Err(error) => return Err(failure(error)),
+            };
             let review = json!({"company_id": company_id, "match_id": match_id, "reason": reason});
             fence(tx.sql(), &review, true).await?;
             let record = service
                 .unmatch_on(tx, scope, company_id, match_id, reason)
                 .await
                 .map_err(failure)?;
+            let record = if can_read {
+                json!(record)
+            } else {
+                json!({"id": record.id, "status": record.status})
+            };
             Ok(json!({"record": record}).into())
         })
     }

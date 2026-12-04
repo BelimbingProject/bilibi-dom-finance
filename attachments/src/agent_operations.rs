@@ -1,7 +1,7 @@
 //! Retention and source-document removal. The pages and an agent plan call
 //! these; each write joins the plan transaction and rechecks its capability.
 use crate::{
-    web::refusal, AttachmentError, Attachments, FieldError, DELETE, MANAGE_RETENTION, MODULE,
+    web::refusal, AttachmentError, Attachments, FieldError, DELETE, MANAGE_RETENTION, MODULE, VIEW,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
@@ -274,11 +274,22 @@ impl WriteHandler for Remove {
                 .map_err(failure)?;
             let review =
                 json!({"company_id": company, "attachment_id": attachment, "reason": reason});
+            let can_read = match crate::operations::authorize(tx.sql(), scope, company, VIEW).await
+            {
+                Ok(()) => true,
+                Err(AttachmentError::Unauthorized) => false,
+                Err(error) => return Err(failure(error)),
+            };
             fence(tx.sql(), &review, true).await?;
             let record = service
                 .remove_on(tx, scope, company, attachment, reason)
                 .await
                 .map_err(failure)?;
+            let record = if can_read {
+                json!(record)
+            } else {
+                json!({"id": record.id, "status": record.status})
+            };
             Ok(json!({"record": record}).into())
         })
     }

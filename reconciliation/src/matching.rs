@@ -837,6 +837,9 @@ pub(crate) async fn check_unmatch(
     company_id: i64,
     found: &Match,
 ) -> Result<()> {
+    if !found.opening_items.is_empty() {
+        return Err(ReconciliationError::MatchNotFound);
+    }
     if found.status != MatchStatus::Matched {
         return Err(ReconciliationError::MatchNotStanding);
     }

@@ -514,10 +514,11 @@ impl State {
                     )
                     .await?
                 {
-                    let number = res["result"]["record"]["exception_number"]
-                        .as_i64()
-                        .unwrap_or(id);
-                    self.success(format!("Review of exception {number} recorded."));
+                    let message = match res["result"]["record"]["exception_number"].as_i64() {
+                        Some(number) => format!("Review of exception {number} recorded."),
+                        None => "Your review was recorded.".into(),
+                    };
+                    self.success(message);
                 }
             }
             _ => self.refused(LedgerError::InvalidOption),

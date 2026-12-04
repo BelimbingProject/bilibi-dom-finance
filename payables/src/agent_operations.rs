@@ -725,7 +725,11 @@ impl Write {
 
 // The pin previews all steps before executing any. Re-review each step at
 // execution to fence changes made by earlier steps; only hashes are queued.
-async fn fence(c: &dyn OperationClient, v: &Value, consume: bool) -> bilibi_agent_api::Result<()> {
+pub(super) async fn fence(
+    c: &dyn OperationClient,
+    v: &Value,
+    consume: bool,
+) -> bilibi_agent_api::Result<()> {
     let encoded = v.to_string();
     let row=c.query_opt("SELECT encode(sha256(convert_to($1,'UTF8')),'hex'),COALESCE(NULLIF(current_setting('finance.payables_reviews',true),''),'[]')::jsonb",&[&encoded]).await?.ok_or(Error::Internal)?;
     let digest: String = row.get(0);

@@ -595,15 +595,16 @@ impl Matching {
                     .await;
                 match result {
                     Ok(value) => {
-                        let number = value["result"]["record"]["match_number"]
-                            .as_i64()
-                            .unwrap_or(0);
-                        self.flash = Some((
-                            StatusKind::Success,
-                            format!(
+                        let message = match value["result"]["record"]["match_number"].as_i64() {
+                            Some(number) => format!(
                                 "Match {number} unmatched; its lines and entries are free again."
                             ),
-                        ));
+                            None => {
+                                "The match was undone. You can match the lines and entries again."
+                                    .into()
+                            }
+                        };
+                        self.flash = Some((StatusKind::Success, message));
                         self.unmatching = None;
                         self.load(db, scope).await?;
                     }

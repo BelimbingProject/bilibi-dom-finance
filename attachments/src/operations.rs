@@ -148,21 +148,33 @@ impl Attachments {
         attachment
     }
 
-    async fn standing_attachment(
+    async fn changeable_attachment(
         &self,
-        client: &(impl GenericClient + Sync),
+        client: SourceClient<'_>,
         scope: &Scope,
         company_id: i64,
         attachment_id: i64,
-    ) -> Result<(Attachment, &Registered)> {
-        let attachment = self
-            .any_attachment(client, scope, company_id, attachment_id)
-            .await?;
+    ) -> Result<(Attachment, &Registered, SourceDocument)> {
+        let attachment = crate::on_source_client!(client, |sql| self
+            .any_attachment(sql, scope, company_id, attachment_id)
+            .await)?;
+        let source = self
+            .source_of(&attachment)
+            .map_err(|_| AttachmentError::AttachmentNotFound)?;
+        let document = self
+            .source_document(client, scope, company_id, source, attachment.document_id)
+            .await
+            .map_err(|error| match error {
+                AttachmentError::Unauthorized
+                | AttachmentError::CompanyNotFound
+                | AttachmentError::NotFound => AttachmentError::AttachmentNotFound,
+                other => other,
+            })?;
         if attachment.status != Status::Standing {
             return Err(AttachmentError::AttachmentNotStanding);
         }
-        let source = self.source_of(&attachment)?;
-        Ok((attachment, source))
+        changeable(&document)?;
+        Ok((attachment, source, document))
     }
 
     /// The sources of the company's attachments the caller can read.
@@ -615,19 +627,14 @@ impl Attachments {
         let capture = {
             let client = db.get().await.map_err(Error::from)?;
             authorize(&**client, scope, company_id, CREATE).await?;
-            let (attachment, source) = self
-                .standing_attachment(&**client, scope, company_id, attachment_id)
-                .await?;
-            let document = self
-                .source_document(
+            let (_, source, document) = self
+                .changeable_attachment(
                     SourceClient::Client(client),
                     scope,
                     company_id,
-                    source,
-                    attachment.document_id,
+                    attachment_id,
                 )
                 .await?;
-            changeable(&document)?;
             self.store_file(db, scope, company_id, source, file, document.date)
                 .await?
         };
@@ -641,19 +648,14 @@ impl Attachments {
                 "finance.attachments.replace",
             )
             .await?;
-        let (old, source) = self
-            .standing_attachment(tx.sql(), scope, company_id, attachment_id)
-            .await?;
-        let document = self
-            .source_document(
+        let (old, source, document) = self
+            .changeable_attachment(
                 SourceClient::Transaction(tx.sql()),
                 scope,
                 company_id,
-                source,
-                old.document_id,
+                attachment_id,
             )
             .await?;
-        changeable(&document)?;
         if document.date != capture.document_date {
             return Err(AttachmentError::CaptureMismatch);
         }
@@ -785,19 +787,13 @@ impl Attachments {
         reason: &str,
     ) -> Result<()> {
         authorize(client, scope, company_id, DELETE).await?;
-        let (attachment, source) = self
-            .standing_attachment(client, scope, company_id, attachment_id)
-            .await?;
-        let document = self
-            .source_document(
-                SourceClient::Transaction(client),
-                scope,
-                company_id,
-                source,
-                attachment.document_id,
-            )
-            .await?;
-        changeable(&document)?;
+        self.changeable_attachment(
+            SourceClient::Transaction(client),
+            scope,
+            company_id,
+            attachment_id,
+        )
+        .await?;
         let reason = reason.trim();
         let mut errors = Vec::new();
         if reason.is_empty() {

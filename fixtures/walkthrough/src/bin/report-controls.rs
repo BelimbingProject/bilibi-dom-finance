@@ -586,8 +586,7 @@ async fn same_operation(
         .await?;
     let exceptions_before = ledger
         .list_approval_exceptions(db, manager, 1, &ApprovalExceptionQuery::default())
-        .await?
-        .len();
+        .await?;
     let off = json!({"company_id": 1, "controlled": false, "reason": "Agent API parity"});
     let on = json!({"company_id": 1, "controlled": true});
     for action in [
@@ -649,7 +648,18 @@ async fn same_operation(
     let exceptions = ledger
         .list_approval_exceptions(db, manager, 1, &ApprovalExceptionQuery::default())
         .await?;
-    if exceptions.len() != exceptions_before + 1 || !exceptions.iter().any(|row| row.overrides) {
+    let mut added = exceptions
+        .iter()
+        .filter(|row| !exceptions_before.iter().any(|before| before.id == row.id));
+    let exception = added.next().ok_or("agent turn off wrote no exception")?;
+    if exceptions.len() != exceptions_before.len() + 1
+        || added.next().is_some()
+        || !exception.overrides
+        || exception.action != "controlled_bookkeeping_off"
+        || exception.reason != "Agent API parity"
+        || exception.subject_type != "bookkeeping"
+        || exception.subject_id != agent_off.id
+    {
         return Err("agent turn off did not record the same override".into());
     }
     let restored = commit_control(db, &boundary, handler, manager, &on).await?;
