@@ -32,9 +32,9 @@ fn unmatch_message(error: bilibi_agent_api::Error) -> Result<String> {
     use crate::ReconciliationError as E;
     use bilibi_agent_api::Error as C;
     match error {
-        C::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal)) => {
-            Err(error)
-        }
+        C::Backend(
+            error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
+        ) => Err(error),
         C::Forbidden | C::Backend(Error::Forbidden) => Ok(DENIED.into()),
         C::NotFound | C::Backend(Error::NotFound) => Ok("The company could not be found.".into()),
         C::Backend(Error::Conflict) => {
@@ -54,15 +54,13 @@ fn unmatch_message(error: bilibi_agent_api::Error) -> Result<String> {
                 .and_then(|messages| messages.first())
                 .map(String::as_str)
                 .unwrap_or("");
-            Ok(
-                if base == "This company is archived and read-only" {
-                    "The company is archived; nothing can be changed.".into()
-                } else if base.is_empty() {
-                    "Something went wrong. Reload the page and try again.".into()
-                } else {
-                    base.to_owned()
-                },
-            )
+            Ok(if base == "This company is archived and read-only" {
+                "The company is archived; nothing can be changed.".into()
+            } else if base.is_empty() {
+                "Something went wrong. Reload the page and try again.".into()
+            } else {
+                base.to_owned()
+            })
         }
         _ => Ok("Something went wrong. Reload the page and try again.".into()),
     }

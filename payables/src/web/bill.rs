@@ -5,9 +5,7 @@
 mod view;
 
 use super::{company, format as f, render, Pages, Written};
-use crate::{
-    Document, PayablesError, APPROVE_DOCUMENTS, APPROVE_MATCH, POST_DOCUMENTS,
-};
+use crate::{Document, PayablesError, APPROVE_DOCUMENTS, APPROVE_MATCH, POST_DOCUMENTS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{MinorUnits, RecordActions};

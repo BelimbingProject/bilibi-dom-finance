@@ -64,13 +64,13 @@
 //! Results are plain records; the schema, SQL and validation stay private.
 mod accounts;
 mod agent_operations;
-mod control_operations;
 mod bank_links;
 mod bookkeeping;
 mod books;
 pub mod columns;
 mod configuration;
 mod contributions;
+mod control_operations;
 mod conversion;
 mod currency;
 pub mod dates;
@@ -2688,14 +2688,9 @@ impl Ledger {
                 "finance.ledger.review_approval_exception",
             )
             .await?;
-        let reviewed = Self::review_approval_exception_on(
-            &mut tx,
-            scope,
-            company_id,
-            exception_id,
-            note,
-        )
-        .await?;
+        let reviewed =
+            Self::review_approval_exception_on(&mut tx, scope, company_id, exception_id, note)
+                .await?;
         tx.commit().await?;
         Ok(reviewed)
     }
@@ -3216,14 +3211,9 @@ impl Ledger {
                 "finance.ledger.set_controlled_bookkeeping",
             )
             .await?;
-        let (view, wrote) = Self::set_controlled_bookkeeping_on(
-            &mut tx,
-            scope,
-            company_id,
-            controlled,
-            reason,
-        )
-        .await?;
+        let (view, wrote) =
+            Self::set_controlled_bookkeeping_on(&mut tx, scope, company_id, controlled, reason)
+                .await?;
         if wrote {
             tx.commit().await?;
         } else {

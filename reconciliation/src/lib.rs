@@ -1767,8 +1767,15 @@ impl Reconciliation {
         matching::check_unmatch(tx.sql(), tenant, company_id, &found).await?;
         let reason = matching::unmatch_reason(reason)
             .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
-        matching::record_unmatch(&mut *tx, tenant, company_id, people(scope), found.id, reason)
-            .await?;
+        matching::record_unmatch(
+            &mut *tx,
+            tenant,
+            company_id,
+            people(scope),
+            found.id,
+            reason,
+        )
+        .await?;
         matching::find(tx.sql(), tenant, company_id, found.id)
             .await?
             .ok_or(ReconciliationError::Failed(Error::Internal))

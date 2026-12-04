@@ -3,7 +3,7 @@
 //! transaction and rechecks its capability there.
 use crate::{
     agent_operations::{fence, invalid},
-    bookkeeping, duties, join, people, same_person, separation_view, controlled_view, FieldError,
+    bookkeeping, controlled_view, duties, join, people, same_person, separation_view, FieldError,
     Ledger, LedgerError, Result, MANAGE_CONTROLLED_BOOKKEEPING, MANAGE_DUTY_SEPARATION, MODULE,
     REVIEW_EXCEPTIONS,
 };
@@ -139,7 +139,8 @@ async fn checked_review(
     let preparer = exception
         .prepared_by_user_id
         .map(|user| (user, exception.prepared_by_impersonator_id));
-    if same_person(reviewer, approver) || preparer.is_some_and(|preparer| same_person(reviewer, preparer))
+    if same_person(reviewer, approver)
+        || preparer.is_some_and(|preparer| same_person(reviewer, preparer))
     {
         return Err(LedgerError::ReviewerNotIndependent);
     }
@@ -254,8 +255,7 @@ impl Ledger {
         note: Option<&str>,
     ) -> Result<crate::ApprovalException> {
         join(tx, scope, company_id, REVIEW_EXCEPTIONS).await?;
-        let (_, note) =
-            checked_review(tx.sql(), scope, company_id, exception_id, note).await?;
+        let (_, note) = checked_review(tx.sql(), scope, company_id, exception_id, note).await?;
         let tenant = scope.tenant();
         let reviewer = people(scope);
         tx.mutate(move |sql| {
@@ -273,9 +273,11 @@ impl Ledger {
             })
         })
         .await?;
-        Ok(duties::exception(tx.sql(), tenant, company_id, exception_id)
-            .await?
-            .ok_or(Error::Internal)?)
+        Ok(
+            duties::exception(tx.sql(), tenant, company_id, exception_id)
+                .await?
+                .ok_or(Error::Internal)?,
+        )
     }
 }
 
@@ -331,7 +333,9 @@ impl Control {
             }
             Self::Review => {
                 let exception_id = company_id(&json!({"company_id": input["exception_id"]}))
-                    .map_err(|_| LedgerError::Invalid(vec![FieldError::new("exception_id", "is required")]))?;
+                    .map_err(|_| {
+                        LedgerError::Invalid(vec![FieldError::new("exception_id", "is required")])
+                    })?;
                 let (exception, note) =
                     checked_review(client, scope, company, exception_id, note(input)).await?;
                 Ok(json!({"exception": exception, "note": note}))
@@ -413,17 +417,15 @@ impl WriteHandler for Control {
                                 "is required",
                             )]))
                         })?;
-                    json!(
-                        Ledger::review_approval_exception_on(
-                            tx,
-                            scope,
-                            company,
-                            exception_id,
-                            note(input),
-                        )
-                        .await
-                        .map_err(invalid)?
+                    json!(Ledger::review_approval_exception_on(
+                        tx,
+                        scope,
+                        company,
+                        exception_id,
+                        note(input),
                     )
+                    .await
+                    .map_err(invalid)?)
                 }
             };
             Ok(json!({"record": record}).into())

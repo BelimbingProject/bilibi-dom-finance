@@ -43,9 +43,9 @@ pub(crate) fn contract_message(error: bilibi_agent_api::Error) -> Result<String>
     use crate::FieldError;
     use bilibi_agent_api::Error as E;
     match error {
-        E::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal)) => {
-            Err(error)
-        }
+        E::Backend(
+            error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
+        ) => Err(error),
         E::Forbidden | E::Backend(Error::Forbidden) => Ok(DENIED.into()),
         E::Backend(Error::Conflict) => {
             Ok("Something went wrong. Reload the page and try again.".into())
@@ -68,7 +68,9 @@ pub(crate) fn contract_message(error: bilibi_agent_api::Error) -> Result<String>
                     .get("base")
                     .and_then(|messages| messages.first())
                     .cloned()
-                    .unwrap_or_else(|| "Something went wrong. Reload the page and try again.".into()))
+                    .unwrap_or_else(|| {
+                        "Something went wrong. Reload the page and try again.".into()
+                    }))
             } else {
                 refusal(AttachmentError::Invalid(errors))
             }

@@ -70,9 +70,9 @@ fn attachment_id(input: &Value) -> Result<i64, AttachmentError> {
 }
 
 fn years_of(input: &Value) -> Result<i32, AttachmentError> {
-    let years = input["years"].as_i64().ok_or_else(|| {
-        AttachmentError::Invalid(vec![FieldError::new("years", "is invalid")])
-    })?;
+    let years = input["years"]
+        .as_i64()
+        .ok_or_else(|| AttachmentError::Invalid(vec![FieldError::new("years", "is invalid")]))?;
     i32::try_from(years)
         .map_err(|_| AttachmentError::Invalid(vec![FieldError::new("years", "is invalid")]))
 }
@@ -84,9 +84,7 @@ fn reason_of(input: &Value) -> &str {
 fn sql<'a>(
     client: &'a dyn OperationClient,
 ) -> bilibi_agent_api::Result<&'a tokio_postgres::Transaction<'a>> {
-    client
-        .transaction()
-        .ok_or_else(|| Error::Internal.into())
+    client.transaction().ok_or_else(|| Error::Internal.into())
 }
 
 /// The company row, tried and never waited for.
@@ -274,7 +272,8 @@ impl WriteHandler for Remove {
             crate::operations::lock_writable(tx, scope, company)
                 .await
                 .map_err(failure)?;
-            let review = json!({"company_id": company, "attachment_id": attachment, "reason": reason});
+            let review =
+                json!({"company_id": company, "attachment_id": attachment, "reason": reason});
             fence(tx.sql(), &review, true).await?;
             let record = service
                 .remove_on(tx, scope, company, attachment, reason)

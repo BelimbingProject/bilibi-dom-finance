@@ -36,8 +36,7 @@ async fn prepare(
         .await?
         .ok_or(ReconciliationError::MatchNotFound)?;
     matching::check_unmatch(sql, scope.tenant(), company_id, &found).await?;
-    matching::unmatch_reason(reason)
-        .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
+    matching::unmatch_reason(reason).map_err(|error| ReconciliationError::Invalid(vec![error]))?;
     Ok(())
 }
 
@@ -65,7 +64,8 @@ impl WriteHandler for Unmatch {
             prepare(sql, scope, company_id, match_id, reason(input))
                 .await
                 .map_err(failure)?;
-            let review = json!({"company_id": company_id, "match_id": match_id, "reason": reason(input)});
+            let review =
+                json!({"company_id": company_id, "match_id": match_id, "reason": reason(input)});
             fence(client, &review, false).await?;
             Ok(review.into())
         })

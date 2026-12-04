@@ -459,9 +459,7 @@ impl State {
                     .await?
                     .is_some()
                 {
-                    self.success(
-                        "Bookkeeping is controlled: entries need an open fiscal period.",
-                    );
+                    self.success("Bookkeeping is controlled: entries need an open fiscal period.");
                 }
             }
             ("turn_off", Some(Dialog::ControlledOff)) => {
@@ -1551,9 +1549,9 @@ fn control_error(
 ) -> std::result::Result<LedgerError, bilibi_database::Error> {
     use bilibi_agent_api::Error as E;
     match error {
-        E::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal)) => {
-            Err(error)
-        }
+        E::Backend(
+            error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
+        ) => Err(error),
         E::Forbidden | E::Backend(Error::Forbidden) => Ok(LedgerError::Unauthorized),
         E::NotFound | E::Backend(Error::NotFound) => Ok(LedgerError::CompanyNotFound),
         E::InvalidInput(fields) => {

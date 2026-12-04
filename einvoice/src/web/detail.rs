@@ -1048,11 +1048,7 @@ async fn queue_submission(
             "Submission queued. The status updates as the authority answers.".into(),
         )),
         Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
-            let text = fields
-                .into_values()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" ");
+            let text = fields.into_values().flatten().collect::<Vec<_>>().join(" ");
             Ok((
                 StatusKind::Error,
                 if text.is_empty() {
@@ -1062,12 +1058,12 @@ async fn queue_submission(
                 },
             ))
         }
-        Err(bilibi_agent_api::Error::Forbidden | bilibi_agent_api::Error::Backend(Error::Forbidden)) => {
-            Ok((
-                StatusKind::Error,
-                "You do not have permission to submit documents.".into(),
-            ))
-        }
+        Err(
+            bilibi_agent_api::Error::Forbidden | bilibi_agent_api::Error::Backend(Error::Forbidden),
+        ) => Ok((
+            StatusKind::Error,
+            "You do not have permission to submit documents.".into(),
+        )),
         Err(bilibi_agent_api::Error::Backend(
             error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
         )) => Err(error),
