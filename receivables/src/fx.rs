@@ -671,8 +671,15 @@ impl Receivables {
     }
 }
 
+struct IncomeGroup {
+    account_id: i64,
+    key: Vec<(i64, i64)>,
+    tags: Vec<LineDimensionTag>,
+    amount: Money,
+}
+
 fn income_groups(lines: &[crate::DocumentLine]) -> Vec<(i64, Vec<LineDimensionTag>, Money)> {
-    let mut groups: Vec<(i64, Vec<(i64, i64)>, Vec<LineDimensionTag>, Money)> = Vec::new();
+    let mut groups: Vec<IncomeGroup> = Vec::new();
     for line in lines {
         if line.amount.is_zero() {
             continue;
@@ -685,16 +692,21 @@ fn income_groups(lines: &[crate::DocumentLine]) -> Vec<(i64, Vec<LineDimensionTa
         key.sort_unstable();
         if let Some(group) = groups
             .iter_mut()
-            .find(|group| group.0 == line.account_id && group.1 == key)
+            .find(|group| group.account_id == line.account_id && group.key == key)
         {
-            group.3 = group.3 + line.amount;
+            group.amount = group.amount + line.amount;
         } else {
-            groups.push((line.account_id, key, line.dimensions.clone(), line.amount));
+            groups.push(IncomeGroup {
+                account_id: line.account_id,
+                key,
+                tags: line.dimensions.clone(),
+                amount: line.amount,
+            });
         }
     }
     groups
         .into_iter()
-        .map(|(account, _, tags, amount)| (account, tags, amount))
+        .map(|group| (group.account_id, group.tags, group.amount))
         .collect()
 }
 
