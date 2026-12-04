@@ -159,6 +159,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?
         .id;
+    let book_only = ledger
+        .create_account(
+            db,
+            &manager,
+            1,
+            &NewAccount::new("1020", "USD book only", AccountType::Asset),
+        )
+        .await?
+        .id;
     let gain = ledger
         .create_account(
             db,
@@ -211,6 +220,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let equity = acc("3000");
     let sales = acc("4000");
     let expense = acc("5000");
+    let charges = acc("6000");
 
     let refused = revaluation
         .save_settings(db, &manager, 1, cash, loss)
@@ -437,6 +447,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &Default::default(),
         )
         .await?;
+    ledger
+        .post_entry(
+            db,
+            &manager,
+            1,
+            &NewEntry {
+                entry_date: date(2026, 3, 12),
+                description: "Book-currency charge on the USD bank".into(),
+                reference: None,
+                lines: vec![
+                    NewLine::credit(bank_gl, myr("10.00")),
+                    NewLine::debit(charges, myr("10.00")),
+                ],
+            },
+            &Default::default(),
+        )
+        .await?;
+    reconciliation
+        .create_bank_account(
+            db,
+            &manager,
+            1,
+            &NewBankAccount {
+                name: "USD book only".into(),
+                ledger_account_id: book_only,
+                currency_code: Some("USD".into()),
+                import_mapping: json!({"date": "Date", "description": "Details", "reference": "Ref", "amount": "Amount", "balance": "Balance"}),
+                charges_account_id: None,
+                interest_account_id: None,
+                match_window_days: None,
+                active: Some(true),
+                reason: Some("A foreign bank with only a book-currency balance".into()),
+            },
+        )
+        .await?;
+    ledger
+        .post_entry(
+            db,
+            &manager,
+            1,
+            &NewEntry {
+                entry_date: date(2026, 3, 12),
+                description: "Book-currency balance on an empty foreign bank".into(),
+                reference: None,
+                lines: vec![
+                    NewLine::credit(book_only, myr("10.00")),
+                    NewLine::debit(charges, myr("10.00")),
+                ],
+            },
+            &Default::default(),
+        )
+        .await?;
 
     ledger
         .create_exchange_rate_type(
@@ -498,6 +560,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(mid_preview.reversal_date.as_deref(), Some("2026-04-01"));
     assert_eq!(mid_preview.functional_gain.amount(), dec("220.00"));
     assert_eq!(mid_preview.functional_loss.amount(), dec("40.00"));
+    assert_eq!(mid_preview.lines.len(), 3);
+    let mid_bank = mid_preview
+        .lines
+        .iter()
+        .find(|line| line.account_id == bank_gl)
+        .expect("USD bank");
+    assert_eq!(mid_bank.foreign_amount, dec("100.00"));
+    assert_eq!(mid_bank.carrying_amount, myr("400.00"));
+    assert_eq!(mid_bank.already_booked, myr("0.00"));
+    assert_eq!(mid_bank.gain_loss, myr("20.00"));
+    assert!(
+        mid_preview
+            .lines
+            .iter()
+            .all(|line| line.account_id != book_only)
+    );
     let mid_run = revaluation.post(db, &manager, 1, &mid).await?;
     assert_eq!(mid_run.reversal_date.as_deref(), Some("2026-04-01"));
     let mid_reversal = ledger
@@ -510,6 +588,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     assert_eq!(mid_reversal.entry_date, date(2026, 4, 1));
     assert_eq!(side(&mid_reversal, gain, true), dec("220.00"));
+    assert_eq!(side(&mid_reversal, bank_gl, false), dec("20.00"));
+    assert_eq!(side(&mid_reversal, book_only, true), dec("0"));
+    assert_eq!(side(&mid_reversal, book_only, false), dec("0"));
     let inside = revaluation
         .post(
             db,
@@ -550,6 +631,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(preview.functional_gain.amount(), dec("330.00"));
     assert_eq!(preview.functional_loss.amount(), dec("60.00"));
     assert_eq!(preview.lines.len(), 3);
+    let usd = preview
+        .lines
+        .iter()
+        .find(|line| line.account_id == bank_gl)
+        .expect("USD bank");
+    assert_eq!(usd.foreign_amount, dec("100.00"));
+    assert_eq!(usd.carrying_amount, myr("400.00"));
+    assert_eq!(usd.already_booked, myr("20.00"));
+    assert_eq!(usd.gain_loss, myr("30.00"));
+    assert!(preview.lines.iter().all(|line| line.account_id != book_only));
 
     let posted = plans
         .commit(
@@ -586,6 +677,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(side(&entry, receivable, true), dec("300.00"));
     assert_eq!(side(&entry, payable, false), dec("60.00"));
     assert_eq!(side(&entry, bank_gl, true), dec("30.00"));
+    assert_eq!(side(&entry, book_only, true), dec("0"));
+    assert_eq!(side(&entry, book_only, false), dec("0"));
     let reversal = ledger
         .get_entry(db, &manager, 1, run.reversal_entry_id.expect("reversal"))
         .await?;
@@ -611,6 +704,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(again.postable, "1 Apr: {:?}", again.refusals);
     assert_eq!(again.functional_gain.amount(), dec("550.00"));
     assert_eq!(again.functional_loss.amount(), dec("100.00"));
+    let april_bank = again
+        .lines
+        .iter()
+        .find(|line| line.account_id == bank_gl)
+        .expect("USD bank");
+    assert_eq!(april_bank.carrying_amount, myr("400.00"));
+    assert_eq!(april_bank.already_booked, myr("0.00"));
+    assert_eq!(april_bank.gain_loss, myr("50.00"));
+    assert!(again.lines.iter().all(|line| line.account_id != book_only));
     let stacked = revaluation
         .post(
             db,

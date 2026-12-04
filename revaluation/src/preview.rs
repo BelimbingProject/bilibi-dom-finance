@@ -367,9 +367,6 @@ pub(crate) async fn prepare(
             else {
                 continue;
             };
-            if position.foreign_net.is_zero() && position.functional_net.is_zero() {
-                continue;
-            }
             push_bank(
                 revaluation,
                 op,
@@ -378,6 +375,7 @@ pub(crate) async fn prepare(
                 input,
                 &book,
                 &rate_type,
+                &booked,
                 &mut rates,
                 &mut missing,
                 &mut refusals,
@@ -577,6 +575,7 @@ async fn push_bank(
     input: &PostInput,
     book: &bilibi_finance_ledger::Book,
     rate_type: &str,
+    booked: &BTreeMap<(String, i64), Decimal>,
     rates: &mut BTreeMap<String, Option<Priced>>,
     missing: &mut BTreeSet<String>,
     refusals: &mut Vec<FieldError>,
@@ -587,6 +586,21 @@ async fn push_bank(
     currency: &str,
     position: &ForeignAccountPosition,
 ) -> Result<()> {
+    let carrying = position.foreign_functional;
+    let prior_amount = booked
+        .get(&("bank".to_string(), source_id))
+        .copied()
+        .unwrap_or(Decimal::ZERO);
+    if position.foreign_net.is_zero() && carrying.is_zero() && prior_amount.is_zero() {
+        return Ok(());
+    }
+    let Ok(prior) = crate::money_of(prior_amount, book.minor_units) else {
+        refusals.push(FieldError::new(
+            "base",
+            "An amount is finer than the book's currency allows.",
+        ));
+        return Ok(());
+    };
     let Some(priced) = price(
         revaluation,
         op,
@@ -611,7 +625,7 @@ async fn push_bank(
         ));
         return Ok(());
     };
-    let gain_loss = revalued - position.functional_net;
+    let gain_loss = revalued - carrying - prior;
     if gain_loss.is_zero() {
         return Ok(());
     }
@@ -622,10 +636,10 @@ async fn push_bank(
         account_id,
         currency_code: currency.to_string(),
         foreign_amount: position.foreign_net,
-        carrying_amount: position.functional_net,
+        carrying_amount: carrying,
         closing_rate: priced.rate,
         rate_id: priced.rate_id,
-        already_booked: Money::ZERO,
+        already_booked: prior,
         gain_loss,
     });
     Ok(())

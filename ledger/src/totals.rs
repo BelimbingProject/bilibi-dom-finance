@@ -152,12 +152,12 @@ fn amount(row: &Row, column: &str) -> Money {
 pub struct ForeignAccountPosition {
     pub account_id: i64,
     pub currency_code: String,
-    /// Book-currency debit minus credit, every entry dated on or before the
-    /// asked date and numbered through the pin.
-    pub functional_net: Money,
     /// Transaction-currency debit minus credit of lines in `currency_code`.
-    /// A book-currency line does not move this figure.
+    /// A line in any other currency does not move this figure.
     pub foreign_net: Decimal,
+    /// Book-currency debit minus credit of lines in `currency_code`.
+    /// A line in any other currency does not move this figure.
+    pub foreign_functional: Money,
 }
 
 /// The pin and one row per asked account and currency. An empty ask still
@@ -172,7 +172,8 @@ impl crate::Ledger {
     /// Functional and foreign nets for the asked `(account, currency)` pairs
     /// (`finance.ledger.view`). `as_of` is inclusive. `through_entry_number`
     /// reproduces an earlier read; `None` pins the company's latest entry.
-    /// Year-end closing entries are included: a bank balance is the whole account.
+    /// Year-end closing entries are included. Both nets count lines in the
+    /// asked currency only. A line in any other currency is left out.
     pub async fn foreign_account_positions_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
@@ -214,9 +215,10 @@ impl crate::Ledger {
         let rows = client
             .query(
                 "SELECT a.account_id, a.currency_code, \
-                   COALESCE(sum(l.debit - l.credit), 0) AS functional_net, \
                    COALESCE(sum(CASE WHEN l.transaction_currency_code = a.currency_code \
-                     THEN l.transaction_debit - l.transaction_credit ELSE 0 END), 0) AS foreign_net \
+                     THEN l.transaction_debit - l.transaction_credit ELSE 0 END), 0) AS foreign_net, \
+                   COALESCE(sum(CASE WHEN l.transaction_currency_code = a.currency_code \
+                     THEN l.debit - l.credit ELSE 0 END), 0) AS foreign_functional \
                  FROM unnest($4::bigint[], $5::text[]) AS a(account_id, currency_code) \
                  LEFT JOIN ( \
                    SELECT l.account_id, l.debit, l.credit, l.transaction_currency_code, \
@@ -236,8 +238,8 @@ impl crate::Ledger {
             .map(|row| ForeignAccountPosition {
                 account_id: row.get(0),
                 currency_code: row.get(1),
-                functional_net: Money::stored(row.get(2)),
-                foreign_net: row.get(3),
+                foreign_net: row.get(2),
+                foreign_functional: Money::stored(row.get(3)),
             })
             .collect();
         Ok(ForeignAccountPositions {
