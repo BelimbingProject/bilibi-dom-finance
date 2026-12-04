@@ -3,6 +3,8 @@
 -- Registration keeps the tags from the caller, or the source line's tags when
 -- the caller omits them. Depreciation and disposal copy those tags onto the
 -- lines they post. The acquisition entry itself is left unchanged.
+-- An asset already stored has no tags. Assets are kept, so that guard is
+-- lifted only while those rows receive an empty list.
 
 ALTER TABLE finance_fixed_assets_assets
   ADD COLUMN dimensions jsonb;
@@ -23,6 +25,16 @@ $$;
 CREATE TRIGGER finance_fixed_assets_assets_dimensions
   BEFORE INSERT ON finance_fixed_assets_assets
   FOR EACH ROW EXECUTE FUNCTION finance_fixed_assets_default_asset_dimensions();
+
+DO $$
+BEGIN
+  EXECUTE 'ALTER TABLE finance_fixed_assets_assets DISABLE TRIGGER finance_fixed_assets_assets_immutable';
+  UPDATE finance_fixed_assets_assets
+    SET dimensions = '[]'::jsonb
+    WHERE dimensions IS NULL;
+  EXECUTE 'ALTER TABLE finance_fixed_assets_assets ENABLE TRIGGER finance_fixed_assets_assets_immutable';
+END
+$$;
 
 ALTER TABLE finance_fixed_assets_assets
   ALTER COLUMN dimensions SET NOT NULL;
