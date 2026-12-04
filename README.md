@@ -14,7 +14,7 @@ Each module’s README explains its work, limits and detailed contract.
 
 | Module | What it does |
 | --- | --- |
-| [Ledger](ledger/README.md) | Books, accounts, journals, periods and trial balance. |
+| [Ledger](ledger/README.md) | Books, accounts, analytical dimensions, journals, periods and trial balance. |
 | [Attachments](attachments/README.md) | Source documents, retention and legal holds. |
 | [Receivables](receivables/README.md) | Customers, invoices, credit notes, receipts and aging. |
 | [Payables](payables/README.md) | Suppliers, bills, payments and aged payables. |
@@ -25,7 +25,7 @@ Each module’s README explains its work, limits and detailed contract.
 | [E-invoice](einvoice/README.md) | MyInvois documents, clearance and cancellation. |
 | [Reports](reports/README.md) | Management reports, snapshots and auditor evidence. |
 
-The ledger contributes agent operations through Bilibi's shared `/api/v1` and `/mcp`: reads and reviewed writes for books, accounts, account groups, starter charts, journals, reversals, fiscal closing and the trial balance. The [ledger contract](ledger/README.md#agent-operations) and [agent guide](ledger/guide.md) describe their inputs and controls. Bilimbi's ledger has no pages. This port adds them, so a person without an AI agent can do the same daily work: the book, the chart of accounts and its account groups, journals and reversals, fiscal years and periods, and the trial balance ([ledger pages](ledger/README.md#pages)). Each page calls the same operation as an agent does. Every contributed Finance operation serves every door (`channels: every`) and lists no step-up: Finance declares no Base Step-up operation, as Bilimbi has none.
+The ledger contributes agent operations through Bilibi's shared `/api/v1` and `/mcp`: reads and reviewed writes for books, accounts, account groups, starter charts, analytical dimensions and their account rules, journals, reversals, fiscal closing and the trial balance. The [ledger contract](ledger/README.md#agent-operations) and [agent guide](ledger/guide.md) describe their inputs and controls. Bilimbi's ledger has no pages. This port adds them, so a person without an AI agent can do the same work: the book, the chart of accounts and its account groups, the analytical dimension catalog, journals and reversals, fiscal years and periods, and the trial balance ([ledger pages](ledger/README.md#pages)). Each page calls the same operation as an agent does. Every contributed Finance operation serves every door (`channels: every`) and lists no step-up: Finance declares no Base Step-up operation, as Bilimbi has none.
 
 ## Status
 

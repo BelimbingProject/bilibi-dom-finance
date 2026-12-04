@@ -19,6 +19,9 @@ pub(super) fn invalid(error: LedgerError) -> bilibi_agent_api::Error {
         | LedgerError::JournalNotFound
         | LedgerError::ExchangeRateTypeNotFound
         | LedgerError::ExchangeRateRecordNotFound
+        | LedgerError::DimensionNotFound
+        | LedgerError::DimensionValueNotFound
+        | LedgerError::DimensionRuleNotFound
         | LedgerError::FiscalYearNotFound
         | LedgerError::PeriodNotFound => E::NotFound,
         LedgerError::Failed(error) => error.into(),
