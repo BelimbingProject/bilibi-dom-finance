@@ -1,0 +1,471 @@
+//! Controlled bookkeeping, separation of duties and approval-exception reviews.
+//! The reports pages and an agent plan call these; each write joins the plan
+//! transaction and rechecks its capability there.
+use crate::{
+    agent_operations::{fence, invalid},
+    bookkeeping, duties, join, people, same_person, separation_view, controlled_view, FieldError,
+    Ledger, LedgerError, Result, MANAGE_CONTROLLED_BOOKKEEPING, MANAGE_DUTY_SEPARATION, MODULE,
+    REVIEW_EXCEPTIONS,
+};
+use bilibi_agent_api::{
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
+    DEFINITIONS,
+};
+use bilibi_database::{Error, MutationTransaction};
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_tenancy::Scope;
+use serde_json::{json, Value};
+
+fn company_id(input: &Value) -> Result<i64> {
+    input["company_id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or(LedgerError::InvalidOption)
+}
+
+fn reason<'a>(input: &'a Value) -> Option<&'a str> {
+    match input.get("reason") {
+        Some(Value::String(text)) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn note<'a>(input: &'a Value) -> Option<&'a str> {
+    match input.get("note") {
+        Some(Value::String(text)) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn flag(input: &Value, field: &'static str) -> Result<bool> {
+    input[field]
+        .as_bool()
+        .ok_or_else(|| LedgerError::Invalid(vec![FieldError::new(field, "is required")]))
+}
+
+fn output() -> Value {
+    json!({"type": "object"})
+}
+
+fn controlled_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["company_id", "controlled"],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1},
+            "controlled": {"type": "boolean", "description": "True turns controlled bookkeeping on. False turns it off and records an override."},
+            "reason": {"type": "string", "maxLength": 500, "description": "Required when turning controlled bookkeeping off."}
+        }
+    })
+}
+
+fn separation_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["company_id", "required"],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1},
+            "required": {"type": "boolean", "description": "True requires someone else to approve. False allows same-person approvals and lists them."},
+            "reason": {"type": "string", "maxLength": 500, "description": "Required when turning separation of duties off."}
+        }
+    })
+}
+
+fn review_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["company_id", "exception_id"],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1},
+            "exception_id": {"type": "integer", "minimum": 1},
+            "note": {"type": "string", "maxLength": 500}
+        }
+    })
+}
+
+/// The company row, tried and never waited for. The caller's own lock is
+/// still seen; a row another writer holds is a conflict.
+async fn preview_lock(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+    capability: &str,
+) -> Result<()> {
+    crate::agent_operations::authorize_on(client, scope, company_id, capability).await?;
+    let Some(row) = client
+        .query_opt(
+            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE SKIP LOCKED",
+            &[&scope.tenant(), &company_id],
+        )
+        .await?
+    else {
+        let live = client
+            .query_opt(
+                "SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+                &[&scope.tenant(), &company_id],
+            )
+            .await?
+            .is_some();
+        return Err(if live {
+            LedgerError::Failed(Error::Conflict)
+        } else {
+            LedgerError::CompanyNotFound
+        });
+    };
+    if row.get::<_, String>(0) == "archived" {
+        return Err(LedgerError::CompanyArchived);
+    }
+    Ok(())
+}
+
+async fn checked_review(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+    exception_id: i64,
+    note: Option<&str>,
+) -> Result<(crate::ApprovalException, Option<String>)> {
+    let exception = duties::exception(client, scope.tenant(), company_id, exception_id)
+        .await?
+        .ok_or(LedgerError::ExceptionNotFound)?;
+    if exception.review.is_some() {
+        return Err(LedgerError::AlreadyReviewed);
+    }
+    let reviewer = people(scope);
+    let approver = (
+        exception.approved_by_user_id,
+        exception.approved_by_impersonator_id,
+    );
+    let preparer = exception
+        .prepared_by_user_id
+        .map(|user| (user, exception.prepared_by_impersonator_id));
+    if same_person(reviewer, approver) || preparer.is_some_and(|preparer| same_person(reviewer, preparer))
+    {
+        return Err(LedgerError::ReviewerNotIndependent);
+    }
+    let note = duties::validate_note(note).map_err(LedgerError::Invalid)?;
+    Ok((exception, note))
+}
+
+impl Ledger {
+    pub(crate) async fn set_controlled_bookkeeping_on(
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        controlled: bool,
+        reason: Option<&str>,
+    ) -> Result<(crate::ControlledBookkeeping, bool)> {
+        join(tx, scope, company_id, MANAGE_CONTROLLED_BOOKKEEPING).await?;
+        let tenant = scope.tenant();
+        let reason = bookkeeping::validate(controlled, reason).map_err(LedgerError::Invalid)?;
+        if bookkeeping::controlled(tx.sql(), tenant, company_id).await? == controlled {
+            return Ok((controlled_view(tx.sql(), tenant, company_id).await?, false));
+        }
+        let (actor, impersonator) = people(scope);
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let (id, recorded) = bookkeeping::record(
+                    sql,
+                    tenant,
+                    company_id,
+                    actor,
+                    impersonator,
+                    controlled,
+                    reason.as_deref(),
+                )
+                .await?;
+                let mut changes = vec![bilibi_database::Change {
+                    kind: "finance.ledger.bookkeeping_change".into(),
+                    id,
+                    old: serde_json::Value::Null,
+                    new: recorded,
+                }];
+                if let (false, Some(reason)) = (controlled, reason.as_deref()) {
+                    changes.push(
+                        duties::record_override(
+                            sql,
+                            tenant,
+                            company_id,
+                            actor,
+                            impersonator,
+                            &duties::Override {
+                                action: "controlled_bookkeeping_off",
+                                subject_type: "bookkeeping",
+                                subject_id: id,
+                                subject: "Controlled bookkeeping of the company".into(),
+                                reason,
+                            },
+                        )
+                        .await?,
+                    );
+                }
+                Ok(((), changes))
+            })
+        })
+        .await?;
+        Ok((controlled_view(tx.sql(), tenant, company_id).await?, true))
+    }
+
+    pub(crate) async fn set_duty_separation_on(
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        required: bool,
+        reason: Option<&str>,
+    ) -> Result<(crate::DutySeparation, bool)> {
+        join(tx, scope, company_id, MANAGE_DUTY_SEPARATION).await?;
+        let tenant = scope.tenant();
+        let reason = duties::validate_change(required, reason).map_err(LedgerError::Invalid)?;
+        let latest = duties::latest_change(tx.sql(), tenant, company_id).await?;
+        if duties::required(latest.as_ref()) == required {
+            return Ok((
+                crate::DutySeparation {
+                    required,
+                    change: latest,
+                },
+                false,
+            ));
+        }
+        let (actor, impersonator) = people(scope);
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let change = duties::record_change(
+                    sql,
+                    tenant,
+                    company_id,
+                    actor,
+                    impersonator,
+                    required,
+                    reason.as_deref(),
+                )
+                .await?;
+                Ok(((), vec![change]))
+            })
+        })
+        .await?;
+        Ok((separation_view(tx.sql(), tenant, company_id).await?, true))
+    }
+
+    pub(crate) async fn review_approval_exception_on(
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        exception_id: i64,
+        note: Option<&str>,
+    ) -> Result<crate::ApprovalException> {
+        join(tx, scope, company_id, REVIEW_EXCEPTIONS).await?;
+        let (_, note) =
+            checked_review(tx.sql(), scope, company_id, exception_id, note).await?;
+        let tenant = scope.tenant();
+        let reviewer = people(scope);
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let change = duties::record_review(
+                    sql,
+                    tenant,
+                    company_id,
+                    exception_id,
+                    reviewer,
+                    note.as_deref(),
+                )
+                .await?;
+                Ok(((), vec![change]))
+            })
+        })
+        .await?;
+        Ok(duties::exception(tx.sql(), tenant, company_id, exception_id)
+            .await?
+            .ok_or(Error::Internal)?)
+    }
+}
+
+enum Control {
+    Bookkeeping,
+    Separation,
+    Review,
+}
+
+impl Control {
+    fn capability(&self) -> &'static str {
+        match self {
+            Self::Bookkeeping => MANAGE_CONTROLLED_BOOKKEEPING,
+            Self::Separation => MANAGE_DUTY_SEPARATION,
+            Self::Review => REVIEW_EXCEPTIONS,
+        }
+    }
+
+    async fn review(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        input: &Value,
+    ) -> Result<Value> {
+        let company = company_id(input)?;
+        preview_lock(client, scope, company, self.capability()).await?;
+        match self {
+            Self::Bookkeeping => {
+                let controlled = flag(input, "controlled")?;
+                let reason = bookkeeping::validate(controlled, reason(input))
+                    .map_err(LedgerError::Invalid)?;
+                let current = bookkeeping::controlled(client, scope.tenant(), company).await?;
+                Ok(json!({
+                    "controlled": controlled,
+                    "current": current,
+                    "changes": current != controlled,
+                    "reason": reason,
+                    "before": controlled_view(client, scope.tenant(), company).await?,
+                }))
+            }
+            Self::Separation => {
+                let required = flag(input, "required")?;
+                let reason = duties::validate_change(required, reason(input))
+                    .map_err(LedgerError::Invalid)?;
+                let before = separation_view(client, scope.tenant(), company).await?;
+                Ok(json!({
+                    "required": required,
+                    "current": before.required,
+                    "changes": before.required != required,
+                    "reason": reason,
+                    "before": before,
+                }))
+            }
+            Self::Review => {
+                let exception_id = company_id(&json!({"company_id": input["exception_id"]}))
+                    .map_err(|_| LedgerError::Invalid(vec![FieldError::new("exception_id", "is required")]))?;
+                let (exception, note) =
+                    checked_review(client, scope, company, exception_id, note(input)).await?;
+                Ok(json!({"exception": exception, "note": note}))
+            }
+        }
+    }
+}
+
+impl WriteHandler for Control {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let review = self.review(client, scope, input).await.map_err(invalid)?;
+            fence(
+                client,
+                &json!({"action": self.capability(), "input": input, "review": review}),
+                false,
+            )
+            .await?;
+            Ok(json!({"changes": review}).into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            // Authorize before the fence, so a caller without the capability
+            // is refused even when this step was not previewed.
+            let review = self.review(tx.sql(), scope, input).await.map_err(invalid)?;
+            fence(
+                tx.sql(),
+                &json!({"action": self.capability(), "input": input, "review": review}),
+                true,
+            )
+            .await?;
+            let company = company_id(input).map_err(invalid)?;
+            let record = match self {
+                Self::Bookkeeping => {
+                    let (view, _) = Ledger::set_controlled_bookkeeping_on(
+                        tx,
+                        scope,
+                        company,
+                        flag(input, "controlled").map_err(invalid)?,
+                        reason(input),
+                    )
+                    .await
+                    .map_err(invalid)?;
+                    json!(view)
+                }
+                Self::Separation => {
+                    let (view, _) = Ledger::set_duty_separation_on(
+                        tx,
+                        scope,
+                        company,
+                        flag(input, "required").map_err(invalid)?,
+                        reason(input),
+                    )
+                    .await
+                    .map_err(invalid)?;
+                    json!(view)
+                }
+                Self::Review => {
+                    let exception_id = input["exception_id"]
+                        .as_i64()
+                        .filter(|id| *id > 0)
+                        .ok_or_else(|| {
+                            invalid(LedgerError::Invalid(vec![FieldError::new(
+                                "exception_id",
+                                "is required",
+                            )]))
+                        })?;
+                    json!(
+                        Ledger::review_approval_exception_on(
+                            tx,
+                            scope,
+                            company,
+                            exception_id,
+                            note(input),
+                        )
+                        .await
+                        .map_err(invalid)?
+                    )
+                }
+            };
+            Ok(json!({"record": record}).into())
+        })
+    }
+}
+
+inventory::submit! { Contribution::new(DEFINITIONS, "finance/ledger.controls", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions { operations: &[
+    Operation {
+        key: "finance.ledger.controlled_bookkeeping.set",
+        title: "Set controlled bookkeeping",
+        summary: "Turn the company's controlled bookkeeping on or off. Turning it off needs a reason and is listed as an override.",
+        keywords: &["bookkeeping", "control", "period"],
+        capability: MANAGE_CONTROLLED_BOOKKEEPING,
+        input: controlled_schema,
+        output,
+        handler: Handler::SafeWrite(&Control::Bookkeeping),
+        channels: Channels::Every,
+        step_up: &[],
+    },
+    Operation {
+        key: "finance.ledger.duty_separation.set",
+        title: "Set separation of duties",
+        summary: "Turn the company's separation of duties on or off. Turning it off needs a reason; same-person approvals are then listed.",
+        keywords: &["approval", "separation", "duties"],
+        capability: MANAGE_DUTY_SEPARATION,
+        input: separation_schema,
+        output,
+        handler: Handler::SafeWrite(&Control::Separation),
+        channels: Channels::Every,
+        step_up: &[],
+    },
+    Operation {
+        key: "finance.ledger.approval_exception.review",
+        title: "Review an approval exception",
+        summary: "Record an independent review of one approval exception. The reviewer cannot be the approver or the preparer.",
+        keywords: &["approval", "exception", "review"],
+        capability: REVIEW_EXCEPTIONS,
+        input: review_schema,
+        output,
+        handler: Handler::SafeWrite(&Control::Review),
+        channels: Channels::Every,
+        step_up: &[],
+    },
+], guides: &[] }) }

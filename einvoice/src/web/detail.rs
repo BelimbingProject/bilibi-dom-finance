@@ -480,6 +480,7 @@ impl Detail {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         value: &serde_json::Value,
     ) -> Result<bool> {
         let action = value
@@ -567,18 +568,26 @@ impl Detail {
         if action == "cancel" && !self.confirming {
             return Ok(false);
         }
-        let facade = &self.pages.einvoice;
         let company = company(scope)?;
+        if action == "submit" {
+            self.flash = Some(
+                queue_submission(
+                    &self.pages,
+                    db,
+                    scope,
+                    credential,
+                    company,
+                    self.document_id,
+                )
+                .await?,
+            );
+            self.cancelling = false;
+            self.confirming = false;
+            self.reason.clear();
+            return Ok(true);
+        }
+        let facade = &self.pages.einvoice;
         let outcome = match action {
-            "submit" => facade
-                .submit_document(db, scope, company, self.document_id)
-                .await
-                .map(|_| {
-                    (
-                        StatusKind::Success,
-                        "Submission queued. The status updates as the authority answers.".into(),
-                    )
-                }),
             "refresh" => facade
                 .refresh_status(db, scope, company, self.document_id)
                 .await
@@ -1009,6 +1018,66 @@ impl Detail {
         view.render().map_err(|_| Error::Internal)
     }
 }
+/// Submit to authority through the same operation an agent plan calls.
+async fn queue_submission(
+    pages: &Pages,
+    db: &mut bilibi_database::Db,
+    scope: &Scope,
+    credential: &str,
+    company: i64,
+    document_id: i64,
+) -> Result<(StatusKind, String)> {
+    let call = bilibi_agent_api::page::Call {
+        scope,
+        credential,
+        service: PAGES,
+        event: "submit",
+        contract: new_document::SUBMIT,
+    };
+    match pages
+        .contracts
+        .submit(
+            db,
+            &call,
+            serde_json::json!({"company_id": company, "document_id": document_id}),
+        )
+        .await
+    {
+        Ok(_) => Ok((
+            StatusKind::Success,
+            "Submission queued. The status updates as the authority answers.".into(),
+        )),
+        Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+            let text = fields
+                .into_values()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            Ok((
+                StatusKind::Error,
+                if text.is_empty() {
+                    "The submission could not be queued.".into()
+                } else {
+                    text
+                },
+            ))
+        }
+        Err(bilibi_agent_api::Error::Forbidden | bilibi_agent_api::Error::Backend(Error::Forbidden)) => {
+            Ok((
+                StatusKind::Error,
+                "You do not have permission to submit documents.".into(),
+            ))
+        }
+        Err(bilibi_agent_api::Error::Backend(
+            error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
+        )) => Err(error),
+        Err(_) => Ok((
+            StatusKind::Error,
+            "The submission could not be queued. Please try again.".into(),
+        )),
+    }
+}
+
 impl LiveState<Scope, Error> for Detail {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
@@ -1026,7 +1095,8 @@ impl LiveState<Scope, Error> for Detail {
                     ) {
                         self.flash = None;
                     }
-                    self.event(request.db, request.scope, value).await?
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
                 }
                 _ => true,
             };

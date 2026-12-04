@@ -6,7 +6,7 @@ mod view;
 
 use super::{company, format as f, render, Pages, Written};
 use crate::{
-    Document, MatchApproval, PayablesError, APPROVE_DOCUMENTS, APPROVE_MATCH, POST_DOCUMENTS,
+    Document, PayablesError, APPROVE_DOCUMENTS, APPROVE_MATCH, POST_DOCUMENTS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -302,33 +302,37 @@ impl Bill {
             return Ok(true);
         };
         if action == "approve_exception" {
-            let result = match self.dialog {
+            let written = match self.dialog {
                 Some(Dialog::ApproveException { held_event_id }) => {
                     self.pages
-                        .payables
-                        .approve_match_exception(
+                        .write(
                             db,
                             scope,
-                            company,
-                            self.id,
-                            &MatchApproval {
-                                held_event_id,
-                                reason: reason(v).unwrap_or("").into(),
-                            },
+                            credential,
+                            action,
+                            "finance.payables.match_exception.approve",
+                            json!({
+                                "company_id": company,
+                                "document_id": self.id,
+                                "held_event_id": held_event_id,
+                                "reason": reason(v).unwrap_or(""),
+                            }),
                         )
-                        .await
+                        .await?
                 }
-                _ => Err(PayablesError::NotHeld),
+                _ => {
+                    self.dialog = None;
+                    self.reason.clear();
+                    self.flash = Some((
+                        StatusKind::Error,
+                        f::refusal(action, PayablesError::NotHeld),
+                    ));
+                    return Ok(true);
+                }
             };
             self.dialog = None;
             self.reason.clear();
-            self.flash = Some(match result {
-                Err(e) => (StatusKind::Error, f::refusal(action, e)),
-                Ok(_) => (
-                    StatusKind::Success,
-                    "Match exceptions approved; the bill may now be posted.".into(),
-                ),
-            });
+            self.flash = Some(exception_flash(written));
             return Ok(true);
         }
         // The rest are the contracts the agent doors call.
@@ -401,6 +405,63 @@ impl Bill {
             Written::Fields(fields) => (StatusKind::Error, f::refused(verb, &fields)),
         });
         Ok(reload)
+    }
+}
+
+fn exception_flash(written: Written) -> (StatusKind, String) {
+    match written {
+        Written::Done(_) => (
+            StatusKind::Success,
+            "Match exceptions approved; the bill may now be posted.".into(),
+        ),
+        Written::Forbidden => (
+            StatusKind::Error,
+            f::refusal("approve_exception", PayablesError::Unauthorized),
+        ),
+        Written::Changed => (
+            StatusKind::Error,
+            "The exceptions could not be approved. Please try again.".into(),
+        ),
+        Written::Fields(fields) if fields.contains_key("reason") => (
+            StatusKind::Error,
+            f::refusal(
+                "approve_exception",
+                PayablesError::Invalid(vec![bilibi_finance_ledger::FieldError::new(
+                    "reason",
+                    "can't be blank",
+                )]),
+            ),
+        ),
+        Written::Fields(fields) => {
+            let base = fields
+                .get("base")
+                .and_then(|messages| messages.first())
+                .map(String::as_str)
+                .unwrap_or("");
+            let error = match base {
+                "The bill is not held" => PayablesError::NotHeld,
+                "The bill's match exceptions are already approved" => PayablesError::AlreadyApproved,
+                "The bill was held again since; review the new figures" => PayablesError::StaleHold,
+                "Someone else must approve this, because you prepared it or acted for the person who did." => {
+                    PayablesError::Ledger(bilibi_finance_ledger::LedgerError::SamePerson)
+                }
+                "This company is archived and read-only" => PayablesError::CompanyArchived,
+                "Invalid option" => PayablesError::InvalidOption,
+                "Not found" => PayablesError::DocumentNotFound,
+                "Access denied" => PayablesError::Unauthorized,
+                _ => {
+                    return (
+                        StatusKind::Error,
+                        if base.is_empty() {
+                            "The exceptions could not be approved. Please try again.".into()
+                        } else {
+                            format!("The exceptions could not be approved ({base}).")
+                        },
+                    );
+                }
+            };
+            (StatusKind::Error, f::refusal("approve_exception", error))
+        }
     }
 }
 

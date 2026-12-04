@@ -428,9 +428,7 @@ fn render(fragment: impl Template) -> Result<Html> {
 }
 
 // Every write these pages make is a Payables contract (ADR 01), the same
-// operation the agent doors call. Approving match exceptions has no contract
-// yet (`guide.md`: no match-override operation), so it stays a listed
-// allowance until one exists.
+// operation the agent doors call.
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, PAGES, bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: PAGES,
     contracts: &[
@@ -466,11 +464,9 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("save_tax_code", "finance.payables.tax_code.update"),
         ("save_tax_code_new", "finance.payables.tax_code.create"),
         ("toggle_tax_code", "finance.payables.tax_code.update"),
+        ("approve_exception", "finance.payables.match_exception.approve"),
     ],
-    pending: bilibi_module_registry::contributions::Pending::Events {
-        events: &["approve_exception"],
-        reason: "Approving match exceptions writes through the Payables facade: there is no match-override contract yet.",
-    },
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 
 impl Pages {

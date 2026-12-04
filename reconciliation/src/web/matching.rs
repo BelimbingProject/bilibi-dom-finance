@@ -28,6 +28,46 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const INDEX: &str = "/finance/reconciliation";
 
+fn unmatch_message(error: bilibi_agent_api::Error) -> Result<String> {
+    use crate::ReconciliationError as E;
+    use bilibi_agent_api::Error as C;
+    match error {
+        C::Backend(error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal)) => {
+            Err(error)
+        }
+        C::Forbidden | C::Backend(Error::Forbidden) => Ok(DENIED.into()),
+        C::NotFound | C::Backend(Error::NotFound) => Ok("The company could not be found.".into()),
+        C::Backend(Error::Conflict) => {
+            Ok("Something went wrong. Reload the page and try again.".into())
+        }
+        C::Backend(error) => Err(error),
+        C::InvalidInput(fields) => {
+            if let Some(messages) = fields.get("reason") {
+                let errors = messages
+                    .iter()
+                    .map(|message| crate::FieldError::new("reason", message.clone()))
+                    .collect();
+                return Ok(super::format::refusal(&E::Invalid(errors)));
+            }
+            let base = fields
+                .get("base")
+                .and_then(|messages| messages.first())
+                .map(String::as_str)
+                .unwrap_or("");
+            Ok(
+                if base == "This company is archived and read-only" {
+                    "The company is archived; nothing can be changed.".into()
+                } else if base.is_empty() {
+                    "Something went wrong. Reload the page and try again.".into()
+                } else {
+                    base.to_owned()
+                },
+            )
+        }
+        _ => Ok("Something went wrong. Reload the page and try again.".into()),
+    }
+}
+
 /// What the page last read through the facade.
 struct Loaded {
     account: BankAccount,
@@ -535,24 +575,41 @@ impl Matching {
                     }
                     return Ok(());
                 }
+                let call = bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: super::PAGES,
+                    event: "unmatch",
+                    contract: "finance.reconciliation.match.unmatch",
+                };
                 let result = self
                     .pages
-                    .reconciliation
-                    .unmatch(db, scope, company(scope)?, match_id, Some(&self.reason))
+                    .contracts
+                    .submit(
+                        db,
+                        &call,
+                        serde_json::json!({
+                            "company_id": company(scope)?,
+                            "match_id": match_id,
+                            "reason": self.reason,
+                        }),
+                    )
                     .await;
-                match told(result)? {
-                    Ok(m) => {
+                match result {
+                    Ok(value) => {
+                        let number = value["result"]["record"]["match_number"]
+                            .as_i64()
+                            .unwrap_or(0);
                         self.flash = Some((
                             StatusKind::Success,
                             format!(
-                                "Match {} unmatched; its lines and entries are free again.",
-                                m.match_number
+                                "Match {number} unmatched; its lines and entries are free again."
                             ),
                         ));
                         self.unmatching = None;
                         self.load(db, scope).await?;
                     }
-                    Err(e) => self.flash = Some((StatusKind::Error, e)),
+                    Err(error) => self.flash = Some((StatusKind::Error, unmatch_message(error)?)),
                 }
             }
             _ => return Err(Error::Invalid),

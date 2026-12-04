@@ -426,7 +426,7 @@ pub(crate) async fn exceptions(
 
 /// One exception of the company with its review.
 pub(crate) async fn exception(
-    client: &(impl GenericClient + Sync),
+    client: &dyn OperationClient,
     tenant: i64,
     company_id: i64,
     exception_id: i64,

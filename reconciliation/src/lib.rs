@@ -1730,6 +1730,36 @@ impl Reconciliation {
                 "finance.reconciliation.unmatch",
             )
             .await?;
+        let unmatched = self
+            .unmatch_on(&mut tx, scope, company_id, match_id, reason)
+            .await?;
+        tx.commit().await?;
+        Ok(unmatched)
+    }
+
+    /// The unmatch on a transaction the caller commits. Rechecks the capability
+    /// and the company lock inside that transaction.
+    pub(crate) async fn unmatch_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        match_id: i64,
+        reason: Option<&str>,
+    ) -> Result<Match> {
+        authorize(tx.sql(), scope, company_id, MANAGE_MATCHES).await?;
+        bilibi_company::require_writable(tx.sql(), scope, company_id, true)
+            .await
+            .map_err(|error| match error {
+                bilibi_company::WriteError::NotFound => ReconciliationError::CompanyNotFound,
+                bilibi_company::WriteError::Archived => ReconciliationError::CompanyArchived,
+                bilibi_company::WriteError::Access(error) => refusal(error),
+                bilibi_company::WriteError::InUse
+                | bilibi_company::WriteError::Stale
+                | bilibi_company::WriteError::Invalid(_) => {
+                    ReconciliationError::Failed(Error::Internal)
+                }
+            })?;
         let tenant = scope.tenant();
         let found = matching::find(tx.sql(), tenant, company_id, match_id)
             .await?
@@ -1739,11 +1769,9 @@ impl Reconciliation {
             .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
         matching::record_unmatch(&mut tx, tenant, company_id, people(scope), found.id, reason)
             .await?;
-        let unmatched = matching::find(tx.sql(), tenant, company_id, found.id)
+        matching::find(tx.sql(), tenant, company_id, found.id)
             .await?
-            .ok_or(Error::Internal)?;
-        tx.commit().await?;
-        Ok(unmatched)
+            .ok_or(Error::Internal)
     }
 
     /// One match with its status, statement lines, entries and events

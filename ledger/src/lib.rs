@@ -64,6 +64,7 @@
 //! Results are plain records; the schema, SQL and validation stay private.
 mod accounts;
 mod agent_operations;
+mod control_operations;
 mod bank_links;
 mod bookkeeping;
 mod books;
@@ -2572,35 +2573,13 @@ impl Ledger {
                 "finance.ledger.set_duty_separation",
             )
             .await?;
-        let tenant = scope.tenant();
-        let reason = duties::validate_change(required, reason).map_err(LedgerError::Invalid)?;
-        let latest = duties::latest_change(tx.sql(), tenant, company_id).await?;
-        if duties::required(latest.as_ref()) == required {
+        let (view, wrote) =
+            Self::set_duty_separation_on(&mut tx, scope, company_id, required, reason).await?;
+        if wrote {
+            tx.commit().await?;
+        } else {
             tx.rollback().await?;
-            return Ok(DutySeparation {
-                required,
-                change: latest,
-            });
         }
-        let (actor, impersonator) = people(scope);
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let change = duties::record_change(
-                    sql,
-                    tenant,
-                    company_id,
-                    actor,
-                    impersonator,
-                    required,
-                    reason.as_deref(),
-                )
-                .await?;
-                Ok(((), vec![change]))
-            })
-        })
-        .await?;
-        let view = separation_view(tx.sql(), tenant, company_id).await?;
-        tx.commit().await?;
         Ok(view)
     }
 
@@ -2709,45 +2688,14 @@ impl Ledger {
                 "finance.ledger.review_approval_exception",
             )
             .await?;
-        let tenant = scope.tenant();
-        let exception = duties::exception(tx.sql(), tenant, company_id, exception_id)
-            .await?
-            .ok_or(LedgerError::ExceptionNotFound)?;
-        let reviewer = people(scope);
-        if exception.review.is_some() {
-            return Err(LedgerError::AlreadyReviewed);
-        }
-        let approver = (
-            exception.approved_by_user_id,
-            exception.approved_by_impersonator_id,
-        );
-        let preparer = exception
-            .prepared_by_user_id
-            .map(|user| (user, exception.prepared_by_impersonator_id));
-        if same_person(reviewer, approver)
-            || preparer.is_some_and(|preparer| same_person(reviewer, preparer))
-        {
-            return Err(LedgerError::ReviewerNotIndependent);
-        }
-        let note = duties::validate_note(note).map_err(LedgerError::Invalid)?;
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let change = duties::record_review(
-                    sql,
-                    tenant,
-                    company_id,
-                    exception_id,
-                    reviewer,
-                    note.as_deref(),
-                )
-                .await?;
-                Ok(((), vec![change]))
-            })
-        })
+        let reviewed = Self::review_approval_exception_on(
+            &mut tx,
+            scope,
+            company_id,
+            exception_id,
+            note,
+        )
         .await?;
-        let reviewed = duties::exception(tx.sql(), tenant, company_id, exception_id)
-            .await?
-            .ok_or(Error::Internal)?;
         tx.commit().await?;
         Ok(reviewed)
     }
@@ -3268,57 +3216,19 @@ impl Ledger {
                 "finance.ledger.set_controlled_bookkeeping",
             )
             .await?;
-        let tenant = scope.tenant();
-        let reason = bookkeeping::validate(controlled, reason).map_err(LedgerError::Invalid)?;
-        if bookkeeping::controlled(tx.sql(), tenant, company_id).await? == controlled {
-            let view = controlled_view(tx.sql(), tenant, company_id).await?;
-            tx.rollback().await?;
-            return Ok(view);
-        }
-        let (actor, impersonator) = people(scope);
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let (id, recorded) = bookkeeping::record(
-                    sql,
-                    tenant,
-                    company_id,
-                    actor,
-                    impersonator,
-                    controlled,
-                    reason.as_deref(),
-                )
-                .await?;
-                let mut changes = vec![Change {
-                    kind: "finance.ledger.bookkeeping_change".into(),
-                    id,
-                    old: serde_json::Value::Null,
-                    new: recorded,
-                }];
-                if let (false, Some(reason)) = (controlled, reason.as_deref()) {
-                    changes.push(
-                        duties::record_override(
-                            sql,
-                            tenant,
-                            company_id,
-                            actor,
-                            impersonator,
-                            &duties::Override {
-                                action: "controlled_bookkeeping_off",
-                                subject_type: "bookkeeping",
-                                subject_id: id,
-                                subject: "Controlled bookkeeping of the company".into(),
-                                reason,
-                            },
-                        )
-                        .await?,
-                    );
-                }
-                Ok(((), changes))
-            })
-        })
+        let (view, wrote) = Self::set_controlled_bookkeeping_on(
+            &mut tx,
+            scope,
+            company_id,
+            controlled,
+            reason,
+        )
         .await?;
-        let view = controlled_view(tx.sql(), tenant, company_id).await?;
-        tx.commit().await?;
+        if wrote {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
         Ok(view)
     }
 

@@ -47,10 +47,12 @@ bilibi_menu::contribute!(
         .order(1)
 );
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/payroll.pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "finance/payroll.pages",
     contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Posting runs and claims, reversals, mappings and settings write through the Payroll facade; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
+        events: &["save_account", "save_mapping_account", "save_mapping", "confirm_reversal", "post_run", "post_claim", "post_all_claims"],
+        reason: "Posting runs and claims, reversing a posting, and saving mappings or account settings still call the Payroll facade.",
+        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+    },
 }) }

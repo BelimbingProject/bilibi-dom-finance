@@ -61,6 +61,7 @@
 //! over its limit) stores nothing.
 //!
 //! Results are plain records; the schema, SQL and validation stay private.
+mod agent_operations;
 mod contributions;
 mod evidence;
 mod files;
@@ -103,24 +104,27 @@ inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
         dependencies: &[
-            "base/artifacts", "base/authz", "base/database", "base/datetime", "base/locale",
+            "base/agent_api", "base/artifacts", "base/authz", "base/database", "base/datetime", "base/locale",
             "base/menu", "base/queue", "base/tenancy", "base/ui", "core/company", "finance/ledger",
         ],
         migrations: &[("finance-attachments-001-attachments", include_str!("../migrations/001-attachments.sql"))],
         services: &[
             Service { id: SERVICE, factory: |services| {
                 let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
-                Ok(Arc::new(Attachments {
+                let attachments = Arc::new(Attachments {
                     mutations: services.get("base/database.mutations")?,
                     artifacts: services.get("base/artifacts.store")?,
                     queue: services.get("base/queue.store")?,
                     authentication: services.get("base/tenancy.authentication")?,
                     sources: Sources::from_catalog(&catalog)?,
-                }))
+                });
+                agent_operations::bind(attachments.clone())?;
+                Ok(attachments)
             } },
             Service { id: web::PAGES, factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(web::Pages {
                     attachments: services.get(SERVICE)?,
+                    contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                 }))))
@@ -133,6 +137,7 @@ inventory::submit! {
             Service { id: web::PANELS, factory: |services| {
                 Ok(Arc::new(PageService::<Scope, Error>(Arc::new(web::Panels {
                     attachments: services.get(SERVICE)?,
+                    contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                 }))))
