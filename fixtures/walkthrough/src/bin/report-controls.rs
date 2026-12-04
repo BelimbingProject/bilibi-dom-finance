@@ -590,8 +590,10 @@ async fn same_operation(
         .len();
     let off = json!({"company_id": 1, "controlled": false, "reason": "Agent API parity"});
     let on = json!({"company_id": 1, "controlled": true});
-    for action in ["finance.walkthrough.controls.refused", "finance.walkthrough.controls.preview"]
-    {
+    for action in [
+        "finance.walkthrough.controls.refused",
+        "finance.walkthrough.controls.preview",
+    ] {
         let client = db.get_mut().await?;
         let mut tx = boundary
             .begin(client, viewer.mutation_context(action))
@@ -602,14 +604,24 @@ async fn same_operation(
             handler.commit(&mut tx, viewer, &off).await
         };
         if !matches!(refused, Err(AgentError::Forbidden)) {
-            return Err(format!("a caller without the capability was not refused: {refused:?}").into());
+            let detail = match &refused {
+                Ok(_) => "the operation wrote".to_string(),
+                Err(error) => error.to_string(),
+            };
+            return Err(
+                format!("a caller without the capability was not refused: {detail}").into(),
+            );
         }
         tx.rollback().await?;
     }
     let unchanged = ledger
         .list_controlled_bookkeeping_changes(db, manager, 1)
         .await?;
-    if unchanged != before || !ledger.get_controlled_bookkeeping(db, manager, 1).await?.controlled
+    if unchanged != before
+        || !ledger
+            .get_controlled_bookkeeping(db, manager, 1)
+            .await?
+            .controlled
     {
         return Err("a refused caller changed controlled bookkeeping".into());
     }
@@ -658,7 +670,10 @@ async fn same_operation(
         || !agent_on.controlled
         || agent_on.reason.is_some()
         || agent_on.changed_by_user_id != page_on.changed_by_user_id
-        || !ledger.get_controlled_bookkeeping(db, manager, 1).await?.controlled
+        || !ledger
+            .get_controlled_bookkeeping(db, manager, 1)
+            .await?
+            .controlled
     {
         return Err("page and agent turn-on history differ".into());
     }
@@ -675,7 +690,10 @@ async fn commit_control(
 ) -> Outcome<Value> {
     let client = db.get_mut().await?;
     let mut tx = boundary
-        .begin(client, scope.mutation_context("finance.walkthrough.controls.agent"))
+        .begin(
+            client,
+            scope.mutation_context("finance.walkthrough.controls.agent"),
+        )
         .await?;
     handler.preview(tx.sql(), scope, input).await?;
     let written = handler
