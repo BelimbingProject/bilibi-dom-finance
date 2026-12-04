@@ -7,12 +7,14 @@
 //! validated document posts to.
 //!
 //! Every company value is a company-scoped Base Setting in the editor group
-//! `E-invoice`, guarded by `finance.einvoice.settings.manage`, so the
-//! company's own operators set them on the Settings screen. The client
-//! secrets, certificate and private key are encrypted settings: masked on
-//! screen and revealable only through Base Settings' password-checked reveal.
-//! Nothing here reads a secret back: the facade asks Base Settings for the
-//! masked value and learns only whether one is set.
+//! `E-invoice`, guarded by `finance.einvoice.settings.manage`. Each company
+//! definition is delegated with `.manage_capability` of that capability, so a
+//! company administrator who holds it and a desk in the company can view and
+//! edit credentials and the certificate on the Settings screen without
+//! `base.settings.global.manage`. The client secrets, certificate and private
+//! key are encrypted settings, masked on screen and write-only. Nothing here
+//! reads a secret back: the facade asks Base Settings for the masked value
+//! and learns only whether one is set.
 //!
 //! Each company registers with the authority and holds its own certificate; no
 //! value has a default that names a country, a tax number or a credential. The
@@ -62,11 +64,27 @@ macro_rules! define {
         validator: $validator:expr,
         editor: ($group:expr, $label:expr, $help:expr, $capability:expr)
     ) => {
-        inventory::submit! { Contribution::new(DEFINITIONS, $key, provenance!(), &Setting::Definition(Definition {
+        inventory::submit! { Contribution::new(DEFINITIONS, $key, provenance!(), &Definition {
             value_type: $type, scopes: $scopes, default: $default,
             nullable: $nullable, encrypted: $encrypted, minimum: $min, maximum: $max,
             validator: $validator,
             editor: Some(Editor { group: $group, label: $label, help: $help, capability: Some($capability), reveal_duration_ms: 5_000 }),
+        }.manage_capability(SETTINGS)) }
+    };
+}
+
+// A platform URL stays with the operator. It is global, so it is not delegated.
+macro_rules! define_global {
+    (
+        $key:expr, $type:expr, $default:expr,
+        validator: $validator:expr,
+        editor: ($label:expr, $help:expr)
+    ) => {
+        inventory::submit! { Contribution::new(DEFINITIONS, $key, provenance!(), &Setting::Definition(Definition {
+            value_type: $type, scopes: GLOBAL, default: $default,
+            nullable: false, encrypted: false, minimum: None, maximum: None,
+            validator: $validator,
+            editor: Some(Editor { group: GROUP, label: $label, help: $help, capability: Some(OPERATOR), reveal_duration_ms: 5_000 }),
         })) }
     };
 }
@@ -173,16 +191,15 @@ macro_rules! environment_settings {
 }
 
 // A platform URL: the host an operator changes only when the authority
-// publishes a new one.
+// publishes a new one. Global, so it stays with `base.settings.global.manage`.
 macro_rules! platform_url {
     ($key:expr, $default:expr, $label:expr, $help:expr) => {
-        define!($key, GLOBAL, ValueType::String, || json!($default),
-            nullable: false, encrypted: false, bounds: (None, None),
+        define_global!($key, ValueType::String, || json!($default),
             validator: Some(Validator {
                 accepts: |value| value.as_str().is_some_and(myinvois::valid_url),
                 message: "must be an https URL without a path",
             }),
-            editor: (GROUP, $label, $help, OPERATOR));
+            editor: ($label, $help));
     };
 }
 
@@ -376,16 +393,14 @@ supplier_format!(
 // The authority's hosts, per environment: platform settings.
 // The sandbox API may also be a stand-in on this machine's loopback, so a
 // company's clearance can be exercised without the authority's sandbox.
-define!("finance.einvoice.sandbox.api_url", GLOBAL, ValueType::String,
+define_global!("finance.einvoice.sandbox.api_url", ValueType::String,
     || json!("https://preprod-api.myinvois.hasil.gov.my"),
-    nullable: false, encrypted: false, bounds: (None, None),
     validator: Some(Validator {
         accepts: |value| value.as_str().is_some_and(myinvois::valid_sandbox_api_url),
         message: "must be an https URL without a path",
     }),
-    editor: (GROUP, "E-invoice sandbox API URL",
-        "Base URL of the MyInvois sandbox API. Change it only when the authority publishes a new host.",
-        OPERATOR));
+    editor: ("E-invoice sandbox API URL",
+        "Base URL of the MyInvois sandbox API. Change it only when the authority publishes a new host."));
 platform_url!(
     "finance.einvoice.production.api_url",
     "https://api.myinvois.hasil.gov.my",
