@@ -104,7 +104,7 @@ The page mounts `finance.attachments-panel` for `finance/payables/document`. The
 
 ## Recording and payment pages (NP5)
 
-Bilimbi recorded documents, payments and settings through its API, so these pages have no Bilimbi counterpart. Each page write calls the operation contract an agent calls, through `PageContracts` (`Pages::write` in `src/web/mod.rs`; the events and contracts are the page service's `PageWrites`), so a person and an agent get the same validation, capability check, owner preview, audited transaction and separation of duties. Only approving match exceptions still writes through the facade, a listed `Pending` allowance, because no contract exists for it.
+Bilimbi recorded documents, payments and settings through its API, so these pages have no Bilimbi counterpart. Each page write calls the operation contract an agent calls, through `PageContracts` (`Pages::write` in `src/web/mod.rs`; the events and contracts are the page service's `PageWrites`), so a person and an agent get the same validation, capability check, owner preview, audited transaction and separation of duties.
 
 | Page | Path | Needs | What it does |
 | --- | --- | --- | --- |
@@ -200,6 +200,8 @@ Evidence exports `payment_batch`, `payment_batch_item` and `payment_batch_confir
 ## Reviewed agent operations (H3)
 
 The `finance.payables` guide is contributed to Base Agent API. Reads cover vendors, settings, tax codes, document pages and records, payment requests, payments, aging, opening context, credit choices and control tie-outs. Reviewed writes cover vendor setup, payables setup, tax codes, bills and debit notes, document decisions, payments, opening imports, credit applications, supplier refunds and settlement reversals. Prefix each with `finance.payables.`. The host runs the dry check, shows it for explicit approval, then sends the unchanged operations to the write; an agent cannot call a write directly. Capability keys remain those of the facade, including additional Ledger checks. See [guide.md](guide.md) for exact fields, omissions, clear flags and the workflow.
+
+For a held bill, read `document.get` and take the displayed hold ID from `match_context`. Submit that ID as `held_event_id` with the company ID, bill ID (`document_id`) and reason in `finance.payables.match_exception.approve`. The bill page uses the same operation and the [three-way match rules](#three-way-match) apply. Detailed previews and successful results require `finance.payables.view`. Without that view grant, a caller who can approve receives the relevant IDs and outcome.
 
 Reads use stable `after_id` cursors and `page_size` 1–100, not the facade's date/request-number cursors. They list oldest first; `payment_request.list` and `payment.list` take `newest_first` to start from the newest, the cursor then being the lowest ID seen (omit it for the first page), and `next_after_id` is null when no more exist. Document reads omit the potentially unbounded `debit_note_ids` collection; traverse `document.list` with `corrects_document_id` instead. They expose bounded `match_context` (the latest match event and its approved hold, at most two), not complete match history. Immutable document lines/tax groups and payment allocations are bounded by their recording contracts. Agent operations add no pages or assets.
 

@@ -23,14 +23,14 @@ fn company_id(input: &Value) -> Result<i64> {
         .ok_or(LedgerError::InvalidOption)
 }
 
-fn reason<'a>(input: &'a Value) -> Option<&'a str> {
+fn reason(input: &Value) -> Option<&str> {
     match input.get("reason") {
         Some(Value::String(text)) => Some(text.as_str()),
         _ => None,
     }
 }
 
-fn note<'a>(input: &'a Value) -> Option<&'a str> {
+fn note(input: &Value) -> Option<&str> {
     match input.get("note") {
         Some(Value::String(text)) => Some(text.as_str()),
         _ => None,

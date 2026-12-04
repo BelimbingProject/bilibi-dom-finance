@@ -2,9 +2,8 @@
 //! lines with no standing match beside the ledger entries on the account with
 //! none, each line's suggested entry, and a form that matches whatever is
 //! ticked on both sides, one or many each. Standing matches are listed and
-//! unmatched with a reason. Every write is a facade call that re-asks its
-//! capability, and the dialog holds the match it unmatches, never an id the
-//! browser sends with the reason.
+//! unmatched with a reason through the shared operations. The dialog holds
+//! the match ID so the browser only has to send the reason.
 use super::{
     clear_flash, company, event_type, flash_map, format::told, fx, record_id, render, Follow,
     Pages, DENIED,

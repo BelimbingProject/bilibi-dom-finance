@@ -1,9 +1,9 @@
 //! The source documents of one record, for the record's page (Bilimbi
 //! `Finance.Attachments.Web.Panel`): the standing attachments with a download
 //! link each, an upload form for the next and, while the record is not final,
-//! a replace and a remove action per attachment. Every action is a facade call
-//! that re-asks its capability; the `can_*` flags only decide which controls
-//! show.
+//! a replace and a remove action per attachment. Removal uses the shared
+//! operation. The `can_*` flags control visibility while each action checks
+//! the caller’s current grants.
 //!
 //! A record's page mounts it as a panel of the embed
 //! [`EMBED`](super::EMBED):

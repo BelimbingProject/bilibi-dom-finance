@@ -1729,8 +1729,8 @@ impl Reconciliation {
         Ok(recorded)
     }
 
-    /// Unmatches a standing match with a needed `reason`, as an appended
-    /// event: its lines and entries are unmatched again
+    /// Unmatches a standing ordinary match with a required `reason`. The
+    /// appended event makes its lines and entries available to match again
     /// (`finance.reconciliation.matches.manage`). A match that is not
     /// standing is `MatchNotStanding`, and one a finalised reconciliation
     /// counted is kept (`MatchFinalised`).

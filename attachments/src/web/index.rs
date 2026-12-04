@@ -3,8 +3,8 @@
 //! to its page), its file, retain-until and capture (the SHA-256 waits in the
 //! column picker), a download link each, and the company's retention setting
 //! with its change history folded away. The list is filtered in the shared
-//! toolbar by the kind of record and by standing; lengthening the retention
-//! is a dialog whose save is a facade call that re-asks its capability.
+//! toolbar by the kind of record and by standing. The retention dialog saves
+//! through the shared retention operation, which rechecks the caller’s grant.
 //!
 //! Attaching a file happens on the record's own page through the panel
 //! (`panel.rs`).
