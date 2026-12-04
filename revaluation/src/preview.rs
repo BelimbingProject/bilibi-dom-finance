@@ -17,8 +17,10 @@ use tokio_postgres::GenericClient;
 /// Shown when a reversal cannot fall on day 1 of the next open period.
 pub(crate) const NEXT_PERIOD: &str =
     "Open the next period before reversing on its first day, or post without a reversal.";
-/// Shown when an earlier run would stay open across a run that is already posted.
+/// Shown when a later valuation is already posted and this run would still be open then.
 pub(crate) const LATER_RUN: &str = "A revaluation is already posted after this date. Post this date only when it reverses on or before that later date.";
+/// Shown when this run would keep an increment after an earlier run reverses.
+pub(crate) const EARLIER_OPEN: &str = "An earlier revaluation is still open on this date. Reverse this one as well, or wait until that earlier run has reversed.";
 
 /// One open foreign balance the run would restate.
 #[derive(Clone, Debug, Serialize)]
@@ -107,14 +109,10 @@ pub(crate) async fn prepare(
         .get_controlled_bookkeeping_on(client, scope, company_id)
         .await?
         .controlled;
-    let years = if input.auto_reverse || controlled {
-        revaluation
-            .ledger
-            .list_fiscal_years_on(op, scope, company_id)
-            .await?
-    } else {
-        Vec::new()
-    };
+    let years = revaluation
+        .ledger
+        .list_fiscal_years_on(op, scope, company_id)
+        .await?;
     let reversal_date = if input.auto_reverse {
         match next_period_day_one(&years, input.valuation_date) {
             Some(date) => Some(date),
@@ -126,13 +124,11 @@ pub(crate) async fn prepare(
     } else {
         None
     };
-    if controlled {
-        if let Some(message) = period_message(&years, input.valuation_date) {
-            refusals.push(FieldError::new("valuation_date", message));
-        }
+    if let Some(message) = period_message(&years, input.valuation_date, controlled) {
+        refusals.push(FieldError::new("valuation_date", message));
     }
     if let Some(date) = reversal_date {
-        if period_message(&years, date).is_some() {
+        if period_message(&years, date, controlled).is_some() {
             refusals.push(FieldError::new("auto_reverse", NEXT_PERIOD));
         }
     }
@@ -162,6 +158,11 @@ pub(crate) async fn prepare(
     };
     if overlaps {
         refusals.push(FieldError::new("valuation_date", LATER_RUN));
+    }
+    if !input.auto_reverse
+        && store::earlier_run_still_open(client, scope.tenant(), company_id, &as_of).await?
+    {
+        refusals.push(FieldError::new("valuation_date", EARLIER_OPEN));
     }
     let banks = revaluation
         .reconciliation
@@ -729,6 +730,7 @@ fn next_period_day_one(
 fn period_message(
     years: &[bilibi_finance_ledger::FiscalYear],
     date: jiff::civil::Date,
+    controlled: bool,
 ) -> Option<&'static str> {
     let period = years
         .iter()
@@ -736,10 +738,14 @@ fn period_message(
         .find(|period| period.start_date <= date && date <= period.end_date);
     match period {
         Some(period) if period.status == PeriodStatus::Open => None,
+        Some(period) if period.status == PeriodStatus::Locked => {
+            Some("That date is in a locked period. Open it, or choose a date in an open period.")
+        }
         Some(_) => {
             Some("That date is in a closed period. Open it, or choose a date in an open period.")
         }
-        None => Some("Open a fiscal period that covers this date."),
+        None if controlled => Some("Open a fiscal period that covers this date."),
+        None => None,
     }
 }
 

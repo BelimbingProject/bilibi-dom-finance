@@ -510,6 +510,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     assert_eq!(mid_reversal.entry_date, date(2026, 4, 1));
     assert_eq!(side(&mid_reversal, gain, true), dec("220.00"));
+    let inside = revaluation
+        .post(
+            db,
+            &manager,
+            1,
+            &PostInput {
+                valuation_date: date(2026, 3, 20),
+                rate_type: "closing".into(),
+                auto_reverse: false,
+            },
+        )
+        .await
+        .expect_err("a non-reversing date inside an open reversal");
+    assert_eq!(
+        message(inside, "valuation_date"),
+        "An earlier revaluation is still open on this date. Reverse this one as well, or wait until that earlier run has reversed."
+    );
 
     ledger
         .record_exchange_rate(
@@ -625,6 +642,63 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .evidence_page(db, &manager, 1, "run_line", Some(50), None)
         .await?;
     assert_eq!(lines.rows.len(), 6);
+
+    let years = ledger.list_fiscal_years(db, &manager, 1).await?;
+    let january = years
+        .iter()
+        .flat_map(|year| year.periods.iter())
+        .find(|period| period.start_date == date(2026, 1, 1))
+        .expect("January");
+    ledger
+        .close_period(db, &manager, 1, january.id, None)
+        .await?;
+    ledger
+        .set_controlled_bookkeeping(
+            db,
+            &manager,
+            1,
+            false,
+            Some("Prove a closed period still refuses a revaluation."),
+        )
+        .await?;
+    let closed = revaluation
+        .preview(
+            db,
+            &manager,
+            1,
+            &PostInput {
+                valuation_date: date(2026, 1, 31),
+                rate_type: "closing".into(),
+                auto_reverse: false,
+            },
+        )
+        .await?;
+    assert!(
+        closed.refusals.iter().any(|field| {
+            field.field == "valuation_date" && field.message.contains("closed period")
+        }),
+        "closed while uncontrolled: {:?}",
+        closed.refusals
+    );
+    let uncovered = revaluation
+        .preview(
+            db,
+            &manager,
+            1,
+            &PostInput {
+                valuation_date: date(2027, 6, 15),
+                rate_type: "closing".into(),
+                auto_reverse: false,
+            },
+        )
+        .await?;
+    assert!(
+        uncovered.refusals.iter().all(|field| {
+            !field.message.contains("closed period") && !field.message.contains("fiscal period")
+        }),
+        "no period while uncontrolled: {:?}",
+        uncovered.refusals
+    );
     println!("fx revaluation posted run {run_id}");
     Ok(())
 }

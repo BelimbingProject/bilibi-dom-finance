@@ -241,12 +241,13 @@ pub(crate) async fn taken(
     valuation_date: &str,
 ) -> Result<bool> {
     Ok(client
-        .query_opt(
-            "SELECT 1 FROM finance_revaluation_runs WHERE tenant_id=$1 AND company_id=$2 AND valuation_date=$3::text::date",
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM finance_revaluation_runs \
+             WHERE tenant_id=$1 AND company_id=$2 AND valuation_date=$3::text::date)",
             &[&tenant, &company, &valuation_date],
         )
         .await?
-        .is_some())
+        .get(0))
 }
 
 /// A later run still open on `reverses_on`. `None` means this run never reverses,
@@ -259,14 +260,32 @@ pub(crate) async fn overlaps_later_run(
     reverses_on: Option<&str>,
 ) -> Result<bool> {
     Ok(client
-        .query_opt(
-            "SELECT 1 FROM finance_revaluation_runs \
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM finance_revaluation_runs \
              WHERE tenant_id=$1 AND company_id=$2 AND valuation_date > $3::text::date \
-               AND ($4::text IS NULL OR valuation_date < $4::text::date)",
+               AND ($4::text IS NULL OR valuation_date < $4::text::date))",
             &[&tenant, &company, &valuation_date, &reverses_on],
         )
         .await?
-        .is_some())
+        .get(0))
+}
+
+/// An earlier run whose reversal is still after this valuation date.
+pub(crate) async fn earlier_run_still_open(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    valuation_date: &str,
+) -> Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM finance_revaluation_runs \
+             WHERE tenant_id=$1 AND company_id=$2 AND valuation_date < $3::text::date \
+               AND reversal_date IS NOT NULL AND reversal_date > $3::text::date)",
+            &[&tenant, &company, &valuation_date],
+        )
+        .await?
+        .get(0))
 }
 
 pub(crate) async fn already_booked(
