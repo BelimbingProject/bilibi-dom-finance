@@ -63,6 +63,7 @@ WALKTHROUGHS=(
   'vendors|vendors|'
   'einvoice-ui|einvoice-ui|'
   'einvoice-pages|einvoice-pages|'
+  'einvoice-delegated-settings|einvoice-delegated-settings|'
   'bills-ui|bills-ui|'
   'payment-batches|payment-batches|'
   'multi-currency-payables|multi-currency-payables|'
