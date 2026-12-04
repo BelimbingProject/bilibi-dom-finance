@@ -3,8 +3,8 @@
 //! to its page), its file, retain-until and capture (the SHA-256 waits in the
 //! column picker), a download link each, and the company's retention setting
 //! with its change history folded away. The list is filtered in the shared
-//! toolbar by the kind of record and by standing; lengthening the retention
-//! is a dialog whose save is a facade call that re-asks its capability.
+//! toolbar by the kind of record and by standing. The retention dialog saves
+//! through the shared retention operation, which rechecks the caller’s grant.
 //!
 //! Attaching a file happens on the record's own page through the panel
 //! (`panel.rs`).
@@ -63,6 +63,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub attachments: Arc<Attachments>,
+    pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
@@ -108,16 +109,6 @@ struct DialogActions {
 
 fn render(fragment: impl Template) -> Result<Html> {
     Html::render(&fragment).map_err(|_| Error::Internal)
-}
-
-/// A refusal told as the page tells it; a failure is not a refusal.
-fn told<T>(
-    result: std::result::Result<T, AttachmentError>,
-) -> Result<std::result::Result<T, String>> {
-    match result {
-        Ok(value) => Ok(Ok(value)),
-        Err(error) => Ok(Err(format::refusal(error)?)),
-    }
 }
 
 /// Bilimbi renders an unreadable list as an empty one; only a failure is raised.
@@ -447,7 +438,12 @@ impl Index {
         .map_err(|_| Error::Internal)
     }
 
-    async fn set_retention(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+    async fn set_retention(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         if !self.can_manage(db, scope).await? {
             self.dialog_alert = Some(DENIED.into());
             return Ok(());
@@ -476,18 +472,35 @@ impl Index {
             self.dialog_alert = Some(format::refusal(AttachmentError::Invalid(errors))?);
             return Ok(());
         };
-        match told(
-            self.pages
-                .attachments
-                .set_retention(db, scope, company, years, &self.draft_reason)
-                .await,
-        )? {
-            Ok(retention) => {
+        let call = bilibi_agent_api::page::Call {
+            scope,
+            credential,
+            service: super::PAGES,
+            event: "set_retention",
+            contract: "finance.attachments.set_retention",
+        };
+        match self
+            .pages
+            .contracts
+            .submit(
+                db,
+                &call,
+                serde_json::json!({
+                    "company_id": company,
+                    "years": years,
+                    "reason": self.draft_reason,
+                }),
+            )
+            .await
+        {
+            Ok(value) => {
+                let kept = value["result"]["record"]["years"]
+                    .as_i64()
+                    .unwrap_or(i64::from(years));
                 self.flash(
                     StatusKind::Success,
                     format!(
-                        "Source documents are now kept {} years after the end of their financial year.",
-                        retention.years
+                        "Source documents are now kept {kept} years after the end of their financial year.",
                     ),
                 );
                 self.draft_years.clear();
@@ -496,7 +509,7 @@ impl Index {
                 self.dialog_alert = None;
             }
             // The dialog stays open with the refusal inside it.
-            Err(message) => self.dialog_alert = Some(message),
+            Err(error) => self.dialog_alert = Some(super::contract_message(error)?),
         }
         Ok(())
     }
@@ -506,6 +519,7 @@ impl Index {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         value: &serde_json::Value,
     ) -> Result<bool> {
         let get = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
@@ -547,7 +561,7 @@ impl Index {
                     .map_err(bilibi_database::Error::refused)?;
                 self.draft_years = posted.get("years").cloned().unwrap_or_default();
                 self.draft_reason = posted.get("reason").cloned().unwrap_or_default();
-                self.set_retention(db, scope).await?;
+                self.set_retention(db, scope, credential).await?;
                 // A recorded change reads the page again (Bilimbi `load/1`).
                 Ok(matches!(self.flash, Some((StatusKind::Success, _))))
             }
@@ -620,7 +634,10 @@ impl LiveState<Scope, Error> for Index {
                     self.pages_loaded = 1;
                     true
                 }
-                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
+                LiveInput::Event(value) => {
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
+                }
             };
             if reload || self.shown.is_empty() {
                 self.reload(request.db, request.scope).await?;

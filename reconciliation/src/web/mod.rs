@@ -593,9 +593,11 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("preview_opening_match", "finance.reconciliation.opening.match"),
         ("commit_opening_match", "finance.reconciliation.opening.match"),
         ("unmatch", "finance.reconciliation.opening.unmatch"),
+        ("unmatch", "finance.reconciliation.match.unmatch"),
     ],
-    pending: bilibi_module_registry::contributions::Pending::Events {
-        events: &["import", "import_mapped", "open_reconciliation", "match", "accept", "unmatch", "finalise", "abandon"],
-        reason: "Statement imports, ordinary matching, opening, finalising and abandoning have no operation contracts yet.",
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
+        events: &["import", "import_mapped", "open_reconciliation", "match", "accept", "finalise", "abandon"],
+        reason: "Importing a statement, mapping its columns, and opening, matching, accepting, finalising or abandoning a reconciliation still call the Reconciliation facade.",
+        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
     },
 }) }

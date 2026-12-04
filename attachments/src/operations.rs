@@ -148,21 +148,33 @@ impl Attachments {
         attachment
     }
 
-    async fn standing_attachment(
+    async fn changeable_attachment(
         &self,
-        client: &(impl GenericClient + Sync),
+        client: SourceClient<'_>,
         scope: &Scope,
         company_id: i64,
         attachment_id: i64,
-    ) -> Result<(Attachment, &Registered)> {
-        let attachment = self
-            .any_attachment(client, scope, company_id, attachment_id)
-            .await?;
+    ) -> Result<(Attachment, &Registered, SourceDocument)> {
+        let attachment = crate::on_source_client!(client, |sql| self
+            .any_attachment(sql, scope, company_id, attachment_id)
+            .await)?;
+        let source = self
+            .source_of(&attachment)
+            .map_err(|_| AttachmentError::AttachmentNotFound)?;
+        let document = self
+            .source_document(client, scope, company_id, source, attachment.document_id)
+            .await
+            .map_err(|error| match error {
+                AttachmentError::Unauthorized
+                | AttachmentError::CompanyNotFound
+                | AttachmentError::NotFound => AttachmentError::AttachmentNotFound,
+                other => other,
+            })?;
         if attachment.status != Status::Standing {
             return Err(AttachmentError::AttachmentNotStanding);
         }
-        let source = self.source_of(&attachment)?;
-        Ok((attachment, source))
+        changeable(&document)?;
+        Ok((attachment, source, document))
     }
 
     /// The sources of the company's attachments the caller can read.
@@ -240,24 +252,29 @@ impl Attachments {
                 "finance.attachments.set_retention",
             )
             .await?;
+        let retention = self
+            .set_retention_on(&mut tx, scope, company_id, years, reason)
+            .await?;
+        tx.commit().await?;
+        Ok(retention)
+    }
+
+    /// The retention write on a transaction the caller commits. Rechecks the
+    /// capability and the company lock inside that transaction.
+    pub(crate) async fn set_retention_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        years: i32,
+        reason: &str,
+    ) -> Result<Retention> {
+        authorize(tx.sql(), scope, company_id, MANAGE_RETENTION).await?;
+        lock_writable(tx, scope, company_id).await?;
+        self.prepare_retention(tx.sql(), scope, company_id, years, reason)
+            .await?;
         let tenant = scope.tenant();
         let reason = reason.trim().to_owned();
-        // Bilimbi asks whether the years lengthen retention before it reads
-        // the changeset's errors, which it lists by field (reason, years).
-        let current = self.retention_years(tx.sql(), scope, company_id).await?;
-        if years <= current {
-            return Err(AttachmentError::RetentionNotLengthened);
-        }
-        let mut errors = reason_errors(&reason);
-        if years > 100 {
-            errors.push(FieldError::new(
-                "years",
-                "must be less than or equal to 100",
-            ));
-        }
-        if !errors.is_empty() {
-            return Err(AttachmentError::Invalid(errors));
-        }
         let (user, impersonator) = actor_ids(scope);
         let change = tx
             .mutate(move |sql| {
@@ -283,11 +300,40 @@ impl Attachments {
                 })
             })
             .await?;
-        tx.commit().await?;
         Ok(Retention {
             years: change.years,
             change: Some(change),
         })
+    }
+
+    /// Refuses a retention change that does not lengthen, or whose reason or
+    /// years the form would refuse. Does not lock or record.
+    pub(crate) async fn prepare_retention(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        years: i32,
+        reason: &str,
+    ) -> Result<()> {
+        authorize(client, scope, company_id, MANAGE_RETENTION).await?;
+        // Bilimbi asks whether the years lengthen retention before it reads
+        // the changeset's errors, which it lists by field (reason, years).
+        let current = self.retention_years(client, scope, company_id).await?;
+        if years <= current {
+            return Err(AttachmentError::RetentionNotLengthened);
+        }
+        let mut errors = reason_errors(reason);
+        if years > 100 {
+            errors.push(FieldError::new(
+                "years",
+                "must be less than or equal to 100",
+            ));
+        }
+        if !errors.is_empty() {
+            return Err(AttachmentError::Invalid(errors));
+        }
+        Ok(())
     }
 
     /// Every change of the company's retention, oldest first
@@ -581,19 +627,14 @@ impl Attachments {
         let capture = {
             let client = db.get().await.map_err(Error::from)?;
             authorize(&**client, scope, company_id, CREATE).await?;
-            let (attachment, source) = self
-                .standing_attachment(&**client, scope, company_id, attachment_id)
-                .await?;
-            let document = self
-                .source_document(
+            let (_, source, document) = self
+                .changeable_attachment(
                     SourceClient::Client(client),
                     scope,
                     company_id,
-                    source,
-                    attachment.document_id,
+                    attachment_id,
                 )
                 .await?;
-            changeable(&document)?;
             self.store_file(db, scope, company_id, source, file, document.date)
                 .await?
         };
@@ -607,19 +648,14 @@ impl Attachments {
                 "finance.attachments.replace",
             )
             .await?;
-        let (old, source) = self
-            .standing_attachment(tx.sql(), scope, company_id, attachment_id)
-            .await?;
-        let document = self
-            .source_document(
+        let (old, source, document) = self
+            .changeable_attachment(
                 SourceClient::Transaction(tx.sql()),
                 scope,
                 company_id,
-                source,
-                old.document_id,
+                attachment_id,
             )
             .await?;
-        changeable(&document)?;
         if document.date != capture.document_date {
             return Err(AttachmentError::CaptureMismatch);
         }
@@ -688,32 +724,28 @@ impl Attachments {
                 "finance.attachments.remove",
             )
             .await?;
-        let (attachment, source) = self
-            .standing_attachment(tx.sql(), scope, company_id, attachment_id)
+        let removed = self
+            .remove_on(&mut tx, scope, company_id, attachment_id, reason)
             .await?;
-        let document = self
-            .source_document(
-                SourceClient::Transaction(tx.sql()),
-                scope,
-                company_id,
-                source,
-                attachment.document_id,
-            )
+        tx.commit().await?;
+        Ok(removed)
+    }
+
+    /// The removal on a transaction the caller commits. Rechecks the
+    /// capability and the company lock inside that transaction.
+    pub(crate) async fn remove_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        attachment_id: i64,
+        reason: &str,
+    ) -> Result<Attachment> {
+        authorize(tx.sql(), scope, company_id, DELETE).await?;
+        lock_writable(tx, scope, company_id).await?;
+        self.prepare_remove(tx.sql(), scope, company_id, attachment_id, reason)
             .await?;
-        changeable(&document)?;
         let reason = reason.trim().to_owned();
-        let mut errors = Vec::new();
-        if reason.is_empty() {
-            errors.push(FieldError::new("reason", "is required"));
-        } else if reason.chars().count() > 500 {
-            errors.push(FieldError::new(
-                "reason",
-                "should be at most 500 character(s)",
-            ));
-        }
-        if !errors.is_empty() {
-            return Err(AttachmentError::Invalid(errors));
-        }
         let (user, impersonator) = actor_ids(scope);
         let tenant = scope.tenant();
         tx.mutate(move |sql| {
@@ -741,8 +773,41 @@ impl Attachments {
         let removed = store::fetch(tx.sql(), tenant, company_id, attachment_id)
             .await?
             .ok_or(Error::Internal)?;
-        tx.commit().await?;
         Ok(self.present(removed))
+    }
+
+    /// Refuses a removal the record or the reason does not allow. Does not
+    /// lock or record.
+    pub(crate) async fn prepare_remove(
+        &self,
+        client: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        attachment_id: i64,
+        reason: &str,
+    ) -> Result<()> {
+        authorize(client, scope, company_id, DELETE).await?;
+        self.changeable_attachment(
+            SourceClient::Transaction(client),
+            scope,
+            company_id,
+            attachment_id,
+        )
+        .await?;
+        let reason = reason.trim();
+        let mut errors = Vec::new();
+        if reason.is_empty() {
+            errors.push(FieldError::new("reason", "is required"));
+        } else if reason.chars().count() > 500 {
+            errors.push(FieldError::new(
+                "reason",
+                "should be at most 500 character(s)",
+            ));
+        }
+        if !errors.is_empty() {
+            return Err(AttachmentError::Invalid(errors));
+        }
+        Ok(())
     }
 
     // ---- Reading
@@ -759,10 +824,22 @@ impl Attachments {
         document_id: i64,
     ) -> Result<Vec<Attachment>> {
         let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company_id, VIEW).await?;
+        self.list_attachments_on(&**client, scope, company_id, source, document_id)
+            .await
+    }
+
+    pub(crate) async fn list_attachments_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        source: &str,
+        document_id: i64,
+    ) -> Result<Vec<Attachment>> {
+        authorize(client, scope, company_id, VIEW).await?;
         let registered = self.registered(source)?;
         if self
-            .authorize_source(&**client, scope, company_id, registered)
+            .authorize_source(client, scope, company_id, registered)
             .await
             .is_err()
             || !positive(document_id)
@@ -770,7 +847,7 @@ impl Attachments {
             return Ok(Vec::new());
         }
         Ok(store::standing_for_record(
-            &**client,
+            client,
             scope.tenant(),
             company_id,
             registered.id,

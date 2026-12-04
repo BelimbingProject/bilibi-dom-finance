@@ -1,5 +1,6 @@
-//! NT3 running proof: the actual page service calls the actual ledger facade
-//! against a fresh disposable database. No mocks, unit tests or product seeds.
+//! NT3 running proof: the controls page and the agent operation call the same
+//! ledger write against a fresh disposable database. No mocks, unit tests or
+//! product seeds.
 use bilibi_authz::grants::Grants;
 use bilibi_database::Error;
 use bilibi_finance_ledger::{
@@ -46,17 +47,22 @@ async fn mount(
         .await?
         .unwrap())
 }
+fn session_token(scope: &Scope) -> String {
+    // sign_in stores this token's digest as the session id.
+    format!("walkthrough-{}-{}", scope.tenant(), scope.user())
+}
 async fn update(
     db: &mut bilibi_database::Db,
     state: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     input: LiveInput<'_>,
 ) -> Outcome<LiveBody> {
+    let token = session_token(scope);
     Ok(state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input,
         })
         .await?)
@@ -256,6 +262,7 @@ async fn main() -> Outcome<()> {
             .controlled
     );
     println!("NT3: controlled off requires reason, Unicode is preserved, override audited, controlled on restored");
+    same_operation(db, &services, &ledger, &manager, &viewer, &reason).await?;
 
     let cash = ledger
         .create_account(
@@ -549,4 +556,160 @@ async fn main() -> Outcome<()> {
     }
     println!("NT3 proof passed: controls link to record homes, archived write refuses, append-only approval reviews refuse direct edits");
     Ok(())
+}
+
+/// The browser contract and `finance.ledger.controlled_bookkeeping.set` write
+/// the same history. A caller without the capability is refused and changes nothing.
+async fn same_operation(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    ledger: &Ledger,
+    manager: &Scope,
+    viewer: &Scope,
+    page_reason: &str,
+) -> Outcome<()> {
+    use bilibi_agent_api::{Error as AgentError, Handler, Registry};
+    use bilibi_database::MutationBoundary;
+    let registry = services.get::<Registry>("base/agent_api.registry")?;
+    let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
+    let Handler::SafeWrite(handler) = registry
+        .operations
+        .get("finance.ledger.controlled_bookkeeping.set")
+        .ok_or(Error::NotFound)?
+        .definition
+        .handler
+    else {
+        return Err(Error::Invalid.into());
+    };
+    let before = ledger
+        .list_controlled_bookkeeping_changes(db, manager, 1)
+        .await?;
+    let exceptions_before = ledger
+        .list_approval_exceptions(db, manager, 1, &ApprovalExceptionQuery::default())
+        .await?;
+    let off = json!({"company_id": 1, "controlled": false, "reason": "Agent API parity"});
+    let on = json!({"company_id": 1, "controlled": true});
+    for action in [
+        "finance.walkthrough.controls.refused",
+        "finance.walkthrough.controls.preview",
+    ] {
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(client, viewer.mutation_context(action))
+            .await?;
+        let refused = if action.ends_with("preview") {
+            handler.preview(tx.sql(), viewer, &off).await
+        } else {
+            handler.commit(&mut tx, viewer, &off).await
+        };
+        if !matches!(refused, Err(AgentError::Forbidden)) {
+            let detail = match &refused {
+                Ok(_) => "the operation wrote".to_string(),
+                Err(error) => error.to_string(),
+            };
+            return Err(
+                format!("a caller without the capability was not refused: {detail}").into(),
+            );
+        }
+        tx.rollback().await?;
+    }
+    let unchanged = ledger
+        .list_controlled_bookkeeping_changes(db, manager, 1)
+        .await?;
+    if unchanged != before
+        || !ledger
+            .get_controlled_bookkeeping(db, manager, 1)
+            .await?
+            .controlled
+    {
+        return Err("a refused caller changed controlled bookkeeping".into());
+    }
+    let written = commit_control(db, &boundary, handler, manager, &off).await?;
+    if written["result"]["record"]["controlled"] != json!(false) {
+        return Err(format!("agent turn off returned {written}").into());
+    }
+    let mid = ledger
+        .list_controlled_bookkeeping_changes(db, manager, 1)
+        .await?;
+    let agent_off = mid.last().ok_or("agent turn off wrote no history")?;
+    let page_off = before
+        .iter()
+        .rev()
+        .find(|row| !row.controlled && row.reason.as_deref() == Some(page_reason))
+        .ok_or("page turn off missing from history")?;
+    if mid.len() != before.len() + 1
+        || agent_off.controlled
+        || agent_off.reason.as_deref() != Some("Agent API parity")
+        || agent_off.changed_by_user_id != page_off.changed_by_user_id
+        || page_off.reason.as_ref().is_none_or(String::is_empty)
+    {
+        return Err("page and agent turn-off history differ".into());
+    }
+    let exceptions = ledger
+        .list_approval_exceptions(db, manager, 1, &ApprovalExceptionQuery::default())
+        .await?;
+    let mut added = exceptions
+        .iter()
+        .filter(|row| !exceptions_before.iter().any(|before| before.id == row.id));
+    let exception = added.next().ok_or("agent turn off wrote no exception")?;
+    if exceptions.len() != exceptions_before.len() + 1
+        || added.next().is_some()
+        || !exception.overrides
+        || exception.action != "controlled_bookkeeping_off"
+        || exception.reason != "Agent API parity"
+        || exception.subject_type != "bookkeeping"
+        || exception.subject_id != agent_off.id
+    {
+        return Err("agent turn off did not record the same override".into());
+    }
+    let restored = commit_control(db, &boundary, handler, manager, &on).await?;
+    if restored["result"]["record"]["controlled"] != json!(true) {
+        return Err(format!("agent turn on returned {restored}").into());
+    }
+    let end = ledger
+        .list_controlled_bookkeeping_changes(db, manager, 1)
+        .await?;
+    let agent_on = end.last().ok_or("agent turn on wrote no history")?;
+    let page_on = before
+        .iter()
+        .rev()
+        .find(|row| row.controlled && row.reason.is_none())
+        .ok_or("page turn on missing from history")?;
+    if end.len() != before.len() + 2
+        || end[..before.len()] != before[..]
+        || !agent_on.controlled
+        || agent_on.reason.is_some()
+        || agent_on.changed_by_user_id != page_on.changed_by_user_id
+        || !ledger
+            .get_controlled_bookkeeping(db, manager, 1)
+            .await?
+            .controlled
+    {
+        return Err("page and agent turn-on history differ".into());
+    }
+    println!("NT3: browser contract and agent operation record the same bookkeeping history; a caller without the capability is refused");
+    Ok(())
+}
+
+async fn commit_control(
+    db: &mut bilibi_database::Db,
+    boundary: &bilibi_database::MutationBoundary,
+    handler: &dyn bilibi_agent_api::WriteHandler,
+    scope: &Scope,
+    input: &Value,
+) -> Outcome<Value> {
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(
+            client,
+            scope.mutation_context("finance.walkthrough.controls.agent"),
+        )
+        .await?;
+    handler.preview(tx.sql(), scope, input).await?;
+    let written = handler
+        .commit(&mut tx, scope, input)
+        .await?
+        .envelope("finance.ledger.controlled_bookkeeping.set");
+    tx.commit().await?;
+    Ok(written)
 }

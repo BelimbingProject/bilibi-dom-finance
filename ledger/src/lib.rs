@@ -70,6 +70,7 @@ mod books;
 pub mod columns;
 mod configuration;
 mod contributions;
+mod control_operations;
 mod conversion;
 mod currency;
 pub mod dates;
@@ -2032,7 +2033,7 @@ impl Ledger {
         new: &NewEntry,
         options: &PostOptions,
     ) -> Result<serde_json::Value> {
-        preview_lock(client, scope, company_id).await?;
+        preview_lock(client, scope, company_id, POST_ENTRIES).await?;
         let tenant = scope.tenant();
         let (book, valid) = prepare_post(client, scope, company_id, new, options).await?;
         let calendar = periods::state(client, tenant, company_id).await?;
@@ -2062,7 +2063,7 @@ impl Ledger {
         owner: &EntryOwner,
         reversal: &Reversal,
     ) -> Result<serde_json::Value> {
-        preview_lock(client, scope, company_id).await?;
+        preview_lock(client, scope, company_id, POST_ENTRIES).await?;
         if !entries::owner_valid(owner) {
             return Err(LedgerError::InvalidOption);
         }
@@ -2572,35 +2573,13 @@ impl Ledger {
                 "finance.ledger.set_duty_separation",
             )
             .await?;
-        let tenant = scope.tenant();
-        let reason = duties::validate_change(required, reason).map_err(LedgerError::Invalid)?;
-        let latest = duties::latest_change(tx.sql(), tenant, company_id).await?;
-        if duties::required(latest.as_ref()) == required {
+        let (view, wrote) =
+            Self::set_duty_separation_on(&mut tx, scope, company_id, required, reason).await?;
+        if wrote {
+            tx.commit().await?;
+        } else {
             tx.rollback().await?;
-            return Ok(DutySeparation {
-                required,
-                change: latest,
-            });
         }
-        let (actor, impersonator) = people(scope);
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let change = duties::record_change(
-                    sql,
-                    tenant,
-                    company_id,
-                    actor,
-                    impersonator,
-                    required,
-                    reason.as_deref(),
-                )
-                .await?;
-                Ok(((), vec![change]))
-            })
-        })
-        .await?;
-        let view = separation_view(tx.sql(), tenant, company_id).await?;
-        tx.commit().await?;
         Ok(view)
     }
 
@@ -2664,8 +2643,17 @@ impl Ledger {
         query: &ApprovalExceptionQuery,
     ) -> Result<Vec<ApprovalException>> {
         let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        duties::exceptions(&**client, scope.tenant(), company_id, query).await
+        Self::list_approval_exceptions_on(&**client, scope, company_id, query).await
+    }
+
+    pub(crate) async fn list_approval_exceptions_on(
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        query: &ApprovalExceptionQuery,
+    ) -> Result<Vec<ApprovalException>> {
+        authorize(client, scope, company_id, VIEW).await?;
+        duties::exceptions(client, scope.tenant(), company_id, query).await
     }
 
     /// One approval exception, as [`Ledger::list_approval_exceptions`] shows
@@ -2709,45 +2697,9 @@ impl Ledger {
                 "finance.ledger.review_approval_exception",
             )
             .await?;
-        let tenant = scope.tenant();
-        let exception = duties::exception(tx.sql(), tenant, company_id, exception_id)
-            .await?
-            .ok_or(LedgerError::ExceptionNotFound)?;
-        let reviewer = people(scope);
-        if exception.review.is_some() {
-            return Err(LedgerError::AlreadyReviewed);
-        }
-        let approver = (
-            exception.approved_by_user_id,
-            exception.approved_by_impersonator_id,
-        );
-        let preparer = exception
-            .prepared_by_user_id
-            .map(|user| (user, exception.prepared_by_impersonator_id));
-        if same_person(reviewer, approver)
-            || preparer.is_some_and(|preparer| same_person(reviewer, preparer))
-        {
-            return Err(LedgerError::ReviewerNotIndependent);
-        }
-        let note = duties::validate_note(note).map_err(LedgerError::Invalid)?;
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let change = duties::record_review(
-                    sql,
-                    tenant,
-                    company_id,
-                    exception_id,
-                    reviewer,
-                    note.as_deref(),
-                )
+        let reviewed =
+            Self::review_approval_exception_on(&mut tx, scope, company_id, exception_id, note)
                 .await?;
-                Ok(((), vec![change]))
-            })
-        })
-        .await?;
-        let reviewed = duties::exception(tx.sql(), tenant, company_id, exception_id)
-            .await?
-            .ok_or(Error::Internal)?;
         tx.commit().await?;
         Ok(reviewed)
     }
@@ -3268,57 +3220,14 @@ impl Ledger {
                 "finance.ledger.set_controlled_bookkeeping",
             )
             .await?;
-        let tenant = scope.tenant();
-        let reason = bookkeeping::validate(controlled, reason).map_err(LedgerError::Invalid)?;
-        if bookkeeping::controlled(tx.sql(), tenant, company_id).await? == controlled {
-            let view = controlled_view(tx.sql(), tenant, company_id).await?;
-            tx.rollback().await?;
-            return Ok(view);
-        }
-        let (actor, impersonator) = people(scope);
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let (id, recorded) = bookkeeping::record(
-                    sql,
-                    tenant,
-                    company_id,
-                    actor,
-                    impersonator,
-                    controlled,
-                    reason.as_deref(),
-                )
+        let (view, wrote) =
+            Self::set_controlled_bookkeeping_on(&mut tx, scope, company_id, controlled, reason)
                 .await?;
-                let mut changes = vec![Change {
-                    kind: "finance.ledger.bookkeeping_change".into(),
-                    id,
-                    old: serde_json::Value::Null,
-                    new: recorded,
-                }];
-                if let (false, Some(reason)) = (controlled, reason.as_deref()) {
-                    changes.push(
-                        duties::record_override(
-                            sql,
-                            tenant,
-                            company_id,
-                            actor,
-                            impersonator,
-                            &duties::Override {
-                                action: "controlled_bookkeeping_off",
-                                subject_type: "bookkeeping",
-                                subject_id: id,
-                                subject: "Controlled bookkeeping of the company".into(),
-                                reason,
-                            },
-                        )
-                        .await?,
-                    );
-                }
-                Ok(((), changes))
-            })
-        })
-        .await?;
-        let view = controlled_view(tx.sql(), tenant, company_id).await?;
-        tx.commit().await?;
+        if wrote {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
         Ok(view)
     }
 
@@ -4149,8 +4058,9 @@ async fn preview_lock(
     client: &dyn bilibi_agent_api::OperationClient,
     scope: &Scope,
     company_id: i64,
+    capability: &str,
 ) -> Result<()> {
-    agent_operations::authorize_on(client, scope, company_id, POST_ENTRIES).await?;
+    agent_operations::authorize_on(client, scope, company_id, capability).await?;
     let Some(row) = client.query_opt("SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE SKIP LOCKED", &[&scope.tenant(), &company_id]).await? else {
         let live = client.query_opt("SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL", &[&scope.tenant(), &company_id]).await?.is_some();
         return Err(if live {

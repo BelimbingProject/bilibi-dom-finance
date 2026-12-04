@@ -7,10 +7,11 @@
 //! module's `*_on` methods.
 mod bank_accounts;
 mod reconciliation_ops;
+mod unmatch;
 
 use crate::{
     currency, FieldError, Reconciliation, ReconciliationError, Result, MANAGE_BANK_ACCOUNTS,
-    MODULE, POST_STATEMENT_LINES, VIEW,
+    MANAGE_MATCHES, MODULE, POST_STATEMENT_LINES, VIEW,
 };
 use bilibi_agent_api::{Channels, Definitions, Handler, Operation, OperationClient, DEFINITIONS};
 use bilibi_company::WriteError;
@@ -377,6 +378,30 @@ inventory::submit! { Contribution::new(
                 input: reconciliation_get_schema,
                 output,
                 handler: Handler::Read(&reconciliation_ops::GetReconciliation),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            Operation {
+                key: "finance.reconciliation.match.list",
+                title: "List standing bank matches",
+                summary: "Find standing matches for a bank account. Use the match ID to undo a match. Matches with opening items use the opening unmatch operation.",
+                keywords: &["bank", "reconciliation", "match", "unmatch"],
+                capability: VIEW,
+                input: unmatch::list_schema,
+                output,
+                handler: Handler::Read(&unmatch::ListStanding),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            Operation {
+                key: "finance.reconciliation.match.unmatch",
+                title: "Unmatch a bank statement line",
+                summary: "Unmatch a standing match with a reason. A match a finalised reconciliation counted is kept.",
+                keywords: &["bank", "reconciliation", "match"],
+                capability: MANAGE_MATCHES,
+                input: unmatch::schema,
+                output,
+                handler: Handler::SafeWrite(&unmatch::Unmatch),
                 channels: Channels::Every,
                 step_up: &[],
             },

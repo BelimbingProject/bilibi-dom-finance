@@ -137,11 +137,11 @@ they govern this code and are not copied here.
   (Bilibi `apps/base/agent_api/README.md`): the host refuses, as
   `Error::Internal` at run time, a live-event write its service has not
   declared, and the build does not catch it. Payables' pages write
-  through contracts (`Pages::write`, `payables/src/web/mod.rs`), except approving
-  match exceptions, a listed `Pending` allowance; pages still using
-  facade writes keep a `Pending::Every` allowance with its reason beside
-  their routes, and a new write event calls its operation contract through
-  `PageContracts` where one exists.
+  through contracts (`Pages::write`, `payables/src/web/mod.rs`), including
+  approving match exceptions. A write that is not a shared operation yet
+  names each event on `Pending::Temporary` with its reason and follow-up
+  issue, and a new write event calls its operation contract through
+  `PageContracts`.
 - Put only foreign actions in a row's Non-local actions menu (`AddToMenu`):
   ones that open another module or kind of record (New invoice, a company's
   fiscal years or chart). A local action on the record itself (reverse, copy,

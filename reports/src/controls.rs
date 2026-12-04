@@ -26,6 +26,9 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
 const AWAITING_LIMIT: u32 = 500;
+const CONTROLLED: &str = "finance.ledger.controlled_bookkeeping.set";
+const SEPARATION: &str = "finance.ledger.duty_separation.set";
+const REVIEW: &str = "finance.ledger.approval_exception.review";
 
 #[derive(Clone)]
 pub(crate) struct Pages {
@@ -323,6 +326,7 @@ impl State {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         if scope.current_company().is_none() {
@@ -442,47 +446,113 @@ impl State {
         };
         self.text = text.clone();
         match (event, self.dialog) {
-            ("turn_on", _) => match ledger
-                .set_controlled_bookkeeping(db, scope, company, true, None)
-                .await
-            {
-                Ok(_) => {
-                    self.success("Bookkeeping is controlled: entries need an open fiscal period.")
+            ("turn_on", _) => {
+                if self
+                    .commit(
+                        db,
+                        scope,
+                        credential,
+                        "turn_on",
+                        CONTROLLED,
+                        json!({"company_id": company, "controlled": true}),
+                    )
+                    .await?
+                    .is_some()
+                {
+                    self.success("Bookkeeping is controlled: entries need an open fiscal period.");
                 }
-                Err(error) => self.refused(error),
-            },
-            ("turn_off", Some(Dialog::ControlledOff)) => match ledger
-                .set_controlled_bookkeeping(db, scope, company, false, Some(&text))
-                .await
-            {
-                Ok(_) => self
-                    .success("Bookkeeping is not controlled; the change is listed as an override."),
-                Err(error) => self.refused(error),
-            },
-            ("change_separation", Some(Dialog::Separation { required })) => match ledger
-                .set_duty_separation(db, scope, company, required, Some(&text))
-                .await
-            {
-                Ok(state) => self.success(if state.required {
-                    "Separation of duties is required again."
-                } else {
-                    "Separation of duties is off; same-person approvals are listed under Approval exceptions."
-                }),
-                Err(error) => self.refused(error),
-            },
-            ("review", Some(Dialog::Review { id })) => match ledger
-                .review_approval_exception(db, scope, company, id, Some(&text))
-                .await
-            {
-                Ok(exception) => self.success(format!(
-                    "Review of exception {} recorded.",
-                    exception.exception_number
-                )),
-                Err(error) => self.refused(error),
-            },
+            }
+            ("turn_off", Some(Dialog::ControlledOff)) => {
+                if self
+                    .commit(
+                        db,
+                        scope,
+                        credential,
+                        "turn_off",
+                        CONTROLLED,
+                        json!({"company_id": company, "controlled": false, "reason": text}),
+                    )
+                    .await?
+                    .is_some()
+                {
+                    self.success(
+                        "Bookkeeping is not controlled; the change is listed as an override.",
+                    );
+                }
+            }
+            ("change_separation", Some(Dialog::Separation { required })) => {
+                if let Some(res) = self
+                    .commit(
+                        db,
+                        scope,
+                        credential,
+                        "change_separation",
+                        SEPARATION,
+                        json!({"company_id": company, "required": required, "reason": text}),
+                    )
+                    .await?
+                {
+                    let required = res["result"]["record"]["required"]
+                        .as_bool()
+                        .unwrap_or(required);
+                    self.success(if required {
+                        "Separation of duties is required again."
+                    } else {
+                        "Separation of duties is off; same-person approvals are listed under Approval exceptions."
+                    });
+                }
+            }
+            ("review", Some(Dialog::Review { id })) => {
+                if let Some(res) = self
+                    .commit(
+                        db,
+                        scope,
+                        credential,
+                        "review",
+                        REVIEW,
+                        json!({"company_id": company, "exception_id": id, "note": text}),
+                    )
+                    .await?
+                {
+                    let message = match res["result"]["record"]["exception_number"].as_i64() {
+                        Some(number) => format!("Review of exception {number} recorded."),
+                        None => "Your review was recorded.".into(),
+                    };
+                    self.success(message);
+                }
+            }
             _ => self.refused(LedgerError::InvalidOption),
         }
         Ok(())
+    }
+
+    /// The same operation an agent plan calls, reviewed and committed together.
+    async fn commit(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        input: Value,
+    ) -> Result<Option<Value>> {
+        let call = bilibi_agent_api::page::Call {
+            scope,
+            credential,
+            service: "finance/reports.control-pages",
+            event,
+            contract,
+        };
+        match self.pages.contracts.submit(db, &call, input).await {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => match control_error(error) {
+                Err(error) => Err(error),
+                Ok(error) => {
+                    self.refused(error);
+                    Ok(None)
+                }
+            },
+        }
     }
 
     async fn render(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<String> {
@@ -1473,6 +1543,39 @@ fn action_label(action: &str) -> String {
         }
     }
 }
+/// A contract refusal, in the ledger error the page already words.
+/// A lost sign-in, a step-up or an internal failure stays an `Err`.
+fn control_error(
+    error: bilibi_agent_api::Error,
+) -> std::result::Result<LedgerError, bilibi_database::Error> {
+    use bilibi_agent_api::Error as E;
+    match error {
+        E::Backend(
+            error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
+        ) => Err(error),
+        E::Forbidden | E::Backend(Error::Forbidden) => Ok(LedgerError::Unauthorized),
+        E::NotFound | E::Backend(Error::NotFound) => Ok(LedgerError::CompanyNotFound),
+        E::InvalidInput(fields) => {
+            if let Some(base) = fields.get("base").and_then(|messages| messages.first()) {
+                Ok(match base.as_str() {
+                    "This company is archived and read-only" => LedgerError::CompanyArchived,
+                    "It has already been reviewed" => LedgerError::AlreadyReviewed,
+                    "The reviewer is not independent of what is reviewed" => {
+                        LedgerError::ReviewerNotIndependent
+                    }
+                    "Not found" => LedgerError::ExceptionNotFound,
+                    "Access denied" => LedgerError::Unauthorized,
+                    "Invalid option" => LedgerError::InvalidOption,
+                    _ => LedgerError::InvalidOption,
+                })
+            } else {
+                Ok(LedgerError::Invalid(Vec::new()))
+            }
+        }
+        E::Backend(Error::Conflict) => Ok(LedgerError::InvalidOption),
+        _ => Ok(LedgerError::InvalidOption),
+    }
+}
 fn refusal(error: &LedgerError) -> String {
     match error {
         LedgerError::Unauthorized => "You do not have permission to do that.",
@@ -1598,7 +1701,10 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
                 LiveInput::Params(query) => {
                     self.list = ListState::parse(
                         query,

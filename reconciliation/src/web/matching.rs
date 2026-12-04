@@ -2,9 +2,8 @@
 //! lines with no standing match beside the ledger entries on the account with
 //! none, each line's suggested entry, and a form that matches whatever is
 //! ticked on both sides, one or many each. Standing matches are listed and
-//! unmatched with a reason. Every write is a facade call that re-asks its
-//! capability, and the dialog holds the match it unmatches, never an id the
-//! browser sends with the reason.
+//! unmatched with a reason through the shared operations. The dialog holds
+//! the match ID so the browser only has to send the reason.
 use super::{
     clear_flash, company, event_type, flash_map, format::told, fx, record_id, render, Follow,
     Pages, DENIED,
@@ -27,6 +26,44 @@ use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
 
 const INDEX: &str = "/finance/reconciliation";
+
+fn unmatch_message(error: bilibi_agent_api::Error) -> Result<String> {
+    use crate::ReconciliationError as E;
+    use bilibi_agent_api::Error as C;
+    match error {
+        C::Backend(
+            error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
+        ) => Err(error),
+        C::Forbidden | C::Backend(Error::Forbidden) => Ok(DENIED.into()),
+        C::NotFound | C::Backend(Error::NotFound) => Ok("The company could not be found.".into()),
+        C::Backend(Error::Conflict) => {
+            Ok("Something went wrong. Reload the page and try again.".into())
+        }
+        C::Backend(error) => Err(error),
+        C::InvalidInput(fields) => {
+            if let Some(messages) = fields.get("reason") {
+                let errors = messages
+                    .iter()
+                    .map(|message| crate::FieldError::new("reason", message.clone()))
+                    .collect();
+                return Ok(super::format::refusal(&E::Invalid(errors)));
+            }
+            let base = fields
+                .get("base")
+                .and_then(|messages| messages.first())
+                .map(String::as_str)
+                .unwrap_or("");
+            Ok(if base == "This company is archived and read-only" {
+                "The company is archived; nothing can be changed.".into()
+            } else if base.is_empty() {
+                "Something went wrong. Reload the page and try again.".into()
+            } else {
+                base.to_owned()
+            })
+        }
+        _ => Ok("Something went wrong. Reload the page and try again.".into()),
+    }
+}
 
 /// What the page last read through the facade.
 struct Loaded {
@@ -535,24 +572,42 @@ impl Matching {
                     }
                     return Ok(());
                 }
+                let call = bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: super::PAGES,
+                    event: "unmatch",
+                    contract: "finance.reconciliation.match.unmatch",
+                };
                 let result = self
                     .pages
-                    .reconciliation
-                    .unmatch(db, scope, company(scope)?, match_id, Some(&self.reason))
+                    .contracts
+                    .submit(
+                        db,
+                        &call,
+                        serde_json::json!({
+                            "company_id": company(scope)?,
+                            "match_id": match_id,
+                            "reason": self.reason,
+                        }),
+                    )
                     .await;
-                match told(result)? {
-                    Ok(m) => {
-                        self.flash = Some((
-                            StatusKind::Success,
-                            format!(
-                                "Match {} unmatched; its lines and entries are free again.",
-                                m.match_number
+                match result {
+                    Ok(value) => {
+                        let message = match value["result"]["record"]["match_number"].as_i64() {
+                            Some(number) => format!(
+                                "Match {number} unmatched; its lines and entries are free again."
                             ),
-                        ));
+                            None => {
+                                "The match was undone. You can match the lines and entries again."
+                                    .into()
+                            }
+                        };
+                        self.flash = Some((StatusKind::Success, message));
                         self.unmatching = None;
                         self.load(db, scope).await?;
                     }
-                    Err(e) => self.flash = Some((StatusKind::Error, e)),
+                    Err(error) => self.flash = Some((StatusKind::Error, unmatch_message(error)?)),
                 }
             }
             _ => return Err(Error::Invalid),
@@ -745,18 +800,7 @@ impl Matching {
 
         let mut rows = vec![];
         for m in &l.matches {
-            let total: Decimal = m
-                .entries
-                .iter()
-                .map(|e| e.amount.amount())
-                .chain(m.opening_items.iter().map(|i| i.amount.amount()))
-                .sum();
-            let total_func: Decimal = m
-                .entries
-                .iter()
-                .map(|e| e.functional_amount.amount())
-                .chain(m.opening_items.iter().map(|i| i.functional_amount.amount()))
-                .sum();
+            let (total, total_func) = m.amounts();
             let amount_text = if foreign {
                 format!(
                     "{} ({})",

@@ -53,6 +53,7 @@ pub use balances::{
 };
 mod evidence;
 pub use evidence::EvidencePage;
+mod match_operations;
 mod matching;
 mod orders;
 mod settings;

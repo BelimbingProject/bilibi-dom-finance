@@ -1033,48 +1033,58 @@ impl Payables {
                 "finance.payables.approve_match_exception",
             )
             .await?;
-        let d = store::document(tx.sql(), s.tenant(), company, id)
-            .await?
-            .ok_or(PayablesError::DocumentNotFound)?;
-        if d.status != "held" {
-            return Err(PayablesError::NotHeld);
-        }
-        let held = match d.match_events.last() {
-            Some(e) if e.event == "held" => e.clone(),
-            _ => return Err(PayablesError::AlreadyApproved),
-        };
-        if approval.held_event_id != held.id {
-            return Err(PayablesError::StaleHold);
-        }
-        let reason =
-            string(&approval.reason, "reason", 500, true)?.ok_or(PayablesError::InvalidOption)?;
+        let result = self
+            .approve_match_exception_on(&mut tx, s, company, id, approval)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    /// The hold, reason and separation preview an approver confirms. Refuses
+    /// a bill that is not held, a hold that is already approved or no longer
+    /// the latest, and a reason the page would refuse. Takes the company row
+    /// without waiting, so a competing writer is a retryable conflict.
+    pub(super) async fn prepare_match_exception(
+        &self,
+        c: &dyn bilibi_agent_api::OperationClient,
+        s: &Scope,
+        company: i64,
+        id: i64,
+        approval: &MatchApproval,
+    ) -> Result<serde_json::Value> {
+        preview_match_lock(c, s, company).await?;
+        let (d, held, reason) = held_for_approval(c, s, company, id, approval).await?;
+        let preview = self
+            .ledger
+            .preview_approval_on(c, s, company, &match_override(&d, &held, &reason))
+            .await?;
+        Ok(json!({
+            "document_id": id,
+            "status": d.status,
+            "held_event_id": held.id,
+            "reason": reason,
+            "approval": preview,
+        }))
+    }
+
+    /// [`Payables::approve_match_exception`] on a caller's transaction. Rechecks
+    /// the capability and the company lock, and does not commit.
+    pub(super) async fn approve_match_exception_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        id: i64,
+        approval: &MatchApproval,
+    ) -> Result<Document> {
+        join(tx, s, company, APPROVE_MATCH).await?;
+        let (d, held, reason) = held_for_approval(tx.sql(), s, company, id, approval).await?;
         self.ledger
-            .check_approval(
-                &mut tx,
-                s,
-                company,
-                &Approval {
-                    source: MODULE.into(),
-                    action: "match_override".into(),
-                    subject_type: "bill".into(),
-                    subject_id: id,
-                    subject: d.label(),
-                    prepared_by: vec![
-                        Preparer {
-                            user_id: d.created_by_user_id,
-                            impersonator_id: d.created_by_impersonator_id,
-                        },
-                        Preparer {
-                            user_id: held.actor_user_id,
-                            impersonator_id: held.actor_impersonator_id,
-                        },
-                    ],
-                    override_reason: Some(reason.clone()),
-                },
-            )
+            .check_approval(tx, s, company, &match_override(&d, &held, &reason))
             .await?;
         let (tenant, actor) = (s.tenant(), (s.user(), s.impersonator().map(|p| p.user())));
         let document = d.clone();
+        let held_id = held.id;
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let changes = store::record_match(
@@ -1083,7 +1093,7 @@ impl Payables {
                     (tenant, company),
                     actor,
                     "exception_approved",
-                    Some((&reason, held.id)),
+                    Some((&reason, held_id)),
                     &[],
                 )
                 .await?;
@@ -1091,11 +1101,9 @@ impl Payables {
             })
         })
         .await?;
-        let result = store::document(tx.sql(), tenant, company, id)
+        store::document(tx.sql(), tenant, company, id)
             .await?
-            .ok_or(PayablesError::DocumentNotFound)?;
-        tx.commit().await?;
-        Ok(result)
+            .ok_or(PayablesError::DocumentNotFound)
     }
     /// The quantity billed against each of the order lines, by ID: posted
     /// bill lines naming it less posted debit note lines, in the company. An
@@ -1171,6 +1179,86 @@ impl Payables {
         Ok(docs)
     }
 }
+fn match_override(d: &Document, held: &MatchEvent, reason: &str) -> Approval {
+    Approval {
+        source: MODULE.into(),
+        action: "match_override".into(),
+        subject_type: "bill".into(),
+        subject_id: d.id,
+        subject: d.label(),
+        prepared_by: vec![
+            Preparer {
+                user_id: d.created_by_user_id,
+                impersonator_id: d.created_by_impersonator_id,
+            },
+            Preparer {
+                user_id: held.actor_user_id,
+                impersonator_id: held.actor_impersonator_id,
+            },
+        ],
+        override_reason: Some(reason.to_owned()),
+    }
+}
+
+async fn held_for_approval(
+    c: &dyn bilibi_agent_api::OperationClient,
+    s: &Scope,
+    company: i64,
+    id: i64,
+    approval: &MatchApproval,
+) -> Result<(Document, MatchEvent, String)> {
+    let d = store::document(c, s.tenant(), company, id)
+        .await?
+        .ok_or(PayablesError::DocumentNotFound)?;
+    if d.status != "held" {
+        return Err(PayablesError::NotHeld);
+    }
+    let held = match d.match_events.last() {
+        Some(e) if e.event == "held" => e.clone(),
+        _ => return Err(PayablesError::AlreadyApproved),
+    };
+    if approval.held_event_id != held.id {
+        return Err(PayablesError::StaleHold);
+    }
+    let reason =
+        string(&approval.reason, "reason", 500, true)?.ok_or(PayablesError::InvalidOption)?;
+    Ok((d, held, reason))
+}
+
+/// The company row, tried and never waited for. A live row another writer
+/// holds is a conflict; a missing row is not found.
+async fn preview_match_lock(
+    c: &dyn bilibi_agent_api::OperationClient,
+    s: &Scope,
+    company: i64,
+) -> Result<()> {
+    crate::agent_operations::authorize_on(c, s, company, APPROVE_MATCH).await?;
+    let Some(row) = c
+        .query_opt(
+            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE SKIP LOCKED",
+            &[&s.tenant(), &company],
+        )
+        .await?
+    else {
+        let live = c
+            .query_opt(
+                "SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
+                &[&s.tenant(), &company],
+            )
+            .await?
+            .is_some();
+        return Err(if live {
+            PayablesError::Failed(Error::Conflict)
+        } else {
+            PayablesError::CompanyNotFound
+        });
+    };
+    if row.get::<_, String>(0) == "archived" {
+        return Err(PayablesError::CompanyArchived);
+    }
+    Ok(())
+}
+
 pub(super) fn approval(d: &Document) -> Approval {
     Approval {
         source: MODULE.into(),

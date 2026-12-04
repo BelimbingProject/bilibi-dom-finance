@@ -32,11 +32,13 @@ async fn event(
     scope: &Scope,
     value: serde_json::Value,
 ) -> Outcome<LiveBody> {
+    // sign_in stores this token's digest as the session id.
+    let token = format!("walkthrough-{}-{}", scope.tenant(), scope.user());
     Ok(state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Event(&value),
         })
         .await?)

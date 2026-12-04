@@ -125,17 +125,20 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::DO
     operation: "auditor-pack", access: Access::Capability(EXPORT),
 }) }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/reports.pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "finance/reports.pages",
     contracts: &[("confirm_issue_snapshot", "finance.reports.issue")],
-    pending: bilibi_module_registry::contributions::Pending::Events { events:&["export_auditor_pack"], reason: "Generating the auditor pack writes through the Reports facade; no contract yet." },
+    pending: bilibi_module_registry::contributions::Pending::Temporary { events: &["export_auditor_pack"], reason: "The auditor pack is a generated zip stored through Artifacts, outside one operation input.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/reports.control-pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "finance/reports.control-pages",
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Controlled bookkeeping, duty separation and approval-exception reviews write through the Ledger facade, not the finance.ledger contracts yet." },
+    contracts: &[
+        ("turn_on", "finance.ledger.controlled_bookkeeping.set"),
+        ("turn_off", "finance.ledger.controlled_bookkeeping.set"),
+        ("change_separation", "finance.ledger.duty_separation.set"),
+        ("review", "finance.ledger.approval_exception.review"),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 
 inventory::submit! { Contribution::new(ROUTES, "finance/reports.sections", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,

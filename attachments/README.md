@@ -29,7 +29,7 @@ Resolve the `Attachments` service (`finance/attachments.attachments`) and call i
 | `attach` | `create` | Stores the file as a records-grade artifact and links it to a record |
 | `capture_file` / `attach_capture` | `create` | The same in two steps, for a record inserted in the caller's own transaction (a bank statement): capture first, link inside the transaction |
 | `replace` | `create` | Captures a new file and ends the old attachment with `replaced`; only while the record is not final |
-| `remove` | `delete` | Ends an attachment with `removed` and a reason; only while the record is not final |
+| `remove` | `delete` + all of the source’s view capabilities | Ends a standing attachment with `removed` and a reason before the source record is final. An inaccessible source is treated as missing. |
 | `extend_retention` | `retention.manage` + `view` | Moves one attachment's retain-until later, with a reason |
 | `place_hold` / `release_hold` | `retention.manage` + `view` | A legal hold on the bytes, with a reason |
 | `refresh_retention` | none (the source's own read) | Queues the retention refresh for a record that has just become final |
@@ -37,6 +37,8 @@ Resolve the `Attachments` service (`finance/attachments.attachments`) and call i
 | `evidence_page` | `view` | One ID-ordered page of the `attachment`, `attachment_event` and `retention_change` datasets for the auditor's pack |
 
 Capabilities are `finance.attachments.view`, `.create`, `.delete` and `.retention.manage`, verbatim from Bilimbi, all granted to `tenant_owner`. The module declares no verb. Every call authorizes the capability for the scope's actor and the target company when it runs; a write holds the company's row lock in an audited `MutationBoundary` transaction. Errors are `AttachmentError` variants with Bilimbi's refusal names (`Unauthorized`, `CompanyNotFound`, `CompanyArchived`, `DocumentFinal`, `AttachmentNotStanding`, `RetentionNotExtended`, `AlreadyOnHold`, ...); refused values come back as `Invalid(Vec<FieldError>)`.
+
+To find a standing file by name in AI Connect, give `finance.attachments.list` the company, source kind and source record ID. It returns the attachment ID, filename and capture time under the same read grants as the panel. Give that attachment ID and a reason to `finance.attachments.remove`, the same operation the panel uses. A successful removal returns only the attachment ID and status if the caller lacks `finance.attachments.view`.
 
 ## Source: the record an attachment supports
 
@@ -52,6 +54,8 @@ A change of one attachment's retention is made in Base Artifacts first, after a 
 
 `TODO(finance/ledger periods)`: the financial year is the calendar year (31 December) until the ledger's fiscal years land; the facade then reads them, as Bilimbi does, and a company with no fiscal year keeps 31 December.
 
+The Source documents page and AI Connect use `finance.attachments.set_retention` to lengthen company retention.
+
 ### Retention refresh job
 
 `refresh_retention` checks, with the caller's own scope, that the record is readable and final, computes the retain-until its final date gives and queues the Base Queue job `finance/attachments-retention-refresh` in the caller's transaction. The job runs as the system principal `finance-attachments-retention-refresh` (Bilimbi `finance.attachments.retention_refresh`; Bilibi principal names are one hyphenated segment), which holds `finance.attachments.retention.manage` only where a tenant administrator granted it (`Grants::set_system`); without the grant the job cancels as `actor_refused`. The person who finalised the record needs no attachments grant. An archived company, an unmounted source or a removed account cancels the job; any other failure retries. `TODO(platform)`: Base Artifacts accepts only a user's scope, so the job reaches it through the finaliser's live scope (proved again on every attempt) and Base's history names that person; the module's own events name the principal.
@@ -62,7 +66,7 @@ A change of one attachment's retention is made in Base Artifacts first, after a 
 | --- | --- | --- | --- |
 | Source documents | `/finance/attachments` (menu "Source documents" under the Bookkeeping group, order 2) | `finance.attachments.view` | Bilimbi `Web.IndexLive` |
 | Download | `/finance/attachments/{id}/download` | `finance.attachments.view`, asked again by `read_attachment` on every request | Bilimbi `Web.DownloadController` |
-| Panel | embed `finance.attachments-panel` | signed in; every read and write asks the facade | Bilimbi `Web.Panel` |
+| Panel | embed `finance.attachments-panel` | signed in with the grants for each action | Bilimbi `Web.Panel` |
 
 **Source documents** shows the company's retention (the years in force and the latest change; holders of `finance.attachments.retention.manage` get Lengthen retention, a dialog whose save re-asks the capability, and the change history folded under History; a recorded change reads the page again, and a blank or non-numeric years is refused inside the dialog with the reason's error first, as Bilimbi's changeset words it) and every attachment by number in a FlexTable (column settings, compact rows) with the record it supports (linked to its page when its source has one), file and size, retention date and legal hold, capture time and standing; the SHA-256 waits in the column picker. The kind-of-record and standing filters sit in the shared filter toolbar (`filters[source]`, `filters[status]`; `source`, `status` in the URL; standing by default) and keep to the address; an empty list says "No source documents yet" or, with a filter set, "No source documents match". "Show more" reads the next 200 after the last attachment number. The page's message stays until the browser dismisses it (`clear-flash`), across form changes and filter patches. Attaching a file happens on the record's own page.
 
@@ -81,7 +85,7 @@ PanelSpec {
 }
 ```
 
-It lists the record's standing attachments with a download link each, one "Attach file" button (one file, up to `MAX_FILE_BYTES`) that attaches the file as soon as it is chosen, and, while the record is not final, Replace and Remove (with a reason) per attachment. Unlike Bilimbi, which takes `final?` from the page, the panel asks the record's `Source` whether it is final on every render, so a page cannot offer replace or remove for a record that has just become final. Controls show by the live capability, an absent control is not explained away by a silent `if` (a reader who cannot attach and finds nothing sees "No source documents"), and every action asks the facade again. The company is the session's current company (Bilibi ADR 09), which grants nothing; the facade proves the reach.
+It lists the record's standing attachments with a download link each, one "Attach file" button (one file, up to `MAX_FILE_BYTES`) that attaches the file as soon as it is chosen, and, while the record is not final, Replace and Remove (with a reason) per attachment. Unlike Bilimbi, which takes `final?` from the page, the panel asks the record's `Source` whether it is final on every render, so a page cannot offer replace or remove for a record that has just become final. Controls show by the live capability, an absent control is not explained away by a silent `if` (a reader who cannot attach and finds nothing sees "No source documents"), and every action checks the current grants again. The company is the session's current company (Bilibi ADR 09), which grants nothing; the facade proves the reach.
 
 ## Tables
 

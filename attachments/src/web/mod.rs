@@ -9,6 +9,7 @@ mod panel;
 
 use crate::MODULE;
 pub(crate) use download::Downloads;
+pub(crate) use format::refusal;
 pub(crate) use index::Pages;
 pub(crate) use panel::Panels;
 
@@ -34,6 +35,50 @@ pub const EMBED: &str = "finance.attachments-panel";
 
 /// Bilimbi `LiveAuthorization`'s denied message.
 pub(crate) const DENIED: &str = "You do not have permission to do that.";
+
+/// A contract refusal in the words the pages already use. A lost sign-in, a
+/// step-up or an internal failure stays an `Err`.
+pub(crate) fn contract_message(error: bilibi_agent_api::Error) -> Result<String> {
+    use crate::AttachmentError;
+    use crate::FieldError;
+    use bilibi_agent_api::Error as E;
+    match error {
+        E::Backend(
+            error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
+        ) => Err(error),
+        E::Forbidden | E::Backend(Error::Forbidden) => Ok(DENIED.into()),
+        E::Backend(Error::Conflict) => {
+            Ok("Something went wrong. Reload the page and try again.".into())
+        }
+        E::Backend(error) => Err(error),
+        E::InvalidInput(fields) => {
+            let mut errors = Vec::new();
+            for (field, messages) in &fields {
+                let name = match field.as_str() {
+                    "reason" => "reason",
+                    "years" => "years",
+                    _ => continue,
+                };
+                for message in messages {
+                    errors.push(FieldError::new(name, message.clone()));
+                }
+            }
+            if errors.is_empty() {
+                Ok(fields
+                    .get("base")
+                    .and_then(|messages| messages.first())
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        "Something went wrong. Reload the page and try again.".into()
+                    }))
+            } else {
+                refusal(AttachmentError::Invalid(errors))
+            }
+        }
+        E::NotFound => refusal(AttachmentError::CompanyNotFound),
+        _ => Ok("Something went wrong. Reload the page and try again.".into()),
+    }
+}
 
 macro_rules! provenance {
     () => {
@@ -117,15 +162,17 @@ pub(crate) fn time_cell(display: &DisplayContext, at: jiff::Timestamp) -> Cell {
     ))
 }
 
-// ADR 01 gap, listed so it stays visible: these pages still write through
-// the facade rather than an operation contract (`base/agent_api` page).
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, PAGES, bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: PAGES,
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Retention years write through the Attachments facade; no contract yet." },
+    contracts: &[("set_retention", "finance.attachments.set_retention")],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, PANELS, bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: PANELS,
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Attaching, replacing and removing source documents write through the Attachments facade; no contract yet." },
+    contracts: &[("remove", "finance.attachments.remove")],
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
+        events: &["attach"],
+        reason: "Attaching or replacing a source document uploads the file's bytes, which are not a 1 MiB operation input.",
+        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+    },
 }) }

@@ -1,9 +1,9 @@
 //! The source documents of one record, for the record's page (Bilimbi
 //! `Finance.Attachments.Web.Panel`): the standing attachments with a download
 //! link each, an upload form for the next and, while the record is not final,
-//! a replace and a remove action per attachment. Every action is a facade call
-//! that re-asks its capability; the `can_*` flags only decide which controls
-//! show.
+//! a replace and a remove action per attachment. Removal uses the shared
+//! operation. The `can_*` flags control visibility while each action checks
+//! the caller’s current grants.
 //!
 //! A record's page mounts it as a panel of the embed
 //! [`EMBED`](super::EMBED):
@@ -41,6 +41,7 @@ const UPLOAD: &str = "file";
 #[derive(Clone)]
 pub(crate) struct Panels {
     pub attachments: Arc<Attachments>,
+    pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
@@ -363,7 +364,12 @@ impl Panel {
         Ok(())
     }
 
-    async fn remove(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+    async fn remove(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         if !self.allowed(db, scope, DELETE).await? {
             self.notice(true, DENIED);
             return Ok(());
@@ -378,24 +384,39 @@ impl Panel {
             );
             return Ok(());
         };
+        let call = bilibi_agent_api::page::Call {
+            scope,
+            credential,
+            service: super::PANELS,
+            event: "remove",
+            contract: "finance.attachments.remove",
+        };
         match self
             .pages
-            .attachments
-            .remove(db, scope, company, id, &self.reason)
+            .contracts
+            .submit(
+                db,
+                &call,
+                serde_json::json!({
+                    "company_id": company,
+                    "attachment_id": id,
+                    "reason": self.reason,
+                }),
+            )
             .await
         {
-            Ok(attachment) => {
+            Ok(value) => {
+                let name = value["result"]["record"]["file_name"]
+                    .as_str()
+                    .unwrap_or("The file");
                 self.action = Action::None;
                 self.reason.clear();
                 self.notice(
                     false,
-                    format!(
-                        "{} was removed; its bytes stay retained.",
-                        attachment.file_name
-                    ),
+                    format!("{name} was removed; its bytes stay retained."),
                 );
             }
-            Err(error) => self.notice(true, format::refusal(error)?),
+            Err(error) => self.notice(true, super::contract_message(error)?),
         }
         Ok(())
     }
@@ -404,6 +425,7 @@ impl Panel {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         value: &serde_json::Value,
     ) -> Result<()> {
         let get = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
@@ -442,7 +464,7 @@ impl Panel {
                     .map_err(bilibi_database::Error::refused)?
                     .remove("reason")
                     .unwrap_or_default();
-                self.remove(db, scope).await
+                self.remove(db, scope, credential).await
             }
             _ => Err(Error::Invalid),
         }
@@ -458,7 +480,10 @@ impl LiveState<Scope, Error> for Panel {
         Box::pin(async move {
             match request.input {
                 LiveInput::Refresh => {}
-                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
+                LiveInput::Event(value) => {
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
+                }
                 LiveInput::Params(_) => return Err(Error::Invalid),
             }
             Ok(LiveBody {

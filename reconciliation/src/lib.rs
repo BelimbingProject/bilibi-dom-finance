@@ -685,6 +685,28 @@ pub struct Match {
     pub events: Vec<MatchEvent>,
 }
 
+impl Match {
+    pub(crate) fn amounts(&self) -> (Decimal, Decimal) {
+        let amount = self
+            .entries
+            .iter()
+            .map(|entry| entry.amount.amount())
+            .chain(self.opening_items.iter().map(|item| item.amount.amount()))
+            .sum();
+        let functional_amount = self
+            .entries
+            .iter()
+            .map(|entry| entry.functional_amount.amount())
+            .chain(
+                self.opening_items
+                    .iter()
+                    .map(|item| item.functional_amount.amount()),
+            )
+            .sum();
+        (amount, functional_amount)
+    }
+}
+
 /// The boundaries a reconciliation's figures are read at, each the latest when
 /// `None` (0 or more): how a finalised reconciliation's figures reproduce.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1707,8 +1729,8 @@ impl Reconciliation {
         Ok(recorded)
     }
 
-    /// Unmatches a standing match with a needed `reason`, as an appended
-    /// event: its lines and entries are unmatched again
+    /// Unmatches a standing ordinary match with a required `reason`. The
+    /// appended event makes its lines and entries available to match again
     /// (`finance.reconciliation.matches.manage`). A match that is not
     /// standing is `MatchNotStanding`, and one a finalised reconciliation
     /// counted is kept (`MatchFinalised`).
@@ -1730,6 +1752,36 @@ impl Reconciliation {
                 "finance.reconciliation.unmatch",
             )
             .await?;
+        let unmatched = self
+            .unmatch_on(&mut tx, scope, company_id, match_id, reason)
+            .await?;
+        tx.commit().await?;
+        Ok(unmatched)
+    }
+
+    /// The unmatch on a transaction the caller commits. Rechecks the capability
+    /// and the company lock inside that transaction.
+    pub(crate) async fn unmatch_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        match_id: i64,
+        reason: Option<&str>,
+    ) -> Result<Match> {
+        authorize(tx.sql(), scope, company_id, MANAGE_MATCHES).await?;
+        bilibi_company::require_writable(tx.sql(), scope, company_id, true)
+            .await
+            .map_err(|error| match error {
+                bilibi_company::WriteError::NotFound => ReconciliationError::CompanyNotFound,
+                bilibi_company::WriteError::Archived => ReconciliationError::CompanyArchived,
+                bilibi_company::WriteError::Access(error) => refusal(error),
+                bilibi_company::WriteError::InUse
+                | bilibi_company::WriteError::Stale
+                | bilibi_company::WriteError::Invalid(_) => {
+                    ReconciliationError::Failed(Error::Internal)
+                }
+            })?;
         let tenant = scope.tenant();
         let found = matching::find(tx.sql(), tenant, company_id, match_id)
             .await?
@@ -1737,13 +1789,18 @@ impl Reconciliation {
         matching::check_unmatch(tx.sql(), tenant, company_id, &found).await?;
         let reason = matching::unmatch_reason(reason)
             .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
-        matching::record_unmatch(&mut tx, tenant, company_id, people(scope), found.id, reason)
-            .await?;
-        let unmatched = matching::find(tx.sql(), tenant, company_id, found.id)
+        matching::record_unmatch(
+            &mut *tx,
+            tenant,
+            company_id,
+            people(scope),
+            found.id,
+            reason,
+        )
+        .await?;
+        matching::find(tx.sql(), tenant, company_id, found.id)
             .await?
-            .ok_or(Error::Internal)?;
-        tx.commit().await?;
-        Ok(unmatched)
+            .ok_or(ReconciliationError::Failed(Error::Internal))
     }
 
     /// One match with its status, statement lines, entries and events
@@ -1763,7 +1820,7 @@ impl Reconciliation {
     }
 
     /// The bank account's matches, standing or not, oldest first
-    /// (`finance.reconciliation.view`).
+    /// (`finance.reconciliation.view` and `finance.ledger.view`).
     pub async fn list_matches(
         &self,
         db: &Db,
@@ -1773,13 +1830,25 @@ impl Reconciliation {
         page: &PageOptions,
     ) -> Result<Vec<Match>> {
         let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
+        self.list_matches_on(&**client, scope, company_id, bank_account_id, page)
+            .await
+    }
+
+    pub(crate) async fn list_matches_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        bank_account_id: i64,
+        page: &PageOptions,
+    ) -> Result<Vec<Match>> {
+        authorize_match_details(client, scope, company_id).await?;
+        bank_accounts::find(client, scope.tenant(), company_id, bank_account_id)
             .await?
             .ok_or(ReconciliationError::BankAccountNotFound)?;
         let (limit, after) = page.resolve()?;
         matching::list(
-            &**client,
+            client,
             scope.tenant(),
             company_id,
             bank_account_id,
@@ -2426,6 +2495,15 @@ fn refusal(error: Error) -> ReconciliationError {
         Error::NotFound => ReconciliationError::CompanyNotFound,
         other => ReconciliationError::Failed(other),
     }
+}
+
+async fn authorize_match_details(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+) -> Result<()> {
+    authorize(client, scope, company_id, VIEW).await?;
+    authorize(client, scope, company_id, bilibi_finance_ledger::VIEW).await
 }
 
 /// The scope's actor and any impersonator, as every record names them.
