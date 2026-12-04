@@ -162,10 +162,7 @@ async fn main() -> Outcome<()> {
     let evidence = ledger
         .evidence_page(db, &manager, COMPANY, "entry_line_dimension", None, None)
         .await?;
-    assert!(evidence
-        .fields
-        .iter()
-        .any(|field| *field == "dimension_value_id"));
+    assert!(evidence.fields.contains(&"dimension_value_id"));
     assert!(evidence
         .rows
         .iter()
