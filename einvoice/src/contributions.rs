@@ -16,9 +16,15 @@ pub const SUBMIT: &str = "finance.einvoice.documents.submit";
 /// Cancels a validated document.
 pub const CANCEL: &str = "finance.einvoice.documents.cancel";
 /// Edits the e-invoice settings, the code overrides and tests the connection.
+/// Also the `manage_capability` on each company e-invoice setting, so a holder
+/// with a desk in the company can edit those settings without
+/// `base.settings.global.manage`. That opens System settings, so Staff does
+/// not hold it.
 pub const SETTINGS: &str = "finance.einvoice.settings.manage";
 
 pub const CAPABILITIES: [&str; 5] = [VIEW, ISSUE, SUBMIT, CANCEL, SETTINGS];
+/// Staff issues, submits, cancels and reads. It does not manage settings.
+const STAFF: [&str; 4] = [VIEW, ISSUE, SUBMIT, CANCEL];
 
 macro_rules! provenance {
     () => {
@@ -39,7 +45,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/einvoice", provenanc
     domains: &["finance"],
     verbs: &["issue", "submit", "cancel"],
     capabilities: &[C::company(VIEW), C::tenant(ISSUE), C::tenant(SUBMIT), C::tenant(CANCEL), C::tenant(SETTINGS)],
-    roles: &[RoleDefinition::staff(&CAPABILITIES), RoleDefinition {
+    roles: &[RoleDefinition::staff(&STAFF), RoleDefinition {
         code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly",
         grant_all: false, capabilities: &CAPABILITIES,
     }, RoleDefinition {
