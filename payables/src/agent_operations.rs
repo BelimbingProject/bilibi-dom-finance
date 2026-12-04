@@ -16,7 +16,7 @@ pub(super) fn bind(owner: Arc<Payables>) -> bilibi_module_registry::Result<()> {
         .set(owner)
         .map_err(|_| RegistryError::Service("duplicate payables operation binding".into()))
 }
-fn owner() -> Result<&'static Payables> {
+pub(super) fn owner() -> Result<&'static Payables> {
     OWNER
         .get()
         .map(|p| p.as_ref())

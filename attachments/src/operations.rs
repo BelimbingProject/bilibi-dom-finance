@@ -824,10 +824,22 @@ impl Attachments {
         document_id: i64,
     ) -> Result<Vec<Attachment>> {
         let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company_id, VIEW).await?;
+        self.list_attachments_on(&**client, scope, company_id, source, document_id)
+            .await
+    }
+
+    pub(crate) async fn list_attachments_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        source: &str,
+        document_id: i64,
+    ) -> Result<Vec<Attachment>> {
+        authorize(client, scope, company_id, VIEW).await?;
         let registered = self.registered(source)?;
         if self
-            .authorize_source(&**client, scope, company_id, registered)
+            .authorize_source(client, scope, company_id, registered)
             .await
             .is_err()
             || !positive(document_id)
@@ -835,7 +847,7 @@ impl Attachments {
             return Ok(Vec::new());
         }
         Ok(store::standing_for_record(
-            &**client,
+            client,
             scope.tenant(),
             company_id,
             registered.id,

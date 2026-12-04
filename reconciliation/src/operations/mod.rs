@@ -382,6 +382,18 @@ inventory::submit! { Contribution::new(
                 step_up: &[],
             },
             Operation {
+                key: "finance.reconciliation.match.list",
+                title: "List standing bank matches",
+                summary: "Find standing matches for a bank account. Use the match ID to undo a match. Matches with opening items use the opening unmatch operation.",
+                keywords: &["bank", "reconciliation", "match", "unmatch"],
+                capability: VIEW,
+                input: unmatch::list_schema,
+                output,
+                handler: Handler::Read(&unmatch::ListStanding),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            Operation {
                 key: "finance.reconciliation.match.unmatch",
                 title: "Unmatch a bank statement line",
                 summary: "Unmatch a standing match with a reason. A match a finalised reconciliation counted is kept.",

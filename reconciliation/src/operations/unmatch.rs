@@ -1,12 +1,78 @@
 //! Ordinary (not opening) unmatch. The matching page and an agent plan call it.
 use super::{authorize_op, company, failure, fence, owner, positive_id, require_writable_op};
-use crate::{matching, ReconciliationError, MANAGE_MATCHES, MODULE, VIEW};
-use bilibi_agent_api::{OperationClient, OperationFuture, WriteHandler};
+use crate::{
+    authorize_match_details, matching, MatchStatus, PageOptions, ReconciliationError,
+    MANAGE_MATCHES, MODULE,
+};
+use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler, WriteHandler};
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
 pub(super) struct Unmatch;
+pub(super) struct ListStanding;
+
+pub(super) fn list_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["company_id", "bank_account_id"],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1},
+            "bank_account_id": {"type": "integer", "minimum": 1},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+            "after": {"type": "integer", "minimum": 1, "description": "Use next_after from the previous page, even if that page contains no standing matches."}
+        }
+    })
+}
+
+impl ReadHandler for ListStanding {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company_id = company(input).map_err(failure)?;
+            let bank_account_id = positive_id(input, "bank_account_id").map_err(failure)?;
+            let page = PageOptions {
+                limit: input["limit"].as_i64(),
+                after: input["after"].as_i64(),
+            };
+            let sql = client.sql_client().await?;
+            let matches = owner()
+                .map_err(failure)?
+                .list_matches_on(sql, scope, company_id, bank_account_id, &page)
+                .await
+                .map_err(failure)?;
+            let next_after = matches
+                .last()
+                .filter(|_| matches.len() as i64 == page.limit.unwrap_or(100))
+                .map(|row| row.id);
+            let records: Vec<_> = matches.iter()
+                .filter(|row| row.status == MatchStatus::Matched)
+                .map(|row| {
+                    let (amount, functional_amount) = row.amounts();
+                    json!({
+                        "id": row.id,
+                        "match_number": row.match_number,
+                        "matched_at": row.matched_at.to_string(),
+                        "note": row.note,
+                        "statement_line_count": row.statement_line_ids.len(),
+                        "entry_numbers": row.entries.iter().map(|entry| entry.entry_number).collect::<Vec<_>>(),
+                        "opening_items": row.opening_items.iter().map(|item| &item.source_id).collect::<Vec<_>>(),
+                        "amount": amount.to_string(),
+                        "functional_amount": functional_amount.to_string(),
+                    })
+                }).collect();
+            Ok(json!({"records": records, "next_after": next_after}).into())
+        })
+    }
+}
 
 pub(super) fn schema() -> Value {
     json!({
@@ -90,7 +156,7 @@ impl WriteHandler for Unmatch {
             prepare(tx.sql(), scope, company_id, match_id, reason)
                 .await
                 .map_err(failure)?;
-            let can_read = match authorize_op(tx.sql(), scope, company_id, VIEW).await {
+            let can_read = match authorize_match_details(tx.sql(), scope, company_id).await {
                 Ok(()) => true,
                 Err(ReconciliationError::Unauthorized) => false,
                 Err(error) => return Err(failure(error)),

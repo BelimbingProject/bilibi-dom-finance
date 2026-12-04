@@ -1,31 +1,16 @@
 //! Approving a held bill's match exceptions. The page and an agent plan call
 //! the same reviewed write; the transaction-local fence keeps one plan ordered
 //! with the other Payables reviews.
-use crate::agent_operations::{authorize_on, error, fence};
+use crate::agent_operations::{authorize_on, error, fence, owner};
 use crate::*;
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
     DEFINITIONS,
 };
-use bilibi_module_registry::{Contribution, Provenance, RegistryError};
+use bilibi_module_registry::{Contribution, Provenance};
 use serde_json::{json, Value};
-use std::sync::{Arc, OnceLock};
 
-static OWNER: OnceLock<Arc<Payables>> = OnceLock::new();
 const KEY: &str = "finance.payables.match_exception.approve";
-
-pub(super) fn bind(owner: Arc<Payables>) -> bilibi_module_registry::Result<()> {
-    OWNER
-        .set(owner)
-        .map_err(|_| RegistryError::Service("duplicate match approval binding".into()))
-}
-
-fn owner() -> Result<&'static Payables> {
-    OWNER
-        .get()
-        .map(Arc::as_ref)
-        .ok_or_else(|| Error::Internal.into())
-}
 
 fn failure(e: PayablesError) -> bilibi_agent_api::Error {
     error(e, "lines")

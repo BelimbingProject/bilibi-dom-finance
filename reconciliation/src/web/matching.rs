@@ -801,18 +801,7 @@ impl Matching {
 
         let mut rows = vec![];
         for m in &l.matches {
-            let total: Decimal = m
-                .entries
-                .iter()
-                .map(|e| e.amount.amount())
-                .chain(m.opening_items.iter().map(|i| i.amount.amount()))
-                .sum();
-            let total_func: Decimal = m
-                .entries
-                .iter()
-                .map(|e| e.functional_amount.amount())
-                .chain(m.opening_items.iter().map(|i| i.functional_amount.amount()))
-                .sum();
+            let (total, total_func) = m.amounts();
             let amount_text = if foreign {
                 format!(
                     "{} ({})",

@@ -3,13 +3,13 @@
 //! transaction and rechecks its capability there.
 use crate::{
     agent_operations::{fence, invalid},
-    bookkeeping, controlled_view, duties, join, people, same_person, separation_view, FieldError,
-    Ledger, LedgerError, Result, MANAGE_CONTROLLED_BOOKKEEPING, MANAGE_DUTY_SEPARATION, MODULE,
-    REVIEW_EXCEPTIONS, VIEW,
+    bookkeeping, controlled_view, duties, join, people, preview_lock, same_person, separation_view,
+    ApprovalExceptionQuery, FieldError, Ledger, LedgerError, Result, MANAGE_CONTROLLED_BOOKKEEPING,
+    MANAGE_DUTY_SEPARATION, MODULE, REVIEW_EXCEPTIONS, VIEW,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
-    DEFINITIONS,
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
+    WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -83,39 +83,78 @@ fn review_schema() -> Value {
     })
 }
 
-/// The company row, tried and never waited for. The caller's own lock is
-/// still seen; a row another writer holds is a conflict.
-async fn preview_lock(
-    client: &dyn OperationClient,
-    scope: &Scope,
-    company_id: i64,
-    capability: &str,
-) -> Result<()> {
-    crate::agent_operations::authorize_on(client, scope, company_id, capability).await?;
-    let Some(row) = client
-        .query_opt(
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE SKIP LOCKED",
-            &[&scope.tenant(), &company_id],
-        )
-        .await?
-    else {
-        let live = client
-            .query_opt(
-                "SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-                &[&scope.tenant(), &company_id],
-            )
-            .await?
-            .is_some();
-        return Err(if live {
-            LedgerError::Failed(Error::Conflict)
-        } else {
-            LedgerError::CompanyNotFound
-        });
-    };
-    if row.get::<_, String>(0) == "archived" {
-        return Err(LedgerError::CompanyArchived);
+fn exception_list_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["company_id"],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1},
+            "recorded_from": {"type": "string", "format": "date-time"},
+            "recorded_before": {"type": "string", "format": "date-time"},
+            "reviewed": {"type": "boolean", "description": "False lists exceptions awaiting review."},
+            "after": {"type": "integer", "minimum": 1, "description": "Use next_after from the previous page."}
+        }
+    })
+}
+
+struct ListExceptions;
+
+impl ReadHandler for ListExceptions {
+    fn owner(&self) -> &'static str {
+        MODULE
     }
-    Ok(())
+
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = company_id(input).map_err(invalid)?;
+            let timestamp = |field: &str| {
+                input[field]
+                    .as_str()
+                    .map(str::parse::<jiff::Timestamp>)
+                    .transpose()
+                    .map_err(|_| invalid(LedgerError::InvalidOption))
+            };
+            let query = ApprovalExceptionQuery {
+                recorded_from: timestamp("recorded_from")?,
+                recorded_before: timestamp("recorded_before")?,
+                reviewed: input["reviewed"].as_bool(),
+                limit: Some(100),
+                after: input["after"].as_i64(),
+            };
+            let sql = client.sql_client().await?;
+            let exceptions = Ledger::list_approval_exceptions_on(sql, scope, company, &query)
+                .await
+                .map_err(invalid)?;
+            let next_after = exceptions
+                .last()
+                .filter(|_| exceptions.len() == 100)
+                .map(|row| row.exception_number);
+            let records: Vec<_> = exceptions
+                .iter()
+                .map(|row| {
+                    json!({
+                        "id": row.id,
+                        "exception_number": row.exception_number,
+                        "source": row.source,
+                        "action": row.action,
+                        "subject": row.subject,
+                        "reason": row.reason,
+                        "override": row.overrides,
+                        "same_person": row.same_person,
+                        "recorded_at": row.recorded_at.to_string(),
+                        "reviewed": row.review.is_some(),
+                        "review_note": row.review.as_ref().and_then(|review| review.note.as_deref())
+                    })
+                })
+                .collect();
+            Ok(json!({"records": records, "next_after": next_after}).into())
+        })
+    }
 }
 
 async fn checked_review(
@@ -498,6 +537,18 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/ledger.controls", P
         input: separation_schema,
         output,
         handler: Handler::SafeWrite(&Control::Separation),
+        channels: Channels::Every,
+        step_up: &[],
+    },
+    Operation {
+        key: "finance.ledger.approval_exception.list",
+        title: "List approval exceptions",
+        summary: "Find approval exceptions and overrides by review status and recording period. Use the record ID to review an exception.",
+        keywords: &["approval", "exception", "review", "override"],
+        capability: VIEW,
+        input: exception_list_schema,
+        output,
+        handler: Handler::Read(&ListExceptions),
         channels: Channels::Every,
         step_up: &[],
     },

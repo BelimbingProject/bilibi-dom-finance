@@ -4,8 +4,8 @@ use crate::{
     web::refusal, AttachmentError, Attachments, FieldError, DELETE, MANAGE_RETENTION, MODULE, VIEW,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
-    DEFINITIONS,
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
+    WriteHandler, DEFINITIONS,
 };
 use bilibi_database::Error;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
@@ -168,6 +168,47 @@ fn output() -> Value {
 
 struct RetentionSet;
 struct Remove;
+struct ListAttachments;
+
+impl ReadHandler for ListAttachments {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = company_id(input).map_err(failure)?;
+            let source = input["source"]
+                .as_str()
+                .ok_or_else(|| failure(AttachmentError::InvalidSource))?;
+            let document = input["document_id"]
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| failure(AttachmentError::InvalidOption))?;
+            let sql = client.sql_client().await?;
+            let attachments = owner()?
+                .list_attachments_on(sql, scope, company, source, document)
+                .await
+                .map_err(failure)?;
+            let records: Vec<_> = attachments
+                .iter()
+                .map(|row| {
+                    json!({
+                        "id": row.id,
+                        "file_name": row.file_name,
+                        "captured_at": row.captured_at.to_string()
+                    })
+                })
+                .collect();
+            Ok(json!({"records": records}).into())
+        })
+    }
+}
 
 impl WriteHandler for RetentionSet {
     fn owner(&self) -> &'static str {
@@ -319,6 +360,18 @@ fn remove_schema() -> Value {
     })
 }
 
+fn list_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["company_id", "source", "document_id"],
+        "properties": {
+            "company_id": {"type": "integer", "minimum": 1},
+            "source": {"type": "string", "maxLength": 100, "description": "The source record kind, for example finance/payables/bill."},
+            "document_id": {"type": "integer", "minimum": 1, "description": "The ID of the record the files are attached to."}
+        }
+    })
+}
+
 inventory::submit! { Contribution::new(DEFINITIONS, "finance/attachments.operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions { operations: &[
     Operation {
         key: "finance.attachments.set_retention",
@@ -329,6 +382,18 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/attachments.operati
         input: retention_schema,
         output,
         handler: Handler::SafeWrite(&RetentionSet),
+        channels: Channels::Every,
+        step_up: &[],
+    },
+    Operation {
+        key: "finance.attachments.list",
+        title: "List a record's source documents",
+        summary: "Find standing source documents by filename and use the attachment ID to remove a file from a record that is not final.",
+        keywords: &["attachment", "list", "file", "source document"],
+        capability: VIEW,
+        input: list_schema,
+        output,
+        handler: Handler::Read(&ListAttachments),
         channels: Channels::Every,
         step_up: &[],
     },

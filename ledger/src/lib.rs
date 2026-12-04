@@ -2033,7 +2033,7 @@ impl Ledger {
         new: &NewEntry,
         options: &PostOptions,
     ) -> Result<serde_json::Value> {
-        preview_lock(client, scope, company_id).await?;
+        preview_lock(client, scope, company_id, POST_ENTRIES).await?;
         let tenant = scope.tenant();
         let (book, valid) = prepare_post(client, scope, company_id, new, options).await?;
         let calendar = periods::state(client, tenant, company_id).await?;
@@ -2063,7 +2063,7 @@ impl Ledger {
         owner: &EntryOwner,
         reversal: &Reversal,
     ) -> Result<serde_json::Value> {
-        preview_lock(client, scope, company_id).await?;
+        preview_lock(client, scope, company_id, POST_ENTRIES).await?;
         if !entries::owner_valid(owner) {
             return Err(LedgerError::InvalidOption);
         }
@@ -2643,8 +2643,17 @@ impl Ledger {
         query: &ApprovalExceptionQuery,
     ) -> Result<Vec<ApprovalException>> {
         let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        duties::exceptions(&**client, scope.tenant(), company_id, query).await
+        Self::list_approval_exceptions_on(&**client, scope, company_id, query).await
+    }
+
+    pub(crate) async fn list_approval_exceptions_on(
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        query: &ApprovalExceptionQuery,
+    ) -> Result<Vec<ApprovalException>> {
+        authorize(client, scope, company_id, VIEW).await?;
+        duties::exceptions(client, scope.tenant(), company_id, query).await
     }
 
     /// One approval exception, as [`Ledger::list_approval_exceptions`] shows
@@ -4049,8 +4058,9 @@ async fn preview_lock(
     client: &dyn bilibi_agent_api::OperationClient,
     scope: &Scope,
     company_id: i64,
+    capability: &str,
 ) -> Result<()> {
-    agent_operations::authorize_on(client, scope, company_id, POST_ENTRIES).await?;
+    agent_operations::authorize_on(client, scope, company_id, capability).await?;
     let Some(row) = client.query_opt("SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE SKIP LOCKED", &[&scope.tenant(), &company_id]).await? else {
         let live = client.query_opt("SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL", &[&scope.tenant(), &company_id]).await?.is_some();
         return Err(if live {

@@ -685,6 +685,28 @@ pub struct Match {
     pub events: Vec<MatchEvent>,
 }
 
+impl Match {
+    pub(crate) fn amounts(&self) -> (Decimal, Decimal) {
+        let amount = self
+            .entries
+            .iter()
+            .map(|entry| entry.amount.amount())
+            .chain(self.opening_items.iter().map(|item| item.amount.amount()))
+            .sum();
+        let functional_amount = self
+            .entries
+            .iter()
+            .map(|entry| entry.functional_amount.amount())
+            .chain(
+                self.opening_items
+                    .iter()
+                    .map(|item| item.functional_amount.amount()),
+            )
+            .sum();
+        (amount, functional_amount)
+    }
+}
+
 /// The boundaries a reconciliation's figures are read at, each the latest when
 /// `None` (0 or more): how a finalised reconciliation's figures reproduce.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1798,7 +1820,7 @@ impl Reconciliation {
     }
 
     /// The bank account's matches, standing or not, oldest first
-    /// (`finance.reconciliation.view`).
+    /// (`finance.reconciliation.view` and `finance.ledger.view`).
     pub async fn list_matches(
         &self,
         db: &Db,
@@ -1808,13 +1830,25 @@ impl Reconciliation {
         page: &PageOptions,
     ) -> Result<Vec<Match>> {
         let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company_id, VIEW).await?;
-        bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
+        self.list_matches_on(&**client, scope, company_id, bank_account_id, page)
+            .await
+    }
+
+    pub(crate) async fn list_matches_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        bank_account_id: i64,
+        page: &PageOptions,
+    ) -> Result<Vec<Match>> {
+        authorize_match_details(client, scope, company_id).await?;
+        bank_accounts::find(client, scope.tenant(), company_id, bank_account_id)
             .await?
             .ok_or(ReconciliationError::BankAccountNotFound)?;
         let (limit, after) = page.resolve()?;
         matching::list(
-            &**client,
+            client,
             scope.tenant(),
             company_id,
             bank_account_id,
@@ -2461,6 +2495,15 @@ fn refusal(error: Error) -> ReconciliationError {
         Error::NotFound => ReconciliationError::CompanyNotFound,
         other => ReconciliationError::Failed(other),
     }
+}
+
+async fn authorize_match_details(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+) -> Result<()> {
+    authorize(client, scope, company_id, VIEW).await?;
+    authorize(client, scope, company_id, bilibi_finance_ledger::VIEW).await
 }
 
 /// The scope's actor and any impersonator, as every record names them.
