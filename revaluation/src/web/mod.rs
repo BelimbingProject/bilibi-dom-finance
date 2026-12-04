@@ -210,7 +210,7 @@ fn contract_error(error: bilibi_agent_api::Error) -> RevaluationError {
                     };
                     messages
                         .into_iter()
-                        .filter_map(move |message| {
+                        .map(move |message| {
                             // FieldError's field is a static string. Map the known ones.
                             let field: &'static str = match field.as_str() {
                                 "valuation_date" => "valuation_date",
@@ -220,7 +220,7 @@ fn contract_error(error: bilibi_agent_api::Error) -> RevaluationError {
                                 "loss_account_id" => "loss_account_id",
                                 _ => "base",
                             };
-                            Some(bilibi_finance_ledger::FieldError::new(field, message))
+                            bilibi_finance_ledger::FieldError::new(field, message)
                         })
                         .collect::<Vec<_>>()
                 })

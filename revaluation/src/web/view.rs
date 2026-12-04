@@ -358,7 +358,6 @@ impl Screen {
             class: "mt-4",
             body,
             actions: render(Actions { buttons: actions })?,
-            ..Form::default()
         };
         let form = form.submit_event("post_run").map_err(|_| Error::Internal)?;
         render(Modal {
@@ -485,8 +484,7 @@ impl Screen {
             ..Card::default()
         })?);
         stack.push(&Html::raw(format!(
-            "<div class=\"space-y-4\">{}</div>",
-            cards.to_string()
+            "<div class=\"space-y-4\">{cards}</div>"
         )));
         Ok(stack)
     }
