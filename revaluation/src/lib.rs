@@ -1,7 +1,7 @@
 //! Unrealized foreign-currency revaluation. One run restates open foreign
 //! receivables, open foreign payables and foreign bank balances at a closing
 //! rate, posts the functional-currency gain or loss, and can reverse that
-//! entry on the next day.
+//! entry on day 1 of the next period.
 //!
 //! Every call authorizes its capability for the explicit company. A write
 //! holds the company lock through [`Ledger::write`]. Open items are read only
@@ -275,8 +275,8 @@ impl Revaluation {
         preview::prepare(self, client, scope, company_id, input).await
     }
 
-    /// Posts the preview and, when asked, its next-day reversal
-    /// (`finance.revaluation.post`). An empty preview is not stored, so the
+    /// Posts the preview and, when asked, its reversal on day 1 of the next
+    /// period (`finance.revaluation.post`). An empty preview is not stored, so the
     /// date can still be used once there is something to revalue.
     pub async fn post(
         &self,
@@ -309,6 +309,17 @@ impl Revaluation {
         input: &PostInput,
     ) -> Result<Run> {
         post::post(self, tx, scope, company_id, input).await
+    }
+
+    pub(crate) async fn post_prepared_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        input: &PostInput,
+        preview: &Preview,
+    ) -> Result<Run> {
+        post::post_prepared(self, tx, scope, company_id, input, preview).await
     }
 
     /// Posted runs, newest valuation date first (`finance.revaluation.view`).

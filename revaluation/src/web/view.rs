@@ -1,5 +1,5 @@
 //! The revaluation list, the posted-run page, and the dialog that posts one.
-use super::{amount, render, text_of, units_of, Screen};
+use super::{Screen, amount, render, text_of, units_of};
 use askama::Template;
 use bilibi_database::Error;
 use bilibi_datetime::DisplayContext;
@@ -293,13 +293,13 @@ impl Screen {
         fields.push(&render(
             Field::in_form("revaluation", "auto_reverse")
                 .kind(InputKind::Switch)
-                .label("Reverse on the next day")
+                .label("Reverse on day 1 of the next period")
                 .value(if self.draft.auto_reverse {
                     "true"
                 } else {
                     "false"
                 })
-                .hint("Posts the opposite entry on the following day.")
+                .hint("The adjustment stays through this period. The opposite entry posts when the next period opens.")
                 .errors(
                     self.field_errors
                         .get("auto_reverse")

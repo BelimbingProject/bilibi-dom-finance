@@ -1,6 +1,6 @@
 //! The income account unrealized gains post to, and the expense account
 //! unrealized losses post to. Both are chosen before a run can be posted.
-use crate::{invalid, store, Result, Revaluation, RevaluationError};
+use crate::{Result, Revaluation, RevaluationError, invalid, store};
 use bilibi_company::WriteError;
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_finance_ledger::{Account, AccountType, FieldError};
@@ -43,7 +43,7 @@ pub(crate) async fn save(
     gain_account_id: i64,
     loss_account_id: i64,
 ) -> Result<store::Settings> {
-    company_lock(tx, scope, company_id).await?;
+    company_lock(tx.sql(), scope, company_id).await?;
     let accounts = revaluation
         .ledger
         .list_accounts_on(tx.sql(), scope, company_id)
@@ -69,11 +69,11 @@ pub(crate) async fn save(
 }
 
 pub(crate) async fn company_lock(
-    tx: &MutationTransaction<'_>,
+    client: &impl bilibi_tenancy::ProofClient,
     scope: &Scope,
     company_id: i64,
 ) -> Result<()> {
-    bilibi_company::require_writable(tx.sql(), scope, company_id, true)
+    bilibi_company::require_writable(client, scope, company_id, true)
         .await
         .map(|_| ())
         .map_err(|error| match error {

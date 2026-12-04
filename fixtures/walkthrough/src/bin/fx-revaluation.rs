@@ -1,8 +1,8 @@
 //! Month-end unrealized foreign-currency revaluation, through the facades and
 //! the same agent contracts the page posts with.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
-use bilibi_authz::grants::{Direct, Grants};
 use bilibi_authz::Reach;
+use bilibi_authz::grants::{Direct, Grants};
 use bilibi_finance_ledger::{
     AccountType, Entry, Ledger, MinorUnits, Money, NewAccount, NewBook, NewEntry, NewExchangeRate,
     NewExchangeRateType, NewFiscalYear, NewLine,
@@ -14,12 +14,12 @@ use bilibi_finance_receivables::Receivables;
 use bilibi_finance_reconciliation::{NewBankAccount, Reconciliation};
 use bilibi_finance_revaluation::{PostInput, Revaluation, RevaluationError};
 use bilibi_finance_walkthrough_fixture::{
-    payables::approve_then_post, sign_in, vendors, without_step_up, CHART, CURRENCY, MINOR_UNITS,
+    CHART, CURRENCY, MINOR_UNITS, payables::approve_then_post, sign_in, vendors, without_step_up,
 };
 use bilibi_tenancy::{Authentication, ProofFuture};
 use jiff::civil::date;
 use rust_decimal::Decimal;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 struct Authority(Arc<Authentication>);
@@ -255,10 +255,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     {
         let client = db.get().await?;
-        assert!(revaluation
-            .list_runs_on(&**client, &manager, 1)
-            .await?
-            .is_empty());
+        assert!(
+            revaluation
+                .list_runs_on(&**client, &manager, 1)
+                .await?
+                .is_empty()
+        );
     }
 
     ledger
@@ -462,11 +464,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     {
         let client = db.get().await?;
-        assert!(revaluation
-            .list_runs_on(&**client, &manager, 1)
-            .await?
-            .is_empty());
+        assert!(
+            revaluation
+                .list_runs_on(&**client, &manager, 1)
+                .await?
+                .is_empty()
+        );
     }
+
+    ledger
+        .record_exchange_rate(
+            db,
+            &manager,
+            1,
+            &NewExchangeRate {
+                rate_type: "closing".into(),
+                from_currency: "USD".into(),
+                to_currency: CURRENCY.into(),
+                effective_date: date(2026, 3, 15),
+                rate: dec("4.20"),
+                source: Some("Mid-month rate".into()),
+                note: None,
+            },
+        )
+        .await?;
+    let mid = PostInput {
+        valuation_date: date(2026, 3, 15),
+        rate_type: "closing".into(),
+        auto_reverse: true,
+    };
+    let mid_preview = revaluation.preview(db, &manager, 1, &mid).await?;
+    assert!(mid_preview.postable, "15 Mar: {:?}", mid_preview.refusals);
+    assert_eq!(mid_preview.reversal_date.as_deref(), Some("2026-04-01"));
+    assert_eq!(mid_preview.functional_gain.amount(), dec("220.00"));
+    assert_eq!(mid_preview.functional_loss.amount(), dec("40.00"));
+    let mid_run = revaluation.post(db, &manager, 1, &mid).await?;
+    assert_eq!(mid_run.reversal_date.as_deref(), Some("2026-04-01"));
+    let mid_reversal = ledger
+        .get_entry(
+            db,
+            &manager,
+            1,
+            mid_run.reversal_entry_id.expect("15 Mar reversal"),
+        )
+        .await?;
+    assert_eq!(mid_reversal.entry_date, date(2026, 4, 1));
+    assert_eq!(side(&mid_reversal, gain, true), dec("220.00"));
 
     ledger
         .record_exchange_rate(
@@ -486,8 +529,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     let preview = revaluation.preview(db, &manager, 1, &input).await?;
     assert!(preview.postable, "refusals: {:?}", preview.refusals);
-    assert_eq!(preview.functional_gain.amount(), dec("550.00"));
-    assert_eq!(preview.functional_loss.amount(), dec("100.00"));
+    assert_eq!(preview.reversal_date.as_deref(), Some("2026-04-01"));
+    assert_eq!(preview.functional_gain.amount(), dec("330.00"));
+    assert_eq!(preview.functional_loss.amount(), dec("60.00"));
     assert_eq!(preview.lines.len(), 3);
 
     let posted = plans
@@ -519,12 +563,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         entry.description,
         "Unrealized foreign currency revaluation 31 Mar 2026"
     );
-    assert_balanced(&entry);
-    assert_eq!(side(&entry, gain, false), dec("550.00"));
-    assert_eq!(side(&entry, loss, true), dec("100.00"));
-    assert_eq!(side(&entry, receivable, true), dec("500.00"));
-    assert_eq!(side(&entry, payable, false), dec("100.00"));
-    assert_eq!(side(&entry, bank_gl, true), dec("50.00"));
+    assert_balanced(&entry, dec("390.00"));
+    assert_eq!(side(&entry, gain, false), dec("330.00"));
+    assert_eq!(side(&entry, loss, true), dec("60.00"));
+    assert_eq!(side(&entry, receivable, true), dec("300.00"));
+    assert_eq!(side(&entry, payable, false), dec("60.00"));
+    assert_eq!(side(&entry, bank_gl, true), dec("30.00"));
     let reversal = ledger
         .get_entry(db, &manager, 1, run.reversal_entry_id.expect("reversal"))
         .await?;
@@ -533,7 +577,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         reversal.description,
         "Reverse unrealized foreign currency revaluation 31 Mar 2026"
     );
-    assert_eq!(side(&reversal, gain, true), dec("550.00"));
+    assert_eq!(side(&reversal, gain, true), dec("330.00"));
 
     let again = revaluation
         .preview(
@@ -547,30 +591,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .await?;
-    assert!(again.postable, "next day: {:?}", again.refusals);
+    assert!(again.postable, "1 Apr: {:?}", again.refusals);
     assert_eq!(again.functional_gain.amount(), dec("550.00"));
     assert_eq!(again.functional_loss.amount(), dec("100.00"));
+    let stacked = revaluation
+        .post(
+            db,
+            &manager,
+            1,
+            &PostInput {
+                valuation_date: date(2026, 3, 20),
+                rate_type: "closing".into(),
+                auto_reverse: false,
+            },
+        )
+        .await
+        .expect_err("a non-reversing earlier date stacks on the later run");
+    assert_eq!(
+        message(stacked, "valuation_date"),
+        "A revaluation is already posted after this date. Post this date only when it reverses on or before that later date."
+    );
 
     let evidence = revaluation
         .evidence_page(db, &manager, 1, "run", Some(50), None)
         .await?;
-    assert!(evidence
-        .rows
-        .iter()
-        .any(|row| row.first().and_then(Value::as_i64) == Some(run_id)));
+    assert!(
+        evidence
+            .rows
+            .iter()
+            .any(|row| row.first().and_then(Value::as_i64) == Some(run_id))
+    );
     let lines = revaluation
         .evidence_page(db, &manager, 1, "run_line", Some(50), None)
         .await?;
-    assert_eq!(lines.rows.len(), 3);
+    assert_eq!(lines.rows.len(), 6);
     println!("fx revaluation posted run {run_id}");
     Ok(())
 }
 
-fn assert_balanced(entry: &Entry) {
+fn assert_balanced(entry: &Entry, total: Decimal) {
     let debit: Decimal = entry.lines.iter().map(|line| line.debit.amount()).sum();
     let credit: Decimal = entry.lines.iter().map(|line| line.credit.amount()).sum();
     assert_eq!(debit, credit);
-    assert_eq!(debit, dec("650.00"));
+    assert_eq!(debit, total);
 }
 
 fn side(entry: &Entry, account: i64, debit: bool) -> Decimal {

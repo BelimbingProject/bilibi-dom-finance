@@ -4,7 +4,7 @@ use bilibi_database::{Change, Error};
 use bilibi_finance_ledger::{MinorUnits, Money};
 use rust_decimal::Decimal;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio_postgres::GenericClient;
 
 #[derive(Clone, Debug, Serialize)]
@@ -244,6 +244,26 @@ pub(crate) async fn taken(
         .query_opt(
             "SELECT 1 FROM finance_revaluation_runs WHERE tenant_id=$1 AND company_id=$2 AND valuation_date=$3::text::date",
             &[&tenant, &company, &valuation_date],
+        )
+        .await?
+        .is_some())
+}
+
+/// A later run still open on `reverses_on`. `None` means this run never reverses,
+/// so any later valuation date overlaps it.
+pub(crate) async fn overlaps_later_run(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    valuation_date: &str,
+    reverses_on: Option<&str>,
+) -> Result<bool> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM finance_revaluation_runs \
+             WHERE tenant_id=$1 AND company_id=$2 AND valuation_date > $3::text::date \
+               AND ($4::text IS NULL OR valuation_date < $4::text::date)",
+            &[&tenant, &company, &valuation_date, &reverses_on],
         )
         .await?
         .is_some())

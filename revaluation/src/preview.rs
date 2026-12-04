@@ -1,6 +1,6 @@
 //! What a run would post. A preview writes nothing. A missing rate, a closed
 //! period or accounts that are not set are named here and also refuse a post.
-use crate::{post::PostInput, settings, store, Result, Revaluation};
+use crate::{Result, Revaluation, post::PostInput, settings, store};
 use bilibi_agent_api::OperationClient;
 use bilibi_finance_ledger::{
     EffectiveExchangeRate, FieldError, ForeignAccountPosition, LedgerError, MinorUnits, Money,
@@ -13,6 +13,12 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use tokio_postgres::GenericClient;
+
+/// Shown when a reversal cannot fall on day 1 of the next open period.
+pub(crate) const NEXT_PERIOD: &str =
+    "Open the next period before reversing on its first day, or post without a reversal.";
+/// Shown when an earlier run would stay open across a run that is already posted.
+pub(crate) const LATER_RUN: &str = "A revaluation is already posted after this date. Post this date only when it reverses on or before that later date.";
 
 /// One open foreign balance the run would restate.
 #[derive(Clone, Debug, Serialize)]
@@ -96,36 +102,38 @@ pub(crate) async fn prepare(
             String::new()
         }
     };
-    let reversal_date = input
-        .auto_reverse
-        .then(|| input.valuation_date.tomorrow().ok())
-        .flatten();
-    if input.auto_reverse && reversal_date.is_none() {
-        refusals.push(FieldError::new(
-            "auto_reverse",
-            "Open the next period before reversing on the following day, or post without a reversal.",
-        ));
-    }
-    if revaluation
+    let controlled = revaluation
         .ledger
         .get_controlled_bookkeeping_on(client, scope, company_id)
         .await?
-        .controlled
-    {
-        let years = revaluation
+        .controlled;
+    let years = if input.auto_reverse || controlled {
+        revaluation
             .ledger
             .list_fiscal_years_on(op, scope, company_id)
-            .await?;
+            .await?
+    } else {
+        Vec::new()
+    };
+    let reversal_date = if input.auto_reverse {
+        match next_period_day_one(&years, input.valuation_date) {
+            Some(date) => Some(date),
+            None => {
+                refusals.push(FieldError::new("auto_reverse", NEXT_PERIOD));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if controlled {
         if let Some(message) = period_message(&years, input.valuation_date) {
             refusals.push(FieldError::new("valuation_date", message));
         }
-        if let Some(date) = reversal_date {
-            if period_message(&years, date).is_some() {
-                refusals.push(FieldError::new(
-                    "auto_reverse",
-                    "Open the next period before reversing on the following day, or post without a reversal.",
-                ));
-            }
+    }
+    if let Some(date) = reversal_date {
+        if period_message(&years, date).is_some() {
+            refusals.push(FieldError::new("auto_reverse", NEXT_PERIOD));
         }
     }
     let as_of = input.valuation_date.to_string();
@@ -134,6 +142,26 @@ pub(crate) async fn prepare(
             "valuation_date",
             "A revaluation is already posted for this date.",
         ));
+    }
+    let overlaps = if input.auto_reverse {
+        match reversal_date {
+            Some(date) => {
+                store::overlaps_later_run(
+                    client,
+                    scope.tenant(),
+                    company_id,
+                    &as_of,
+                    Some(&date.to_string()),
+                )
+                .await?
+            }
+            None => false,
+        }
+    } else {
+        store::overlaps_later_run(client, scope.tenant(), company_id, &as_of, None).await?
+    };
+    if overlaps {
+        refusals.push(FieldError::new("valuation_date", LATER_RUN));
     }
     let banks = revaluation
         .reconciliation
@@ -163,9 +191,10 @@ pub(crate) async fn prepare(
             None,
         )
         .await?;
-    // The company write lock is already held, so the latest open-item pins
-    // cannot move. A single entry pin is refused: those reports take the
-    // entry, opening-batch and settlement boundaries together or not at all.
+    // A post locks the company before this read and then posts these lines.
+    // A preview reports the open items it sees. A single entry pin is refused:
+    // those reports take the entry, opening-batch and settlement boundaries
+    // together or not at all.
     let receivables = revaluation
         .receivables
         .aged_receivables_on(
@@ -683,6 +712,18 @@ async fn rate_type(
         .find(|kind| kind.active && kind.code == requested)
         .map(|kind| kind.code)
         .ok_or_else(|| FieldError::new("rate_type", "Choose an exchange rate type.")))
+}
+
+/// Day 1 of the period after the one that contains `valuation`.
+fn next_period_day_one(
+    years: &[bilibi_finance_ledger::FiscalYear],
+    valuation: jiff::civil::Date,
+) -> Option<jiff::civil::Date> {
+    let period = years
+        .iter()
+        .flat_map(|year| year.periods.iter())
+        .find(|period| period.start_date <= valuation && valuation <= period.end_date)?;
+    period.end_date.tomorrow().ok()
 }
 
 fn period_message(

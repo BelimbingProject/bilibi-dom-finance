@@ -1,8 +1,8 @@
-//! Post one revaluation run and, when asked, its next-day reversal.
-use crate::{preview::PreviewLine, settings, store, Result, Revaluation, RevaluationError, MODULE};
+//! Post one revaluation run and, when asked, its reversal on day 1 of the next period.
+use crate::{MODULE, Result, Revaluation, RevaluationError, preview::PreviewLine, settings, store};
 use bilibi_database::MutationTransaction;
 use bilibi_finance_ledger::{
-    dates, EntryOwner, FieldError, Money, NewEntry, NewLine as EntryLine, PostOptions, Reversal,
+    EntryOwner, FieldError, Money, NewEntry, NewLine as EntryLine, PostOptions, Reversal, dates,
 };
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -24,10 +24,22 @@ pub(crate) async fn post(
     company_id: i64,
     input: &PostInput,
 ) -> Result<store::Run> {
-    settings::company_lock(tx, scope, company_id).await?;
+    settings::company_lock(tx.sql(), scope, company_id).await?;
     let preview = crate::preview::prepare(revaluation, tx.sql(), scope, company_id, input).await?;
+    post_prepared(revaluation, tx, scope, company_id, input, &preview).await
+}
+
+/// Posts `preview` as already read under the company lock. The caller does not read again.
+pub(crate) async fn post_prepared(
+    revaluation: &Revaluation,
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    input: &PostInput,
+    preview: &crate::preview::Preview,
+) -> Result<store::Run> {
     if !preview.postable {
-        return Err(RevaluationError::Invalid(refused(&preview)));
+        return Err(RevaluationError::Invalid(refused(preview)));
     }
     let settings = store::settings(tx.sql(), scope.tenant(), company_id)
         .await?
@@ -53,7 +65,7 @@ pub(crate) async fn post(
                 entry_date: input.valuation_date,
                 description: format!("Unrealized foreign currency revaluation {when}"),
                 reference: None,
-                lines: entry_lines(&preview, settings.gain_account_id, settings.loss_account_id)?,
+                lines: entry_lines(preview, settings.gain_account_id, settings.loss_account_id)?,
             },
             &PostOptions {
                 owner: Some(owner.clone()),
@@ -62,12 +74,11 @@ pub(crate) async fn post(
         )
         .await?;
     let reversal = if input.auto_reverse {
-        let date = input.valuation_date.tomorrow().map_err(|_| {
-            crate::invalid(
-                "auto_reverse",
-                "Open the next period before reversing on the following day, or post without a reversal.",
-            )
-        })?;
+        let date = preview
+            .reversal_date
+            .as_deref()
+            .and_then(crate::parse_date)
+            .ok_or_else(|| crate::invalid("auto_reverse", crate::preview::NEXT_PERIOD))?;
         Some(
             revaluation
                 .ledger

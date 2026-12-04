@@ -1,15 +1,15 @@
 //! Agent contracts for unrealized foreign-currency revaluation. A page and an
 //! agent call the same operations. A write reviews its facts on the plan's
 //! transaction, then commits there.
-use crate::{post::PostInput, Revaluation, RevaluationError, MODULE};
+use crate::{MODULE, Revaluation, RevaluationError, post::PostInput};
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
-    WriteHandler, DEFINITIONS,
+    Channels, DEFINITIONS, Definitions, Handler, Operation, OperationClient, OperationFuture,
+    ReadHandler, WriteHandler,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_tenancy::Scope;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 
 static OWNER: OnceLock<Arc<Revaluation>> = OnceLock::new();
@@ -66,8 +66,8 @@ fn post_input(input: &Value) -> crate::Result<PostInput> {
         _ => {
             return Err(crate::invalid(
                 "auto_reverse",
-                "Choose whether to reverse this on the next day.",
-            ))
+                "Choose whether to reverse this on day 1 of the next period.",
+            ));
         }
     };
     Ok(PostInput {
@@ -334,6 +334,20 @@ impl WriteHandler for PostRun {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn lock_before_plan<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a, ()> {
+        Box::pin(async move {
+            let company = company(input).map_err(failure)?;
+            crate::settings::company_lock(tx, scope, company)
+                .await
+                .map_err(failure)?;
+            Ok(())
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -344,6 +358,11 @@ impl WriteHandler for PostRun {
             let owner = owner().map_err(failure)?;
             let company = company(input).map_err(failure)?;
             let posted = post_input(input).map_err(failure)?;
+            if let Some(tx) = client.transaction() {
+                crate::settings::company_lock(tx, scope, company)
+                    .await
+                    .map_err(failure)?;
+            }
             let prepared = on_connection!(client, owner, preview_on(scope, company, &posted))
                 .map_err(failure)?;
             if !prepared.postable {
@@ -365,6 +384,9 @@ impl WriteHandler for PostRun {
             let owner = owner().map_err(failure)?;
             let company = company(input).map_err(failure)?;
             let posted = post_input(input).map_err(failure)?;
+            crate::settings::company_lock(tx.sql(), scope, company)
+                .await
+                .map_err(failure)?;
             let prepared = owner
                 .preview_on(tx.sql(), scope, company, &posted)
                 .await
@@ -376,7 +398,7 @@ impl WriteHandler for PostRun {
             }
             fence(tx.sql(), &json!(prepared), true).await?;
             let run = owner
-                .post_on(tx, scope, company, &posted)
+                .post_prepared_on(tx, scope, company, &posted, &prepared)
                 .await
                 .map_err(failure)?;
             Ok(json!({"record": run}).into())
@@ -390,5 +412,5 @@ inventory::submit! { Contribution::new(DEFINITIONS, MODULE, Provenance { module:
     Operation { key: "finance.revaluation.preview", title: "Preview a revaluation", summary: "Show the functional unrealized gain or loss on open foreign receivables, payables and bank balances at a closing rate. Nothing is posted.", keywords: &["foreign currency", "revaluation"], capability: crate::VIEW, input: post_schema, output, handler: Handler::Read(&Preview), channels: Channels::Every, step_up: &[] },
     Operation { key: "finance.revaluation.run.list", title: "Revaluation runs", summary: "Read posted revaluations, newest valuation date first.", keywords: &["foreign currency", "revaluation"], capability: crate::VIEW, input: company_schema, output, handler: Handler::Read(&Runs), channels: Channels::Every, step_up: &[] },
     Operation { key: "finance.revaluation.run.get", title: "Revaluation run", summary: "Read one posted revaluation and the open balances it restated.", keywords: &["foreign currency", "revaluation"], capability: crate::VIEW, input: run_schema, output, handler: Handler::Read(&RunGet), channels: Channels::Every, step_up: &[] },
-    Operation { key: "finance.revaluation.run.post", title: "Post a revaluation", summary: "Post the functional unrealized gain or loss and, when asked, reverse it on the next day. One valuation date is posted once.", keywords: &["foreign currency", "revaluation"], capability: crate::POST, input: post_schema, output, handler: Handler::SafeWrite(&PostRun), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.revaluation.run.post", title: "Post a revaluation", summary: "Post the functional unrealized gain or loss and, when asked, reverse it on day 1 of the next period. One valuation date is posted once.", keywords: &["foreign currency", "revaluation"], capability: crate::POST, input: post_schema, output, handler: Handler::SafeWrite(&PostRun), channels: Channels::Every, step_up: &[] },
 ], guides: &[bilibi_agent_api::Guide { key: "finance.revaluation", title: "Foreign currency revaluation", summary: "Preview and post month-end unrealized foreign-currency gains and losses.", keywords: &["foreign currency", "revaluation"], capability: crate::VIEW, body: include_str!("../guide.md") }] }) }
