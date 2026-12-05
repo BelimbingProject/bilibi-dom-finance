@@ -179,7 +179,8 @@ impl Draft {
             dimensions: got(dimensions)?,
         })
     }
-    /// Chosen tags. An empty list means the purchase line's values are kept.
+    /// Chosen tags. A blank combobox is omitted, so that purchase-line tag stays.
+    /// A filled combobox replaces only that dimension.
     fn dimension_tags(&self) -> crate::Result<Vec<LineDimensionTag>> {
         let mut tags = Vec::new();
         for (key, value) in &self.values {

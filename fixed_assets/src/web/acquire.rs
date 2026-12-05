@@ -131,7 +131,8 @@ impl Acquire {
     /// The person changed a field: read the purchases of a newly chosen
     /// category, drop a purchase it no longer lists, and fill the
     /// description and in-service date from a newly chosen purchase when the
-    /// person has not typed their own.
+    /// person has not typed their own. Choosing a different purchase clears
+    /// leftover dimension picks and fills that purchase line's tags.
     pub(super) async fn change(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -140,6 +141,7 @@ impl Acquire {
         v: &serde_json::Value,
     ) -> crate::Result<()> {
         let before = self.source().cloned();
+        let before_key = before.as_ref().map(key);
         let mut posted = Draft::posted(v);
         if let Some(previous) = &before {
             for (field, filled) in [
@@ -154,10 +156,19 @@ impl Acquire {
         self.draft = posted;
         self.alert.clear();
         self.load_sources(db, pages, s).await?;
-        if self.source().is_none() {
+        let chosen = self.source().cloned();
+        if chosen.is_none() {
             self.draft.values.remove("source");
+            clear_dimension_fields(&mut self.draft);
         }
-        if let Some(chosen) = self.source().cloned() {
+        if let Some(chosen) = chosen {
+            let chosen_key = key(&chosen);
+            // A different purchase must not keep the previous purchase's picks.
+            // The new purchase's own tags fill the comboboxes.
+            if before_key.as_deref() != Some(chosen_key.as_str()) {
+                clear_dimension_fields(&mut self.draft);
+                prefill_dimensions(&mut self.draft, &chosen);
+            }
             if self.draft.value("description").trim().is_empty() {
                 self.draft
                     .values
@@ -421,7 +432,7 @@ impl Acquire {
                 .errors(messages);
             if index == 0 {
                 field = field.hint(
-                    "Leave blank to keep the values already on the purchase line. A reversal keeps those values.",
+                    "Leave a dimension blank to keep that purchase-line value. Filling one replaces only that dimension. A reversal keeps the stored values.",
                 );
             }
             fields.push(field);
@@ -441,6 +452,21 @@ impl Acquire {
             can_submit: !self.sources.is_empty(),
         }
         .render()
+    }
+}
+
+fn clear_dimension_fields(draft: &mut Draft) {
+    draft
+        .values
+        .retain(|key, _| !(key.starts_with("dim_") && key.ends_with("_id")));
+}
+
+fn prefill_dimensions(draft: &mut Draft, source: &AcquisitionSource) {
+    for tag in &source.dimensions {
+        draft.values.insert(
+            format!("dim_{}_id", tag.dimension_id),
+            tag.value_id.to_string(),
+        );
     }
 }
 

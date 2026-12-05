@@ -149,21 +149,11 @@ impl FixedAssets {
             .lines
             .iter()
             .find(|line| line.line_number == line_number)
-            .map(|line| {
-                line.dimensions
-                    .iter()
-                    .map(|tag| LineDimensionTag {
-                        dimension_id: tag.dimension_id,
-                        value_id: tag.value_id,
-                    })
-                    .collect::<Vec<_>>()
-            })
+            .map(line_dimension_tags)
             .unwrap_or_default();
-        let dimensions = if input.dimensions.is_empty() {
-            copied
-        } else {
-            input.dimensions.clone()
-        };
+        // An empty list keeps the purchase line. A partial list replaces only
+        // the dimensions it names and keeps the purchase line's other values.
+        let dimensions = merged_dimensions(&copied, &input.dimensions);
         let values = json!({"category_revision_id":revision.id,"description":description,"acquisition_date":entry.entry_date.to_string(),"in_service_date":input.in_service_date.to_string(),"cost":cost,"residual_value":residual,"method":a.method,"life_months":a.life_months,"annual_rate":a.annual_rate,"entry_id":entry.id,"entry_number":entry.entry_number,"entry_line_number":line_number,"bill_id":bill.then_some(source_id),"bill_line_number":bill.then_some(line_number),"dimensions":dimensions});
         Ok(values)
     }
@@ -391,6 +381,7 @@ impl FixedAssets {
                                 .clone()
                                 .or_else(|| doc.document_number.map(|n| n.to_string())),
                             supplier: Some(doc.party.name.clone()),
+                            dimensions: line_dimension_tags(line),
                         },
                         None => AcquisitionSource {
                             source: SourceKind::Entry,
@@ -403,6 +394,7 @@ impl FixedAssets {
                             description: line_text.unwrap_or_else(|| entry.description.clone()),
                             bill_number: None,
                             supplier: None,
+                            dimensions: line_dimension_tags(line),
                         },
                     });
                 }
@@ -458,6 +450,42 @@ pub struct AcquisitionSource {
     /// The supplier's invoice number, or the bill's own number.
     pub bill_number: Option<String>,
     pub supplier: Option<String>,
+    /// Tags already on the purchase line. The acquire form prefills these.
+    /// A blank field keeps that tag; a filled field replaces only that dimension.
+    #[serde(default)]
+    pub dimensions: Vec<LineDimensionTag>,
+}
+
+fn line_dimension_tags(line: &bilibi_finance_ledger::EntryLine) -> Vec<LineDimensionTag> {
+    line.dimensions
+        .iter()
+        .map(|tag| LineDimensionTag {
+            dimension_id: tag.dimension_id,
+            value_id: tag.value_id,
+        })
+        .collect()
+}
+
+/// Keeps every source tag an override does not name, and replaces the ones it does.
+fn merged_dimensions(
+    source: &[LineDimensionTag],
+    overrides: &[LineDimensionTag],
+) -> Vec<LineDimensionTag> {
+    if overrides.is_empty() {
+        return source.to_vec();
+    }
+    let mut dimensions = source.to_vec();
+    for tag in overrides {
+        if let Some(kept) = dimensions
+            .iter_mut()
+            .find(|kept| kept.dimension_id == tag.dimension_id)
+        {
+            kept.value_id = tag.value_id;
+        } else {
+            dimensions.push(*tag);
+        }
+    }
+    dimensions
 }
 
 fn acquisition_debit(entry: &Entry, number: i32, cost_account: i64) -> Result<Money> {

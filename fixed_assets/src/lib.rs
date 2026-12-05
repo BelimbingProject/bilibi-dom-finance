@@ -192,7 +192,8 @@ pub struct AcquisitionInput {
     pub method: Option<Method>,
     pub life_months: Option<i32>,
     pub annual_rate: Option<Decimal>,
-    /// Tags stored on the asset. Empty copies the source line's tags.
+    /// Tags stored on the asset. Empty keeps the source line's tags.
+    /// A partial list replaces only those dimensions and keeps the rest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dimensions: Vec<LineDimensionTag>,
 }

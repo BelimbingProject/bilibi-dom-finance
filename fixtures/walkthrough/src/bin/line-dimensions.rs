@@ -3,8 +3,9 @@
 //! value. Deactivating that value does not change a reversal. An invoice, a
 //! bill and a depreciation run store the same kind of tag.
 use bilibi_agent_api::page::{Call, PageContracts};
+use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_finance_fixed_assets::{
-    AcquisitionInput, Assumptions, FixedAssets, Method, RevisionInput,
+    AcquisitionInput, Assumptions, FixedAssets, Method, ReportPins, RevisionInput,
 };
 use bilibi_finance_ledger::{
     AccountType, DimensionRequirement, DimensionValueChange, EntryQuery, Ledger, LedgerError,
@@ -16,7 +17,12 @@ use bilibi_finance_receivables::Receivables;
 use bilibi_finance_walkthrough_fixture::{
     install, payables::approve_then_post, sign_in, vendors, without_step_up, COMPANY, PASSWORD,
 };
+use bilibi_module_registry::Services;
+use bilibi_tenancy::{Authentication, ProofFuture, Scope};
+use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use jiff::civil::date;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -475,6 +481,24 @@ async fn main() -> Outcome<()> {
     }));
     println!("depreciation kept the asset's tag");
 
+    // A partial acquire list keeps the purchase tags it does not name.
+    // The register page prefills those tags and drops them when the purchase changes.
+    prove_partial_acquire(
+        db,
+        services,
+        &manager,
+        &ledger,
+        &assets,
+        &contracts,
+        &login.token,
+        cost.id,
+        capital,
+        category.id,
+        dimension.id,
+        value.id,
+    )
+    .await?;
+
     ledger
         .deactivate_dimension_value(db, &manager, COMPANY, value.id)
         .await?;
@@ -629,5 +653,358 @@ async fn main() -> Outcome<()> {
     }
 
     println!("Line dimension posting proof passed.");
+    Ok(())
+}
+
+/// The manager's session, proved again when an agent plan acquires an asset.
+struct Authority(Arc<Authentication>);
+impl PlanAuthority for Authority {
+    fn verify<'a>(
+        &'a self,
+        tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            Ok(PlanIdentity {
+                scope: self
+                    .0
+                    .authenticate_session(tx, 1, 1, None, Some(COMPANY), String::new())
+                    .await?,
+                credential_binding: "line-dimensions-fixture:1".into(),
+            })
+        })
+    }
+}
+
+/// The acquire dialog draws dimension choices as comboboxes. The hidden input
+/// is what the form posts, and the matching option is marked selected.
+fn combobox_selected(html: &str, dimension_id: i64, value_id: i64) -> bool {
+    let hidden = format!(
+        "id=\"asset_dim_{dimension_id}_id-value\" name=\"asset[dim_{dimension_id}_id]\" value=\"{value_id}\""
+    );
+    let option = format!("id=\"asset_dim_{dimension_id}_id-option-{value_id}\"");
+    let Some(start) = html.find(&option) else {
+        return false;
+    };
+    let window = &html[start..html.len().min(start + 500)];
+    html.contains(&hidden) && window.contains("aria-selected=\"true\"")
+}
+
+fn same_tags(tags: &[LineDimensionTag], expected: &[(i64, i64)]) -> bool {
+    tags.len() == expected.len()
+        && expected.iter().all(|(dimension_id, value_id)| {
+            tags.iter()
+                .any(|tag| tag.dimension_id == *dimension_id && tag.value_id == *value_id)
+        })
+}
+
+async fn mount_register(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    manager: &Scope,
+) -> Outcome<Box<dyn LiveState<Scope, bilibi_database::Error>>> {
+    let pages = services.get::<PageService<Scope, bilibi_database::Error>>(
+        "finance/fixed_assets.pages",
+    )?;
+    let query = HashMap::from([
+        ("new".into(), "1".into()),
+        ("period".into(), "custom".into()),
+        ("from".into(), "2026-01-01".into()),
+        ("to".into(), "2026-12-31".into()),
+    ]);
+    Ok(pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "register",
+            scope: Some(manager),
+            path: &HashMap::new(),
+            query: &query,
+            body: &[],
+            framed: true,
+        })
+        .await?
+        .expect("fixed asset register"))
+}
+
+async fn page_event(
+    db: &mut bilibi_database::Db,
+    state: &mut Box<dyn LiveState<Scope, bilibi_database::Error>>,
+    manager: &Scope,
+    token: &str,
+    event: serde_json::Value,
+) -> Outcome<LiveBody> {
+    Ok(state
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: token,
+            input: LiveInput::Event(&event),
+        })
+        .await?)
+}
+
+async fn prove_partial_acquire(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    manager: &Scope,
+    ledger: &Ledger,
+    assets: &FixedAssets,
+    contracts: &PageContracts,
+    token: &str,
+    cost_account: i64,
+    capital: i64,
+    revision_id: i64,
+    cost_center_id: i64,
+    hq_id: i64,
+) -> Outcome<()> {
+    let project = ledger
+        .create_dimension(
+            db,
+            manager,
+            COMPANY,
+            &NewDimension::new("project", "Project"),
+        )
+        .await?;
+    let alpha = ledger
+        .create_dimension_value(
+            db,
+            manager,
+            COMPANY,
+            &NewDimensionValue::new(project.id, "alpha", "Alpha"),
+        )
+        .await?;
+    let beta = ledger
+        .create_dimension_value(
+            db,
+            manager,
+            COMPANY,
+            &NewDimensionValue::new(project.id, "beta", "Beta"),
+        )
+        .await?;
+    let branch = ledger
+        .create_dimension_value(
+            db,
+            manager,
+            COMPANY,
+            &NewDimensionValue::new(cost_center_id, "branch", "Branch"),
+        )
+        .await?;
+    let hq = tag(cost_center_id, hq_id);
+    let alpha_tag = tag(project.id, alpha.id);
+    let beta_tag = tag(project.id, beta.id);
+    let branch_tag = tag(cost_center_id, branch.id);
+    let merge_source = ledger
+        .post_entry(
+            db,
+            manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: date(2026, 1, 20),
+                description: "Merge purchase".into(),
+                reference: None,
+                lines: vec![
+                    NewLine::debit(cost_account, money("80.00")).tagged([hq, alpha_tag]),
+                    NewLine::credit(capital, money("80.00")),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let keep_source = ledger
+        .post_entry(
+            db,
+            manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: date(2026, 1, 20),
+                description: "Keep purchase".into(),
+                reference: None,
+                lines: vec![
+                    NewLine::debit(cost_account, money("80.00")).tagged([hq, alpha_tag]),
+                    NewLine::credit(capital, money("80.00")),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let other_source = ledger
+        .post_entry(
+            db,
+            manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: date(2026, 1, 20),
+                description: "Other purchase".into(),
+                reference: None,
+                lines: vec![
+                    NewLine::debit(cost_account, money("80.00")).tagged([branch_tag, beta_tag]),
+                    NewLine::credit(capital, money("80.00")),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let listed = contracts
+        .read(
+            db,
+            manager,
+            "finance.fixed_assets.acquisition.sources",
+            &serde_json::json!({
+                "company_id": COMPANY,
+                "category_revision_id": revision_id
+            }),
+        )
+        .await?;
+    let records = listed["result"]["records"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for (entry_id, values) in [
+        (merge_source.id, vec![hq_id, alpha.id]),
+        (keep_source.id, vec![hq_id, alpha.id]),
+        (other_source.id, vec![branch.id, beta.id]),
+    ] {
+        let row = records
+            .iter()
+            .find(|row| row["source_id"].as_i64() == Some(entry_id))
+            .unwrap_or_else(|| panic!("missing source {entry_id} in {listed}"));
+        let stored: Vec<i64> = row["dimensions"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .filter_map(|tag| tag["value_id"].as_i64())
+            .collect();
+        assert!(
+            values.iter().all(|value_id| stored.contains(value_id)),
+            "source {entry_id} tags {stored:?} omitted {values:?}"
+        );
+    }
+    println!("acquisition sources listed the purchase-line tags");
+
+    let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let authority = Authority(
+        services.get::<Authentication>("base/tenancy.authentication")?,
+    );
+    let partial = vec![PlannedOperation {
+        key: "finance.fixed_assets.asset.acquire".into(),
+        input: serde_json::json!({
+            "company_id": COMPANY,
+            "source": "entry",
+            "source_id": merge_source.id,
+            "line_number": 1,
+            "category_revision_id": revision_id,
+            "description": "Merged asset",
+            "in_service_date": "2026-01-20",
+            "dimensions": [{"dimension_id": project.id, "value_id": beta.id}]
+        }),
+    }];
+    let committed = plans.commit(db, manager, &authority, &partial).await?;
+    let asset_id = committed["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("acquire commit: {committed}"));
+    let merged = assets
+        .get_asset(db, manager, COMPANY, asset_id)
+        .await?
+        .asset;
+    assert!(
+        same_tags(
+            &merged.dimensions,
+            &[(cost_center_id, hq_id), (project.id, beta.id)]
+        ),
+        "partial acquire replaced the whole set: {:?}",
+        merged.dimensions
+    );
+    println!("agent acquire kept the unnamed purchase tag and replaced the named one");
+
+    let mut register = mount_register(db, services, manager).await?;
+    let opened = register
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let keep_key = format!("entry:{}:1", keep_source.id);
+    let other_key = format!("entry:{}:1", other_source.id);
+    assert!(
+        opened.html.contains(&keep_key) && opened.html.contains(&other_key),
+        "register dialog omitted a purchase"
+    );
+    let revision = revision_id.to_string();
+    let prefilled = page_event(
+        db,
+        &mut register,
+        manager,
+        token,
+        serde_json::json!({
+            "type": "asset_change",
+            "asset[category_revision_id]": revision,
+            "asset[source]": keep_key,
+        }),
+    )
+    .await?;
+    assert!(
+        combobox_selected(&prefilled.html, cost_center_id, hq_id)
+            && combobox_selected(&prefilled.html, project.id, alpha.id),
+        "purchase tags were not prefilled"
+    );
+    let mut leftover = serde_json::json!({
+        "type": "asset_change",
+        "asset[category_revision_id]": revision,
+        "asset[source]": other_key,
+        "asset[description]": "Keep purchase",
+        "asset[in_service_date]": "2026-01-20",
+    });
+    leftover[format!("asset[dim_{cost_center_id}_id]")] = hq_id.to_string().into();
+    leftover[format!("asset[dim_{}_id]", project.id)] = alpha.id.to_string().into();
+    let switched = page_event(db, &mut register, manager, token, leftover).await?;
+    assert!(
+        combobox_selected(&switched.html, cost_center_id, branch.id)
+            && combobox_selected(&switched.html, project.id, beta.id),
+        "new purchase tags were not prefilled"
+    );
+    assert!(
+        !combobox_selected(&switched.html, cost_center_id, hq_id)
+            && !combobox_selected(&switched.html, project.id, alpha.id),
+        "leftover picks from the previous purchase stayed selected"
+    );
+    let mut submit = serde_json::json!({
+        "type": "register_asset",
+        "asset[category_revision_id]": revision,
+        "asset[source]": other_key,
+        "asset[description]": "Switched purchase",
+        "asset[in_service_date]": "2026-01-20",
+    });
+    submit[format!("asset[dim_{}_id]", project.id)] = alpha.id.to_string().into();
+    let saved = page_event(db, &mut register, manager, token, submit).await?;
+    assert!(
+        saved.html.contains("Registered "),
+        "register did not save: {}",
+        saved.html
+    );
+    let report = assets
+        .register_report(
+            db,
+            manager,
+            COMPANY,
+            date(2026, 12, 31),
+            &ReportPins::default(),
+        )
+        .await?;
+    let switched_asset = report
+        .rows
+        .iter()
+        .find(|row| row.asset.description == "Switched purchase")
+        .expect("switched asset");
+    assert!(
+        same_tags(
+            &switched_asset.asset.dimensions,
+            &[(cost_center_id, branch.id), (project.id, alpha.id)]
+        ),
+        "blank acquire field dropped the purchase tag: {:?}",
+        switched_asset.asset.dimensions
+    );
+    println!("acquire page prefilled tags, cleared leftovers, and kept a blank dimension");
     Ok(())
 }
