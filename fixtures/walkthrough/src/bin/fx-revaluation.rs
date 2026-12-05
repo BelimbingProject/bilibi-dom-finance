@@ -1,8 +1,8 @@
 //! Month-end unrealized foreign-currency revaluation, through the facades and
 //! the same agent contracts the page posts with.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
-use bilibi_authz::Reach;
 use bilibi_authz::grants::{Direct, Grants};
+use bilibi_authz::Reach;
 use bilibi_finance_ledger::{
     AccountType, Entry, Ledger, MinorUnits, Money, NewAccount, NewBook, NewEntry, NewExchangeRate,
     NewExchangeRateType, NewFiscalYear, NewLine,
@@ -14,12 +14,12 @@ use bilibi_finance_receivables::Receivables;
 use bilibi_finance_reconciliation::{NewBankAccount, Reconciliation};
 use bilibi_finance_revaluation::{PostInput, Revaluation, RevaluationError};
 use bilibi_finance_walkthrough_fixture::{
-    CHART, CURRENCY, MINOR_UNITS, payables::approve_then_post, sign_in, vendors, without_step_up,
+    payables::approve_then_post, sign_in, vendors, without_step_up, CHART, CURRENCY, MINOR_UNITS,
 };
 use bilibi_tenancy::{Authentication, ProofFuture};
 use jiff::civil::date;
 use rust_decimal::Decimal;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 struct Authority(Arc<Authentication>);
@@ -274,12 +274,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     {
         let client = db.get().await?;
-        assert!(
-            revaluation
-                .list_runs_on(&**client, &manager, 1)
-                .await?
-                .is_empty()
-        );
+        assert!(revaluation
+            .list_runs_on(&**client, &manager, 1)
+            .await?
+            .is_empty());
     }
 
     ledger
@@ -535,12 +533,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     {
         let client = db.get().await?;
-        assert!(
-            revaluation
-                .list_runs_on(&**client, &manager, 1)
-                .await?
-                .is_empty()
-        );
+        assert!(revaluation
+            .list_runs_on(&**client, &manager, 1)
+            .await?
+            .is_empty());
     }
 
     ledger
@@ -579,12 +575,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(mid_bank.carrying_amount, myr("400.00"));
     assert_eq!(mid_bank.already_booked, myr("0.00"));
     assert_eq!(mid_bank.gain_loss, myr("20.00"));
-    assert!(
-        mid_preview
-            .lines
-            .iter()
-            .all(|line| line.account_id != book_only)
-    );
+    assert!(mid_preview
+        .lines
+        .iter()
+        .all(|line| line.account_id != book_only));
     let mid_run = revaluation.post(db, &manager, 1, &mid).await?;
     assert_eq!(mid_run.reversal_date.as_deref(), Some("2026-04-01"));
     let mid_reversal = ledger
@@ -649,7 +643,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(usd.carrying_amount, myr("400.00"));
     assert_eq!(usd.already_booked, myr("20.00"));
     assert_eq!(usd.gain_loss, myr("30.00"));
-    assert!(preview.lines.iter().all(|line| line.account_id != book_only));
+    assert!(preview
+        .lines
+        .iter()
+        .all(|line| line.account_id != book_only));
 
     let posted = plans
         .commit(
@@ -743,12 +740,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let evidence = revaluation
         .evidence_page(db, &manager, 1, "run", Some(50), None)
         .await?;
-    assert!(
-        evidence
-            .rows
-            .iter()
-            .any(|row| row.first().and_then(Value::as_i64) == Some(run_id))
-    );
+    assert!(evidence
+        .rows
+        .iter()
+        .any(|row| row.first().and_then(Value::as_i64) == Some(run_id)));
     let lines = revaluation
         .evidence_page(db, &manager, 1, "run_line", Some(50), None)
         .await?;

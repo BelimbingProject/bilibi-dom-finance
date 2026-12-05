@@ -4,7 +4,7 @@ use bilibi_database::{Change, Error};
 use bilibi_finance_ledger::{MinorUnits, Money};
 use rust_decimal::Decimal;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
 
 #[derive(Clone, Debug, Serialize)]

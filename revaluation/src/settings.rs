@@ -1,6 +1,6 @@
 //! The income account unrealized gains post to, and the expense account
 //! unrealized losses post to. Both are chosen before a run can be posted.
-use crate::{Result, Revaluation, RevaluationError, invalid, store};
+use crate::{invalid, store, Result, Revaluation, RevaluationError};
 use bilibi_company::WriteError;
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_finance_ledger::{Account, AccountType, FieldError};

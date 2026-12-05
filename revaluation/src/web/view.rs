@@ -1,5 +1,5 @@
 //! The revaluation list, the posted-run page, and the dialog that posts one.
-use super::{Screen, amount, render, text_of, units_of};
+use super::{amount, render, text_of, units_of, Screen};
 use askama::Template;
 use bilibi_database::Error;
 use bilibi_datetime::DisplayContext;

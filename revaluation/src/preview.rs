@@ -1,6 +1,6 @@
 //! What a run would post. A preview writes nothing. A missing rate, a closed
 //! period or accounts that are not set are named here and also refuse a post.
-use crate::{Result, Revaluation, post::PostInput, settings, store};
+use crate::{post::PostInput, settings, store, Result, Revaluation};
 use bilibi_agent_api::OperationClient;
 use bilibi_finance_ledger::{
     EffectiveExchangeRate, FieldError, ForeignAccountPosition, LedgerError, MinorUnits, Money,

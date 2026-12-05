@@ -1,15 +1,15 @@
 //! Agent contracts for unrealized foreign-currency revaluation. A page and an
 //! agent call the same operations. A write reviews its facts on the plan's
 //! transaction, then commits there.
-use crate::{MODULE, Revaluation, RevaluationError, post::PostInput};
+use crate::{post::PostInput, Revaluation, RevaluationError, MODULE};
 use bilibi_agent_api::{
-    Channels, DEFINITIONS, Definitions, Handler, Operation, OperationClient, OperationFuture,
-    ReadHandler, WriteHandler,
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
+    WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_tenancy::Scope;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 
 static OWNER: OnceLock<Arc<Revaluation>> = OnceLock::new();
@@ -333,20 +333,6 @@ struct PostRun;
 impl WriteHandler for PostRun {
     fn owner(&self) -> &'static str {
         MODULE
-    }
-    fn lock_before_plan<'a>(
-        &'a self,
-        tx: &'a tokio_postgres::Transaction<'_>,
-        scope: &'a Scope,
-        input: &'a Value,
-    ) -> OperationFuture<'a, ()> {
-        Box::pin(async move {
-            let company = company(input).map_err(failure)?;
-            crate::settings::company_lock(tx, scope, company)
-                .await
-                .map_err(failure)?;
-            Ok(())
-        })
     }
     fn preview<'a>(
         &'a self,
