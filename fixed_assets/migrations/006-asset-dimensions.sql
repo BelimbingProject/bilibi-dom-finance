@@ -1,8 +1,9 @@
 -- finance/fixed_assets 006: analytical dimension tags stored on an asset.
 --
--- Registration keeps the tags from the caller, or the source line's tags when
--- the caller omits them. Depreciation and disposal copy those tags onto the
--- lines they post. The acquisition entry itself is left unchanged.
+-- Registration keeps the purchase line's tags when the caller omits them.
+-- A partial list replaces only the dimensions it names and keeps the rest.
+-- Depreciation and disposal copy the stored tags onto the lines they post.
+-- The acquisition entry itself is left unchanged.
 -- An asset already stored has no tags. Assets are kept, so that guard is
 -- lifted only while those rows receive an empty list.
 
