@@ -365,38 +365,31 @@ impl State {
         };
         let page_id = format!("einvoice-{}", self.operation);
         let setup = self.operation == "setup";
-        // Setup's values are edited in System settings: the link opens this
-        // company's e-invoice settings there, not the whole list.
-        let settings = settings_href(scope);
+        // Each setup card links to its own settings. The header stays clear of
+        // the whole e-invoice list.
         let mut parts = vec![render(Header {
             title: Html::text(title),
             title_actions: bilibi_ui::Html::EMPTY,
             subtitle,
-            actions: render(Button {
-                id: if setup {
-                    "einvoice-edit-settings"
-                } else if self.operation == "consolidation" {
-                    "einvoice-consolidation-documents"
-                } else {
-                    "einvoice-reconciliation-documents"
-                },
-                href: if setup {
-                    &settings
-                } else {
-                    "/finance/einvoice/documents"
-                },
-                body: Html::text(if setup {
-                    "Edit e-invoice settings"
-                } else {
-                    "E-invoices"
-                }),
-                ..Button::default()
-            })?,
+            actions: if setup {
+                Html::EMPTY
+            } else {
+                render(Button {
+                    id: if self.operation == "consolidation" {
+                        "einvoice-consolidation-documents"
+                    } else {
+                        "einvoice-reconciliation-documents"
+                    },
+                    href: "/finance/einvoice/documents",
+                    body: Html::text("E-invoices"),
+                    ..Button::default()
+                })?
+            },
         })?];
         match self.operation {
             "consolidation" => parts.extend(self.consolidation(db, scope, &display).await?),
             "reconciliation" => parts.extend(self.reconciliation(db, scope).await?),
-            _ => parts.extend(self.setup(&display, &settings)?),
+            _ => parts.extend(self.setup(&display, scope)?),
         }
         let mut flash = NO_FLASH;
         if let Some((kind, text)) = &self.flash {
@@ -684,11 +677,11 @@ impl State {
         Ok(parts)
     }
 
-    fn setup(&self, display: &DisplayContext, settings: &str) -> Result<Vec<Html>> {
-        let edit = |id: &str| {
+    fn setup(&self, display: &DisplayContext, scope: &Scope) -> Result<Vec<Html>> {
+        let edit = |id: &str, href: &str| {
             render(Button {
                 id,
-                href: settings,
+                href,
                 body: Html::text("Edit e-invoice settings"),
                 ..Button::default()
             })
@@ -700,6 +693,9 @@ impl State {
                 "This company's e-invoice setup cannot be read with your current access.",
             )?]);
         };
+        let connection_href = settings_href(scope, &connection_keys(&s.environment));
+        let certificate_href = settings_href(scope, CERTIFICATE_KEYS);
+        let supplier_href = settings_href(scope, SUPPLIER_KEYS);
         let mut connection = facts(
             "einvoice-connection-facts",
             vec![
@@ -726,6 +722,7 @@ impl State {
                 ),
             ],
         )?;
+        connection.push(&edit("einvoice-connection-edit", &connection_href)?);
         connection.push(&render(Button {
             id: "einvoice-test-connection",
             event: "test_connection",
@@ -747,7 +744,7 @@ impl State {
                     "Add the company's certificate and private key in the e-invoice settings.",
                 )
                 .id("einvoice-certificate-missing")
-                .action(edit("einvoice-certificate-add")?),
+                .action(edit("einvoice-certificate-add", &certificate_href)?),
             )?,
             CertificateSetup::Unreadable => render(
                 EmptyState::missing(
@@ -755,44 +752,48 @@ impl State {
                     "The stored certificate cannot be read as an X.509 certificate. Add it again.",
                 )
                 .id("einvoice-certificate-invalid")
-                .action(edit("einvoice-certificate-replace")?),
+                .action(edit("einvoice-certificate-replace", &certificate_href)?),
             )?,
-            CertificateSetup::Facts(c) => facts(
-                "einvoice-certificate-facts",
-                vec![
-                    ("Issuer", Html::text(&c.issuer_name)),
-                    ("Serial number", Html::text(&c.serial_number)),
-                    (
-                        "TIN on certificate",
-                        Html::text(c.tax_id.as_deref().unwrap_or("—")),
-                    ),
-                    (
-                        "Registration number on certificate",
-                        Html::text(c.registration_number.as_deref().unwrap_or("—")),
-                    ),
-                    (
-                        "Valid until",
-                        instant("einvoice-certificate-expiry", c.not_after, display)?,
-                    ),
-                    ("Days left", Html::text(&c.days_until_expiry.to_string())),
-                    (
-                        "Private key",
-                        Html::text(if c.private_key_matches {
-                            "Matches the certificate"
-                        } else {
-                            "Missing or does not match the certificate"
-                        }),
-                    ),
-                    (
-                        "Supplier TIN",
-                        Html::text(if s.tax_id_matches_certificate {
-                            "Matches the certificate"
-                        } else {
-                            "Differs from the certificate"
-                        }),
-                    ),
-                ],
-            )?,
+            CertificateSetup::Facts(c) => {
+                let mut html = facts(
+                    "einvoice-certificate-facts",
+                    vec![
+                        ("Issuer", Html::text(&c.issuer_name)),
+                        ("Serial number", Html::text(&c.serial_number)),
+                        (
+                            "TIN on certificate",
+                            Html::text(c.tax_id.as_deref().unwrap_or("—")),
+                        ),
+                        (
+                            "Registration number on certificate",
+                            Html::text(c.registration_number.as_deref().unwrap_or("—")),
+                        ),
+                        (
+                            "Valid until",
+                            instant("einvoice-certificate-expiry", c.not_after, display)?,
+                        ),
+                        ("Days left", Html::text(&c.days_until_expiry.to_string())),
+                        (
+                            "Private key",
+                            Html::text(if c.private_key_matches {
+                                "Matches the certificate"
+                            } else {
+                                "Missing or does not match the certificate"
+                            }),
+                        ),
+                        (
+                            "Supplier TIN",
+                            Html::text(if s.tax_id_matches_certificate {
+                                "Matches the certificate"
+                            } else {
+                                "Differs from the certificate"
+                            }),
+                        ),
+                    ],
+                )?;
+                html.push(&edit("einvoice-certificate-edit", &certificate_href)?);
+                html
+            }
         };
         parts.push(section(
             "einvoice-certificate",
@@ -832,7 +833,9 @@ impl State {
             })?);
         }
         let supplier = if s.supplier_missing.is_empty() {
-            render(SupplierComplete {})?
+            let mut html = render(SupplierComplete {})?;
+            html.push(&edit("einvoice-supplier-edit", &supplier_href)?);
+            html
         } else {
             let missing = s
                 .supplier_missing
@@ -846,7 +849,7 @@ impl State {
                     format!("Set {missing} in the e-invoice settings before issuing documents."),
                 )
                 .id("einvoice-supplier-incomplete")
-                .action(edit("einvoice-supplier-complete")?),
+                .action(edit("einvoice-supplier-complete", &supplier_href)?),
             )?
         };
         parts.push(section(
@@ -1123,15 +1126,42 @@ fn render(fragment: impl Template) -> Result<Html> {
     Html::render(&fragment).map_err(|_| Error::Internal)
 }
 
-/// This company's e-invoice settings in System settings.
-fn settings_href(scope: &Scope) -> String {
-    match scope.current_company() {
+const CERTIFICATE_KEYS: &str = "finance.einvoice.certificate_pem,finance.einvoice.private_key_pem,finance.einvoice.expiry_alert_days";
+const SUPPLIER_KEYS: &str = "finance.einvoice.supplier.";
+
+fn connection_keys(environment: &str) -> String {
+    let environment = if environment == "production" {
+        "production"
+    } else {
+        "sandbox"
+    };
+    format!(
+        "finance.einvoice.environment,finance.einvoice.{environment}.client_id,finance.einvoice.{environment}.client_secret,finance.einvoice.{environment}.secret_expires_on"
+    )
+}
+
+/// This company's e-invoice settings in System settings, limited to `keys`.
+/// A token ending in `.` is a prefix. Commas are encoded so the list keeps them.
+fn settings_href(scope: &Scope, keys: &str) -> String {
+    let mut href = match scope.current_company() {
         Some(id) => format!(
             "/system/settings?company={}&module=finance/einvoice",
             id.get()
         ),
         None => "/system/settings?module=finance/einvoice".into(),
+    };
+    if !keys.is_empty() {
+        href.push_str("&keys=");
+        for byte in keys.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    href.push(byte as char)
+                }
+                _ => href.push_str(&format!("%{byte:02X}")),
+            }
+        }
     }
+    href
 }
 
 /// A ledger entry, linked to its journal.

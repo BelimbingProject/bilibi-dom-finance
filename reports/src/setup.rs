@@ -46,7 +46,7 @@ pub struct SetupArea {
     /// it does not need).
     pub optional: bool,
     pub summary: String,
-    pub path: &'static str,
+    pub path: String,
 }
 
 /// A company's setup, area by area, in the order work usually starts.
@@ -65,7 +65,7 @@ fn area(
     id: &'static str,
     name: &'static str,
     optional: bool,
-    path: &'static str,
+    path: impl Into<String>,
     state: SetupState,
     summary: impl Into<String>,
 ) -> SetupArea {
@@ -75,7 +75,7 @@ fn area(
         state,
         optional,
         summary: summary.into(),
-        path,
+        path: path.into(),
     }
 }
 
@@ -126,6 +126,9 @@ impl Reports {
     ) -> Result<SetupOverview> {
         let s = &self.sources;
         let mut areas = Vec::new();
+        // The page that opens this company's book. `next` returns to setup.
+        let open_book = format!("/finance/ledger/books/{company_id}?next=/finance/setup");
+        let book_page = format!("/finance/ledger/books/{company_id}");
 
         // The book decides what the next three can say.
         let book = read(
@@ -139,7 +142,7 @@ impl Reports {
                 "book",
                 "Book",
                 false,
-                "/finance/ledger/books",
+                book_page.clone(),
                 SetupState::SetUp,
                 format!(
                     "Currency {}, {} decimal places. Chosen when the book was opened; it cannot be changed.",
@@ -151,7 +154,7 @@ impl Reports {
                 "book",
                 "Book",
                 false,
-                "/finance/ledger/books",
+                open_book.clone(),
                 SetupState::NotSetUp,
                 "The book is not open. Choose its currency and decimal places.",
             ),
@@ -159,18 +162,18 @@ impl Reports {
                 "book",
                 "Book",
                 false,
-                "/finance/ledger/books",
+                open_book.clone(),
                 *state,
                 failed(*state),
             ),
         });
 
-        let blocked = |id, name, path| {
+        let blocked = |id, name| {
             area(
                 id,
                 name,
                 false,
-                path,
+                open_book.clone(),
                 SetupState::NotSetUp,
                 "Open the book first.",
             )
@@ -181,11 +184,11 @@ impl Reports {
                     "chart",
                     "Chart of accounts",
                     false,
-                    "/finance/ledger/accounts",
+                    open_book.clone(),
                     *state,
                     failed(*state),
                 ),
-                _ => blocked("chart", "Chart of accounts", "/finance/ledger/accounts"),
+                _ => blocked("chart", "Chart of accounts"),
             }
         } else {
             match read(
@@ -247,11 +250,11 @@ impl Reports {
                     "fiscal-years",
                     "Fiscal years",
                     false,
-                    "/finance/ledger/fiscal-years",
+                    open_book.clone(),
                     *state,
                     failed(*state),
                 ),
-                _ => blocked("fiscal-years", "Fiscal years", "/finance/ledger/fiscal-years"),
+                _ => blocked("fiscal-years", "Fiscal years"),
             }
         } else {
             match read(
@@ -309,6 +312,32 @@ impl Reports {
                     state,
                     failed(state),
                 ),
+            }
+        });
+
+        // Journals already has a Bookkeeping menu item. Setup links to it, and
+        // the closed book goes to the page that opens it.
+        // TODO(copy): this step has no sentence of its own.
+        areas.push(if book_open {
+            area(
+                "journals",
+                "Journals",
+                true,
+                "/finance/ledger/journals",
+                SetupState::NotTracked,
+                "",
+            )
+        } else {
+            match &book {
+                Err(state) => area(
+                    "journals",
+                    "Journals",
+                    true,
+                    open_book.clone(),
+                    *state,
+                    failed(*state),
+                ),
+                _ => blocked("journals", "Journals"),
             }
         });
 
