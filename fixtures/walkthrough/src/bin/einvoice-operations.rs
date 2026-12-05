@@ -320,6 +320,8 @@ async fn main() -> Outcome<()> {
                                 external_order_line_id: None,
                                 order_line_id: None,
                                 quantity: None,
+
+                                dimensions: Vec::new(),
                             }],
                         },
                     )

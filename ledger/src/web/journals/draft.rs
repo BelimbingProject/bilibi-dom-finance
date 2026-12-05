@@ -7,12 +7,12 @@ use bilibi_ui::params;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Maximum lines held in the manual journal dialog. Larger journals use the
 /// `finance.ledger.journal.submit` contract directly.
 pub(super) const MAX_LINES: usize = 12;
-const MAX_FORM_FIELDS: usize = 256;
+const MAX_FORM_FIELDS: usize = 512;
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct RateTypeOption {
@@ -36,6 +36,21 @@ impl Side {
     }
 }
 
+/// One active dimension the journal dialog can assign, with its active values.
+#[derive(Clone, Debug)]
+pub(super) struct DimensionOffer {
+    pub id: i64,
+    pub name: String,
+    pub values: Vec<DimensionValueOffer>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct DimensionValueOffer {
+    pub id: i64,
+    pub name: String,
+    pub code: String,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct LineDraft {
     pub account: String,
@@ -47,6 +62,8 @@ pub(super) struct LineDraft {
     pub debit: String,
     pub credit: String,
     pub description: String,
+    /// Selected value id for each dimension offered on the dialog, keyed by dimension id.
+    pub tags: BTreeMap<i64, String>,
 }
 
 impl LineDraft {
@@ -174,6 +191,8 @@ pub(super) struct Draft {
     pub note: String,
     pub units: crate::MinorUnits,
     pub lines: Vec<LineDraft>,
+    /// Active dimensions the dialog offers, in display order.
+    pub dimension_ids: Vec<i64>,
     pub refusal: Refusal,
     pub sent: Vec<usize>,
     pub notice: String,
@@ -196,6 +215,7 @@ impl Draft {
             note: String::new(),
             units,
             lines: vec![first, second],
+            dimension_ids: Vec::new(),
             refusal: Refusal::default(),
             sent: Vec::new(),
             notice: String::new(),
@@ -270,6 +290,11 @@ impl Draft {
                     debit,
                     credit,
                     description: line.description.clone().unwrap_or_default(),
+                    tags: line
+                        .dimensions
+                        .iter()
+                        .map(|tag| (tag.dimension_id, tag.value_id.to_string()))
+                        .collect(),
                 }
             })
             .collect();
@@ -461,6 +486,13 @@ impl Draft {
             line.debit = get(&format!("line{i}_debit"));
             line.credit = get(&format!("line{i}_credit"));
             line.description = get(&format!("line{i}_description"));
+            line.tags.clear();
+            for id in &self.dimension_ids {
+                let posted = get(&format!("line{i}_dim_{id}"));
+                if !posted.trim().is_empty() {
+                    line.tags.insert(*id, posted);
+                }
+            }
 
             if !line.is_foreign(&self.book_currency) {
                 line.clear_fx();
@@ -627,6 +659,20 @@ impl Draft {
             }
             if !line.description.trim().is_empty() {
                 out["description"] = json!(line.description.trim());
+            }
+            let dimensions: Vec<Value> = line
+                .tags
+                .iter()
+                .filter_map(|(dimension_id, value)| {
+                    let value_id = value.parse::<i64>().ok()?;
+                    (value_id > 0).then_some(json!({
+                        "dimension_id": dimension_id,
+                        "value_id": value_id,
+                    }))
+                })
+                .collect();
+            if !dimensions.is_empty() {
+                out["dimensions"] = json!(dimensions);
             }
             lines.push(out);
             self.sent.push(i);

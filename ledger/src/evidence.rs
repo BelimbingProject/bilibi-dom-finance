@@ -251,6 +251,18 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "entry_line_dimension",
+        "finance_ledger_entry_line_dimensions",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "entry_line_id",
+            "dimension_id",
+            "dimension_value_id",
+        ],
+    ),
+    (
         "exchange_rate",
         "finance_ledger_exchange_rates",
         &[
@@ -352,6 +364,18 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "transaction_debit",
             "transaction_credit",
             "description",
+        ],
+    ),
+    (
+        "journal_line_dimension",
+        "finance_ledger_journal_line_dimensions",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "journal_line_id",
+            "dimension_id",
+            "dimension_value_id",
         ],
     ),
     (

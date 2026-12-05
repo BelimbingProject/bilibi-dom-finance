@@ -362,7 +362,7 @@ pub(super) fn value_modal(
         title: &format!("Add value to {dimension_name}"),
         description: &modal_description(
             company_name,
-            "Codes are permanent. Values can be deactivated later in the catalog and are not yet stored on postings.",
+            "Codes are permanent. Deactivating a value later stops it being chosen on a new posting.",
         ),
         cancel_event: "close_modal",
         body: form,
@@ -496,7 +496,7 @@ pub(super) fn rule_modal(
         description: &modal_description(
             company_name,
             &format!(
-                "Configure whether {dimension_name} is marked required, optional or forbidden for matching accounts (configuration only; not yet enforced on postings)."
+                "Choose whether {dimension_name} is required, optional or forbidden for matching accounts. The rule is checked when a line posts."
             ),
         ),
         cancel_event: "close_modal",

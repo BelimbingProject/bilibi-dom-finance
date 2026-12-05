@@ -405,6 +405,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     external_order_line_id: None,
                     order_line_id: None,
                     quantity: None,
+                    dimensions: Vec::new(),
                 }],
                 tax_lines: None,
             },

@@ -139,6 +139,8 @@ async fn acquire(
             method: None,
             life_months: None,
             annual_rate: None,
+
+            dimensions: Vec::new(),
         },
     )
     .await?)

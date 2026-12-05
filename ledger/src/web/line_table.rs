@@ -34,6 +34,7 @@ pub(super) fn render_lines_card(
         !line.transaction_currency_code.is_empty()
             && line.transaction_currency_code != config.book_currency
     });
+    let has_dimensions = lines.iter().any(|line| !line.dimensions.is_empty());
     if slot.is_none() {
         let debit_label = if has_foreign {
             format!("Debit ({})", config.book_currency)
@@ -50,6 +51,9 @@ pub(super) fn render_lines_card(
             BuiltinColumn::new("account", "Account"),
             BuiltinColumn::new("description", "Description"),
         ];
+        if has_dimensions {
+            columns.push(BuiltinColumn::new("dimensions", "Dimensions"));
+        }
         if has_foreign {
             columns.push(BuiltinColumn::new("currency", "Currency"));
             columns.push(BuiltinColumn::new("rate", "Rate").right());
@@ -82,6 +86,18 @@ pub(super) fn render_lines_card(
                 "description",
                 Cell::text(line.description.as_deref().unwrap_or("—")),
             );
+        if has_dimensions {
+            let text = if line.dimensions.is_empty() {
+                "—".to_owned()
+            } else {
+                line.dimensions
+                    .iter()
+                    .map(|tag| format!("{}: {}", tag.dimension_name, tag.value_name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            row = row.cell("dimensions", Cell::text(text));
+        }
         if has_foreign {
             let code = if line.transaction_currency_code.is_empty() {
                 config.book_currency
@@ -147,6 +163,9 @@ pub(super) fn render_lines_card(
             .cell("currency", Cell::text(config.book_currency))
             .cell("rate", Cell::text(""))
             .cell("original", Cell::text(""));
+    }
+    if has_dimensions {
+        total_row = total_row.cell("dimensions", Cell::text(""));
     }
     rows.push(total_row);
 

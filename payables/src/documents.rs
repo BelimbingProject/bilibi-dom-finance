@@ -411,7 +411,7 @@ impl Payables {
                     taxable.push((id, amount));
                 }
             }
-            lines.push(json!({"tenant_id":tenant,"company_id":company,"line_number":i+1,"description":description,"account_id":line.account_id,"amount":amount,"functional_amount":functional_amount,"tax_code_id":line.tax_code_id,"external_order_line_id":external,"order_line_id":line.order_line_id,"quantity":line.quantity}));
+            lines.push(json!({"tenant_id":tenant,"company_id":company,"line_number":i+1,"description":description,"account_id":line.account_id,"amount":amount,"functional_amount":functional_amount,"tax_code_id":line.tax_code_id,"external_order_line_id":external,"order_line_id":line.order_line_id,"quantity":line.quantity,"dimensions":line.dimensions}));
         }
         checked(net, txn_units, "total_net", true)?;
         let named: Vec<(usize, Option<i64>, Option<Decimal>)> = input

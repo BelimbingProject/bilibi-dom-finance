@@ -3,10 +3,11 @@
 use crate::*;
 use bilibi_database::Db;
 use bilibi_finance_ledger::{
-    AccountType, Entry, EntryOwner, MinorUnits, NewEntry, NewLine, PeriodStatus, PostOptions,
-    Reversal,
+    AccountType, Entry, EntryOwner, LineDimensionTag, MinorUnits, NewEntry, NewLine, PeriodStatus,
+    PostOptions, Reversal,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use store::{int, string, Table};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -303,6 +304,7 @@ impl FixedAssets {
                 units,
                 existing: Some(run.clone()),
                 charges: vec![],
+                tags: BTreeMap::new(),
                 skipped: vec![],
                 review: json!({"existing":run}),
             });
@@ -314,6 +316,7 @@ impl FixedAssets {
             .register_report_on(c, s, company, end, &ReportPins::default())
             .await?;
         let mut charges = Vec::new();
+        let mut tags = BTreeMap::new();
         let mut skipped = Vec::new();
         for row in &report.rows {
             if row.disposed || row.voided || row.scheduled_depreciation <= row.accumulated {
@@ -326,6 +329,7 @@ impl FixedAssets {
             if entry.reversed_by_entry_id.is_some() || entry.reverses_entry_id.is_some() {
                 skipped.push(row.asset.id);
             } else {
+                tags.insert(row.asset.id, row.asset.dimensions.clone());
                 charges.push((
                     row.asset.id,
                     row.revision.clone(),
@@ -334,7 +338,7 @@ impl FixedAssets {
             }
         }
 
-        let lines = charge_lines(&charges, false);
+        let lines = charge_lines(&charges, &tags, false);
         let posting = self
             .preview_post(
                 c,
@@ -350,6 +354,7 @@ impl FixedAssets {
             units,
             existing: None,
             charges,
+            tags,
             skipped,
             review,
         })
@@ -369,6 +374,7 @@ impl FixedAssets {
         let PreparedRun {
             units,
             charges,
+            tags,
             skipped,
             ..
         } = p;
@@ -382,7 +388,7 @@ impl FixedAssets {
                 "run",
                 period.last_of_month(),
                 format!("Asset depreciation {period}"),
-                charge_lines(&charges, false),
+                charge_lines(&charges, &tags, false),
             )
             .await?;
         let mut row = store::identity(s, company);
@@ -492,13 +498,16 @@ impl FixedAssets {
         activity.chronological(input.effective_date)?;
 
         let mut charges = Vec::new();
+        let mut tags = BTreeMap::new();
         for i in &live {
-            let a = store::raw(c, Table::Asset, s.tenant(), company, i.asset_id)
+            let raw = store::raw(c, Table::Asset, s.tenant(), company, i.asset_id)
                 .await?
                 .ok_or(Error::Invalid)?;
+            let asset = store::asset(&raw, units)?;
+            tags.insert(i.asset_id, asset.dimensions);
             charges.push((
                 i.asset_id,
-                store::revision(c, s.tenant(), company, int(&a, "category_revision_id")?).await?,
+                store::revision(c, s.tenant(), company, asset.category_revision_id).await?,
                 i.amount,
             ));
         }
@@ -508,7 +517,7 @@ impl FixedAssets {
             None
         };
         let lines = if reversal.is_none() {
-            charge_lines(&charges, true)
+            charge_lines(&charges, &tags, true)
         } else {
             vec![]
         };
@@ -627,17 +636,25 @@ impl FixedAssets {
         };
         let revision = &row.revision.defaults;
         let gain = proceeds - (a.cost - row.accumulated);
+        let tags = a.dimensions.clone();
+        let tagged = |line: NewLine| line.tagged(tags.iter().copied());
         let mut lines = vec![
-            NewLine::credit(revision.cost_account_id, a.cost),
-            NewLine::debit(revision.accumulated_account_id, row.accumulated),
+            tagged(NewLine::credit(revision.cost_account_id, a.cost)),
+            tagged(NewLine::debit(
+                revision.accumulated_account_id,
+                row.accumulated,
+            )),
         ];
         if let Some(account) = settlement {
             lines.push(NewLine::debit(account, proceeds));
         }
         if gain.is_positive() {
-            lines.push(NewLine::credit(revision.gain_account_id, gain));
+            lines.push(tagged(NewLine::credit(revision.gain_account_id, gain)));
         } else {
-            lines.push(NewLine::debit(revision.loss_account_id, Money::ZERO - gain));
+            lines.push(tagged(NewLine::debit(
+                revision.loss_account_id,
+                Money::ZERO - gain,
+            )));
         }
         lines.retain(|l| l.debit.is_positive() || l.credit.is_positive());
 
@@ -799,7 +816,9 @@ impl FixedAssets {
             .map(|i| (id, revision.clone(), i.amount))
             .collect();
         let accumulated = charges.iter().map(|(_, _, amount)| *amount).sum::<Money>();
-        let lines = charge_lines(&charges, true);
+        let mut tags = BTreeMap::new();
+        tags.insert(id, a.dimensions.clone());
+        let lines = charge_lines(&charges, &tags, true);
 
         let values = json!({"asset_id":id,"action":"acquisition_voided","effective_date":input.effective_date.to_string(),"reason":reason,"accumulated":accumulated});
         self.prepare_event(
@@ -1012,11 +1031,16 @@ fn owner(kind: &str, id: i64) -> EntryOwner {
         record: format!("{kind}:{id}"),
     }
 }
-fn charge_lines(charges: &[(i64, CategoryRevision, Money)], reverse: bool) -> Vec<NewLine> {
+fn charge_lines(
+    charges: &[(i64, CategoryRevision, Money)],
+    tags: &BTreeMap<i64, Vec<LineDimensionTag>>,
+    reverse: bool,
+) -> Vec<NewLine> {
     charges
         .iter()
         .filter(|(_, _, m)| m.is_positive())
-        .flat_map(|(_, r, m)| {
+        .flat_map(|(asset, r, m)| {
+            let tags = tags.get(asset).map(Vec::as_slice).unwrap_or(&[]);
             let (debit, credit) = if reverse {
                 (
                     r.defaults.accumulated_account_id,
@@ -1028,7 +1052,10 @@ fn charge_lines(charges: &[(i64, CategoryRevision, Money)], reverse: bool) -> Ve
                     r.defaults.accumulated_account_id,
                 )
             };
-            [NewLine::debit(debit, *m), NewLine::credit(credit, *m)]
+            [
+                NewLine::debit(debit, *m).tagged(tags.iter().copied()),
+                NewLine::credit(credit, *m).tagged(tags.iter().copied()),
+            ]
         })
         .collect()
 }
@@ -1037,6 +1064,7 @@ pub(super) struct PreparedRun {
     units: MinorUnits,
     existing: Option<Run>,
     charges: Vec<(i64, CategoryRevision, Money)>,
+    tags: BTreeMap<i64, Vec<LineDimensionTag>>,
     skipped: Vec<i64>,
     pub review: Value,
 }

@@ -100,6 +100,8 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
         external_order_line_id: None,
         order_line_id,
         quantity: quantity.map(|q| q.parse::<Decimal>().expect("fixture quantity")),
+
+        dimensions: Vec::new(),
     };
     let new = |number: &str, l: DocumentLineInput| NewDocument {
         vendor_id: Some(vendor),

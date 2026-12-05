@@ -1196,6 +1196,8 @@ async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Servic
             external_order_line_id: None,
             order_line_id: None,
             quantity: None,
+
+            dimensions: Vec::new(),
         }],
         tax_lines: None,
     };
@@ -1905,6 +1907,8 @@ async fn launcher_ordinary(db: &mut Db, services: &Services) -> Outcome<()> {
                 method: None,
                 life_months: None,
                 annual_rate: None,
+
+                dimensions: Vec::new(),
             },
         )
         .await?;

@@ -3,7 +3,9 @@
 mod draft;
 mod form;
 
-use self::draft::{Draft, LineDraft, RateTypeOption, MAX_LINES};
+use self::draft::{
+    DimensionOffer, DimensionValueOffer, Draft, LineDraft, RateTypeOption, MAX_LINES,
+};
 use super::{
     event_type, figure, filter_combobox, journal_period::Window, no_company, render, shell,
     source_label, unavailable, view, Failure, Flash, Pages, Read, Refusal,
@@ -85,6 +87,7 @@ pub(super) struct Journals {
     draft: Option<Draft>,
     currencies: view::CurrencyOptions,
     rate_types: Vec<RateTypeOption>,
+    dimension_offers: Vec<DimensionOffer>,
     destination: Option<String>,
     /// A journal named in the address (`correct` or `copy`) whose dialog is
     /// still to open: it is read through the contract on the first update.
@@ -166,6 +169,7 @@ impl Journals {
             draft: None,
             currencies: view::CurrencyOptions::default(),
             rate_types: Vec::new(),
+            dimension_offers: Vec::new(),
             destination: None,
             opening: Opening::parse(query),
             framed,
@@ -249,7 +253,12 @@ impl Journals {
         if let Some(draft) = &self.draft {
             if can_submit {
                 let accounts = self.pages.chart(db, scope).await?.unwrap_or_default();
-                let form = draft.render_form(&accounts, &self.currencies, &self.rate_types)?;
+                let form = draft.render_form(
+                    &accounts,
+                    &self.currencies,
+                    &self.rate_types,
+                    &self.dimension_offers,
+                )?;
                 let lines = "Total debits must equal total credits in the book currency.";
                 let (title, description) = match draft.replaces.as_ref() {
                     Some(replaces) => (
@@ -679,7 +688,71 @@ impl Journals {
         {
             self.rate_types = view::parse(v["records"].clone()).unwrap_or_default();
         }
+        self.dimension_offers = self.dimension_catalog(db, scope).await?;
+        if let Some(draft) = &mut self.draft {
+            draft.dimension_ids = self.dimension_offers.iter().map(|offer| offer.id).collect();
+        }
         Ok(())
+    }
+
+    async fn dimension_catalog(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<Vec<DimensionOffer>> {
+        let listed = match self
+            .pages
+            .read(db, scope, "finance.ledger.dimension.list", json!({}))
+            .await?
+        {
+            Read::Found(value) => value,
+            _ => return Ok(Vec::new()),
+        };
+        let mut offers = Vec::new();
+        let records = listed["records"].as_array().cloned().unwrap_or_default();
+        for record in records {
+            if record["is_active"] != json!(true) {
+                continue;
+            }
+            let Some(id) = record["id"].as_i64() else {
+                continue;
+            };
+            let detail = match self
+                .pages
+                .read(
+                    db,
+                    scope,
+                    "finance.ledger.dimension.get",
+                    json!({"dimension_id": id}),
+                )
+                .await?
+            {
+                Read::Found(value) => value,
+                _ => continue,
+            };
+            let mut values = Vec::new();
+            for row in detail["values"].as_array().cloned().unwrap_or_default() {
+                if row["is_active"] != json!(true) {
+                    continue;
+                }
+                let Some(value_id) = row["id"].as_i64() else {
+                    continue;
+                };
+                values.push(DimensionValueOffer {
+                    id: value_id,
+                    name: row["name"].as_str().unwrap_or("Value").to_owned(),
+                    code: row["code"].as_str().unwrap_or("").to_owned(),
+                });
+            }
+            values.sort_by(|left, right| left.name.cmp(&right.name));
+            offers.push(DimensionOffer {
+                id,
+                name: record["name"].as_str().unwrap_or("Dimension").to_owned(),
+                values,
+            });
+        }
+        offers.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(offers)
     }
 
     async fn submit(&mut self, r: &mut LiveRequest<'_, Scope>) -> Result<()> {
@@ -729,7 +802,9 @@ impl Journals {
             Ok((currency, units)) => {
                 self.load_dialog_reference(db, scope).await?;
                 let today = self.pages.today(db, scope).await?.to_string();
-                self.draft = Some(Draft::new(today, currency, units));
+                let mut draft = Draft::new(today, currency, units);
+                draft.dimension_ids = self.dimension_offers.iter().map(|offer| offer.id).collect();
+                self.draft = Some(draft);
             }
             Err(text) => self.flash.error(text),
         }
@@ -814,14 +889,16 @@ impl Journals {
         }
         self.load_dialog_reference(db, scope).await?;
         let accounts = self.pages.chart(db, scope).await?.unwrap_or_default();
-        self.draft = Some(Draft::from_journal(
+        let mut draft = Draft::from_journal(
             &journal,
             currency,
             units,
             &accounts,
             &self.currencies,
             opening.replaces,
-        ));
+        );
+        draft.dimension_ids = self.dimension_offers.iter().map(|offer| offer.id).collect();
+        self.draft = Some(draft);
         Ok(())
     }
 

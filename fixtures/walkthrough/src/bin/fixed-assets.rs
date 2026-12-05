@@ -56,6 +56,7 @@ fn input(revision: i64) -> AcquisitionInput {
         method: None,
         life_months: None,
         annual_rate: None,
+        dimensions: Vec::new(),
     }
 }
 async fn post(
@@ -591,6 +592,8 @@ async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services
                         external_order_line_id: None,
                         order_line_id: None,
                         quantity: None,
+
+                        dimensions: Vec::new(),
                     },
                     DocumentLineInput {
                         description: "Second cost".into(),
@@ -600,6 +603,8 @@ async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services
                         external_order_line_id: None,
                         order_line_id: None,
                         quantity: None,
+
+                        dimensions: Vec::new(),
                     },
                 ],
                 tax_lines: None,

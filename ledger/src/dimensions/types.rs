@@ -64,6 +64,21 @@ pub struct DimensionChange {
     pub is_active: Option<bool>,
 }
 
+/// A dimension value stored on a journal line or a posted entry line.
+///
+/// Codes and names are the catalog's current labels. The stored link is the
+/// two identifiers; a reversal copies those identifiers and does not re-check
+/// whether the value is still active.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineDimensionAssignment {
+    pub dimension_id: i64,
+    pub value_id: i64,
+    pub dimension_code: String,
+    pub dimension_name: String,
+    pub value_code: String,
+    pub value_name: String,
+}
+
 /// One value belonging to an analytical dimension (for example `CC-100`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DimensionValue {
@@ -115,8 +130,7 @@ pub struct DimensionValueChange {
 }
 
 /// Configured requirement level (`required`, `optional`, or `forbidden`) in a
-/// dimension rule. Catalog configuration only; posting paths do not yet enforce
-/// dimension rules.
+/// dimension rule. Posting checks the active rules when a line is recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DimensionRequirement {

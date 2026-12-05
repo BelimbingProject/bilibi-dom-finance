@@ -210,6 +210,7 @@ pub(crate) async fn prepare(
             exchange_rate: None,
             transaction_debit: None,
             transaction_credit: None,
+            dimensions: Vec::new(),
         });
         mapped.push(json!({"source_id":source_id,"account_id":account.id,
             "account_code":account.code,"account_name":account.name,
@@ -264,6 +265,7 @@ pub(crate) async fn prepare(
             None,
             entries::Inactive::Listed(&[]),
             crate::line_currency::CurrencyPolicy::CurrentOnly,
+            true,
         )
         .await?
         .map_err(|errors| {

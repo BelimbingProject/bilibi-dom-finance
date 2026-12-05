@@ -649,6 +649,8 @@ async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services
                 external_order_line_id: None,
                 order_line_id: None,
                 quantity: None,
+
+                dimensions: Vec::new(),
             })
             .collect(),
         tax_lines: None,

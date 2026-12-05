@@ -21,7 +21,7 @@ pub use acquisitions::{AcquisitionSource, SourceKind};
 pub use activity::{DisposalInput, Event, EventAction, EventInput, Run, RunException, RunItem};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
-use bilibi_finance_ledger::{FieldError, Ledger, LedgerError, Money};
+use bilibi_finance_ledger::{FieldError, Ledger, LedgerError, LineDimensionTag, Money};
 use bilibi_finance_payables::{Payables, PayablesError};
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_tenancy::Scope;
@@ -48,6 +48,7 @@ inventory::submit! { Module {
         ("finance-fixed-assets-003-opening-items", include_str!("../migrations/003-opening-items.sql")),
             ("finance-fixed-assets-004-opening-lifecycle", include_str!("../migrations/004-opening-lifecycle.sql")),
         ("finance-fixed-assets-005-fully-depreciated-opening", include_str!("../migrations/005-fully-depreciated-opening.sql")),
+        ("finance-fixed-assets-006-asset-dimensions", include_str!("../migrations/006-asset-dimensions.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let assets = Arc::new(FixedAssets {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
@@ -191,6 +192,10 @@ pub struct AcquisitionInput {
     pub method: Option<Method>,
     pub life_months: Option<i32>,
     pub annual_rate: Option<Decimal>,
+    /// Tags stored on the asset. Empty keeps the source line's tags.
+    /// A partial list replaces only those dimensions and keeps the rest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<LineDimensionTag>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Asset {
@@ -219,6 +224,9 @@ pub struct Asset {
     pub recorded_by_user_id: i64,
     pub recorded_by_impersonator_id: Option<i64>,
     pub recorded_at: String,
+    /// Tags copied onto depreciation and disposal lines for this asset.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<LineDimensionTag>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScheduleRow {

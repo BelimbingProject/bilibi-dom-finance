@@ -4,7 +4,9 @@ use crate::{invalid, FieldError, ReceivableError as R, Receivables, Result};
 use bilibi_agent_api::OperationClient;
 use bilibi_currency::{normalize, Currency, Unusable};
 use bilibi_database::{Error, MutationTransaction};
-use bilibi_finance_ledger::{Account, AccountType, LedgerError, MinorUnits, Money, NewLine};
+use bilibi_finance_ledger::{
+    Account, AccountType, LedgerError, LineDimensionTag, MinorUnits, Money, NewLine,
+};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -669,6 +671,45 @@ impl Receivables {
     }
 }
 
+struct IncomeGroup {
+    account_id: i64,
+    key: Vec<(i64, i64)>,
+    tags: Vec<LineDimensionTag>,
+    amount: Money,
+}
+
+fn income_groups(lines: &[crate::DocumentLine]) -> Vec<(i64, Vec<LineDimensionTag>, Money)> {
+    let mut groups: Vec<IncomeGroup> = Vec::new();
+    for line in lines {
+        if line.amount.is_zero() {
+            continue;
+        }
+        let mut key: Vec<(i64, i64)> = line
+            .dimensions
+            .iter()
+            .map(|tag| (tag.dimension_id, tag.value_id))
+            .collect();
+        key.sort_unstable();
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|group| group.account_id == line.account_id && group.key == key)
+        {
+            group.amount = group.amount + line.amount;
+        } else {
+            groups.push(IncomeGroup {
+                account_id: line.account_id,
+                key,
+                tags: line.dimensions.clone(),
+                amount: line.amount,
+            });
+        }
+    }
+    groups
+        .into_iter()
+        .map(|group| (group.account_id, group.tags, group.amount))
+        .collect()
+}
+
 pub(crate) fn build_revenue_tax_lines(
     lines: &mut Vec<NewLine>,
     draft: &crate::Document,
@@ -679,32 +720,31 @@ pub(crate) fn build_revenue_tax_lines(
     book_units: MinorUnits,
 ) -> Result<()> {
     let mut sum_func = Decimal::ZERO;
-    let mut primary_income: Option<(i64, Decimal, Decimal)> = None;
-    for (account, amount) in
-        crate::posting::group(draft.lines.iter().map(|l| (l.account_id, l.amount)))
-    {
-        if amount.is_zero() {
-            continue;
-        }
+    let mut primary_income: Option<(i64, Vec<LineDimensionTag>, Decimal, Decimal)> = None;
+    for (account, tags, amount) in income_groups(&draft.lines) {
         if is_book {
             sum_func += amount.amount();
-            lines.push(if credit {
+            let line = if credit {
                 NewLine::debit(account, amount)
             } else {
                 NewLine::credit(account, amount)
-            });
+            };
+            lines.push(line.tagged(tags));
         } else {
             let func_amount = Money::convert(amount.amount(), rate, book_units)
                 .map_err(|e| invalid("exchange_rate", e.to_string()))?;
-            let candidate = (account, func_amount.amount(), amount.amount());
+            let candidate = (account, tags.clone(), func_amount.amount(), amount.amount());
             if primary_income
-                .is_none_or(|(_, best_f, best_t)| (candidate.1, candidate.2) > (best_f, best_t))
+                .as_ref()
+                .is_none_or(|(_, _, best_f, best_t)| {
+                    (candidate.2, candidate.3) > (*best_f, *best_t)
+                })
             {
                 primary_income = Some(candidate);
             }
             if !func_amount.is_zero() {
                 sum_func += func_amount.amount();
-                lines.push(if credit {
+                let line = if credit {
                     NewLine::foreign_debit(
                         account,
                         &draft.currency_code,
@@ -720,7 +760,8 @@ pub(crate) fn build_revenue_tax_lines(
                         amount.amount(),
                         func_amount,
                     )
-                });
+                };
+                lines.push(line.tagged(tags));
             }
         }
     }
@@ -769,23 +810,17 @@ pub(crate) fn build_revenue_tax_lines(
         }
         let diff = func_tot.amount() - sum_func;
         if !diff.is_zero() {
-            let income_acct = primary_income
-                .map(|(id, _, _)| id)
-                .unwrap_or(draft.lines[0].account_id);
+            let (income_acct, income_tags) = match primary_income {
+                Some((id, tags, _, _)) => (id, tags),
+                None => (draft.lines[0].account_id, draft.lines[0].dimensions.clone()),
+            };
             let adj = Money::new(diff.abs(), book_units).map_err(|_| Error::Internal)?;
-            if diff > Decimal::ZERO {
-                lines.push(if credit {
-                    NewLine::debit(income_acct, adj)
-                } else {
-                    NewLine::credit(income_acct, adj)
-                });
+            let line = if (diff > Decimal::ZERO) == credit {
+                NewLine::debit(income_acct, adj)
             } else {
-                lines.push(if credit {
-                    NewLine::credit(income_acct, adj)
-                } else {
-                    NewLine::debit(income_acct, adj)
-                });
-            }
+                NewLine::credit(income_acct, adj)
+            };
+            lines.push(line.tagged(income_tags));
         }
     }
     Ok(())

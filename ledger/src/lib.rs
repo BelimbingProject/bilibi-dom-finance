@@ -106,9 +106,10 @@ pub use contributions::{
 };
 pub use conversion::OpeningContext;
 pub use dimensions::{
-    evaluate_account_rules, validate_line_dimensions_pure, AccountDimensionRequirement, Dimension,
-    DimensionChange, DimensionRequirement, DimensionRule, DimensionRuleChange, DimensionRuleTarget,
-    DimensionSummary, DimensionValue, DimensionValueChange, LineDimensionTag, NewDimension,
+    evaluate_account_rules, parse_dimension_tags, validate_line_dimensions_pure,
+    AccountDimensionRequirement, Dimension, DimensionChange, DimensionRequirement, DimensionRule,
+    DimensionRuleChange, DimensionRuleTarget, DimensionSummary, DimensionValue,
+    DimensionValueChange, LineDimensionAssignment, LineDimensionTag, NewDimension,
     NewDimensionRule, NewDimensionValue, DEFAULT_RULE_PRIORITY,
 };
 pub use evidence::EvidencePage;
@@ -166,6 +167,7 @@ inventory::submit! {
             ("finance-ledger-016-exchange-rates", include_str!("../migrations/016-exchange-rates.sql")),
             ("finance-ledger-017-line-transaction-currency", include_str!("../migrations/017-line-transaction-currency.sql")),
             ("finance-ledger-018-analytical-dimensions", include_str!("../migrations/018-analytical-dimensions.sql")),
+            ("finance-ledger-019-line-dimensions", include_str!("../migrations/019-line-dimensions.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
@@ -606,6 +608,9 @@ pub struct NewLine {
     pub exchange_rate: Option<rust_decimal::Decimal>,
     pub transaction_debit: Option<rust_decimal::Decimal>,
     pub transaction_credit: Option<rust_decimal::Decimal>,
+    /// Active dimension values for this line. Empty when the line has none.
+    /// Checked against the account's requirement rules when the line posts.
+    pub dimensions: Vec<LineDimensionTag>,
 }
 impl NewLine {
     pub fn debit(account_id: i64, amount: Money) -> Self {
@@ -618,6 +623,7 @@ impl NewLine {
             exchange_rate: None,
             transaction_debit: None,
             transaction_credit: None,
+            dimensions: Vec::new(),
         }
     }
     pub fn credit(account_id: i64, amount: Money) -> Self {
@@ -630,7 +636,13 @@ impl NewLine {
             exchange_rate: None,
             transaction_debit: None,
             transaction_credit: None,
+            dimensions: Vec::new(),
         }
+    }
+    /// Replaces this line's analytical dimension tags.
+    pub fn tagged(mut self, tags: impl IntoIterator<Item = LineDimensionTag>) -> Self {
+        self.dimensions = tags.into_iter().collect();
+        self
     }
     pub fn foreign_debit(
         account_id: i64,
@@ -648,6 +660,7 @@ impl NewLine {
             exchange_rate: Some(exchange_rate),
             transaction_debit: Some(transaction_amount),
             transaction_credit: None,
+            dimensions: Vec::new(),
         }
     }
     pub fn foreign_credit(
@@ -666,6 +679,7 @@ impl NewLine {
             exchange_rate: Some(exchange_rate),
             transaction_debit: None,
             transaction_credit: Some(transaction_amount),
+            dimensions: Vec::new(),
         }
     }
     pub fn described(mut self, description: impl Into<String>) -> Self {
@@ -711,6 +725,9 @@ pub struct EntryLine {
     pub transaction_debit: Money,
     pub transaction_credit: Money,
     pub description: Option<String>,
+    /// Dimension values stored on this line, in dimension-code order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<LineDimensionAssignment>,
 }
 /// A posted entry with its lines, as the database stored it. The number and
 /// time are the database's; `reversed_by_entry_id` names the later entry that
@@ -2756,6 +2773,7 @@ impl Ledger {
             None,
             entries::Inactive::Listed(&[]),
             line_currency::CurrencyPolicy::CurrentOnly,
+            true,
         )
         .await?
         .map_err(LedgerError::Invalid)?;
@@ -2844,6 +2862,7 @@ impl Ledger {
             None,
             entries::Inactive::Listed(&[]),
             line_currency::CurrencyPolicy::AllowWithdrawn,
+            true,
         )
         .await?
         .map_err(LedgerError::Invalid)?;
@@ -3650,7 +3669,10 @@ impl Ledger {
     /// year's last day, that brings every income and expense account's
     /// balance for the year to zero against the company's retained-earnings
     /// account (`NoRetainedEarningsAccount` until an active equity account is
-    /// designated), then closes the year and every period of it still open.
+    /// designated). Each of those lines keeps the dimension values of the
+    /// balance it closes, and the entry is checked like any other posting.
+    /// Reopening copies those values onto the reversal. The close then closes
+    /// the year and every period of it still open.
     /// A year with no income or expense balance closes with no entry. The
     /// previous year must be closed first (`EarlierPeriodOpen`). Closing a
     /// closed year again returns it unchanged; only
@@ -3726,19 +3748,13 @@ impl Ledger {
         let closing = if balances.is_empty() {
             None
         } else {
-            let profit_or_loss: rust_decimal::Decimal = balances.iter().map(|(_, net)| *net).sum();
-            let mut lines: Vec<NewLine> =
-                balances.iter().map(|(id, net)| side(*id, -*net)).collect();
-            if !profit_or_loss.is_zero() {
-                lines.push(side(account.id, profit_or_loss));
-            }
             let new = NewEntry {
                 entry_date: year.end_date,
                 description: close.description.clone().unwrap_or_else(|| {
                     format!("Close fiscal year {} to {}", year.start_date, year.end_date)
                 }),
                 reference: close.reference.clone(),
-                lines,
+                lines: closing_lines(&balances, account.id),
             };
             Some(
                 entries::validate(
@@ -3750,6 +3766,7 @@ impl Ledger {
                     None,
                     entries::Inactive::Any,
                     line_currency::CurrencyPolicy::AllowWithdrawn,
+                    true,
                 )
                 .await?
                 .map_err(LedgerError::Invalid)?,
@@ -4172,6 +4189,7 @@ async fn prepare_post(
         options.owner.as_ref(),
         entries::Inactive::Listed(&options.settlement_account_ids),
         currency_policy,
+        true,
     )
     .await?
     .map_err(LedgerError::Invalid)?;
@@ -4222,6 +4240,7 @@ async fn prepare_reverse(
         None,
         entries::Inactive::Any,
         line_currency::CurrencyPolicy::AllowWithdrawn,
+        false,
     )
     .await?;
     let valid = if reversal.entry_date < original.entry_date {
@@ -4323,6 +4342,7 @@ fn entry_changes(posted: entries::Inserted) -> Vec<Change> {
         old: serde_json::Value::Null,
         new: json,
     }));
+    changes.extend(posted.dimension_changes);
     changes
 }
 
@@ -4342,6 +4362,23 @@ pub(crate) fn same_person(one: (i64, Option<i64>), other: (i64, Option<i64>)) ->
     mine.iter()
         .flatten()
         .any(|person| theirs.iter().flatten().any(|other| other == person))
+}
+
+/// Reverses each closed income or expense balance, keeping that balance's
+/// dimension tags, and posts the year's net to retained earnings. That plug
+/// carries no tags: it is not itself a closed balance.
+fn closing_lines(balances: &[periods::ClosingBalance], retained_id: i64) -> Vec<NewLine> {
+    let profit_or_loss: rust_decimal::Decimal = balances.iter().map(|balance| balance.net).sum();
+    let mut lines: Vec<NewLine> = balances
+        .iter()
+        .map(|balance| {
+            side(balance.account_id, -balance.net).tagged(balance.dimensions.iter().copied())
+        })
+        .collect();
+    if !profit_or_loss.is_zero() {
+        lines.push(side(retained_id, profit_or_loss));
+    }
+    lines
 }
 
 /// A positive net is a debit, a negative one a credit.

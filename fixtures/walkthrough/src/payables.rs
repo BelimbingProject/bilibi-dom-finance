@@ -76,6 +76,8 @@ fn draft(vendor: i64, number: &str, expense: i64, tax: i64, units: MinorUnits) -
             external_order_line_id: Some("caller-order-17".into()),
             order_line_id: None,
             quantity: None,
+
+            dimensions: Vec::new(),
         }],
         tax_lines: None,
     }

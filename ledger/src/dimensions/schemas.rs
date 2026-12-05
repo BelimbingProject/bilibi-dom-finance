@@ -193,7 +193,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/ledger.dimension_op
         Operation {
             key: "finance.ledger.dimension.evaluate",
             title: "Evaluate dimension requirements for an account",
-            summary: "Preview configured active dimension requirements (required, optional, forbidden) for an account_id or explicit account_code and account_type, and optionally check candidate tags against the catalog. Configuration preview only; posting paths do not yet enforce or store dimension tags.",
+            summary: "Preview configured active dimension requirements (required, optional, forbidden) for an account_id or explicit account_code and account_type, and optionally check candidate tags. Posting runs the same check and stores the tags on the line.",
             keywords: &["dimension", "evaluate", "required", "validate"],
             capability: VIEW,
             input: evaluate_schema,
@@ -241,7 +241,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/ledger.dimension_op
         Operation {
             key: "finance.ledger.dimension.value.update",
             title: "Change a dimension value",
-            summary: "Rename, describe, or activate/deactivate a dimension value in the catalog without deleting the row (not yet enforced or stored on postings).",
+            summary: "Rename, describe, or activate/deactivate a dimension value without deleting the row. Deactivating a value stops it being chosen on a new posting.",
             keywords: &["dimension", "value", "deactivate"],
             capability: MANAGE_DIMENSIONS,
             input: value_update_schema,
@@ -253,7 +253,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/ledger.dimension_op
         Operation {
             key: "finance.ledger.dimension.rule.create",
             title: "Create a dimension rule",
-            summary: "Add an account-type or inclusive account-code-range rule marking an active dimension required, optional, or forbidden in the configuration catalog (not yet enforced on postings).",
+            summary: "Add an account-type or inclusive account-code-range rule marking an active dimension required, optional, or forbidden. The rule is checked when a line posts.",
             keywords: &["dimension", "rule", "account range"],
             capability: MANAGE_DIMENSIONS,
             input: rule_create_schema,
@@ -293,6 +293,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/ledger.dimension_op
         summary: "Configurable company dimensions, permanent values, account-range or account-type rules, and requirement evaluation.",
         keywords: &["dimension", "cost center", "department", "project", "rule"],
         capability: VIEW,
-        body: "Configuration catalog only: analytical dimensions, values, and account rules are not yet applied to, enforced on, or stored on journal, entry, or subledger postings. Use an explicit company_id on every operation. Read finance.ledger.dimension.list first, or dimension.get for one dimension's values and rules. Create company dimensions (such as cost_center, department, or project) with dimension.create and update label, description, or is_active with dimension.update; codes are permanent and rows are never deleted. Add values under an active dimension with dimension.value.create and rename or deactivate them with dimension.value.update (deactivating marks a value inactive in the catalog without deleting it; posting paths do not yet enforce or store values). Configure account rules with dimension.rule.create/.update/.delete targeting either account_kind (asset, liability, equity, income, expense) or an inclusive account_code_from..account_code_to range (from <= to), with requirement required, optional, or forbidden and priority 1..10000. Each dimension allows at most one rule per account_kind and non-overlapping code ranges; when both a kind rule and a code range match an account, higher priority wins (code range wins on equal priority). Call dimension.evaluate with account_id (or account_code + account_type) and optional tags to preview effective rule configuration and check candidate tags against the catalog.",
+        body: "Posting lines can carry one active value of each dimension. Requirement rules are checked when the line posts. A reversal keeps the original values. Use an explicit company_id on every operation. Read finance.ledger.dimension.list first, or dimension.get for one dimension's values and rules. Create company dimensions (such as cost_center, department, or project) with dimension.create and update label, description, or is_active with dimension.update; codes are permanent and rows are never deleted. Add values under an active dimension with dimension.value.create and rename or deactivate them with dimension.value.update (deactivating a value stops it being chosen on a new posting; a reversal keeps a value that was active when the original line posted). Configure account rules with dimension.rule.create/.update/.delete targeting either account_kind (asset, liability, equity, income, expense) or an inclusive account_code_from..account_code_to range (from <= to), with requirement required, optional, or forbidden and priority 1..10000. Each dimension allows at most one rule per account_kind and non-overlapping code ranges; when both a kind rule and a code range match an account, higher priority wins (code range wins on equal priority). Call dimension.evaluate with account_id (or account_code + account_type) and optional tags to preview effective rule configuration and check candidate tags against the catalog.",
     }],
 }) }

@@ -7,8 +7,8 @@
 //! facade decides each refusal first, in these words, from [`State`]. The
 //! facade authorizes and holds the company lock; these run inside it.
 use crate::{
-    ClosingAction, ClosingEvent, FieldError, FiscalYear, NewFiscalYear, Period, PeriodStatus,
-    YearStatus,
+    ClosingAction, ClosingEvent, FieldError, FiscalYear, LineDimensionTag, NewFiscalYear, Period,
+    PeriodStatus, YearStatus,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Result};
@@ -430,23 +430,45 @@ pub(crate) async fn date_refusal(
     })
 }
 
+/// One income or expense account's net for the year, with the dimension
+/// values shared by the lines that make that net.
+pub(crate) struct ClosingBalance {
+    pub account_id: i64,
+    pub net: Decimal,
+    pub dimensions: Vec<LineDimensionTag>,
+}
+
 /// Each income and expense account's net (debits less credits) over the
-/// year's dates, by code, leaving out the accounts at zero. Earlier closing
-/// entries and their reversals cancel out.
+/// year's dates, split by the line's dimension values and ordered by account
+/// code, leaving out the groups at zero. Earlier closing entries and their
+/// reversals cancel out when they carry the same values.
 pub(crate) async fn closing_balances(
     client: &dyn OperationClient,
     tenant: i64,
     company_id: i64,
     year: &FiscalYear,
-) -> Result<Vec<(i64, Decimal)>> {
+) -> Result<Vec<ClosingBalance>> {
     let rows = client
         .query(
-            "SELECT a.id, sum(l.debit) - sum(l.credit) FROM finance_ledger_entry_lines l \
-             JOIN finance_ledger_entries e ON e.id = l.entry_id \
-             JOIN finance_ledger_accounts a ON a.id = l.account_id \
-             WHERE l.tenant_id=$1 AND l.company_id=$2 AND a.account_type IN ('income','expense') \
-             AND e.entry_date BETWEEN $3::text::date AND $4::text::date \
-             GROUP BY a.id, a.code ORDER BY a.code",
+            "SELECT account_id, dimensions, sum(net) FROM ( \
+               SELECT a.id AS account_id, a.code AS code, l.debit - l.credit AS net, \
+                      COALESCE(( \
+                        SELECT jsonb_agg(jsonb_build_object( \
+                                 'dimension_id', d.dimension_id, \
+                                 'value_id', d.dimension_value_id) \
+                                 ORDER BY d.dimension_id) \
+                        FROM finance_ledger_entry_line_dimensions d \
+                        WHERE d.entry_line_id = l.id AND d.company_id = l.company_id \
+                      ), '[]'::jsonb) AS dimensions \
+               FROM finance_ledger_entry_lines l \
+               JOIN finance_ledger_entries e ON e.id = l.entry_id \
+               JOIN finance_ledger_accounts a ON a.id = l.account_id \
+               WHERE l.tenant_id=$1 AND l.company_id=$2 \
+                 AND a.account_type IN ('income','expense') \
+                 AND e.entry_date BETWEEN $3::text::date AND $4::text::date \
+             ) lines \
+             GROUP BY account_id, code, dimensions \
+             ORDER BY code, dimensions",
             &[
                 &tenant,
                 &company_id,
@@ -455,11 +477,21 @@ pub(crate) async fn closing_balances(
             ],
         )
         .await?;
-    Ok(rows
-        .iter()
-        .map(|row| (row.get::<_, i64>(0), row.get::<_, Decimal>(1)))
-        .filter(|(_, net)| !net.is_zero())
-        .collect())
+    let mut balances = Vec::new();
+    for row in &rows {
+        let net: Decimal = row.get(2);
+        if net.is_zero() {
+            continue;
+        }
+        let dimensions =
+            serde_json::from_value(row.get(1)).map_err(|_| bilibi_database::Error::Internal)?;
+        balances.push(ClosingBalance {
+            account_id: row.get(0),
+            net,
+            dimensions,
+        });
+    }
+    Ok(balances)
 }
 
 /// The SQL condition that leaves out year-end closing entries and their

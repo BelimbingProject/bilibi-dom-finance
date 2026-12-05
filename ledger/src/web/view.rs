@@ -122,6 +122,16 @@ pub(crate) struct Line {
     #[serde(default)]
     pub transaction_credit: String,
     pub description: Option<String>,
+    #[serde(default)]
+    pub dimensions: Vec<LineDimension>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct LineDimension {
+    pub dimension_id: i64,
+    pub value_id: i64,
+    pub dimension_name: String,
+    pub value_name: String,
 }
 
 fn default_currency_units() -> u8 {

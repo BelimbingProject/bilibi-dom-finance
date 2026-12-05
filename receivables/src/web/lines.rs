@@ -20,6 +20,7 @@ use bilibi_ui::{
 };
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 /// The most lines one document takes from a page.
 const MAX_LINES: usize = 100;
@@ -51,6 +52,22 @@ const ROLES: [columns::Role; 4] = [
     },
 ];
 
+/// One active analytical dimension and the values a line may carry.
+#[derive(Clone)]
+pub(super) struct DimensionOffer {
+    pub id: i64,
+    pub name: String,
+    pub values: Vec<DimensionValueOffer>,
+}
+
+/// One active value of a dimension, shown name first with its code.
+#[derive(Clone)]
+pub(super) struct DimensionValueOffer {
+    pub id: i64,
+    pub name: String,
+    pub code: String,
+}
+
 #[derive(Clone, Default)]
 struct Row {
     id: u32,
@@ -59,6 +76,8 @@ struct Row {
     unit_price: String,
     account: String,
     tax: String,
+    /// Chosen value id for each dimension, as the combobox posted it.
+    tags: BTreeMap<i64, String>,
 }
 
 impl Row {
@@ -80,6 +99,7 @@ pub(super) struct Lines {
     pasting: bool,
     paste: String,
     note: Option<(StatusKind, String)>,
+    offers: Vec<DimensionOffer>,
 }
 
 /// A typed figure: plain or with thousands commas, never negative.
@@ -99,6 +119,7 @@ impl Lines {
             pasting: false,
             paste: String::new(),
             note: None,
+            offers: Vec::new(),
         };
         lines.add();
         lines
@@ -120,9 +141,17 @@ impl Lines {
                     .tax_code_id
                     .map(|id| id.to_string())
                     .unwrap_or_default();
+                for tag in &line.dimensions {
+                    row.tags.insert(tag.dimension_id, tag.value_id.to_string());
+                }
             }
         }
         lines
+    }
+
+    /// The active dimensions the line comboboxes offer.
+    pub(super) fn set_offers(&mut self, offers: Vec<DimensionOffer>) {
+        self.offers = offers;
     }
 
     fn add(&mut self) {
@@ -166,6 +195,15 @@ impl Lines {
                 "unit_price" => row.unit_price = text,
                 "account_id" => row.account = text,
                 "tax_code_id" => row.tax = text,
+                field if field.starts_with("dim_") => {
+                    if let Ok(id) = field.trim_start_matches("dim_").parse::<i64>() {
+                        if text.trim().is_empty() {
+                            row.tags.remove(&id);
+                        } else {
+                            row.tags.insert(id, text);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -219,6 +257,18 @@ impl Lines {
             if let Ok(id) = row.tax.parse::<i64>() {
                 line["tax_code_id"] = json!(id);
             }
+            let tags: Vec<Value> = row
+                .tags
+                .iter()
+                .filter_map(|(dimension_id, value)| {
+                    let value_id = value.parse::<i64>().ok()?;
+                    (value_id > 0)
+                        .then(|| json!({"dimension_id": dimension_id, "value_id": value_id}))
+                })
+                .collect();
+            if !tags.is_empty() {
+                line["dimensions"] = json!(tags);
+            }
             lines.push(line);
         }
         json!(lines)
@@ -246,6 +296,13 @@ impl Lines {
                         format!("Line {} {}", n + 1, label.to_lowercase()),
                     ));
                 }
+            }
+            if let (Some(offer), Some(path)) = (self.offers.first(), self.path(row, "dimensions")) {
+                labels.push((
+                    path,
+                    format!("receivables-line-dim-{}-{}", offer.id, row.id),
+                    format!("Line {} {}", n + 1, offer.name.to_lowercase()),
+                ));
             }
         }
         labels
@@ -434,6 +491,31 @@ impl Lines {
                     .attr("inputmode", "decimal")
                     .attr("data-debounce", "400")
             };
+            let mut dimensions = Html::EMPTY;
+            for offer in &self.offers {
+                let selected = row.tags.get(&offer.id).map(String::as_str).unwrap_or("");
+                let mut options: Vec<Choice> = offer
+                    .values
+                    .iter()
+                    .map(|value| Choice::new(&value.name, value.id.to_string()).detail(&value.code))
+                    .collect();
+                if !selected.is_empty() && options.iter().all(|choice| choice.value != selected) {
+                    options.insert(0, Choice::new(selected, selected));
+                }
+                dimensions.push(&render(
+                    Combobox::new(
+                        format!("receivables-line-dim-{}-{}", offer.id, row.id),
+                        format!("{FORM}[dim_{}_{}]", offer.id, row.id),
+                    )
+                    .label(&offer.name)
+                    .aria_label(&offer.name)
+                    .placeholder("None")
+                    .wrapper_class("mb-0")
+                    .options(options)
+                    .value(selected)
+                    .errors(under("dimensions", &offer.name)),
+                )?);
+            }
             let amounts = places.and_then(|places| Self::amounts(row, taxes, places));
             match amounts {
                 Some((amount, tax, code)) => {
@@ -475,6 +557,7 @@ impl Lines {
                         .prompt("No tax")
                         .options(tax_choices.clone()),
                 )?,
+                dimensions,
                 amount: amounts.map_or_else(|| "—".into(), |(amount, ..)| figures.decimal(amount)),
                 remove: render(IconButton {
                     title: "Remove line",
@@ -591,9 +674,75 @@ impl Lines {
     }
 }
 
+/// Active dimensions and their active values, through the ledger's catalog
+/// contracts. A person who cannot read the catalog still records the document;
+/// the line then carries no tags.
+pub(super) async fn dimension_offers(
+    pages: &super::Pages,
+    db: &mut bilibi_database::Db,
+    scope: &bilibi_tenancy::Scope,
+) -> Result<Vec<DimensionOffer>> {
+    let listed = match pages
+        .read(db, scope, "finance.ledger.dimension.list", json!({}))
+        .await
+    {
+        Ok(value) => value,
+        Err(bilibi_database::Error::Forbidden | bilibi_database::Error::Unauthorized) => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
+    let mut offers = Vec::new();
+    for record in listed["records"].as_array().into_iter().flatten() {
+        if record["is_active"] != json!(true) {
+            continue;
+        }
+        let Some(id) = record["id"].as_i64() else {
+            continue;
+        };
+        let detail = match pages
+            .read(
+                db,
+                scope,
+                "finance.ledger.dimension.get",
+                json!({"dimension_id": id}),
+            )
+            .await
+        {
+            Ok(value) => value,
+            Err(bilibi_database::Error::Forbidden | bilibi_database::Error::Unauthorized) => {
+                return Ok(offers);
+            }
+            Err(error) => return Err(error),
+        };
+        let mut values = Vec::new();
+        for row in detail["values"].as_array().into_iter().flatten() {
+            if row["is_active"] != json!(true) {
+                continue;
+            }
+            let Some(value_id) = row["id"].as_i64() else {
+                continue;
+            };
+            values.push(DimensionValueOffer {
+                id: value_id,
+                name: row["name"].as_str().unwrap_or("Value").to_owned(),
+                code: row["code"].as_str().unwrap_or("").to_owned(),
+            });
+        }
+        values.sort_by(|left, right| left.name.cmp(&right.name));
+        offers.push(DimensionOffer {
+            id,
+            name: record["name"].as_str().unwrap_or("Dimension").to_owned(),
+            values,
+        });
+    }
+    offers.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(offers)
+}
+
 #[derive(Template)]
 #[template(
-    source = r#"<div id="receivables-line-{{ id }}" class="grid grid-cols-1 items-start gap-2 sm:grid-cols-4{% if !first %} mt-3 border-t border-line pt-3{% endif %}"><div class="sm:col-span-2">{{ description|safe }}</div>{{ quantity|safe }}{{ unit_price|safe }}<div class="sm:col-span-2">{{ account|safe }}</div>{{ tax|safe }}<div class="flex items-center justify-between gap-2 pt-2 text-sm"><span class="text-ink-muted">Amount</span><span class="flex items-center gap-2"><span id="receivables-line-amount-{{ id }}" class="font-medium tabular-nums">{{ amount }}</span>{{ remove|safe }}</span></div></div>"#,
+    source = r#"<div id="receivables-line-{{ id }}" class="grid grid-cols-1 items-start gap-2 sm:grid-cols-4{% if !first %} mt-3 border-t border-line pt-3{% endif %}"><div class="sm:col-span-2">{{ description|safe }}</div>{{ quantity|safe }}{{ unit_price|safe }}<div class="sm:col-span-2">{{ account|safe }}</div>{{ tax|safe }}{% if !dimensions.is_empty() %}<div class="sm:col-span-4 grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ dimensions|safe }}</div>{% endif %}<div class="flex items-center justify-between gap-2 pt-2 text-sm sm:col-span-4"><span class="text-ink-muted">Amount</span><span class="flex items-center gap-2"><span id="receivables-line-amount-{{ id }}" class="font-medium tabular-nums">{{ amount }}</span>{{ remove|safe }}</span></div></div>"#,
     ext = "html"
 )]
 struct LineRow {
@@ -604,6 +753,7 @@ struct LineRow {
     unit_price: Html,
     account: Html,
     tax: Html,
+    dimensions: Html,
     amount: String,
     remove: Html,
 }

@@ -1487,6 +1487,8 @@ async fn seed_statutory_with_asset(
                 method: None,
                 life_months: None,
                 annual_rate: None,
+
+                dimensions: Vec::new(),
             },
         )
         .await?;
@@ -2236,6 +2238,8 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
                         external_order_line_id: None,
                         order_line_id: None,
                         quantity: None,
+
+                        dimensions: Vec::new(),
                     }],
                     tax_lines: None,
                 },
@@ -2337,6 +2341,8 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
                         external_order_line_id: None,
                         order_line_id: None,
                         quantity: None,
+
+                        dimensions: Vec::new(),
                     }],
                     tax_lines: None,
                 },
@@ -2593,6 +2599,8 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
                     method: None,
                     life_months: None,
                     annual_rate: None,
+
+                    dimensions: Vec::new(),
                 },
             )
             .await?;

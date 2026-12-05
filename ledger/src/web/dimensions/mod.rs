@@ -180,7 +180,7 @@ impl Dimensions {
         let mut card_body = render(SectionHeading {
             id: "ledger-dimensions-check-heading",
             title: "Preview account rules",
-            description: "Pick an account to preview the configured requirement for each active dimension. Rules are catalog configuration only and are not yet enforced on or stored on postings.",
+            description: "Pick an account to preview the requirement each active dimension will check when a line posts.",
             ..SectionHeading::default()
         })?;
         card_body.push(&render(EvalPickerWrap {
@@ -304,7 +304,7 @@ impl Dimensions {
             kind: StatusKind::Info,
             class: "mb-3",
             body: Html::text(
-                "Configuration catalog only: dimensions, values and account rules are not yet applied to, enforced on or stored on postings.",
+                "Posting lines can carry one active value of each dimension. Requirement rules are checked when the line posts. A reversal keeps the original values.",
             ),
         })?);
 

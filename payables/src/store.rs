@@ -170,6 +170,9 @@ pub(crate) async fn taxes(
 ) -> DbResult<Vec<TaxCode>> {
     Ok(c.query("SELECT id,code,name,rate,account_id,active FROM finance_payables_tax_codes WHERE tenant_id=$1 AND company_id=$2 ORDER BY code",&[&tenant,&company]).await?.iter().map(|r| TaxCode {id:r.get(0),code:r.get(1),name:r.get(2),rate:r.get(3),account_id:r.get(4),active:r.get(5)}).collect())
 }
+fn dimension_tags(value: Value) -> DbResult<Vec<bilibi_finance_ledger::LineDimensionTag>> {
+    bilibi_finance_ledger::parse_dimension_tags(Some(&value)).map_err(|_| Error::Invalid)
+}
 pub(crate) fn money(d: Decimal) -> DbResult<Money> {
     Money::new(
         d,
@@ -228,8 +231,8 @@ pub(crate) async fn document_record(
     let Some(row)=c.query_opt("SELECT to_jsonb(d) FROM finance_payables_documents d WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await? else {return Ok(None)};
     let v: Value = row.get(0);
     let mut lines = Vec::new();
-    for r in c.query("SELECT id,line_number,description,account_id,amount,functional_amount,tax_code_id,external_order_line_id,order_line_id,quantity FROM finance_payables_document_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await? {
-        lines.push(DocumentLine {id:r.get(0),line_number:r.get(1),description:r.get(2),account_id:r.get(3),amount:money(r.get(4))?,functional_amount:money(r.get(5))?,tax_code_id:r.get(6),external_order_line_id:r.get(7),order_line_id:r.get(8),quantity:r.get(9)});
+    for r in c.query("SELECT id,line_number,description,account_id,amount,functional_amount,tax_code_id,external_order_line_id,order_line_id,quantity,dimensions FROM finance_payables_document_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await? {
+        lines.push(DocumentLine {id:r.get(0),line_number:r.get(1),description:r.get(2),account_id:r.get(3),amount:money(r.get(4))?,functional_amount:money(r.get(5))?,tax_code_id:r.get(6),external_order_line_id:r.get(7),order_line_id:r.get(8),quantity:r.get(9),dimensions:dimension_tags(r.get(10))?});
     }
     let mut tax_lines = Vec::new();
     for r in c.query("SELECT id,line_number,tax_code_id,tax_code,rate,account_id,taxable_amount,tax_amount,functional_taxable_amount,functional_tax_amount FROM finance_payables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await? {

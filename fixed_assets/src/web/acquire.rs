@@ -4,6 +4,7 @@
 use super::{input::Draft, *};
 use crate::{AcquisitionSource, Category, SourceKind};
 use bilibi_ui::{Choice, InputKind};
+use serde_json::json;
 
 pub(super) struct Acquire {
     pub draft: Draft,
@@ -12,6 +13,19 @@ pub(super) struct Acquire {
     /// The revision `sources` were read for.
     sources_for: Option<i64>,
     alert: String,
+    dimensions: Vec<DimensionOffer>,
+}
+
+struct DimensionOffer {
+    id: i64,
+    name: String,
+    values: Vec<DimensionValueOffer>,
+}
+
+struct DimensionValueOffer {
+    id: i64,
+    name: String,
+    code: String,
 }
 
 /// A purchase as the combobox stores it: `bill:12:1` or `entry:40:2`.
@@ -52,6 +66,7 @@ impl Acquire {
             sources: Vec::new(),
             sources_for: None,
             alert: String::new(),
+            dimensions: dimension_offers(db, pages, s).await,
         };
         this.load_sources(db, pages, s).await?;
         Ok(this)
@@ -116,7 +131,8 @@ impl Acquire {
     /// The person changed a field: read the purchases of a newly chosen
     /// category, drop a purchase it no longer lists, and fill the
     /// description and in-service date from a newly chosen purchase when the
-    /// person has not typed their own.
+    /// person has not typed their own. Choosing a different purchase clears
+    /// leftover dimension picks and fills that purchase line's tags.
     pub(super) async fn change(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -125,6 +141,7 @@ impl Acquire {
         v: &serde_json::Value,
     ) -> crate::Result<()> {
         let before = self.source().cloned();
+        let before_key = before.as_ref().map(key);
         let mut posted = Draft::posted(v);
         if let Some(previous) = &before {
             for (field, filled) in [
@@ -139,10 +156,19 @@ impl Acquire {
         self.draft = posted;
         self.alert.clear();
         self.load_sources(db, pages, s).await?;
-        if self.source().is_none() {
+        let chosen = self.source().cloned();
+        if chosen.is_none() {
             self.draft.values.remove("source");
+            clear_dimension_fields(&mut self.draft);
         }
-        if let Some(chosen) = self.source().cloned() {
+        if let Some(chosen) = chosen {
+            let chosen_key = key(&chosen);
+            // A different purchase must not keep the previous purchase's picks.
+            // The new purchase's own tags fill the comboboxes.
+            if before_key.as_deref() != Some(chosen_key.as_str()) {
+                clear_dimension_fields(&mut self.draft);
+                prefill_dimensions(&mut self.draft, &chosen);
+            }
             if self.draft.value("description").trim().is_empty() {
                 self.draft
                     .values
@@ -373,6 +399,44 @@ impl Acquire {
             )
             .hint("What it will be worth at the end of its life. Leave empty for none."),
         ];
+        let mut fields = fields;
+        for (index, offer) in self.dimensions.iter().enumerate() {
+            let key = format!("dim_{}_id", offer.id);
+            let selected = d.value(&key);
+            let mut options: Vec<Choice> = offer
+                .values
+                .iter()
+                .map(|value| Choice::new(&value.name, value.id.to_string()).detail(&value.code))
+                .collect();
+            if !selected.is_empty() && options.iter().all(|choice| choice.value != selected) {
+                options.insert(0, Choice::new(selected, selected));
+            }
+            let mut messages: Vec<String> = d
+                .errors
+                .iter()
+                .filter(|error| error.field == key)
+                .map(|error| error.message.clone())
+                .collect();
+            if index == 0 {
+                messages.extend(
+                    d.errors
+                        .iter()
+                        .filter(|error| error.field == "dimensions")
+                        .map(|error| error.message.clone()),
+                );
+            }
+            let mut field = d
+                .field(&key, &offer.name, InputKind::Select, false, "asset")
+                .options(options)
+                .placeholder("None")
+                .errors(messages);
+            if index == 0 {
+                field = field.hint(
+                    "Leave a dimension blank to keep that purchase-line value. Filling one replaces only that dimension. A reversal keeps the stored values.",
+                );
+            }
+            fields.push(field);
+        }
         Dialog {
             id: "asset-modal",
             title: "New fixed asset",
@@ -389,5 +453,87 @@ impl Acquire {
         }
         .render()
     }
+}
+
+fn clear_dimension_fields(draft: &mut Draft) {
+    draft
+        .values
+        .retain(|key, _| !(key.starts_with("dim_") && key.ends_with("_id")));
+}
+
+fn prefill_dimensions(draft: &mut Draft, source: &AcquisitionSource) {
+    for tag in &source.dimensions {
+        draft.values.insert(
+            format!("dim_{}_id", tag.dimension_id),
+            tag.value_id.to_string(),
+        );
+    }
+}
+
+/// Active dimensions and their active values. A refused catalog read leaves
+/// registration without tag choices; an empty choice keeps the purchase line's values.
+async fn dimension_offers(
+    db: &mut bilibi_database::Db,
+    pages: &Pages,
+    s: &Scope,
+) -> Vec<DimensionOffer> {
+    let Some(company_id) = company(s) else {
+        return Vec::new();
+    };
+    let Ok(listed) = pages
+        .contracts
+        .read(
+            db,
+            s,
+            "finance.ledger.dimension.list",
+            &json!({"company_id": company_id}),
+        )
+        .await
+    else {
+        return Vec::new();
+    };
+    let mut offers = Vec::new();
+    for record in listed["result"]["records"].as_array().into_iter().flatten() {
+        if record["is_active"] != json!(true) {
+            continue;
+        }
+        let Some(id) = record["id"].as_i64() else {
+            continue;
+        };
+        let Ok(detail) = pages
+            .contracts
+            .read(
+                db,
+                s,
+                "finance.ledger.dimension.get",
+                &json!({"company_id": company_id, "dimension_id": id}),
+            )
+            .await
+        else {
+            return offers;
+        };
+        let mut values = Vec::new();
+        for row in detail["result"]["values"].as_array().into_iter().flatten() {
+            if row["is_active"] != json!(true) {
+                continue;
+            }
+            let Some(value_id) = row["id"].as_i64() else {
+                continue;
+            };
+            values.push(DimensionValueOffer {
+                id: value_id,
+                name: row["name"].as_str().unwrap_or("Value").to_owned(),
+                code: row["code"].as_str().unwrap_or("").to_owned(),
+            });
+        }
+        values.sort_by(|left, right| left.name.cmp(&right.name));
+        offers.push(DimensionOffer {
+            id,
+            name: record["name"].as_str().unwrap_or("Dimension").to_owned(),
+            values,
+        });
+    }
+    offers.sort_by(|left, right| left.name.cmp(&right.name));
+    offers
 }
 use bilibi_finance_ledger::MinorUnits;

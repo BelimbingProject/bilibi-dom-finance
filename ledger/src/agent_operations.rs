@@ -513,6 +513,7 @@ impl Write {
                         None,
                         entries::Inactive::Listed(&[]),
                         policy,
+                        true,
                     )
                     .await?
                     .map_err(LedgerError::Invalid)?;
@@ -678,18 +679,13 @@ impl Write {
                 let closing = if balances.is_empty() {
                     None
                 } else {
-                    let net: rust_decimal::Decimal = balances.iter().map(|(_, n)| *n).sum();
-                    let mut lines: Vec<_> = balances.iter().map(|(id, n)| side(*id, -*n)).collect();
-                    if !net.is_zero() {
-                        lines.push(side(retained.id, net));
-                    }
                     let new = NewEntry {
                         entry_date: year.end_date,
                         description: opt_text(input, "description").unwrap_or_else(|| {
                             format!("Close fiscal year {} to {}", year.start_date, year.end_date)
                         }),
                         reference: opt_text(input, "reference"),
-                        lines,
+                        lines: closing_lines(&balances, retained.id),
                     };
                     Some(
                         entries::validate(
@@ -701,6 +697,7 @@ impl Write {
                             None,
                             entries::Inactive::Any,
                             line_currency::CurrencyPolicy::AllowWithdrawn,
+                            true,
                         )
                         .await?
                         .map_err(LedgerError::Invalid)?,
@@ -1495,7 +1492,8 @@ fn line_schema() -> Value {
                 "transaction_debit": string(25),
                 "transaction_credit": string(25),
                 "balance": balance(),
-                "description": string(500)
+                "description": string(500),
+                "dimensions": {"type":"array","description":"Active analytical dimension values for this line. Checked against the account's requirement rules when the journal is submitted and again when it posts.","items":{"type":"object","required":["dimension_id","value_id"],"properties":{"dimension_id":identifier(),"value_id":identifier()}}}
             }
         }
     })

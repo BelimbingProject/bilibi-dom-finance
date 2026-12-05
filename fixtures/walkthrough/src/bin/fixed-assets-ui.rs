@@ -658,6 +658,8 @@ async fn main() -> Outcome<()> {
                 method: None,
                 life_months: None,
                 annual_rate: None,
+
+                dimensions: Vec::new(),
             },
         )
         .await?;

@@ -213,16 +213,16 @@ impl Write {
                 "Add a permanent code value under this analytical dimension."
             }
             Self::UpdateValue => {
-                "Change the dimension value's label, description or active state in the catalog; values are never deleted. Posting paths do not yet enforce or store dimension values."
+                "Change the dimension value's label, description or active state. Values are never deleted. Deactivating a value stops it being chosen on a new posting. A reversal keeps a value that was active when the original line posted."
             }
             Self::CreateRule => {
-                "Add an account-type or account-code-range rule marking this dimension required, optional or forbidden in the configuration catalog (not yet enforced on postings)."
+                "Add an account-type or account-code-range rule marking this dimension required, optional or forbidden. The rule is checked when a line posts."
             }
             Self::UpdateRule => {
-                "Change this dimension rule's target, requirement or priority in the configuration catalog (not yet enforced on postings)."
+                "Change this dimension rule's target, requirement or priority. The rule is checked when a line posts."
             }
             Self::DeleteRule => {
-                "Remove this dimension rule; unmatched accounts default to optional in catalog rule previews (rules are not yet enforced on postings)."
+                "Remove this dimension rule. An account with no matching rule is optional when a line posts."
             }
         }
     }

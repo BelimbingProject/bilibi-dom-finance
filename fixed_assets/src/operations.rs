@@ -138,7 +138,7 @@ fn acquisition_schema() -> Value {
             "description",
             "in_service_date",
         ],
-        json!({"source":{"type":"string","enum":["entry","bill"]},"source_id":{"type":"integer","minimum":1},"line_number":{"type":"integer","minimum":1,"maximum":2147483647},"category_revision_id":{"type":"integer","minimum":1},"description":{"type":"string","maxLength":500},"in_service_date":{"type":"string","format":"date"},"residual_value":{"type":"string"},"method":{"type":"string","enum":["straight_line","reducing_balance"]},"life_months":{"type":"integer","minimum":1,"maximum":1200},"annual_rate":{"type":"string"}}),
+        json!({"source":{"type":"string","enum":["entry","bill"]},"source_id":{"type":"integer","minimum":1},"line_number":{"type":"integer","minimum":1,"maximum":2147483647},"category_revision_id":{"type":"integer","minimum":1},"description":{"type":"string","maxLength":500},"in_service_date":{"type":"string","format":"date"},"residual_value":{"type":"string"},"method":{"type":"string","enum":["straight_line","reducing_balance"]},"life_months":{"type":"integer","minimum":1,"maximum":1200},"annual_rate":{"type":"string"},"dimensions":{"type":"array","description":"Active analytical dimension values stored on the asset and copied onto later depreciation and disposal lines. When omitted or empty, the source line's values are kept. A partial list replaces only the dimensions it names and keeps the source line's other values.","items":{"type":"object","required":["dimension_id","value_id"],"properties":{"dimension_id":{"type":"integer","minimum":1},"value_id":{"type":"integer","minimum":1}}}}}),
     )
 }
 fn output() -> Value {
@@ -339,6 +339,9 @@ async fn acquisition(
 ) -> Result<AcquisitionInput> {
     let units = owner.ledger.get_book_on(c, s, company).await?.minor_units;
     let mut v = input.clone();
+    let tags = bilibi_finance_ledger::parse_dimension_tags(v.get("dimensions"))
+        .map_err(|message| invalid("dimensions", message))?;
+    v["dimensions"] = json!(tags);
     if let Some(text) = v["residual_value"].as_str() {
         v["residual_value"] =
             json!(Money::parse(text, units).map_err(|e| invalid("residual_value", e.to_string()))?);

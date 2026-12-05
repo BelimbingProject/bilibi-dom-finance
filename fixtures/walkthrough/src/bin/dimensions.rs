@@ -688,7 +688,18 @@ async fn main() -> Outcome<()> {
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i)?;
             let name = entry.name()?.into_owned();
-            if name.contains("dimension") {
+            if name.contains("line_dimension") {
+                let mut text = String::new();
+                entry.read_to_string(&mut text)?;
+                let header = text.lines().next().unwrap_or("");
+                assert!(
+                    header.split(',').any(|column| column == "dimension_id")
+                        && header
+                            .split(',')
+                            .any(|column| column == "dimension_value_id"),
+                    "expected an identifier header in {name}"
+                );
+            } else if name.contains("dimension") {
                 let mut text = String::new();
                 entry.read_to_string(&mut text)?;
                 assert!(text.lines().count() >= 4, "expected rows in {name}");
@@ -698,6 +709,12 @@ async fn main() -> Outcome<()> {
         assert!(names.iter().any(|n| n.ends_with("dimension.csv")));
         assert!(names.iter().any(|n| n.ends_with("dimension_value.csv")));
         assert!(names.iter().any(|n| n.ends_with("dimension_rule.csv")));
+        assert!(names
+            .iter()
+            .any(|n| n.ends_with("entry_line_dimension.csv")));
+        assert!(names
+            .iter()
+            .any(|n| n.ends_with("journal_line_dimension.csv")));
     }
 
     println!("== 8. Reviewed agent contracts & live browser pages");
@@ -774,9 +791,7 @@ async fn main() -> Outcome<()> {
     assert!(list_html.html.contains("Department"));
     assert!(list_html.html.contains("Region"));
     assert!(list_html.html.contains("Preview account rules"));
-    assert!(list_html
-        .html
-        .contains("not yet applied to, enforced on or stored on postings"));
+    assert!(list_html.html.contains("checked when the line posts"));
 
     let checked = list_state
         .update(LiveRequest {
@@ -817,9 +832,7 @@ async fn main() -> Outcome<()> {
     assert!(detail_html.html.contains("CC-100"));
     assert!(detail_html.html.contains("6000 – 6099"));
     assert!(detail_html.html.contains("Account type: Expense"));
-    assert!(detail_html
-        .html
-        .contains("not yet applied to, enforced on or stored on postings"));
+    assert!(detail_html.html.contains("checked when the line posts"));
 
     println!("Analytical dimensions walkthrough proof passed.");
 
