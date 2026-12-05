@@ -126,6 +126,7 @@ impl Documents {
                                     .map(|s| Choice::new(&s.name, s.id.to_string()))
                                     .collect(),
                             )
+                            .required()
                             .errors(
                                 self.order_errors
                                     .get(&order.id)
