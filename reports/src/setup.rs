@@ -317,7 +317,7 @@ impl Reports {
 
         // Journals already has a Bookkeeping menu item. Setup links to it, and
         // the closed book goes to the page that opens it.
-        // TODO(maintainer): this step has no sentence of its own.
+        // TODO(copy): this step has no sentence of its own.
         areas.push(if book_open {
             area(
                 "journals",
