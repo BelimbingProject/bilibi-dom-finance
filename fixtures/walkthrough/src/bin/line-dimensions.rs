@@ -574,9 +574,7 @@ async fn main() -> Outcome<()> {
         .close_fiscal_year(db, &manager, COMPANY, year.id, &YearClose::default())
         .await?;
     let closing_id = closed.closing_entry_id.expect("closing entry");
-    let closing = ledger
-        .get_entry(db, &manager, COMPANY, closing_id)
-        .await?;
+    let closing = ledger.get_entry(db, &manager, COMPANY, closing_id).await?;
     for account_id in [sales, cogs] {
         let line = closing
             .lines
@@ -644,7 +642,9 @@ async fn main() -> Outcome<()> {
     {
         Err(LedgerError::Invalid(errors)) => {
             assert!(
-                errors.iter().any(|error| error.message.contains("inactive")),
+                errors
+                    .iter()
+                    .any(|error| error.message.contains("inactive")),
                 "{errors:?}"
             );
             println!("year close kept the tags, reopening kept them, and an inactive value refused the next close");
@@ -702,9 +702,8 @@ async fn mount_register(
     services: &Services,
     manager: &Scope,
 ) -> Outcome<Box<dyn LiveState<Scope, bilibi_database::Error>>> {
-    let pages = services.get::<PageService<Scope, bilibi_database::Error>>(
-        "finance/fixed_assets.pages",
-    )?;
+    let pages =
+        services.get::<PageService<Scope, bilibi_database::Error>>("finance/fixed_assets.pages")?;
     let query = HashMap::from([
         ("new".into(), "1".into()),
         ("period".into(), "custom".into()),
@@ -882,9 +881,7 @@ async fn prove_partial_acquire(
     println!("acquisition sources listed the purchase-line tags");
 
     let plans = services.get::<Plans>("base/agent_api.plans")?;
-    let authority = Authority(
-        services.get::<Authentication>("base/tenancy.authentication")?,
-    );
+    let authority = Authority(services.get::<Authentication>("base/tenancy.authentication")?);
     let partial = vec![PlannedOperation {
         key: "finance.fixed_assets.asset.acquire".into(),
         input: serde_json::json!({

@@ -483,8 +483,8 @@ pub(crate) async fn closing_balances(
         if net.is_zero() {
             continue;
         }
-        let dimensions = serde_json::from_value(row.get(1))
-            .map_err(|_| bilibi_database::Error::Internal)?;
+        let dimensions =
+            serde_json::from_value(row.get(1)).map_err(|_| bilibi_database::Error::Internal)?;
         balances.push(ClosingBalance {
             account_id: row.get(0),
             net,
