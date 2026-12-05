@@ -679,18 +679,13 @@ impl Write {
                 let closing = if balances.is_empty() {
                     None
                 } else {
-                    let net: rust_decimal::Decimal = balances.iter().map(|(_, n)| *n).sum();
-                    let mut lines: Vec<_> = balances.iter().map(|(id, n)| side(*id, -*n)).collect();
-                    if !net.is_zero() {
-                        lines.push(side(retained.id, net));
-                    }
                     let new = NewEntry {
                         entry_date: year.end_date,
                         description: opt_text(input, "description").unwrap_or_else(|| {
                             format!("Close fiscal year {} to {}", year.start_date, year.end_date)
                         }),
                         reference: opt_text(input, "reference"),
-                        lines,
+                        lines: closing_lines(&balances, retained.id),
                     };
                     Some(
                         entries::validate(
@@ -702,7 +697,7 @@ impl Write {
                             None,
                             entries::Inactive::Any,
                             line_currency::CurrencyPolicy::AllowWithdrawn,
-                            false,
+                            true,
                         )
                         .await?
                         .map_err(LedgerError::Invalid)?,

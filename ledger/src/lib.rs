@@ -3668,7 +3668,10 @@ impl Ledger {
     /// year's last day, that brings every income and expense account's
     /// balance for the year to zero against the company's retained-earnings
     /// account (`NoRetainedEarningsAccount` until an active equity account is
-    /// designated), then closes the year and every period of it still open.
+    /// designated). Each of those lines keeps the dimension values of the
+    /// balance it closes, and the entry is checked like any other posting.
+    /// Reopening copies those values onto the reversal. The close then closes
+    /// the year and every period of it still open.
     /// A year with no income or expense balance closes with no entry. The
     /// previous year must be closed first (`EarlierPeriodOpen`). Closing a
     /// closed year again returns it unchanged; only
@@ -3744,19 +3747,13 @@ impl Ledger {
         let closing = if balances.is_empty() {
             None
         } else {
-            let profit_or_loss: rust_decimal::Decimal = balances.iter().map(|(_, net)| *net).sum();
-            let mut lines: Vec<NewLine> =
-                balances.iter().map(|(id, net)| side(*id, -*net)).collect();
-            if !profit_or_loss.is_zero() {
-                lines.push(side(account.id, profit_or_loss));
-            }
             let new = NewEntry {
                 entry_date: year.end_date,
                 description: close.description.clone().unwrap_or_else(|| {
                     format!("Close fiscal year {} to {}", year.start_date, year.end_date)
                 }),
                 reference: close.reference.clone(),
-                lines,
+                lines: closing_lines(&balances, account.id),
             };
             Some(
                 entries::validate(
@@ -3768,7 +3765,7 @@ impl Ledger {
                     None,
                     entries::Inactive::Any,
                     line_currency::CurrencyPolicy::AllowWithdrawn,
-                    false,
+                    true,
                 )
                 .await?
                 .map_err(LedgerError::Invalid)?,
@@ -4364,6 +4361,23 @@ pub(crate) fn same_person(one: (i64, Option<i64>), other: (i64, Option<i64>)) ->
     mine.iter()
         .flatten()
         .any(|person| theirs.iter().flatten().any(|other| other == person))
+}
+
+/// Reverses each closed income or expense balance, keeping that balance's
+/// dimension tags, and posts the year's net to retained earnings. That plug
+/// carries no tags: it is not itself a closed balance.
+fn closing_lines(balances: &[periods::ClosingBalance], retained_id: i64) -> Vec<NewLine> {
+    let profit_or_loss: rust_decimal::Decimal = balances.iter().map(|balance| balance.net).sum();
+    let mut lines: Vec<NewLine> = balances
+        .iter()
+        .map(|balance| {
+            side(balance.account_id, -balance.net).tagged(balance.dimensions.iter().copied())
+        })
+        .collect();
+    if !profit_or_loss.is_zero() {
+        lines.push(side(retained_id, profit_or_loss));
+    }
+    lines
 }
 
 /// A positive net is a debit, a negative one a credit.

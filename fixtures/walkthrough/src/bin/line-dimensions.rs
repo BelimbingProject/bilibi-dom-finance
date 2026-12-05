@@ -7,9 +7,9 @@ use bilibi_finance_fixed_assets::{
     AcquisitionInput, Assumptions, FixedAssets, Method, RevisionInput,
 };
 use bilibi_finance_ledger::{
-    AccountType, DimensionRequirement, Ledger, LedgerError, LineDimensionTag, MinorUnits, Money,
-    NewAccount, NewDimension, NewDimensionRule, NewDimensionValue, NewEntry, NewLine, PostOptions,
-    Reversal,
+    AccountType, DimensionRequirement, DimensionValueChange, EntryQuery, Ledger, LedgerError,
+    LineDimensionTag, MinorUnits, Money, NewAccount, NewDimension, NewDimensionRule,
+    NewDimensionValue, NewEntry, NewLine, PostOptions, Reversal, YearClose,
 };
 use bilibi_finance_payables::{DocumentLineInput, NewDocument, Payables, Settings, SettingsInput};
 use bilibi_finance_receivables::Receivables;
@@ -523,6 +523,109 @@ async fn main() -> Outcome<()> {
             println!("inactive value refused; reversal kept the original value");
         }
         other => return Err(format!("inactive post: {other:?}").into()),
+    }
+
+    // Year-end close copies each income and expense balance's tags and checks
+    // them. Reopening keeps those tags. An inactive value still refuses the close.
+    ledger
+        .update_dimension_value(
+            db,
+            &manager,
+            COMPANY,
+            value.id,
+            &DimensionValueChange {
+                is_active: Some(true),
+                ..DimensionValueChange::default()
+            },
+        )
+        .await?;
+    let year = ledger
+        .list_fiscal_years(db, &manager, COMPANY)
+        .await?
+        .into_iter()
+        .next()
+        .expect("fiscal year");
+    let earnings = account("3100");
+    let closed = ledger
+        .close_fiscal_year(db, &manager, COMPANY, year.id, &YearClose::default())
+        .await?;
+    let closing_id = closed.closing_entry_id.expect("closing entry");
+    let closing = ledger
+        .get_entry(db, &manager, COMPANY, closing_id)
+        .await?;
+    for account_id in [sales, cogs] {
+        let line = closing
+            .lines
+            .iter()
+            .find(|line| line.account_id == account_id)
+            .unwrap_or_else(|| panic!("closing line for {account_id}"));
+        assert!(
+            line.dimensions.iter().any(|tag| tag.value_id == value.id),
+            "closing line {account_id} dropped its balance tag: {:?}",
+            line.dimensions
+        );
+    }
+    let retained = closing
+        .lines
+        .iter()
+        .find(|line| line.account_id == earnings)
+        .expect("retained earnings line");
+    assert!(
+        retained.dimensions.is_empty(),
+        "retained earnings is the untagged plug: {:?}",
+        retained.dimensions
+    );
+    ledger
+        .reopen_fiscal_year(
+            db,
+            &manager,
+            COMPANY,
+            year.id,
+            "Restore the dimension proof",
+        )
+        .await?;
+    let reversal = ledger
+        .list_entries(
+            db,
+            &manager,
+            COMPANY,
+            &EntryQuery {
+                from: Some(year.end_date),
+                to: Some(year.end_date),
+                ..EntryQuery::default()
+            },
+        )
+        .await?
+        .into_iter()
+        .find(|entry| entry.reverses_entry_id == Some(closing_id))
+        .expect("reopening reversal");
+    for account_id in [sales, cogs] {
+        let line = reversal
+            .lines
+            .iter()
+            .find(|line| line.account_id == account_id)
+            .unwrap_or_else(|| panic!("reversal line for {account_id}"));
+        assert!(
+            line.dimensions.iter().any(|tag| tag.value_id == value.id),
+            "reopening dropped the tag on {account_id}: {:?}",
+            line.dimensions
+        );
+    }
+    ledger
+        .deactivate_dimension_value(db, &manager, COMPANY, value.id)
+        .await?;
+    match ledger
+        .close_fiscal_year(db, &manager, COMPANY, year.id, &YearClose::default())
+        .await
+    {
+        Err(LedgerError::Invalid(errors)) => {
+            assert!(
+                errors.iter().any(|error| error.message.contains("inactive")),
+                "{errors:?}"
+            );
+            println!("year close kept the tags, reopening kept them, and an inactive value refused the next close");
+        }
+        other => return Err(format!("close with inactive tag: {other:?}").into()),
     }
 
     println!("Line dimension posting proof passed.");
