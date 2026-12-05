@@ -291,7 +291,34 @@ impl Payables {
                 Ok((id,vec![change]))
             }
         })).await?;
-        self.vendor_on(tx.sql(), s, company, id).await
+        let vendor = self.vendor_on(tx.sql(), s, company, id).await?;
+        if reserved.is_some() {
+            let subject = format!("vendor:{}", vendor.id);
+            let key = format!(
+                "{}:{company}:{}",
+                crate::party_sync::VENDOR_REGISTERED,
+                vendor.id
+            );
+            self.events
+                .record(
+                    tx,
+                    bilibi_events::NewEvent {
+                        name: crate::party_sync::VENDOR_REGISTERED,
+                        subject: &subject,
+                        key: &key,
+                        payload: json!({
+                            "company_id": company,
+                            "party_kind": vendor.party.kind,
+                            "party_id": vendor.party.id,
+                            "code": vendor.party.code,
+                            "name": vendor.party.name,
+                        }),
+                    },
+                )
+                .await
+                .map_err(crate::refusal)?;
+        }
+        Ok(vendor)
     }
     pub(crate) async fn frozen_vendor_party(
         &self,

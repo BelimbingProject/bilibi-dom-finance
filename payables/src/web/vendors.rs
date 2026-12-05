@@ -37,6 +37,7 @@ pub(super) struct Vendors {
     /// Records an "Add to…" link carried (`?drop=`), opened once on first use.
     dropped: Option<String>,
     all: Vec<Vendor>,
+    shared: Vec<crate::party_sync::LinkedParty>,
     /// What is owed to each supplier today and how much of it is overdue,
     /// from the aging report; `None` when the person may not read it.
     owing: Option<HashMap<i64, (Money, Money)>>,
@@ -55,6 +56,7 @@ impl Vendors {
             pages,
             dropped: query.get(bilibi_records::DROP_PARAM).cloned(),
             all: vec![],
+            shared: vec![],
             owing: None,
             units: None,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Invalid)?,
@@ -103,6 +105,7 @@ impl Vendors {
         self.can_manage = self.pages.allowed(db, s, MANAGE_SETTINGS).await?;
         let Some(company) = company(s) else {
             self.all.clear();
+            self.shared.clear();
             return Ok(());
         };
         self.company_name = self.pages.company_name(db, s).await;
@@ -121,6 +124,12 @@ impl Vendors {
             }
             input["after_id"] = result["next_after_id"].clone();
         }
+        self.shared = self
+            .pages
+            .payables
+            .linked_parties(db, s, company)
+            .await
+            .unwrap_or_default();
         self.columns.load(&self.all, |v| v.id.to_string());
         // The aging report's first bucket is not yet due; the rest are overdue.
         let today = self.pages.today(db, s).await?.to_string();

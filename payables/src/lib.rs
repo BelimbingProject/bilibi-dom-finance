@@ -56,6 +56,7 @@ pub use evidence::EvidencePage;
 mod match_operations;
 mod matching;
 mod orders;
+mod party_sync;
 mod settings;
 mod source;
 mod store;
@@ -108,6 +109,7 @@ inventory::submit! { Module {
         records: s.get(bilibi_records::SERVICE)?,
         formats: PaymentFileRegistry::from_catalog(&catalog)?,
         order_source: orders::available(&*s.get::<bilibi_events::Events>(bilibi_events::SERVICE)?),
+        events: s.get::<bilibi_events::Events>(bilibi_events::SERVICE)?,
     }); opening_operations::bind(payables.clone())?; agent_operations::bind(payables.clone())?; batch_operations::bind(payables.clone())?; Ok(payables) } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
         records: s.get(bilibi_records::SERVICE)?,
         parties: s.get("base/tenancy.parties")?,
@@ -563,6 +565,7 @@ pub struct Payables {
     formats: PaymentFileRegistry,
     /// Whether every order-source event the copy reads is mounted.
     order_source: bool,
+    events: std::sync::Arc<bilibi_events::Events>,
 }
 impl Payables {
     /// Whether an order source is mounted, so a bill line may name an order

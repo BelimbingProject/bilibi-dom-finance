@@ -191,13 +191,25 @@ impl Journals {
                     &refused,
                 )?),
                 Ok(state) => match state.book {
-                    None => body.push(&render(
-                        EmptyState::missing(
-                            "The book is not open yet",
-                            "Open the company's book before you submit a journal.",
-                        )
-                        .id("ledger-journals-no-book"),
-                    )?),
+                    None => {
+                        let company = Pages::company(scope).unwrap_or(0);
+                        let href = format!(
+                            "/finance/ledger/books/{company}?next=/finance/ledger/journals"
+                        );
+                        body.push(&render(
+                            EmptyState::missing(
+                                "The book is not open yet",
+                                "Open the company's book before you submit a journal.",
+                            )
+                            .id("ledger-journals-no-book")
+                            .action(render(Button {
+                                id: "ledger-journals-open-book",
+                                href: &href,
+                                body: Html::text("Open the book"),
+                                ..Button::default()
+                            })?),
+                        )?);
+                    }
                     Some(book) => {
                         if can_submit {
                             let opening = self

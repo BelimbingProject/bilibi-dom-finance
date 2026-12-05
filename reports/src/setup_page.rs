@@ -43,7 +43,7 @@ fn render(template: impl Template) -> Result<Html> {
 /// read it.
 #[derive(Template)]
 #[template(
-    source = r#"{% if linked %}<a id="setup-{{ id }}-link" href="{{ path }}" class="text-link hover:underline">{{ name }}</a>{% else %}<span>{{ name }}</span>{% endif %}"#,
+    source = r#"{% if linked %}<a id="setup-{{ id }}-link" href="{{ path }}" class="text-link underline">{{ name }}</a>{% else %}<span>{{ name }}</span>{% endif %}"#,
     ext = "html"
 )]
 struct AreaName<'a> {
@@ -144,21 +144,28 @@ impl Setup {
                     })?,
                 )
                 .slot("status", Self::badge(area)?)
-                .slot(
-                    "detail",
+                .slot("detail", {
+                    let mut detail = Html::text(&area.summary);
                     if area.id == "accountant-access" {
-                        let mut detail = Html::text(&area.summary);
                         detail.push(&render(Button {
                             id: "setup-invite-accountant",
                             href: "/users/invite",
                             body: Html::text("Invite accountant"),
                             ..Button::default()
                         })?);
-                        detail
-                    } else {
-                        Html::text(&area.summary)
-                    },
-                );
+                    } else if area.path.contains("/finance/ledger/books/")
+                        && !matches!(area.state, SetupState::SetUp | SetupState::NoAccess)
+                    {
+                        let id = format!("setup-{}-open-book", area.id);
+                        detail.push(&render(Button {
+                            id: &id,
+                            href: &area.path,
+                            body: Html::text("Open the book"),
+                            ..Button::default()
+                        })?);
+                    }
+                    detail
+                });
             row.dom_id = Some(format!("setup-{}", area.id));
             rows.push(row);
         }

@@ -2,8 +2,28 @@
 //! status editable in place), with the page's header, search, pagination and
 //! company drop zone.
 use super::Vendors;
+use crate::party_sync::LinkedParty;
 use crate::web::{company, render};
 use crate::Vendor;
+
+enum Shown<'a> {
+    Vendor(&'a Vendor),
+    Shared(&'a LinkedParty),
+}
+impl Shown<'_> {
+    fn code(&self) -> &str {
+        match self {
+            Self::Vendor(vendor) => &vendor.code,
+            Self::Shared(party) => &party.code,
+        }
+    }
+    fn name(&self) -> &str {
+        match self {
+            Self::Vendor(vendor) => &vendor.party.name,
+            Self::Shared(party) => &party.name,
+        }
+    }
+}
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::*;
@@ -51,22 +71,41 @@ impl Vendors {
             )],
         ))?);
         let search = self.list.search.to_lowercase();
-        let filtered: Vec<_> = self
+        let mut shown: Vec<Shown<'_>> = self
             .all
             .iter()
             .filter(|v| {
                 v.code.to_lowercase().contains(&search)
                     || v.party.name.to_lowercase().contains(&search)
             })
+            .map(Shown::Vendor)
             .collect();
-        let total = filtered.len() as u64;
+        shown.extend(
+            self.shared
+                .iter()
+                .filter(|party| {
+                    search.is_empty()
+                        || party.code.to_lowercase().contains(&search)
+                        || party.name.to_lowercase().contains(&search)
+                })
+                .map(Shown::Shared),
+        );
+        shown.sort_by(|left, right| {
+            left.code()
+                .cmp(right.code())
+                .then(left.name().cmp(right.name()))
+        });
+        let total = shown.len() as u64;
         let start = ((self.list.page.saturating_sub(1)) * self.list.page_size) as usize;
-        for v in filtered
+        for item in shown
             .into_iter()
             .skip(start)
             .take(self.list.page_size as usize)
         {
-            rows.push(self.row(db, s, v, &accounts, &taxes).await?);
+            rows.push(match item {
+                Shown::Vendor(v) => self.row(db, s, v, &accounts, &taxes).await?,
+                Shown::Shared(party) => self.shared_row(party)?,
+            });
         }
         let mut table = FlexTable::new("payables-vendors-table", self.columns.flex_columns(), rows)
             .phone_columns(&["company", "owed", "overdue"]);
@@ -154,6 +193,32 @@ impl Vendors {
         } else {
             (vec![], vec![])
         })
+    }
+
+    /// A vendor relationship that is not a payables row yet. The name opens the Core record.
+    fn shared_row(&self, party: &LinkedParty) -> Result<FlexRow> {
+        let href = if party.kind == "person" {
+            format!("/contacts/{}", party.id)
+        } else {
+            format!("/companies/{}", party.id)
+        };
+        let name = render(ActionLink {
+            href: &href,
+            body: Html::text(&party.name),
+            ..ActionLink::default()
+        })?;
+        let dash = Cell::text("—");
+        Ok(FlexRow::new(format!("shared-{}-{}", party.kind, party.id))
+            .cell("code", Cell::text(&party.code))
+            .slot("company", name)
+            .cell("owed", dash.clone())
+            .cell("overdue", dash.clone())
+            .cell("terms", dash.clone())
+            .cell("payable", dash.clone())
+            .cell("expense", dash.clone())
+            .cell("tax", dash.clone())
+            .cell("active", dash.clone())
+            .cell("relationship", dash))
     }
 
     /// One supplier's row: its company link and facts, and the editors for its terms, accounts, tax and status.
