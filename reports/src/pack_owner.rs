@@ -18,6 +18,7 @@ pub(crate) const SOURCE_VIEWS: &[&str] = &[
     bilibi_finance_payroll::VIEW,
     bilibi_finance_sst::VIEW,
     bilibi_finance_fixed_assets::VIEW,
+    bilibi_finance_revaluation::VIEW,
 ];
 
 pub(crate) const CONVERSION_SOURCE_VIEWS: &[&str] = &[

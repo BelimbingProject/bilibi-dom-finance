@@ -206,6 +206,18 @@ impl Ledger {
         list_types(&**client, scope.tenant(), company_id, false).await
     }
 
+    /// The company's exchange rate types on the caller's connection
+    /// (`finance.ledger.view`), including inside a sibling write.
+    pub async fn list_exchange_rate_types_on(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<ExchangeRateType>> {
+        agent_operations::authorize_on(client, scope, company_id, VIEW).await?;
+        list_types(client, scope.tenant(), company_id, false).await
+    }
+
     /// Creates a company exchange rate type (`finance.ledger.exchange-rates.manage`).
     pub async fn create_exchange_rate_type(
         &self,
