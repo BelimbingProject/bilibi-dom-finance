@@ -754,6 +754,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ledger
         .close_period(db, &manager, 1, january.id, None)
         .await?;
+    let early = revaluation
+        .preview(
+            db,
+            &manager,
+            1,
+            &PostInput {
+                valuation_date: date(2025, 12, 31),
+                rate_type: "closing".into(),
+                auto_reverse: false,
+            },
+        )
+        .await?;
+    assert!(
+        early.refusals.iter().any(|field| {
+            field.field == "valuation_date" && field.message == "is before the first fiscal year"
+        }),
+        "before the first year while controlled: {:?}",
+        early.refusals
+    );
     ledger
         .set_controlled_bookkeeping(
             db,
@@ -796,10 +815,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     assert!(
         uncovered.refusals.iter().all(|field| {
-            !field.message.contains("closed period") && !field.message.contains("fiscal period")
+            !field.message.contains("closed period")
+                && !field.message.contains("fiscal period")
+                && field.message != "is before the first fiscal year"
         }),
         "no period while uncontrolled: {:?}",
         uncovered.refusals
+    );
+    let early_off = revaluation
+        .preview(
+            db,
+            &manager,
+            1,
+            &PostInput {
+                valuation_date: date(2025, 12, 31),
+                rate_type: "closing".into(),
+                auto_reverse: true,
+            },
+        )
+        .await?;
+    assert!(
+        early_off.refusals.iter().any(|field| {
+            field.field == "valuation_date" && field.message == "is before the first fiscal year"
+        }),
+        "before the first year while uncontrolled: {:?}",
+        early_off.refusals
+    );
+    let after_last = revaluation
+        .preview(
+            db,
+            &manager,
+            1,
+            &PostInput {
+                valuation_date: date(2026, 12, 31),
+                rate_type: "closing".into(),
+                auto_reverse: true,
+            },
+        )
+        .await?;
+    assert_eq!(after_last.reversal_date.as_deref(), Some("2027-01-01"));
+    assert!(
+        after_last.refusals.iter().all(|field| {
+            field.field != "auto_reverse" && field.message != "is before the first fiscal year"
+        }),
+        "reversal after the last period: {:?}",
+        after_last.refusals
     );
     println!("fx revaluation posted run {run_id}");
     Ok(())

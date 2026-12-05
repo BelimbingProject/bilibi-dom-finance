@@ -17,6 +17,8 @@ use tokio_postgres::GenericClient;
 /// Shown when a reversal cannot fall on day 1 of the next open period.
 pub(crate) const NEXT_PERIOD: &str =
     "Open the next period before reversing on its first day, or post without a reversal.";
+/// Shown when the date is before the first fiscal year.
+const BEFORE_FIRST_YEAR: &str = "is before the first fiscal year";
 /// Shown when a later valuation is already posted and this run would still be open then.
 pub(crate) const LATER_RUN: &str = "A revaluation is already posted after this date. Post this date only when it reverses on or before that later date.";
 /// Shown when this run would keep an increment after an earlier run reverses.
@@ -128,8 +130,13 @@ pub(crate) async fn prepare(
         refusals.push(FieldError::new("valuation_date", message));
     }
     if let Some(date) = reversal_date {
-        if period_message(&years, date, controlled).is_some() {
-            refusals.push(FieldError::new("auto_reverse", NEXT_PERIOD));
+        if let Some(message) = period_message(&years, date, controlled) {
+            let message = if message == BEFORE_FIRST_YEAR {
+                BEFORE_FIRST_YEAR
+            } else {
+                NEXT_PERIOD
+            };
+            refusals.push(FieldError::new("auto_reverse", message));
         }
     }
     let as_of = input.valuation_date.to_string();
@@ -746,11 +753,16 @@ fn period_message(
     date: jiff::civil::Date,
     controlled: bool,
 ) -> Option<&'static str> {
-    let period = years
-        .iter()
-        .flat_map(|year| year.periods.iter())
-        .find(|period| period.start_date <= date && date <= period.end_date);
-    match period {
+    let mut covering = None;
+    let mut later = false;
+    for period in years.iter().flat_map(|year| year.periods.iter()) {
+        if period.start_date <= date && date <= period.end_date {
+            covering = Some(period);
+        } else if period.start_date > date {
+            later = true;
+        }
+    }
+    match covering {
         Some(period) if period.status == PeriodStatus::Open => None,
         Some(period) if period.status == PeriodStatus::Locked => {
             Some("That date is in a locked period. Open it, or choose a date in an open period.")
@@ -758,6 +770,7 @@ fn period_message(
         Some(_) => {
             Some("That date is in a closed period. Open it, or choose a date in an open period.")
         }
+        None if later => Some(BEFORE_FIRST_YEAR),
         None if controlled => Some("Open a fiscal period that covers this date."),
         None => None,
     }
