@@ -1,6 +1,6 @@
 # Foreign currency revaluation
 
-Restate open foreign-currency receivables, open foreign-currency payables and foreign-currency bank balances at a closing exchange rate on a valuation date. Preview the functional gain or loss, then post one balanced entry in the book's currency. The foreign-currency amounts do not change.
+Restate open foreign-currency receivables, open foreign-currency payables and foreign-currency bank balances at a closing exchange rate on a valuation date. Preview the functional gain or loss, then post one balanced entry in the book's currency. The foreign-currency amounts do not change. A journal in the book currency on a foreign bank account does not change that gain: lines in the bank's currency and an open revaluation entry stay in the carrying amount, and every other book-currency line on the account stays out.
 
 Choose the unrealized gain account (income) and unrealized loss account (expense) before posting. Choose an exchange rate type the company already uses, and record a rate for each foreign currency on or before the valuation date. A missing rate posts nothing.
 
