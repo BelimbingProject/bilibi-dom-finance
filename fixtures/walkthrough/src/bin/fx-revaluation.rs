@@ -54,6 +54,15 @@ fn myr(text: &str) -> Money {
     Money::parse(text, MinorUnits::new(MINOR_UNITS).expect("places")).expect("amount")
 }
 
+fn leads_with_first_year(refusals: &[bilibi_finance_ledger::FieldError]) -> bool {
+    refusals.first().is_some_and(|field| {
+        field.field == "valuation_date" && field.message == "is before the first fiscal year"
+    }) && refusals.iter().all(|field| {
+        field.message
+            != "Open the next period before reversing on its first day, or post without a reversal."
+    })
+}
+
 fn message(error: RevaluationError, field: &str) -> String {
     match error {
         RevaluationError::Invalid(fields) => fields
@@ -762,14 +771,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &PostInput {
                 valuation_date: date(2025, 12, 31),
                 rate_type: "closing".into(),
-                auto_reverse: false,
+                auto_reverse: true,
             },
         )
         .await?;
     assert!(
-        early.refusals.iter().any(|field| {
-            field.field == "valuation_date" && field.message == "is before the first fiscal year"
-        }),
+        leads_with_first_year(&early.refusals),
         "before the first year while controlled: {:?}",
         early.refusals
     );
@@ -835,9 +842,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     assert!(
-        early_off.refusals.iter().any(|field| {
-            field.field == "valuation_date" && field.message == "is before the first fiscal year"
-        }),
+        leads_with_first_year(&early_off.refusals),
         "before the first year while uncontrolled: {:?}",
         early_off.refusals
     );

@@ -115,18 +115,21 @@ pub(crate) async fn prepare(
         .ledger
         .list_fiscal_years_on(op, scope, company_id)
         .await?;
+    let valuation_period = period_message(&years, input.valuation_date, controlled);
     let reversal_date = if input.auto_reverse {
         match next_period_day_one(&years, input.valuation_date) {
             Some(date) => Some(date),
             None => {
-                refusals.push(FieldError::new("auto_reverse", NEXT_PERIOD));
+                if valuation_period != Some(BEFORE_FIRST_YEAR) {
+                    refusals.push(FieldError::new("auto_reverse", NEXT_PERIOD));
+                }
                 None
             }
         }
     } else {
         None
     };
-    if let Some(message) = period_message(&years, input.valuation_date, controlled) {
+    if let Some(message) = valuation_period {
         refusals.push(FieldError::new("valuation_date", message));
     }
     if let Some(date) = reversal_date {
