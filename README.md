@@ -23,6 +23,7 @@ Each module’s README explains its work, limits and detailed contract.
 | [Payroll posting](payroll/README.md) | Posting payroll runs and staff claims. |
 | [SST](sst/README.md) | Malaysian sales and service tax returns. |
 | [E-invoice](einvoice/README.md) | MyInvois documents, clearance and cancellation. |
+| [Revaluation](revaluation/README.md) | Month-end unrealized foreign-currency gains and losses. |
 | [Reports](reports/README.md) | Management reports, snapshots and auditor evidence. |
 
 The ledger contributes agent operations through Bilibi's shared `/api/v1` and `/mcp`: reads and reviewed writes for books, accounts, account groups, starter charts, analytical dimensions and their account rules, journals, reversals, fiscal closing and the trial balance. The [ledger contract](ledger/README.md#agent-operations) and [agent guide](ledger/guide.md) describe their inputs and controls. Bilimbi's ledger has no pages. This port adds them, so a person without an AI agent can do the same work: the book, the chart of accounts and its account groups, the analytical dimension catalog, journals and reversals, fiscal years and periods, and the trial balance ([ledger pages](ledger/README.md#pages)). Each page calls the same operation as an agent does. Every contributed Finance operation serves every door (`channels: every`) and lists no step-up: Finance declares no Base Step-up operation, as Bilimbi has none.
@@ -102,3 +103,10 @@ CI warns about a Rust file over 800 lines that is new or got longer in your pull
 - Run `python3 scripts/file-length-ratchet.py` to see the list locally; it compares your branch with `origin/main`.
 - Files under `fixtures/`, `examples/`, `migrations/` and `generated/` are skipped.
 - CI runs it as `.github/workflows/file-length.yml`; editing the body re-runs it. The same script is copied unchanged from the Bilibi Platform into every Bilibi repository.
+
+## Rerunning failed PR jobs
+
+The author of an open pull request can comment `/rerun-failed RUN_ID`, replacing
+`RUN_ID` with the number in the failed workflow run's URL. The run must be a
+pull-request workflow for the PR's current head; GitHub limits reruns to 30 days.
+The command reruns the failed jobs and their dependent jobs.

@@ -518,6 +518,7 @@ impl Setup {
                 "Service tax is due",
             )
             .kind(InputKind::Select)
+            .required()
             .options(vec![
                 Choice::new("When payment is received (section 11(1))", "payment"),
                 Choice::new(

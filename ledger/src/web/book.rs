@@ -65,12 +65,31 @@ pub(super) struct Book {
     review: Option<Review>,
     flash: Flash,
     /// Chart of accounts, once the book opened: its empty chart offers the
-    /// starter charts.
+    /// starter charts. A safe `/finance/` path from `next` replaces it.
     destination: Option<String>,
+    next: Option<String>,
+}
+
+/// A same-site Finance path from `?next=`, or nothing.
+pub(super) fn safe_next(query: &std::collections::HashMap<String, String>) -> Option<String> {
+    let value = query.get("next")?;
+    if value.starts_with("/finance/")
+        && value.len() <= 200
+        && !value.contains("//")
+        && !value.contains("..")
+        && !value.contains('\\')
+        && !value.contains('?')
+        && !value.contains('#')
+        && value.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        Some(value.clone())
+    } else {
+        None
+    }
 }
 
 impl Book {
-    pub(super) fn new(pages: Pages, company: i64) -> Self {
+    pub(super) fn new(pages: Pages, company: i64, next: Option<String>) -> Self {
         Self {
             pages,
             company,
@@ -85,6 +104,7 @@ impl Book {
             review: None,
             flash: Flash::default(),
             destination: None,
+            next,
         }
     }
 
@@ -131,12 +151,18 @@ impl Book {
         page.push(&body);
         let redirect = self.destination.take();
         let flash = redirect.as_ref().and_then(|_| self.flash.0.take());
-        Ok(LiveBody {
+        let mut live = LiveBody {
             html: shell("ledger-book", PageVariant::Detail, &self.flash, page)?,
             redirect,
             flash,
             ..LiveBody::default()
-        })
+        };
+        // The host keeps only the query this page returns. Without `next`
+        // here, the first reply drops it and a later mount opens the chart.
+        if let Some(next) = &self.next {
+            live.query.insert("next".to_owned(), next.clone());
+        }
+        Ok(live)
     }
 
     /// The currency list and the proposal, read through the same contract an
@@ -496,6 +522,11 @@ impl Book {
 impl LiveState<Scope, Error> for Book {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            if let LiveInput::Params(query) = r.input {
+                if let Some(next) = safe_next(query) {
+                    self.next = Some(next);
+                }
+            }
             if let LiveInput::Event(value) = r.input {
                 match event_type(value)? {
                     "validate" => {
@@ -568,11 +599,9 @@ impl LiveState<Scope, Error> for Book {
                         {
                             Ok(_) => {
                                 self.flash.success("The book is open.");
-                                self.destination = Some(format!(
-                                    "{}?company={}",
-                                    super::accounts::INDEX,
-                                    self.company
-                                ));
+                                self.destination = Some(self.next.clone().unwrap_or_else(|| {
+                                    format!("{}?company={}", super::accounts::INDEX, self.company)
+                                }));
                             }
                             Err(Failure::Refused(refusal)) => self.refusal = refusal,
                             Err(failure) => self.notice = failure.text("The book"),

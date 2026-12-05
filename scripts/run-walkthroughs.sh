@@ -45,6 +45,7 @@ WALKTHROUGHS=(
   'cash-discounts|cash-discounts|'
   'chart-templates|chart-templates|'
   'exchange-rates|exchange-rates||seed'
+  'fx-revaluation|fx-revaluation||seed'
   'dimensions|dimensions|'
   'multi-currency-journals|multi-currency-journals|'
   'multi-currency-receivables|multi-currency-receivables|'

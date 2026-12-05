@@ -430,12 +430,23 @@ impl Years {
                 return Ok((out, 0, true));
             }
             Ok(state) if state.book.is_none() => {
+                let href = format!(
+                    "/finance/ledger/books/{}?next=/finance/ledger/fiscal-years",
+                    company.id
+                );
+                let button = id("open-book");
                 out.push(&render(
                     EmptyState::missing(
                         "The book is not open yet",
                         "Open the company's book first. Then open its first fiscal year.",
                     )
-                    .id(id("no-book")),
+                    .id(id("no-book"))
+                    .action(render(Button {
+                        id: &button,
+                        href: &href,
+                        body: Html::text("Open the book"),
+                        ..Button::default()
+                    })?),
                 )?);
                 // Among many companies a book that is not open is one line at
                 // the end, not a section of its own.

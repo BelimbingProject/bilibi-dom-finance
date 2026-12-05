@@ -6,7 +6,7 @@ This addresses [Finance #95](https://github.com/BelimbingProject/bilibi-dom-fina
 
 A company gives a person the **Appointed auditor** role for one company, with a purpose (the appointment reference the company holds). The role cannot be assigned without both. The start and end dates are optional: leave them empty for an engagement with no end date, or set them for a time-limited one. After the end date the assignment stops matching on its own; nothing needs to run. Remove the assignment to end it earlier. The person also needs a desk in that company, as for any work.
 
-The role holds read keys only: ledger view, the view key of every Finance source module except Payroll (attachments, receivables, payables, reconciliation, e-invoice, SST, fixed assets), and the report export. It holds no post, approve, submit, settings, close or issue key, so an auditor cannot change a record or approve one. Proposed audit adjustments go to management outside this role.
+The role holds read keys only: ledger view, the view key of every Finance source module except Payroll (attachments, receivables, payables, reconciliation, e-invoice, SST, fixed assets, revaluation), and the report export. It holds no post, approve, submit, settings, close or issue key, so an auditor cannot change a record or approve one. Proposed audit adjustments go to management outside this role.
 
 **Payroll is a second, separate grant.** Payroll holds per-person pay and identity detail, and whether an auditor may read it is a decision for the company and its advisers. The role **Appointed auditor: payroll evidence** adds only Payroll view, with the same company and purpose rules. Give it when the engagement needs it; remove it to take it back.
 

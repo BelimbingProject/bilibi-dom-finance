@@ -375,6 +375,7 @@ impl PartyChooser {
                     .id(format!("{}-company-reason", self.prefix))
                     .label("Reason to create another company")
                     .value(&self.reason)
+                    .required()
                     .errors(errors.under("company_reason", "Reason")),
             )?);
         }

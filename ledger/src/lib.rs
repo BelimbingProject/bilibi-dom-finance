@@ -127,6 +127,7 @@ pub use fiscal::{
 pub use money::{MinorUnits, Money, MoneyError};
 pub use opening::{OpeningBalances, OpeningImport, OpeningProgress};
 pub use saved_templates::NewChartTemplate;
+pub use totals::{ForeignAccountPosition, ForeignAccountPositions};
 
 use bilibi_company::WriteError;
 use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction};

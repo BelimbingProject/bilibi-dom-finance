@@ -1256,7 +1256,11 @@ impl Pages {
             None
         };
         Ok(match r.operation {
-            "book" => Box::new(book::Book::new(pages, id_param(r.path)?)),
+            "book" => Box::new(book::Book::new(
+                pages,
+                id_param(r.path)?,
+                book::safe_next(r.query),
+            )),
             "books" => Box::new(books::Books::new(pages, r.query, r.framed)?),
             "accounts" => Box::new(accounts::Accounts::new(pages, r.query, r.framed)?),
             "account" => Box::new(account::Account::new(pages, id_param(r.path)?, company)),
