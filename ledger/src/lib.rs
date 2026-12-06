@@ -3500,7 +3500,10 @@ impl Ledger {
 
     /// Closes an open period with an optional `reason`
     /// (`finance.ledger.periods.manage`): no entry is posted into it until it
-    /// reopens. Periods close in date order (`EarlierPeriodOpen`), and a
+    /// reopens. Mapped inventory cost events in that period are posted first
+    /// (requiring `finance.ledger.entries.post` when batches will post), and
+    /// closing refuses with `UnpostedInventoryEvents` while unposted inventory
+    /// events remain. Periods close in date order (`EarlierPeriodOpen`), and a
     /// year's last period closes only with the year (`ClosesWithFiscalYear`).
     pub async fn close_period(
         &self,
@@ -3704,7 +3707,10 @@ impl Ledger {
     }
 
     /// Closes a fiscal year (`finance.ledger.periods.manage` and
-    /// `finance.ledger.entries.post`). It posts the closing entry, dated the
+    /// `finance.ledger.entries.post`). Before computing closing balances, it
+    /// posts mapped inventory cost events in the year's open periods and
+    /// refuses with `UnpostedInventoryEvents` if any unposted inventory events
+    /// remain. It posts the closing entry, dated the
     /// year's last day, that brings every income and expense account's
     /// balance for the year to zero against the company's retained-earnings
     /// account (`NoRetainedEarningsAccount` until an active equity account is
