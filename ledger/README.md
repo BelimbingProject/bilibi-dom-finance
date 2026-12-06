@@ -72,6 +72,8 @@ Resolve the `Ledger` service (`finance/ledger.ledger`) from the registry and cal
 | `submit_journal` | `finance.ledger.journals.submit` | Keeps a manual journal for approval (see Manual journals) |
 | `opening_progress` | `finance.ledger.view` | Latest opening submission, approval status, entry and any reversal; `None` before submission; measures opening balances only |
 | `submit_opening_balances` | `finance.ledger.journals.submit` | Maps source CSV to a balanced approval journal; identical source retries return that journal (see Accounting system conversion) |
+| `stage_opening_balances`, `submit_staged_opening_balances`, `discard_opening_stage` | `finance.ledger.journals.submit` | Stage a long opening trial balance in batches, submit it once, or retire it (see Staged opening balances) |
+| `opening_stages` | `finance.ledger.view` | Staged opening sources and where each stands |
 | `approve_journal` | `finance.ledger.journals.approve` | Posts a submitted journal as an entry by its approver |
 | `reject_journal` | `finance.ledger.journals.approve` | Rejects a submitted journal with a `reason` |
 | `withdraw_journal`, `replace_journal` | `finance.ledger.journals.submit` | The submitter takes back a journal that is still waiting, or corrects it: withdraws it and submits the corrected journal in one transaction (see Manual journals) |
@@ -296,7 +298,24 @@ source-bank,1000,10000.00,
 source-capital,3000,,10000.00
 ```
 
-These example codes and currency choices belong to fixture companies, not product defaults. Replace them with the approved chart mapping. A source ID identifies one source trial-balance row, not an invoice. Multiple source rows may map to one account; reconcile their combined balance. Omit zero-balance rows. The limit is 2–500 balance rows and 128 KiB; larger conversions are not supported by this operation and must not be split into repeated opening journals.
+These example codes and currency choices belong to fixture companies, not product defaults. Replace them with the approved chart mapping. A source ID identifies one source trial-balance row, not an invoice. Multiple source rows may map to one account; reconcile their combined balance. Omit zero-balance rows. The single call takes 2–500 balance rows and 128 KiB; a longer trial balance is [staged in batches](#staged-opening-balances) and still becomes one opening journal. Never split a conversion into repeated opening journals.
+
+### Dimension columns
+
+After `source_id,account_code,debit,credit` the header may add one `dimension:<dimension code>` column for each analytical dimension that splits a balance (a company's dimension codes, for example `dimension:cost_center`). A cell holds a value code of that dimension, or is blank. Each filled value is kept on the posted opening line, and the whole source is checked with the same requirement rules as any posting (an active dimension and value, and the account's required, optional or forbidden rule), so a missing required value is refused with the row it is on. A balance split across 40 values is 40 rows with the same account and different values.
+
+### Staged opening balances
+
+For more than 500 rows (up to 20 batches of 500, 10,000 rows) stage the source in batches, check it as a whole and submit it once. The same flow is on the Opening balances page's **Long trial balance** card and in four contracts, all needing `finance.ledger.journals.submit` (the read needs `finance.ledger.view`):
+
+| Operation | What it does |
+|---|---|
+| `opening_balances.stage` | Retains one batch (`part` 1 to 20, up to 500 rows, 128 KiB) of a source reference. Each row is checked as it arrives (account, amounts, dimension values); batches share a header, conversion date and currency. An identical retry changes nothing; different rows under a used batch number are refused, because a batch is never edited. Nothing is submitted. |
+| `opening_balances.stages` | Lists the sources: batches, rows, whether batches 1 to the last are all present, and whether each is staging, submitted or discarded. |
+| `opening_balances.submit_staged` | Checks every batch together (every batch present, unique source ids, accounts active, balanced, dimension requirements) and submits one opening journal for approval, with `replaces_journal_id` if the batches named one. A refusal names the batch and row. Whoever submits must have staged every batch, so the person who approves is independent of everyone who prepared the source. An identical retry returns the recorded journal. |
+| `opening_balances.discard` | Retires a source that was not submitted. Its batches stay as evidence (`opening_stage`, `opening_stage_discard` datasets) and the reference is not reused. |
+
+The review of a staged source lists its first 100 rows and counts all of them; totals cover every row. The combined source (at most 2.5 MiB) is retained on the opening record, in batch order.
 
 ### Retry and correction
 

@@ -305,9 +305,23 @@ impl Opening {
                 .map(|m| m.display(units))
                 .unwrap_or_default()
         };
+        let split = facts["tagged_rows"].as_i64().unwrap_or(0) > 0;
         let mut rows = Vec::new();
         for (i, row) in facts["rows"].as_array().into_iter().flatten().enumerate() {
             let text = |key: &str| row[key].as_str().unwrap_or("");
+            let dimensions = row["dimensions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|d| {
+                    format!(
+                        "{}: {}",
+                        d["dimension"].as_str().unwrap_or(""),
+                        d["value"].as_str().unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             rows.push(
                 FlexRow::new(i.to_string())
                     .slot(
@@ -317,13 +331,20 @@ impl Opening {
                             code: text("account_code"),
                         })?,
                     )
+                    .cell("dimensions", Cell::text(&dimensions))
+                    .slot("dimensions", Html::text(&dimensions))
                     .cell("debit", Cell::text(money(&row["debit"])))
                     .cell("credit", Cell::text(money(&row["credit"]))),
             );
         }
-        let mut table = FlexTable::new("opening-review-rows", self.reviewed.flex_columns(), rows);
+        let columns = if split { &self.reviewed_split } else { &self.reviewed };
+        let mut table = FlexTable::new(
+            if split { "opening-review-rows-split" } else { "opening-review-rows" },
+            columns.flex_columns(),
+            rows,
+        );
         table.caption = "Balances to submit";
-        table.zoom = self.reviewed.zoom;
+        table.zoom = columns.zoom;
         let existing = !facts["existing_journal"].is_null();
         let mut body = render(Alert {
             id: "opening-review-summary",
@@ -345,6 +366,15 @@ impl Opening {
             )),
             ..Alert::default()
         })?;
+        let total = facts["row_count"].as_i64().unwrap_or(0);
+        let shown = facts["rows_shown"].as_i64().unwrap_or(0);
+        if total > shown {
+            body.push(&render(Facts {
+                text: &format!(
+                    "Showing the first {shown} of {total} rows. The totals count every row."
+                ),
+            })?);
+        }
         body.push(&render(table)?);
         let mut buttons = render(Button {
             button_type: "button",

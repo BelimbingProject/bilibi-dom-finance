@@ -93,6 +93,8 @@ mod line_currency;
 mod money;
 mod opening;
 mod opening_csv;
+mod opening_stage_operations;
+mod opening_stages;
 mod periods;
 use periods::{closing_lines, duties_reopen, Reopen};
 mod postings;
@@ -136,6 +138,7 @@ pub use fiscal::{
 };
 pub use money::{MinorUnits, Money, MoneyError};
 pub use opening::{OpeningBalances, OpeningImport, OpeningProgress};
+pub use opening_stages::{OpeningStage, OpeningStageBatch, OpeningStageState};
 pub use saved_templates::NewChartTemplate;
 pub use totals::{ForeignAccountPosition, ForeignAccountPositions};
 
@@ -178,6 +181,7 @@ inventory::submit! {
             ("finance-ledger-017-line-transaction-currency", include_str!("../migrations/017-line-transaction-currency.sql")),
             ("finance-ledger-018-analytical-dimensions", include_str!("../migrations/018-analytical-dimensions.sql")),
             ("finance-ledger-019-line-dimensions", include_str!("../migrations/019-line-dimensions.sql")),
+            ("finance-ledger-020-opening-stages", include_str!("../migrations/020-opening-stages.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;

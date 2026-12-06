@@ -30,7 +30,17 @@ enum State {
 
 /// The file's rows as lists of strings. Blank rows are dropped.
 pub(crate) fn parse(content: &[u8], delimiter: &str) -> Result<Vec<Vec<String>>, CsvError> {
-    if content.len() > MAX_BYTES {
+    parse_within(content, delimiter, MAX_BYTES)
+}
+
+/// A file of at most `max` bytes: the combined source of a staged opening is
+/// many batches long.
+pub(crate) fn parse_within(
+    content: &[u8],
+    delimiter: &str,
+    max: usize,
+) -> Result<Vec<Vec<String>>, CsvError> {
+    if content.len() > max {
         return Err(CsvError::TooLarge);
     }
     let text = std::str::from_utf8(content).map_err(|_| CsvError::NotUtf8)?;
@@ -90,4 +100,26 @@ pub(crate) fn parse(content: &[u8], delimiter: &str) -> Result<Vec<Vec<String>>,
     }
     rows.retain(|row| !row.iter().all(|cell| cell.trim().is_empty()));
     Ok(rows)
+}
+
+/// Rows written back as CSV, quoting a cell only when it needs it, so the
+/// text is never longer than the batches it came from.
+pub(crate) fn encode(rows: &[Vec<String>]) -> String {
+    let mut out = String::new();
+    for row in rows {
+        for (index, cell) in row.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            if cell.contains([',', '"', '\n', '\r']) || cell.trim() != cell {
+                out.push('"');
+                out.push_str(&cell.replace('"', "\"\""));
+                out.push('"');
+            } else {
+                out.push_str(cell);
+            }
+        }
+        out.push('\n');
+    }
+    out
 }
