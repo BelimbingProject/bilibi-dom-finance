@@ -129,7 +129,7 @@ pub(crate) fn opening_schema() -> Value {
             "currency_code":{"type":"string","maxLength":3,"description":"Must match the book currency exactly; no currency conversion."},
             "source_reference":{"type":"string","maxLength":100,"description":"Permanent source export/batch identifier. Identical retries return the recorded journal."},
             "replaces_journal_id":{"type":"integer","minimum":1,"description":"Optional. The waiting opening journal you submitted, to correct: it is withdrawn and this submission becomes the book's opening, needing its own approval. Use a new source_reference. Omit for a first submission, or after the earlier opening was rejected or withdrawn."},
-            "csv":{"type":"string","maxLength":131072,"description":"UTF-8 CSV with header source_id,account_code,debit,credit; 2–500 nonzero rows, unique source IDs, existing active account codes, one positive ungrouped amount per row. At most 128 KiB."}
+            "csv":{"type":"string","maxLength":131072,"description":"UTF-8 CSV with header source_id,account_code,debit,credit, then optional dimension:<dimension code> columns per analytical dimension that splits a balance (a cell holds a value code, or is blank); 2–500 nonzero rows, unique source IDs, existing active postable account codes, one positive ungrouped amount per row. At most 128 KiB."}
         }),
     )
 }
