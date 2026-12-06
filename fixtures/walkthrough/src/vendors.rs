@@ -73,6 +73,7 @@ pub async fn vendor(
             expense_account_id: None,
             tax_code_id: None,
             active: true,
+            ..Default::default()
         },
     )
     .await?

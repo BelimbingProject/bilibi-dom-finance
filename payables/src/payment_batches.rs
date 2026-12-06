@@ -412,7 +412,17 @@ impl Payables {
     ) -> Result<(PaymentBatch, String)> {
         let batch = bstore::fetch_batch(c, &self.formats, s.tenant(), company, batch_id).await?;
         match batch.status.as_str() {
-            "draft" | "exported" => {}
+            "draft" => {}
+            "exported" => {
+                if !batch.confirmations.is_empty()
+                    || batch
+                        .items
+                        .iter()
+                        .any(|i| matches!(i.status.as_str(), "accepted" | "rejected"))
+                {
+                    return Err(PayablesError::PaymentBatchPartiallyConfirmed);
+                }
+            }
             "confirmed" => return Err(PayablesError::PaymentBatchConfirmed),
             "cancelled" => return Err(PayablesError::PaymentBatchCancelled),
             _ => return Err(PayablesError::InvalidOption),

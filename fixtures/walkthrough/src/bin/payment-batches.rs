@@ -8,8 +8,9 @@ use bilibi_authz::grants::Grants;
 use bilibi_database::Error;
 use bilibi_finance_ledger::{AccountType, Ledger, Money, NewAccount};
 use bilibi_finance_payables::{
-    AllocationInput, BatchConfirmationInput, NewPayment, NewPaymentBatch, Payables, PayablesError,
-    Settings, SettingsInput, GENERIC_CSV_FORMAT,
+    AllocationInput, BatchConfirmationInput, BatchConfirmationOutcome, NewPayment, NewPaymentBatch,
+    Payables, PayablesError, PaymentBankAccountInput, Settings, SettingsInput, VendorInput,
+    GENERIC_CSV_FORMAT,
 };
 use bilibi_finance_reports::Reports;
 use bilibi_finance_walkthrough_fixture::{
@@ -18,7 +19,7 @@ use bilibi_finance_walkthrough_fixture::{
     payment_batches::{
         post_supplier_bill, raw_refusal, sha256_hex, submit_and_approve_payment,
         verify_extension_archive_evidence_and_pages, Browser, Outcome, PipeSummaryFormat,
-        TailContext,
+        TailContext, PIPE_FORMAT_TAG_SETTING,
     },
     sign_in, COMPANY, PASSWORD,
 };
@@ -39,6 +40,29 @@ bilibi_finance_walkthrough_fixture::walkthrough_reconciliation_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_einvoice_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_payroll_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_reports_roles!();
+
+inventory::submit! {
+    Contribution::new(
+        bilibi_settings::DEFINITIONS,
+        PIPE_FORMAT_TAG_SETTING,
+        Provenance {
+            module: "finance/payables",
+            source: file!(),
+            line: line!(),
+        },
+        &bilibi_settings::Setting::Definition(bilibi_settings::Definition {
+            value_type: bilibi_settings::ValueType::String,
+            scopes: &[bilibi_settings::ScopeKind::Company],
+            default: || json!("STD"),
+            nullable: false,
+            encrypted: false,
+            minimum: None,
+            maximum: None,
+            validator: None,
+            editor: None,
+        }),
+    )
+}
 
 macro_rules! read_role {
     ($module:literal, $cap:expr) => {
@@ -191,7 +215,51 @@ async fn main() -> Outcome<()> {
     assert_eq!(formats[1].format_key, "pipe_summary_v1");
     println!("PASS: built-in generic_csv and dynamic extension format adapter registered");
 
-    // 2. Suppliers, posted bills and approved payment requests.
+    // 2. Paying company statutory details, extension setting, bank accounts,
+    // suppliers (company + person), posted bills and approved payment requests.
+    db.get()
+        .await?
+        .execute(
+            "UPDATE companies SET registration_number='202601000123', tax_id='C1122334400' WHERE tenant_id=1 AND id=$1",
+            &[&COMPANY],
+        )
+        .await?;
+    {
+        let boundary =
+            services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+        let base_settings = services.get::<bilibi_settings::Settings>("base/settings.store")?;
+        let raw = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                raw,
+                admin.mutation_context("walkthrough.payment_format_tag"),
+            )
+            .await?;
+        base_settings
+            .put(
+                &mut tx,
+                &admin,
+                bilibi_settings::Target::Company(bilibi_party_ids::OrganisationId::new(COMPANY)?),
+                PIPE_FORMAT_TAG_SETTING,
+                json!("KL-GIRO"),
+            )
+            .await?;
+        tx.commit().await?;
+    }
+    payables
+        .put_payment_bank_account(
+            db,
+            &admin,
+            COMPANY,
+            &PaymentBankAccountInput {
+                ledger_account_id: alt_bank,
+                bank_account_number: Some("9900112233".into()),
+                bank_code: Some("MBBEMYKL".into()),
+                payer_id: Some("PAYER-MY-01".into()),
+            },
+        )
+        .await?;
+
     let vendor_a = bilibi_finance_walkthrough_fixture::vendors::vendor(
         db,
         services,
@@ -201,6 +269,37 @@ async fn main() -> Outcome<()> {
         "North Paper Supplies",
     )
     .await?;
+    let vendor_a_record = payables.get_vendor(db, &manager, COMPANY, vendor_a).await?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE companies SET registration_number='201801009988', tax_id='C9988776600' WHERE tenant_id=1 AND id=$1",
+            &[&vendor_a_record.party.id],
+        )
+        .await?;
+    payables
+        .update_vendor(
+            db,
+            &manager,
+            COMPANY,
+            vendor_a,
+            &VendorInput {
+                record_kind: Some(vendor_a_record.party.kind.clone()),
+                record_id: Some(vendor_a_record.party.id),
+                new_company: None,
+                new_person: None,
+                payment_terms_days: vendor_a_record.payment_terms_days,
+                payable_account_id: vendor_a_record.payable_account_id,
+                expense_account_id: vendor_a_record.expense_account_id,
+                tax_code_id: vendor_a_record.tax_code_id,
+                bank_account_number: Some("8001234567".into()),
+                bank_code: Some("CIMBMYKL".into()),
+                payee_id: Some("SUP-A-01".into()),
+                national_id: None,
+                active: vendor_a_record.active,
+            },
+        )
+        .await?;
     let vendor_b = bilibi_finance_walkthrough_fixture::vendors::vendor(
         db,
         services,
@@ -210,6 +309,33 @@ async fn main() -> Outcome<()> {
         "East Industrial Parts",
     )
     .await?;
+    let vendor_person = payables
+        .create_vendor(
+            db,
+            &manager,
+            COMPANY,
+            &VendorInput {
+                record_kind: None,
+                record_id: None,
+                new_company: None,
+                new_person: Some(json!({
+                    "name": "Aina Bakar",
+                    "kind": "human",
+                    "email": "aina@example.test",
+                    "phone": ""
+                })),
+                payment_terms_days: 14,
+                payable_account_id: None,
+                expense_account_id: None,
+                tax_code_id: None,
+                bank_account_number: Some("1122334455".into()),
+                bank_code: Some("PBBEMYKL".into()),
+                payee_id: Some("IND-01".into()),
+                national_id: Some("900102-14-5678".into()),
+                active: true,
+            },
+        )
+        .await?;
 
     let bill_a = post_supplier_bill(
         db,
@@ -297,6 +423,31 @@ async fn main() -> Outcome<()> {
         units,
         "310.00",
         "PAY-C-103",
+    )
+    .await?;
+    let bill_person = post_supplier_bill(
+        db,
+        &payables,
+        &manager,
+        &admin,
+        vendor_person.id,
+        expense,
+        units,
+        "INV-P-301",
+        "180.00",
+    )
+    .await?;
+    let (_req_person, pay_person) = submit_and_approve_payment(
+        db,
+        &payables,
+        &manager,
+        &admin,
+        vendor_person.id,
+        bill_person.id,
+        alt_bank,
+        units,
+        "180.00",
+        "PAY-D-PERSON",
     )
     .await?;
     let unapproved_req = payables
@@ -519,30 +670,89 @@ async fn main() -> Outcome<()> {
     );
     plans.commit(db, &live, &browser, &export_ops).await?;
 
-    let partial_csv = format!(
-        "line_number,payment_number,status,bank_reference\n1,{},accepted,BNK-1\n",
-        pay_a.payment_number
+    let bank_put_ops = vec![PlannedOperation {
+        key: "finance.payables.bank_account.put".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "ledger_account_id": cash,
+            "bank_account_number": "7700112233",
+            "bank_code": "HBMBMYKL",
+            "payer_id": "PAYER-CASH-01",
+        }),
+    }];
+    assert_eq!(
+        plans.preview(db, &browser, &bank_put_ops).await?["valid"],
+        true
     );
+    plans.commit(db, &live, &browser, &bank_put_ops).await?;
+    assert_eq!(
+        payables
+            .list_payment_bank_accounts(db, &viewer, COMPANY)
+            .await?
+            .len(),
+        2
+    );
+
+    let partial_csv =
+        "payment_reference,status,bank_reference\r\n=PAY-A-101,accepted,BNK-SETTLED-01\r\n";
+    let partial_preview = payables
+        .preview_payment_batch_confirmation(
+            db,
+            &admin,
+            COMPANY,
+            batch2_id,
+            &BatchConfirmationInput {
+                file_name: "partial-by-ref.csv".into(),
+                content_type: Some("text/csv".into()),
+                bytes: partial_csv.as_bytes().to_vec(),
+            },
+        )
+        .await?;
+    assert_eq!(partial_preview.accepted_count, 1);
+    assert_eq!(partial_preview.rejected_count, 0);
+    assert_eq!(partial_preview.pending_count, 1);
+    assert_eq!(partial_preview.pending_amount, money("480.50"));
+    assert_eq!(partial_preview.items.len(), 1);
+    assert_eq!(
+        partial_preview.items[0].outcome,
+        BatchConfirmationOutcome::Accepted
+    );
+
+    let partial_ops = vec![PlannedOperation {
+        key: "finance.payables.payment_batch.confirm".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "batch_id": batch2_id,
+            "file_name": "partial-by-ref.csv",
+            "content_type": "text/csv",
+            "content_base64": BASE64.encode(partial_csv.as_bytes()),
+        }),
+    }];
+    assert_eq!(
+        plans.preview(db, &browser, &partial_ops).await?["valid"],
+        true
+    );
+    plans.commit(db, &live, &browser, &partial_ops).await?;
+
+    let partial2 = payables
+        .get_payment_batch(db, &viewer, COMPANY, batch2_id)
+        .await?;
+    assert_eq!(partial2.status, "exported");
+    assert_eq!(partial2.accepted_count, Some(1));
+    assert_eq!(partial2.rejected_count, Some(0));
+    assert_eq!(partial2.confirmations.len(), 1);
+    assert_eq!(partial2.items[0].status, "accepted");
+    assert_eq!(partial2.items[1].status, "exported");
     assert!(matches!(
         payables
-            .preview_payment_batch_confirmation(
-                db,
-                &admin,
-                COMPANY,
-                batch2_id,
-                &BatchConfirmationInput {
-                    file_name: "partial.csv".into(),
-                    content_type: Some("text/csv".into()),
-                    bytes: partial_csv.into_bytes(),
-                },
-            )
+            .cancel_payment_batch(db, &admin, COMPANY, batch2_id, "Partially confirmed")
             .await,
-        Err(PayablesError::Invalid(_))
+        Err(PayablesError::PaymentBatchPartiallyConfirmed)
     ));
 
     let return_csv = format!(
-        "line_number,payment_number,amount,status,bank_reference,detail\r\n1,{},1250.00,accepted,BNK-SETTLED-01,Settled\r\n2,{},480.50,rejected,BNK-REJ-02,Beneficiary account closed\r\n",
-        pay_a.payment_number, pay_b.payment_number
+        "line_number,payment_number,amount,status,bank_reference,detail\r\n2,{},480.50,rejected,BNK-REJ-02,Beneficiary account closed\r\n",
+        pay_b.payment_number
     );
     let confirm_ops = vec![PlannedOperation {
         key: "finance.payables.payment_batch.confirm".into(),
@@ -566,6 +776,7 @@ async fn main() -> Outcome<()> {
     assert_eq!(confirmed2.status, "confirmed");
     assert_eq!(confirmed2.accepted_count, Some(1));
     assert_eq!(confirmed2.rejected_count, Some(1));
+    assert_eq!(confirmed2.confirmations.len(), 2);
     assert_eq!(confirmed2.items[0].status, "accepted");
     assert_eq!(confirmed2.items[1].status, "rejected");
     let conf_file = payables
@@ -650,6 +861,7 @@ async fn main() -> Outcome<()> {
             vendor_b,
             units,
             pay_c_id: pay_c.id,
+            person_pay_id: pay_person.id,
             batch2_id,
             valid_new: &valid_new,
         },

@@ -28,6 +28,7 @@ pub(crate) enum Table {
     PaymentBatches,
     PaymentBatchItems,
     PaymentBatchConfirmations,
+    BankAccounts,
 }
 impl Table {
     pub(crate) fn name(self) -> &'static str {
@@ -43,6 +44,7 @@ impl Table {
             Self::PaymentBatches => "finance_payables_payment_batches",
             Self::PaymentBatchItems => "finance_payables_payment_batch_items",
             Self::PaymentBatchConfirmations => "finance_payables_payment_batch_confirmations",
+            Self::BankAccounts => "finance_payables_bank_accounts",
             Self::Settings => "finance_payables_settings",
             Self::TaxCodes => "finance_payables_tax_codes",
             Self::SettingsChanges => "finance_payables_settings_changes",
@@ -80,6 +82,7 @@ impl Table {
             Self::PaymentBatches => "finance.payables.payment_batch",
             Self::PaymentBatchItems => "finance.payables.payment_batch_item",
             Self::PaymentBatchConfirmations => "finance.payables.payment_batch_confirmation",
+            Self::BankAccounts => "finance.payables.bank_account",
         }
     }
 }

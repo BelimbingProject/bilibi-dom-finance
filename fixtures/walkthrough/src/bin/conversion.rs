@@ -223,6 +223,7 @@ async fn setup(db: &mut Db, services: &Services, company: i64) -> Outcome<Value>
                 expense_account_id: None,
                 tax_code_id: None,
                 active: true,
+                ..Default::default()
             },
         )
         .await?
@@ -249,6 +250,7 @@ async fn setup(db: &mut Db, services: &Services, company: i64) -> Outcome<Value>
                 expense_account_id: None,
                 tax_code_id: None,
                 active: true,
+                ..Default::default()
             },
         )
         .await?;
@@ -712,6 +714,7 @@ async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Servic
         expense_account_id: vendor.expense_account_id,
         tax_code_id: vendor.tax_code_id,
         active: false,
+        ..Default::default()
     };
     ap.update_vendor(db, &s, company, vendor.id, &vendor_input)
         .await?;

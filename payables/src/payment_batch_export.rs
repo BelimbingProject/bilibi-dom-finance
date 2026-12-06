@@ -4,9 +4,10 @@ use crate::{
     payment_batches::{BatchExportPreview, BatchFile, PaymentBatch},
     payment_formats::{
         BatchExportContext, BatchExportItem, ExportedPaymentFile, PaymentFileFormat,
+        PaymentFormatReader,
     },
     store::{self, Table},
-    Error, MutationTransaction, OperationClient, Payables, PayablesError, Result, MODULE,
+    Error, MutationTransaction, OperationClient, Payables, PayablesError, Result, Vendor, MODULE,
     POST_PAYMENTS, VIEW,
 };
 use bilibi_artifacts::{Operation, Owner, Reference};
@@ -22,7 +23,7 @@ use jiff::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::SystemTime};
+use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
 pub(crate) const EXPORT_KIND: &str = "payment-batch-export";
 pub(crate) const CONFIRMATION_KIND: &str = "payment-batch-confirmation";
@@ -169,13 +170,56 @@ impl Payables {
         let company_facts = PartyLinks::new(&self.parties)
             .summary(c, s, "company", company)
             .await?;
+        let paid_from_bank = crate::bank_accounts::find_by_ledger_account(
+            c,
+            s.tenant(),
+            company,
+            batch.paid_from_account_id,
+        )
+        .await?;
 
+        let mut vendors_by_id: BTreeMap<i64, Vendor> = BTreeMap::new();
         let mut export_items = Vec::with_capacity(batch.items.len());
         for item in &batch.items {
             let p = crate::payments::payment(c, s.tenant(), company, item.payment_id).await?;
             if p.reversed_by_payment_id.is_some() {
                 return Err(PayablesError::AlreadyReversed);
             }
+            let (
+                party_kind,
+                party_tax_id,
+                party_registration_number,
+                party_national_id,
+                bank_account_number,
+                bank_code,
+                payee_id,
+            ) = if let Some(vid) = item.vendor_id {
+                let v = match vendors_by_id.get(&vid) {
+                    Some(v) => v,
+                    None => {
+                        let loaded = self.vendor_on(c, s, company, vid).await?;
+                        vendors_by_id.entry(vid).or_insert(loaded)
+                    }
+                };
+                (
+                    Some(v.record_kind.clone()),
+                    v.party.tax_id.clone(),
+                    v.party.registration_number.clone(),
+                    v.national_id.clone(),
+                    v.bank_account_number.clone(),
+                    v.bank_code.clone(),
+                    v.payee_id.clone(),
+                )
+            } else {
+                let (tax_id, reg_id) = bstore::frozen_party_tax_facts_for_payment(
+                    c,
+                    s.tenant(),
+                    company,
+                    item.payment_id,
+                )
+                .await?;
+                (None, tax_id, reg_id, None, None, None, None)
+            };
             export_items.push(BatchExportItem {
                 line_number: item.line_number,
                 item_id: item.id,
@@ -184,9 +228,16 @@ impl Payables {
                 payment_id: item.payment_id,
                 payment_number: item.payment_number,
                 vendor_id: item.vendor_id,
+                party_kind,
                 party_key: item.party_key.clone(),
                 party_code: item.party_code.clone(),
                 party_name: item.party_name.clone(),
+                party_tax_id,
+                party_registration_number,
+                party_national_id,
+                bank_account_number,
+                bank_code,
+                payee_id,
                 amount: item.amount,
                 currency_code: item.currency_code.clone(),
                 exchange_rate: item.exchange_rate,
@@ -206,12 +257,19 @@ impl Payables {
             company_id: company,
             company_code: company_facts.code,
             company_name: company_facts.name,
+            company_tax_id: company_facts.tax_id,
+            company_registration_number: company_facts.registration_number,
             batch_id: batch.id,
             batch_number: batch.batch_number,
             payment_date: batch.payment_date,
             paid_from_account_id: paid_from.id,
             paid_from_account_code: paid_from.code.clone(),
             paid_from_account_name: paid_from.name.clone(),
+            paid_from_bank_account_number: paid_from_bank
+                .as_ref()
+                .and_then(|b| b.bank_account_number.clone()),
+            paid_from_bank_code: paid_from_bank.as_ref().and_then(|b| b.bank_code.clone()),
+            paid_from_payer_id: paid_from_bank.as_ref().and_then(|b| b.payer_id.clone()),
             currency_code: batch.currency_code.clone(),
             minor_units: batch_units,
             reference: batch.reference.clone(),
@@ -220,8 +278,14 @@ impl Payables {
             functional_total_amount: batch.functional_total_amount,
             items: export_items,
         };
+        let reader = PaymentFormatReader {
+            scope: s,
+            client: c,
+            settings: &self.settings,
+        };
         let exported = format
-            .generate_export(&context)
+            .generate_export(&reader, &context)
+            .await
             .map_err(|e| PayablesError::PaymentFormatFailed(e.message))?;
         let file_name = exported.file_name.trim().to_owned();
         let media_type = exported.media_type.trim().to_owned();

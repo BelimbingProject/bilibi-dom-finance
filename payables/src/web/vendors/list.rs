@@ -1,6 +1,6 @@
-//! The Suppliers list (one row per supplier, its terms, accounts, tax and
-//! status editable in place), with the page's header, search, pagination and
-//! company drop zone.
+//! The Suppliers list (one row per supplier, its terms, accounts, tax, bank
+//! and national ID details, and status editable in place), with the page's
+//! header, search, pagination and company drop zone.
 use super::Vendors;
 use crate::party_sync::LinkedParty;
 use crate::web::{company, render};
@@ -217,6 +217,10 @@ impl Vendors {
             .cell("payable", dash.clone())
             .cell("expense", dash.clone())
             .cell("tax", dash.clone())
+            .cell("bank_account", dash.clone())
+            .cell("bank_code", dash.clone())
+            .cell("payee_id", dash.clone())
+            .cell("national_id", dash.clone())
             .cell("active", dash.clone())
             .cell("relationship", dash))
     }
@@ -427,6 +431,23 @@ impl Vendors {
                 )?,
             })?,
         );
+        for (col, key, label, value) in [
+            (
+                "bank_account",
+                "bank_account_number",
+                "Bank account",
+                &v.bank_account_number,
+            ),
+            ("bank_code", "bank_code", "Bank code", &v.bank_code),
+            ("payee_id", "payee_id", "Payee ID", &v.payee_id),
+            ("national_id", "national_id", "National ID", &v.national_id),
+        ] {
+            let mut field = self.inline(v, key, label, value.clone().unwrap_or_default());
+            if value.is_none() {
+                field.display_value = Some("—".into());
+            }
+            row = row.slot(col, render(InlineEdit { field })?);
+        }
         row = row.slot(
             "active",
             render(InlineChoice {

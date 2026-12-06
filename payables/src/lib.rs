@@ -5,6 +5,8 @@
 //! is matched against Payables' own copy of the order source, kept from domain
 //! events (`orders`). SQL and validation remain private.
 mod agent_operations;
+mod bank_accounts;
+pub use bank_accounts::{PaymentBankAccount, PaymentBankAccountInput};
 mod batch_operations;
 mod contributions;
 mod currency;
@@ -30,9 +32,11 @@ pub use payment_batches::{
     PaymentBatchPageQuery, PaymentBatchQuery, PaymentBatchSummary,
 };
 pub use payment_formats::{
-    BatchConfirmationOutcome, BatchConfirmationRow, BatchExportContext, BatchExportItem,
-    ExportedPaymentFile, PaymentFileFormat, PaymentFileFormatDefinition, PaymentFileFormatInfo,
-    PaymentFileRegistry, PaymentFormatError, GENERIC_CSV_FORMAT, PAYMENT_FILE_FORMATS,
+    BatchConfirmationContext, BatchConfirmationItem, BatchConfirmationOutcome,
+    BatchConfirmationRow, BatchExportContext, BatchExportItem, ExportedPaymentFile,
+    PaymentFileFormat, PaymentFileFormatDefinition, PaymentFileFormatInfo, PaymentFileRegistry,
+    PaymentFormatError, PaymentFormatFuture, PaymentFormatReader, GENERIC_CSV_FORMAT,
+    PAYMENT_FILE_FORMATS,
 };
 mod settlements;
 mod vendors;
@@ -85,7 +89,7 @@ pub const DOCUMENT_SOURCE: &str = "finance/payables/document";
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/records", "base/tenancy", "base/ui", "core/company", "core/currency", "finance/attachments", "finance/ledger"],
+    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/records", "base/settings", "base/tenancy", "base/ui", "core/company", "core/currency", "finance/attachments", "finance/ledger"],
     migrations: &[
         ("finance-payables-001-documents", include_str!("../migrations/001-documents.sql")),
         ("finance-payables-002-payments", include_str!("../migrations/002-payments.sql")),
@@ -101,6 +105,7 @@ inventory::submit! { Module {
             ("finance-payables-012-payment-batches", include_str!("../migrations/012-payment-batches.sql")),
             ("finance-payables-013-multi-currency", include_str!("../migrations/013-multi-currency.sql")),
             ("finance-payables-014-line-dimensions", include_str!("../migrations/014-line-dimensions.sql")),
+            ("finance-payables-015-payment-bank-details", include_str!("../migrations/015-payment-bank-details.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
@@ -108,6 +113,7 @@ inventory::submit! { Module {
         artifacts: s.get("base/artifacts.store")?,
         parties: s.get("base/tenancy.parties")?,
         records: s.get(bilibi_records::SERVICE)?,
+        settings: s.get("base/settings.store")?,
         formats: PaymentFileRegistry::from_catalog(&catalog)?,
         order_source: orders::available(&*s.get::<bilibi_events::Events>(bilibi_events::SERVICE)?),
         events: s.get::<bilibi_events::Events>(bilibi_events::SERVICE)?,
@@ -177,6 +183,8 @@ pub enum PayablesError {
     PaymentBatchConfirmationNotFound,
     #[error("The payment batch is already confirmed")]
     PaymentBatchConfirmed,
+    #[error("The payment batch already has confirmed items and cannot be cancelled")]
+    PaymentBatchPartiallyConfirmed,
     #[error("The payment batch is cancelled")]
     PaymentBatchCancelled,
     #[error("The payment file format is not installed")]
@@ -568,6 +576,7 @@ pub struct Payables {
     artifacts: Arc<bilibi_artifacts::Artifacts>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
     records: Arc<bilibi_records::Records>,
+    settings: Arc<bilibi_settings::Settings>,
     formats: PaymentFileRegistry,
     /// Whether every order-source event the copy reads is mounted.
     order_source: bool,

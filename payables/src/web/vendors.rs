@@ -71,6 +71,10 @@ impl Vendors {
                     ("payable", "Payable account"),
                     ("expense", "Default expense"),
                     ("tax", "Default tax"),
+                    ("bank_account", "Bank account"),
+                    ("bank_code", "Bank code"),
+                    ("payee_id", "Payee ID"),
+                    ("national_id", "National ID"),
                     ("active", "Status"),
                     ("relationship", "Company record"),
                 ]

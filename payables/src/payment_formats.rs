@@ -7,12 +7,17 @@
 use crate::MODULE;
 use bilibi_finance_ledger::{columns::Sheet, MinorUnits, Money};
 use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError};
+use bilibi_party_ids::OrganisationId;
+use bilibi_settings::{Settings, Target};
+use bilibi_tenancy::{ReadClient, Scope};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fmt,
+    future::Future,
+    pin::Pin,
     sync::{Arc, RwLock},
 };
 
@@ -37,12 +42,46 @@ impl PaymentFormatError {
     }
 }
 
+pub type PaymentFormatFuture<'a, T> =
+    Pin<Box<dyn Future<Output = std::result::Result<T, PaymentFormatError>> + Send + 'a>>;
+
+/// Read-only access handed to [`PaymentFileFormat`] during export generation,
+/// preview and confirmation parsing.
+///
+/// Runs on the caller's unit-of-work connection and sealed [`Scope`], so an
+/// adapter can read `base/settings` or its own tables without opening a second
+/// connection or performing writes.
+#[derive(Clone, Copy)]
+pub struct PaymentFormatReader<'a> {
+    pub scope: &'a Scope,
+    pub client: &'a dyn ReadClient,
+    pub settings: &'a Settings,
+}
+
+impl PaymentFormatReader<'_> {
+    pub fn tenant_id(&self) -> i64 {
+        self.scope.tenant()
+    }
+
+    /// Settings target for a company ID inside the caller's tenant.
+    pub fn company_target(
+        &self,
+        company_id: i64,
+    ) -> std::result::Result<Target, PaymentFormatError> {
+        OrganisationId::new(company_id)
+            .map(Target::Company)
+            .map_err(|_| PaymentFormatError::new("invalid company_id"))
+    }
+}
+
 /// Complete, company-scoped context handed to [`PaymentFileFormat::generate_export`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BatchExportContext {
     pub company_id: i64,
     pub company_code: String,
     pub company_name: String,
+    pub company_tax_id: Option<String>,
+    pub company_registration_number: Option<String>,
     pub batch_id: i64,
     pub batch_number: i64,
     #[serde(serialize_with = "crate::as_text")]
@@ -50,6 +89,9 @@ pub struct BatchExportContext {
     pub paid_from_account_id: i64,
     pub paid_from_account_code: String,
     pub paid_from_account_name: String,
+    pub paid_from_bank_account_number: Option<String>,
+    pub paid_from_bank_code: Option<String>,
+    pub paid_from_payer_id: Option<String>,
     pub currency_code: String,
     pub minor_units: MinorUnits,
     pub reference: Option<String>,
@@ -69,9 +111,23 @@ pub struct BatchExportItem {
     pub payment_id: i64,
     pub payment_number: i64,
     pub vendor_id: Option<i64>,
+    #[serde(default)]
+    pub party_kind: Option<String>,
     pub party_key: String,
     pub party_code: String,
     pub party_name: String,
+    #[serde(default)]
+    pub party_tax_id: Option<String>,
+    #[serde(default)]
+    pub party_registration_number: Option<String>,
+    #[serde(default)]
+    pub party_national_id: Option<String>,
+    #[serde(default)]
+    pub bank_account_number: Option<String>,
+    #[serde(default)]
+    pub bank_code: Option<String>,
+    #[serde(default)]
+    pub payee_id: Option<String>,
     #[serde(deserialize_with = "crate::read_money")]
     pub amount: Money,
     pub currency_code: String,
@@ -81,6 +137,53 @@ pub struct BatchExportItem {
     pub functional_amount: Money,
     pub payment_reference: Option<String>,
     pub document_numbers: Vec<String>,
+}
+
+/// Batch and paying-account context handed to [`PaymentFileFormat::parse_confirmation`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BatchConfirmationContext {
+    pub company_id: i64,
+    pub company_code: String,
+    pub company_name: String,
+    pub company_tax_id: Option<String>,
+    pub company_registration_number: Option<String>,
+    pub batch_id: i64,
+    pub batch_number: i64,
+    #[serde(serialize_with = "crate::as_text")]
+    pub payment_date: Date,
+    pub paid_from_account_id: i64,
+    pub paid_from_account_code: String,
+    pub paid_from_account_name: String,
+    pub paid_from_bank_account_number: Option<String>,
+    pub paid_from_bank_code: Option<String>,
+    pub paid_from_payer_id: Option<String>,
+    pub currency_code: String,
+    pub minor_units: MinorUnits,
+    pub reference: Option<String>,
+    pub description: Option<String>,
+    pub items: Vec<BatchConfirmationItem>,
+}
+
+/// One payment line inside [`BatchConfirmationContext`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BatchConfirmationItem {
+    pub line_number: i32,
+    pub item_id: i64,
+    pub request_id: i64,
+    pub request_number: i64,
+    pub payment_id: i64,
+    pub payment_number: i64,
+    pub vendor_id: Option<i64>,
+    pub party_key: String,
+    pub party_code: String,
+    pub party_name: String,
+    pub amount: Money,
+    pub currency_code: String,
+    pub payment_reference: Option<String>,
+    pub status: String,
+    pub bank_account_number: Option<String>,
+    pub bank_code: Option<String>,
+    pub payee_id: Option<String>,
 }
 
 /// File bytes and metadata generated by [`PaymentFileFormat::generate_export`].
@@ -124,6 +227,8 @@ pub struct BatchConfirmationRow {
     pub line_number: Option<i32>,
     pub payment_id: Option<i64>,
     pub payment_number: Option<i64>,
+    #[serde(default)]
+    pub payment_reference: Option<String>,
     pub amount: Option<Decimal>,
     pub outcome: BatchConfirmationOutcome,
     pub bank_reference: Option<String>,
@@ -142,14 +247,17 @@ pub struct PaymentFileFormatInfo {
 pub trait PaymentFileFormat: Send + Sync {
     fn format_key(&self) -> &str;
     fn display_name(&self) -> &str;
-    fn generate_export(
-        &self,
-        context: &BatchExportContext,
-    ) -> std::result::Result<ExportedPaymentFile, PaymentFormatError>;
-    fn parse_confirmation(
-        &self,
-        bytes: &[u8],
-    ) -> std::result::Result<Vec<BatchConfirmationRow>, PaymentFormatError>;
+    fn generate_export<'a>(
+        &'a self,
+        reader: &'a PaymentFormatReader<'a>,
+        context: &'a BatchExportContext,
+    ) -> PaymentFormatFuture<'a, ExportedPaymentFile>;
+    fn parse_confirmation<'a>(
+        &'a self,
+        reader: &'a PaymentFormatReader<'a>,
+        context: &'a BatchConfirmationContext,
+        bytes: &'a [u8],
+    ) -> PaymentFormatFuture<'a, Vec<BatchConfirmationRow>>;
 }
 
 /// Static contribution payload for [`PAYMENT_FILE_FORMATS`].
@@ -209,17 +317,20 @@ impl PaymentFileFormat for StaticFormat {
     fn display_name(&self) -> &str {
         self.0.display_name()
     }
-    fn generate_export(
-        &self,
-        context: &BatchExportContext,
-    ) -> std::result::Result<ExportedPaymentFile, PaymentFormatError> {
-        self.0.generate_export(context)
+    fn generate_export<'a>(
+        &'a self,
+        reader: &'a PaymentFormatReader<'a>,
+        context: &'a BatchExportContext,
+    ) -> PaymentFormatFuture<'a, ExportedPaymentFile> {
+        self.0.generate_export(reader, context)
     }
-    fn parse_confirmation(
-        &self,
-        bytes: &[u8],
-    ) -> std::result::Result<Vec<BatchConfirmationRow>, PaymentFormatError> {
-        self.0.parse_confirmation(bytes)
+    fn parse_confirmation<'a>(
+        &'a self,
+        reader: &'a PaymentFormatReader<'a>,
+        context: &'a BatchConfirmationContext,
+        bytes: &'a [u8],
+    ) -> PaymentFormatFuture<'a, Vec<BatchConfirmationRow>> {
+        self.0.parse_confirmation(reader, context, bytes)
     }
 }
 
@@ -330,158 +441,177 @@ impl PaymentFileFormat for GenericCsvFormat {
         "Standard CSV"
     }
 
-    fn generate_export(
-        &self,
-        context: &BatchExportContext,
-    ) -> std::result::Result<ExportedPaymentFile, PaymentFormatError> {
-        if context.items.is_empty() {
-            return Err(PaymentFormatError::new("payment batch has no items"));
-        }
-        let mut out = String::from(
-            "batch_number,line_number,payment_date,payment_number,request_number,supplier_code,supplier_name,currency_code,amount,payment_reference,documents\r\n",
-        );
-        let date = context.payment_date.to_string();
-        for item in &context.items {
-            let docs = item.document_numbers.join("; ");
-            let cells = [
-                csv_number(&context.batch_number.to_string()),
-                csv_number(&item.line_number.to_string()),
-                csv_text(&date),
-                csv_number(&item.payment_number.to_string()),
-                csv_number(&item.request_number.to_string()),
-                csv_text(&item.party_code),
-                csv_text(&item.party_name),
-                csv_text(&item.currency_code),
-                csv_number(&item.amount.shown(context.minor_units)),
-                csv_text(item.payment_reference.as_deref().unwrap_or("")),
-                csv_text(&docs),
-            ];
-            out.push_str(&cells.join(","));
-            out.push_str("\r\n");
-        }
-        Ok(ExportedPaymentFile {
-            file_name: format!(
-                "payment-batch-{}-{}.csv",
-                context.batch_number, context.payment_date
-            ),
-            media_type: "text/csv; charset=utf-8".into(),
-            bytes: out.into_bytes(),
+    fn generate_export<'a>(
+        &'a self,
+        _reader: &'a PaymentFormatReader<'a>,
+        context: &'a BatchExportContext,
+    ) -> PaymentFormatFuture<'a, ExportedPaymentFile> {
+        Box::pin(async move {
+            if context.items.is_empty() {
+                return Err(PaymentFormatError::new("payment batch has no items"));
+            }
+            let mut out = String::from(
+                "batch_number,line_number,payment_date,payment_number,request_number,supplier_code,supplier_name,currency_code,amount,payment_reference,documents\r\n",
+            );
+            let date = context.payment_date.to_string();
+            for item in &context.items {
+                let docs = item.document_numbers.join("; ");
+                let cells = [
+                    csv_number(&context.batch_number.to_string()),
+                    csv_number(&item.line_number.to_string()),
+                    csv_text(&date),
+                    csv_number(&item.payment_number.to_string()),
+                    csv_number(&item.request_number.to_string()),
+                    csv_text(&item.party_code),
+                    csv_text(&item.party_name),
+                    csv_text(&item.currency_code),
+                    csv_number(&item.amount.shown(context.minor_units)),
+                    csv_text(item.payment_reference.as_deref().unwrap_or("")),
+                    csv_text(&docs),
+                ];
+                out.push_str(&cells.join(","));
+                out.push_str("\r\n");
+            }
+            Ok(ExportedPaymentFile {
+                file_name: format!(
+                    "payment-batch-{}-{}.csv",
+                    context.batch_number, context.payment_date
+                ),
+                media_type: "text/csv; charset=utf-8".into(),
+                bytes: out.into_bytes(),
+            })
         })
     }
 
-    fn parse_confirmation(
-        &self,
-        bytes: &[u8],
-    ) -> std::result::Result<Vec<BatchConfirmationRow>, PaymentFormatError> {
-        let text = std::str::from_utf8(bytes)
-            .map_err(|_| PaymentFormatError::new("confirmation file must be valid UTF-8 text"))?;
-        let sheet = Sheet::read(text).map_err(|e| PaymentFormatError::new(e.to_string()))?;
-        let Some((header, rows)) = sheet.rows.split_first() else {
-            return Err(PaymentFormatError::new("confirmation file is empty"));
-        };
-        if rows.is_empty() {
-            return Err(PaymentFormatError::new(
-                "confirmation file has no result rows",
-            ));
-        }
-        let normalized: Vec<String> = header
-            .iter()
-            .map(|h| {
-                h.trim()
-                    .trim_start_matches('\u{feff}')
-                    .to_ascii_lowercase()
-                    .replace([' ', '-'], "_")
-            })
-            .collect();
-        let col = |names: &[&str]| -> Option<usize> {
-            normalized.iter().position(|h| names.contains(&h.as_str()))
-        };
-        let line_col = col(&["line_number", "line"]);
-        let payment_id_col = col(&["payment_id"]);
-        let payment_no_col = col(&["payment_number", "payment"]);
-        if line_col.is_none() && payment_id_col.is_none() && payment_no_col.is_none() {
-            return Err(PaymentFormatError::new(
-                "confirmation CSV needs a line_number, payment_number or payment_id column",
-            ));
-        }
-        let status_col = col(&["status", "outcome", "bank_status"]).ok_or_else(|| {
-            PaymentFormatError::new("confirmation CSV needs a status column (accepted or rejected)")
-        })?;
-        let amount_col = col(&["amount"]);
-        let bank_ref_col = col(&["bank_reference", "bank_ref", "settlement_reference"]);
-        let detail_col = col(&["detail", "reason", "rejection_reason", "note", "message"]);
-
-        fn cell(row: &[String], index: Option<usize>) -> Option<&str> {
-            index
-                .and_then(|i| row.get(i))
-                .map(String::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        }
-
-        let mut parsed = Vec::with_capacity(rows.len());
-        for (idx, row) in rows.iter().enumerate() {
-            let row_no = idx + 2;
-            let line_number = match cell(row, line_col) {
-                Some(v) => Some(v.parse::<i32>().map_err(|_| {
-                    PaymentFormatError::new(format!("row {row_no}: invalid line_number"))
-                })?),
-                None => None,
-            };
-            let payment_id = match cell(row, payment_id_col) {
-                Some(v) => Some(v.parse::<i64>().map_err(|_| {
-                    PaymentFormatError::new(format!("row {row_no}: invalid payment_id"))
-                })?),
-                None => None,
-            };
-            let payment_number = match cell(row, payment_no_col) {
-                Some(v) => Some(v.parse::<i64>().map_err(|_| {
-                    PaymentFormatError::new(format!("row {row_no}: invalid payment_number"))
-                })?),
-                None => None,
-            };
-            if line_number.is_none() && payment_id.is_none() && payment_number.is_none() {
-                return Err(PaymentFormatError::new(format!(
-                    "row {row_no}: missing line_number or payment_number"
-                )));
-            }
-            let status_raw = cell(row, Some(status_col)).ok_or_else(|| {
-                PaymentFormatError::new(format!("row {row_no}: status is required"))
-            })?;
-            let outcome = match status_raw.to_ascii_lowercase().as_str() {
-                "accepted" | "paid" | "settled" | "completed" => BatchConfirmationOutcome::Accepted,
-                "rejected" | "failed" | "returned" | "refused" => {
-                    BatchConfirmationOutcome::Rejected
-                }
-                _ => {
-                    return Err(PaymentFormatError::new(format!(
-                        "row {row_no}: status must be accepted or rejected"
-                    )))
-                }
-            };
-            let amount = match cell(row, amount_col) {
-                Some(v) => {
-                    let plain = Money::ungrouped(v).ok_or_else(|| {
-                        PaymentFormatError::new(format!("row {row_no}: invalid amount"))
-                    })?;
-                    Some(Decimal::from_str_exact(&plain).map_err(|_| {
-                        PaymentFormatError::new(format!("row {row_no}: invalid amount"))
-                    })?)
-                }
-                None => None,
-            };
-            parsed.push(BatchConfirmationRow {
-                line_number,
-                payment_id,
-                payment_number,
-                amount,
-                outcome,
-                bank_reference: cell(row, bank_ref_col).map(str::to_owned),
-                detail: cell(row, detail_col).map(str::to_owned),
-            });
-        }
-        Ok(parsed)
+    fn parse_confirmation<'a>(
+        &'a self,
+        _reader: &'a PaymentFormatReader<'a>,
+        _context: &'a BatchConfirmationContext,
+        bytes: &'a [u8],
+    ) -> PaymentFormatFuture<'a, Vec<BatchConfirmationRow>> {
+        Box::pin(async move { parse_generic_csv_confirmation(bytes) })
     }
+}
+
+fn parse_generic_csv_confirmation(
+    bytes: &[u8],
+) -> std::result::Result<Vec<BatchConfirmationRow>, PaymentFormatError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| PaymentFormatError::new("confirmation file must be valid UTF-8 text"))?;
+    let sheet = Sheet::read(text).map_err(|e| PaymentFormatError::new(e.to_string()))?;
+    let Some((header, rows)) = sheet.rows.split_first() else {
+        return Err(PaymentFormatError::new("confirmation file is empty"));
+    };
+    if rows.is_empty() {
+        return Err(PaymentFormatError::new(
+            "confirmation file has no result rows",
+        ));
+    }
+    let normalized: Vec<String> = header
+        .iter()
+        .map(|h| {
+            h.trim()
+                .trim_start_matches('\u{feff}')
+                .to_ascii_lowercase()
+                .replace([' ', '-'], "_")
+        })
+        .collect();
+    let col = |names: &[&str]| -> Option<usize> {
+        normalized.iter().position(|h| names.contains(&h.as_str()))
+    };
+    let line_col = col(&["line_number", "line"]);
+    let payment_id_col = col(&["payment_id"]);
+    let payment_no_col = col(&["payment_number", "payment"]);
+    let payment_ref_col = col(&["payment_reference", "reference", "voucher"]);
+    if line_col.is_none()
+        && payment_id_col.is_none()
+        && payment_no_col.is_none()
+        && payment_ref_col.is_none()
+    {
+        return Err(PaymentFormatError::new(
+            "confirmation CSV needs a line_number, payment_number, payment_id or payment_reference column",
+        ));
+    }
+    let status_col = col(&["status", "outcome", "bank_status"]).ok_or_else(|| {
+        PaymentFormatError::new("confirmation CSV needs a status column (accepted or rejected)")
+    })?;
+    let amount_col = col(&["amount"]);
+    let bank_ref_col = col(&["bank_reference", "bank_ref", "settlement_reference"]);
+    let detail_col = col(&["detail", "reason", "rejection_reason", "note", "message"]);
+
+    fn cell(row: &[String], index: Option<usize>) -> Option<&str> {
+        index
+            .and_then(|i| row.get(i))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    let mut parsed = Vec::with_capacity(rows.len());
+    for (idx, row) in rows.iter().enumerate() {
+        let row_no = idx + 2;
+        let line_number = match cell(row, line_col) {
+            Some(v) => Some(v.parse::<i32>().map_err(|_| {
+                PaymentFormatError::new(format!("row {row_no}: invalid line_number"))
+            })?),
+            None => None,
+        };
+        let payment_id = match cell(row, payment_id_col) {
+            Some(v) => Some(v.parse::<i64>().map_err(|_| {
+                PaymentFormatError::new(format!("row {row_no}: invalid payment_id"))
+            })?),
+            None => None,
+        };
+        let payment_number = match cell(row, payment_no_col) {
+            Some(v) => Some(v.parse::<i64>().map_err(|_| {
+                PaymentFormatError::new(format!("row {row_no}: invalid payment_number"))
+            })?),
+            None => None,
+        };
+        let payment_reference = cell(row, payment_ref_col).map(str::to_owned);
+        if line_number.is_none()
+            && payment_id.is_none()
+            && payment_number.is_none()
+            && payment_reference.is_none()
+        {
+            return Err(PaymentFormatError::new(format!(
+                "row {row_no}: missing line_number, payment_number or payment_reference"
+            )));
+        }
+        let status_raw = cell(row, Some(status_col))
+            .ok_or_else(|| PaymentFormatError::new(format!("row {row_no}: status is required")))?;
+        let outcome = match status_raw.to_ascii_lowercase().as_str() {
+            "accepted" | "paid" | "settled" | "completed" => BatchConfirmationOutcome::Accepted,
+            "rejected" | "failed" | "returned" | "refused" => BatchConfirmationOutcome::Rejected,
+            _ => {
+                return Err(PaymentFormatError::new(format!(
+                    "row {row_no}: status must be accepted or rejected"
+                )))
+            }
+        };
+        let amount = match cell(row, amount_col) {
+            Some(v) => {
+                let plain = Money::ungrouped(v).ok_or_else(|| {
+                    PaymentFormatError::new(format!("row {row_no}: invalid amount"))
+                })?;
+                Some(Decimal::from_str_exact(&plain).map_err(|_| {
+                    PaymentFormatError::new(format!("row {row_no}: invalid amount"))
+                })?)
+            }
+            None => None,
+        };
+        parsed.push(BatchConfirmationRow {
+            line_number,
+            payment_id,
+            payment_number,
+            payment_reference,
+            amount,
+            outcome,
+            bank_reference: cell(row, bank_ref_col).map(str::to_owned),
+            detail: cell(row, detail_col).map(str::to_owned),
+        });
+    }
+    Ok(parsed)
 }
 
 fn csv_number(value: &str) -> String {

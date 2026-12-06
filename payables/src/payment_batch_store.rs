@@ -90,6 +90,26 @@ pub(crate) async fn document_numbers_for_payment(
     Ok(rows.into_iter().map(|r| r.get(0)).collect())
 }
 
+pub(crate) async fn frozen_party_tax_facts_for_payment(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    payment_id: i64,
+) -> Result<(Option<String>, Option<String>)> {
+    let row = c
+        .query_opt(
+            "SELECT d.party_tax_id, d.party_registration_id \
+             FROM finance_payables_payment_allocations a \
+             JOIN finance_payables_documents d \
+               ON d.id=a.document_id AND d.tenant_id=a.tenant_id AND d.company_id=a.company_id \
+             WHERE a.tenant_id=$1 AND a.company_id=$2 AND a.payment_id=$3 \
+             ORDER BY a.line_number LIMIT 1",
+            &[&tenant, &company, &payment_id],
+        )
+        .await?;
+    Ok(row.map_or((None, None), |r| (r.get(0), r.get(1))))
+}
+
 pub(crate) async fn candidates(
     c: &dyn OperationClient,
     tenant: i64,
@@ -290,18 +310,20 @@ pub(crate) async fn fetch_batch(
         });
     }
 
-    let confirmation = c
-        .query_opt(
+    let confirmations: Vec<PaymentBatchConfirmation> = c
+        .query(
             &format!(
                 "SELECT id, format_key, artifact_id, file_name, content_type, byte_size, sha256, \
                         accepted_count, rejected_count, imported_by_user_id, imported_by_impersonator_id, \
                         to_char(imported_at AT TIME ZONE 'UTC','{ISO}') \
                  FROM finance_payables_payment_batch_confirmations \
-                 WHERE tenant_id=$1 AND company_id=$2 AND batch_id=$3"
+                 WHERE tenant_id=$1 AND company_id=$2 AND batch_id=$3 \
+                 ORDER BY id"
             ),
             &[&tenant, &company, &id],
         )
         .await?
+        .into_iter()
         .map(|cr| PaymentBatchConfirmation {
             id: cr.get(0),
             format_key: cr.get(1),
@@ -315,9 +337,11 @@ pub(crate) async fn fetch_batch(
             imported_by_user_id: cr.get(9),
             imported_by_impersonator_id: cr.get(10),
             imported_at: cr.get(11),
-        });
+        })
+        .collect();
+    let confirmation = confirmations.last().cloned();
 
-    hydrate_header(&row, formats, items, confirmation)
+    hydrate_header(&row, formats, items, confirmation, confirmations)
 }
 
 fn hydrate_header(
@@ -325,6 +349,7 @@ fn hydrate_header(
     formats: &PaymentFileRegistry,
     items: Vec<PaymentBatchItem>,
     confirmation: Option<PaymentBatchConfirmation>,
+    confirmations: Vec<PaymentBatchConfirmation>,
 ) -> Result<PaymentBatch> {
     let format_key: String = row.get(5);
     let format_display_name = formats
@@ -369,6 +394,7 @@ fn hydrate_header(
         created_at: row.get(31),
         items,
         confirmation,
+        confirmations,
     })
 }
 

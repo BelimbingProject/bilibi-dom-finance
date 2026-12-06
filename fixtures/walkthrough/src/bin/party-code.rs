@@ -193,6 +193,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         expense_account_id: None,
         tax_code_id: None,
         active: true,
+        ..Default::default()
     };
     let supplier = ap
         .create_vendor(db, &scope, 1, &vendor_input("company", 11))

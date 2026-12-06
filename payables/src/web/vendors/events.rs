@@ -233,13 +233,23 @@ impl Vendors {
                 let mut input = json!({"company_id":company(s),"vendor_id":id});
                 if matches!(
                     key,
-                    "payable_account_id" | "expense_account_id" | "tax_code_id"
+                    "payable_account_id"
+                        | "expense_account_id"
+                        | "tax_code_id"
+                        | "bank_account_number"
+                        | "bank_code"
+                        | "payee_id"
+                        | "national_id"
                 ) && value.trim().is_empty()
                 {
                     input[match key {
                         "payable_account_id" => "clear_payable_account",
                         "expense_account_id" => "clear_expense_account",
-                        _ => "clear_tax_code",
+                        "tax_code_id" => "clear_tax_code",
+                        "bank_account_number" => "clear_bank_account_number",
+                        "bank_code" => "clear_bank_code",
+                        "payee_id" => "clear_payee_id",
+                        _ => "clear_national_id",
                     }] = json!(true);
                 } else {
                     input[key] = match key {
@@ -249,6 +259,9 @@ impl Vendors {
                         "active" => json!(value == "true"),
                         "payable_account_id" | "expense_account_id" | "tax_code_id" => {
                             value.parse::<i64>().map(|v| json!(v)).unwrap_or(json!(0))
+                        }
+                        "bank_account_number" | "bank_code" | "payee_id" | "national_id" => {
+                            json!(value.trim())
                         }
                         _ => return Err(Error::Invalid),
                     };

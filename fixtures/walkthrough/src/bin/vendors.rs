@@ -127,6 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 expense_account_id: None,
                 tax_code_id: None,
                 active: true,
+                ..Default::default()
             },
         )
         .await?;
@@ -151,6 +152,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         expense_account_id: Some(expense),
         tax_code_id: None,
         active: true,
+        ..Default::default()
     };
     p.update_vendor(db, &manager, 1, id, &input).await?;
     let mut inactive = input.clone();
