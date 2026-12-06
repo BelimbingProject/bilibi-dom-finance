@@ -711,7 +711,8 @@ impl Attachments {
     }
 
     /// Removes a standing attachment of a record that is not final
-    /// (`finance.attachments.delete`): an event with its `reason`; the bytes
+    /// (`finance.attachments.delete`, `finance.attachments.view`, and the
+    /// source's view capabilities): an event with its `reason`; the bytes
     /// stay retained and readable from the attachment's history. A final
     /// record's attachment is `DocumentFinal`.
     pub async fn remove(

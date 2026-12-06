@@ -1,6 +1,7 @@
 //! Bilimbi Einvoice.Web.{ConsolidationLive,ReconciliationLive,SetupLive}
-//! at 4abfaf829321f8540581d833752a086b21b45ba9. The facade owns every read
-//! and mutation; page state retains exactly the candidates shown at load.
+//! at 4abfaf829321f8540581d833752a086b21b45ba9. Reads and connection testing
+//! use the facade while control writes run through `PageContracts`; page state
+//! retains exactly the candidates shown at load.
 use crate::{
     Authority, Candidates, CertificateSetup, DocumentSummary, Einvoice, EinvoiceError,
     LoginOutcome, Reconciliation, Setup, ISSUE, SETTINGS, SUBMIT,

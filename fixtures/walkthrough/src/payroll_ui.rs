@@ -551,18 +551,23 @@ pub async fn run(db: &mut Db, services: &Services, historical: i64) -> Outcome<(
     grants
         .set_direct(db, &admin, 1, bilibi_finance_payroll::VIEW, None)
         .await?;
-    for attempt in [no_view_reverse_preview, no_view_reverse] {
-        assert!(
-            matches!(
-                attempt
-                    .as_ref()
-                    .err()
-                    .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
-                Some(bilibi_agent_api::Error::NotFound)
-            ),
-            "expected NotFound without payroll.view on already-reversed posting, got {attempt:?}"
-        );
-    }
+    let no_view_reverse_preview = no_view_reverse_preview?;
+    assert_eq!(no_view_reverse_preview["valid"], json!(false));
+    assert_eq!(
+        no_view_reverse_preview["results"][0]["error"]["code"],
+        json!("not_found")
+    );
+    assert_no_keys(&no_view_reverse_preview, &actor_keys);
+    assert!(
+        matches!(
+            no_view_reverse
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
+            Some(bilibi_agent_api::Error::NotFound)
+        ),
+        "expected NotFound without payroll.view on already-reversed posting, got {no_view_reverse:?}"
+    );
     let no_view_settings = no_view_settings?;
     assert!(no_view_settings["result"]["settings"]
         .get("net_pay_account_id")

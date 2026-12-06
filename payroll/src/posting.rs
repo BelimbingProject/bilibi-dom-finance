@@ -212,8 +212,8 @@ impl Payroll {
                 | PayrollError::Failed(_)
                 | PayrollError::Ledger(
                     LedgerError::Unauthorized
-                        | LedgerError::CompanyNotFound
-                        | LedgerError::Failed(_),
+                    | LedgerError::CompanyNotFound
+                    | LedgerError::Failed(_),
                 )),
             ) => Err(error),
             Err(error) if can_read => Err(error),

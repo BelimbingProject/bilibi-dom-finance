@@ -587,7 +587,9 @@ impl WriteHandler for SourcePost {
                     },
                 )
                 .await
-                .map_err(|e| failure(hide_ledger_error(e, PayrollError::SourceNotFound, can_read)))?;
+                .map_err(|e| {
+                    failure(hide_ledger_error(e, PayrollError::SourceNotFound, can_read))
+                })?;
             let identity = prepared.document.source();
             let review = json!({
                 "company_id": company,
@@ -629,9 +631,14 @@ impl WriteHandler for SourcePost {
             let can_read = can_read_view(tx.sql(), scope, company).await?;
             let source_id = id(input, self.id_field()).map_err(failure)?;
             if !can_read {
-                authorize(tx.sql(), scope, company, bilibi_finance_ledger::POST_ENTRIES)
-                    .await
-                    .map_err(failure)?;
+                authorize(
+                    tx.sql(),
+                    scope,
+                    company,
+                    bilibi_finance_ledger::POST_ENTRIES,
+                )
+                .await
+                .map_err(failure)?;
                 authorize(tx.sql(), scope, company, bilibi_finance_ledger::VIEW)
                     .await
                     .map_err(failure)?;
@@ -657,7 +664,9 @@ impl WriteHandler for SourcePost {
                     },
                 )
                 .await
-                .map_err(|e| failure(hide_ledger_error(e, PayrollError::SourceNotFound, can_read)))?;
+                .map_err(|e| {
+                    failure(hide_ledger_error(e, PayrollError::SourceNotFound, can_read))
+                })?;
             let identity = prepared.document.source();
             let review = json!({
                 "company_id": company,
@@ -671,7 +680,13 @@ impl WriteHandler for SourcePost {
             let posting = service
                 .post_prepared_on(tx, scope, company, prepared)
                 .await
-                .map_err(|e| failure(hide_payroll_error(e, PayrollError::SourceNotFound, can_read)))?;
+                .map_err(|e| {
+                    failure(hide_payroll_error(
+                        e,
+                        PayrollError::SourceNotFound,
+                        can_read,
+                    ))
+                })?;
             let posting = if can_read {
                 posting_view(&posting)
             } else {
@@ -737,7 +752,11 @@ impl WriteHandler for ReversePosting {
                 )
                 .await
                 .map_err(|e| {
-                    failure(hide_ledger_error(e, PayrollError::PostingNotFound, can_read))
+                    failure(hide_ledger_error(
+                        e,
+                        PayrollError::PostingNotFound,
+                        can_read,
+                    ))
                 })?;
             let review = json!({
                 "company_id": company,
@@ -825,7 +844,11 @@ impl WriteHandler for ReversePosting {
                 )
                 .await
                 .map_err(|e| {
-                    failure(hide_ledger_error(e, PayrollError::PostingNotFound, can_read))
+                    failure(hide_ledger_error(
+                        e,
+                        PayrollError::PostingNotFound,
+                        can_read,
+                    ))
                 })?;
             let review = json!({
                 "company_id": company,

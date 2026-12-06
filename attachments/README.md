@@ -29,7 +29,7 @@ Resolve the `Attachments` service (`finance/attachments.attachments`) and call i
 | `attach` | `create` | Stores the file as a records-grade artifact and links it to a record |
 | `capture_file` / `attach_capture` | `create` | The same in two steps, for a record inserted in the caller's own transaction (a bank statement): capture first, link inside the transaction |
 | `replace` | `create` | Captures a new file and ends the old attachment with `replaced`; only while the record is not final |
-| `remove` | `delete` + all of the source’s view capabilities | Ends a standing attachment with `removed` and a reason before the source record is final. An inaccessible source is treated as missing. |
+| `remove` | `delete` + `view` + all of the source’s view capabilities | Ends a standing attachment with `removed` and a reason before the source record is final. Without `view` or for an inaccessible source, removal is treated as missing. |
 | `extend_retention` | `retention.manage` + `view` | Moves one attachment's retain-until later, with a reason |
 | `place_hold` / `release_hold` | `retention.manage` + `view` | A legal hold on the bytes, with a reason |
 | `refresh_retention` | none (the source's own read) | Queues the retention refresh for a record that has just become final |
@@ -42,7 +42,7 @@ To find a standing file by name in AI Connect, give `finance.attachments.list` t
 
 ## Source: the record an attachment supports
 
-A Finance module that keeps source documents contributes one `SourceDefinition` per kind of record to the `finance/attachments.sources` catalog, under the id `<its module id>/<record kind>` (`finance/payables/bill`). Its `Source` says how a record is named (`label`), every capability that reads it (`view_capabilities`) and, for a record id, its `label`, `date` and `is_final` on the caller's connection and with the caller's scope. Attachments authorizes every declared capability before asking the source to authorize and read the record. The source answers `SourceRefusal::NotFound` or `Unauthorized`. The attachments facade stores the source id and the contributing module with each attachment and never reads the owner's tables. A source with a record page also answers `href(document_id)` (`/finance/payables/bills/{id}`), which `Attachments::record_href` hands the Source documents list so each record is a link; the page itself authorizes its reader again.
+A Finance module that keeps source documents contributes one `SourceDefinition` per kind of record to the `finance/attachments.sources` catalog, under the id `<its module id>/<record kind>` (`finance/payables/document`). Its `Source` says how a record is named (`label`), every capability that reads it (`view_capabilities`) and, for a record id, its `label`, `date` and `is_final` on the caller's connection and with the caller's scope. Attachments authorizes every declared capability before asking the source to authorize and read the record. The source answers `SourceRefusal::NotFound` or `Unauthorized`. The attachments facade stores the source id and the contributing module with each attachment and never reads the owner's tables. A source with a record page also answers `href(document_id)` (`/finance/payables/bills/{id}`), which `Attachments::record_href` hands the Source documents list so each record is a link; the page itself authorizes its reader again.
 
 A record whose date can change while it is a draft calls `refresh_retention` inside the transaction that finalises it.
 
