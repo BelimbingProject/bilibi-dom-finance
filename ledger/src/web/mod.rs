@@ -1075,6 +1075,8 @@ impl Page<Scope, Error> for Pages {
             "dimension" => "Analytical dimension",
             "inventory" => "Inventory postings",
             "inventory_batch" => "Inventory batch",
+            "contras" => "Contra settlements",
+            "contra" => "Contra settlement",
             _ => return None,
         })
     }
