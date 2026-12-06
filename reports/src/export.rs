@@ -146,17 +146,18 @@ impl Sheet {
             format!("\"{}\"", text.replace('"', "\"\""))
         }
         let note = (!self.note.is_empty()).then(|| vec![self.note.clone()]);
-        std::iter::once(&self.headers)
-            .chain(self.rows.iter())
-            .chain(note.iter())
-            .map(|row| {
-                row.iter()
-                    .enumerate()
-                    .map(|(i, v)| cell(v, i == 0))
-                    .collect::<Vec<_>>()
-                    .join(",")
-                    + "\r\n"
-            })
+        let write_row = |(row, all_textual): (&Vec<String>, bool)| {
+            row.iter()
+                .enumerate()
+                .map(|(i, v)| cell(v, all_textual || i == 0))
+                .collect::<Vec<_>>()
+                .join(",")
+                + "\r\n"
+        };
+        std::iter::once((&self.headers, true))
+            .chain(self.rows.iter().map(|row| (row, false)))
+            .chain(note.iter().map(|row| (row, true)))
+            .map(write_row)
             .collect::<String>()
             .into_bytes()
     }
@@ -211,6 +212,18 @@ impl HtmlOwner for Printable {
         Box::pin(async move { Ok(self.html.clone()) })
     }
 }
+fn download_error(error: crate::ReportsError) -> Error {
+    use crate::ReportsError;
+    match error {
+        ReportsError::Unauthorized => Error::Forbidden,
+        ReportsError::CompanyNotFound
+        | ReportsError::ReportNotFound
+        | ReportsError::AccountNotFound => Error::NotFound,
+        ReportsError::Failed(err) => err,
+        _ => Error::Invalid,
+    }
+}
+
 impl Downloads {
     /// The trial balance as of `to`, narrowed and split by dimension as the
     /// address says, at the page's entry cutoff.
@@ -238,7 +251,7 @@ impl Downloads {
             .ledger
             .trial_balance_by_dimension_on(&**client, scope, company, as_of, through, &dims.view())
             .await
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|err| download_error(err.into()))?;
         let units = trial.minor_units;
         let mut headers: Vec<String> = [
             "Account",
@@ -374,7 +387,7 @@ impl Downloads {
                     self.reports
                         .profit_and_loss_by_dimension(db, scope, company, shown, through, &view)
                         .await
-                        .map_err(|_| Error::Invalid)?
+                        .map_err(download_error)?
                 } else {
                     self.reports
                         .profit_and_loss(db, scope, company, &periods, through)

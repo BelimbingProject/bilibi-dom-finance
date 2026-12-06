@@ -125,7 +125,7 @@ fn italic_line(id: &str, label: &str, values: &[Money], h: &Header) -> Result<Fl
 
 pub(super) fn render_cash_flow(
     r: &CashFlow,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
     display: &DisplayContext,
     framed: bool,
@@ -349,7 +349,7 @@ pub(super) fn render_cash_flow(
 
 pub(super) fn render_changes_in_equity(
     r: &ChangesInEquity,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
     display: &DisplayContext,
     framed: bool,

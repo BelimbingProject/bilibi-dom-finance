@@ -72,7 +72,7 @@ struct State {
     loaded: Option<crate::Result<figures::Report>>,
     /// Who posted each entry of the account entries page.
     names: bilibi_finance_ledger::People,
-    columns: HashMap<&'static str, ListColumns>,
+    columns: HashMap<String, ListColumns>,
     posting: Option<crate::PostingSubscription>,
     bridge: Option<JoinHandle<()>>,
     dirty: Arc<AtomicBool>,

@@ -81,7 +81,9 @@ impl DimensionView {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             });
-        } else if input.get("values").is_some_and(|v| !v.is_null()) {
+        } else if input.get("values").is_some_and(|v| !v.is_null())
+            || input.get("include_untagged").and_then(Value::as_bool) == Some(true)
+        {
             errors.push(FieldError::new(
                 "dimension",
                 "Choose the dimension these values belong to.",
@@ -348,6 +350,13 @@ pub struct TrialFigures {
 }
 
 impl TrialFigures {
+    const ZERO: Self = Self {
+        debits: Money::ZERO,
+        credits: Money::ZERO,
+        debit_balance: Money::ZERO,
+        credit_balance: Money::ZERO,
+    };
+
     fn of(debits: Money, credits: Money) -> Self {
         let net = debits - credits;
         Self {
@@ -465,7 +474,7 @@ pub(crate) async fn trial_balance_of(
             .1
             .push((row.value_id, row.debits, row.credits));
     }
-    let mut column_sums = vec![(Money::ZERO, Money::ZERO); totals.columns.len()];
+    let mut column_totals = vec![TrialFigures::ZERO; totals.columns.len()];
     let mut rows = Vec::new();
     for (account, cells) in by_account.into_values() {
         let mut shown = Vec::with_capacity(totals.columns.len());
@@ -483,8 +492,11 @@ pub(crate) async fn trial_balance_of(
             .fold((Money::ZERO, Money::ZERO), |(d, c), (_, debit, credit)| {
                 (d + *debit, c + *credit)
             });
-        for (sum, cell) in column_sums.iter_mut().zip(&shown) {
-            *sum = (sum.0 + cell.debits, sum.1 + cell.credits);
+        for (sum, cell) in column_totals.iter_mut().zip(&shown) {
+            sum.debits = sum.debits + cell.debits;
+            sum.credits = sum.credits + cell.credits;
+            sum.debit_balance = sum.debit_balance + cell.debit_balance;
+            sum.credit_balance = sum.credit_balance + cell.credit_balance;
         }
         rows.push(DimensionTrialRow {
             account,
@@ -500,10 +512,7 @@ pub(crate) async fn trial_balance_of(
         minor_units: totals.minor_units,
         total_debit: rows.iter().map(|r| r.total.debit_balance).sum(),
         total_credit: rows.iter().map(|r| r.total.credit_balance).sum(),
-        column_totals: column_sums
-            .into_iter()
-            .map(|(d, c)| TrialFigures::of(d, c))
-            .collect(),
+        column_totals,
         view: totals.view,
         columns: totals.columns,
         rows,

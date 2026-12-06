@@ -51,7 +51,7 @@ impl Report {
     }
     pub(super) fn render(
         &self,
-        columns: &mut HashMap<&'static str, ListColumns>,
+        columns: &mut HashMap<String, ListColumns>,
         list: &ListState,
         query: &HashMap<String, String>,
         display: &DisplayContext,
@@ -356,7 +356,7 @@ pub(super) fn refusal(error: &ReportsError, activity: bool) -> Result<Html> {
 
 fn overview(
     r: &Overview,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
     query: &HashMap<String, String>,
     display: &DisplayContext,
@@ -620,7 +620,7 @@ pub(super) fn statement(
     h: &Header,
     rows: Vec<FlexRow>,
     empty: Option<(&str, &str)>,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
     display: &DisplayContext,
 ) -> Result<Html> {
@@ -648,7 +648,14 @@ pub(super) fn statement(
             .dimensions
             .as_ref()
             .filter(|note| !note.columns.is_empty())
-            .map(|_| breakdown_key(id, &labels));
+            .map(|_| {
+                let cols = labels
+                    .iter()
+                    .map(|(key, label)| format!("{key}={label}"))
+                    .collect::<Vec<_>>()
+                    .join("|");
+                format!("{id}:{cols}")
+            });
         body.push(&table_keyed(
             id, key, &labels, rows, title, None, columns, list,
         )?);
@@ -675,54 +682,36 @@ pub(super) fn table(
     rows: Vec<FlexRow>,
     caption: &str,
     empty: Option<EmptyState>,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
 ) -> Result<Html> {
     table_keyed(id, None, labels, rows, caption, empty, columns, list)
 }
 
-/// The arrangement key of a breakdown's table: one per distinct set of
-/// columns, kept for the life of the process (a few per company's values).
-fn breakdown_key(id: &str, labels: &[(String, String)]) -> &'static str {
-    static KEYS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, &'static str>>> =
-        std::sync::OnceLock::new();
-    let signature = format!(
-        "{id}:{}",
-        labels
-            .iter()
-            .map(|(key, label)| format!("{key}={label}"))
-            .collect::<Vec<_>>()
-            .join("|")
-    );
-    let mut keys = KEYS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    keys.entry(signature.clone())
-        .or_insert_with(|| Box::leak(signature.into_boxed_str()))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn table_keyed(
     id: &'static str,
-    key_override: Option<&'static str>,
+    key_override: Option<String>,
     labels: &[(String, String)],
     rows: Vec<FlexRow>,
     caption: &str,
     empty: Option<EmptyState>,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
 ) -> Result<Html> {
     // Different comparison widths have different columns; each keeps its own arrangement.
-    let key = key_override.unwrap_or(match (id, labels.len()) {
-        ("profit-and-loss", 2) => "profit-and-loss-single",
-        ("balance-sheet", 2) => "balance-sheet-single",
-        ("cash-position", 2) => "cash-position-single",
-        ("cash-flow", 2) => "cash-flow-single",
-        ("changes-in-equity", 2) => "changes-in-equity-single",
-        _ => id,
+    let key = key_override.unwrap_or_else(|| {
+        match (id, labels.len()) {
+            ("profit-and-loss", 2) => "profit-and-loss-single",
+            ("balance-sheet", 2) => "balance-sheet-single",
+            ("cash-position", 2) => "cash-position-single",
+            ("cash-flow", 2) => "cash-flow-single",
+            ("changes-in-equity", 2) => "changes-in-equity-single",
+            _ => id,
+        }
+        .to_owned()
     });
-    if !columns.contains_key(key) {
+    if !columns.contains_key(&key) {
         let builtins = labels
             .iter()
             .map(|(key, label)| {
@@ -737,11 +726,11 @@ fn table_keyed(
             })
             .collect();
         columns.insert(
-            key,
+            key.clone(),
             ListColumns::mount(id, builtins).map_err(|_| Error::Internal)?,
         );
     }
-    let host = &columns[key];
+    let host = &columns[&key];
     let mut flex = host.flex_columns();
     for c in &mut flex {
         if let Some((_, label)) = labels.iter().find(|(key, _)| *key == c.id) {

@@ -38,7 +38,7 @@ pub(super) fn window(a: &AccountActivity) -> String {
 
 pub(super) fn activity(
     a: &AccountActivity,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
     query: &HashMap<String, String>,
     display: &DisplayContext,

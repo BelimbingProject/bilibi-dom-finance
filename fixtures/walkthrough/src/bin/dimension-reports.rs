@@ -498,6 +498,27 @@ async fn main() -> Outcome<()> {
     }
     assert_eq!(sliced.total_debit, trial.total_debit);
     assert_eq!(sliced.total_credit, trial.total_credit);
+    for (index, column_total) in sliced.column_totals.iter().enumerate() {
+        let expected_debit: Money = sliced
+            .rows
+            .iter()
+            .map(|r| r.cells[index].debit_balance)
+            .sum();
+        let expected_credit: Money = sliced
+            .rows
+            .iter()
+            .map(|r| r.cells[index].credit_balance)
+            .sum();
+        assert_eq!(column_total.debit_balance, expected_debit);
+        assert_eq!(column_total.credit_balance, expected_credit);
+    }
+    assert_eq!(
+        (
+            sliced.column_totals[1].debit_balance,
+            sliced.column_totals[1].credit_balance
+        ),
+        (money("300.00"), money("1000.00"))
+    );
     let cash_row = sliced
         .rows
         .iter()
@@ -557,6 +578,31 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     assert!(plain_tb["result"].get("columns").is_none());
+    for (contract, input) in [
+        (
+            "finance.reports.profit_and_loss.get",
+            json!({
+                "company_id": COMPANY,
+                "periods": [{"from": "2026-10-01", "to": "2026-10-31"}],
+                "include_untagged": true,
+            }),
+        ),
+        (
+            "finance.ledger.trial_balance.get",
+            json!({"company_id": COMPANY, "as_of": "2026-10-31", "include_untagged": true}),
+        ),
+        (
+            "finance.ledger.entry.list",
+            json!({"company_id": COMPANY, "include_untagged": true}),
+        ),
+    ] {
+        match contracts.read(db, &manager, contract, &input).await {
+            Err(bilibi_agent_api::Error::InvalidInput(errors)) => {
+                assert!(errors.contains_key("dimension"), "{contract}: {errors:?}");
+            }
+            other => return Err(format!("{contract} untagged without dimension: {other:?}").into()),
+        }
+    }
     println!("trial balance contract agrees with the facade");
 
     // The entries behind a column add up to its figure.
@@ -695,12 +741,32 @@ async fn main() -> Outcome<()> {
         Some("\"Account\",\"Debit balance\",\"Credit balance\",\"Total debits\",\"Total credits\",\"Head office debit balance\",\"Head office credit balance\",\"Plant A debit balance\",\"Plant A credit balance\",\"No value debit balance\",\"No value credit balance\"")
     );
     assert!(trial_csv.lines().any(|line| line.starts_with("\"Total\",")));
+    assert!(
+        trial_csv.lines().any(|line| {
+            line.starts_with("\"Total\",") && line.contains(",\"300.00\",\"1000.00\",")
+        }),
+        "{trial_csv}"
+    );
     trial_export.remove("breakdown");
-    let plain_csv = serve(db, &downloads, &manager, trial_export).await?;
+    let plain_csv = serve(db, &downloads, &manager, trial_export.clone()).await?;
     assert_eq!(
         plain_csv.lines().next().map(|l| l.matches(',').count()),
         Some(4)
     );
+    let admin = sign_in(db, &services, 1, 4).await?;
+    for denied in [export.clone(), {
+        let mut tb_denied = trial_export.clone();
+        tb_denied.insert("breakdown".into(), "cost_center".into());
+        tb_denied
+    }] {
+        assert!(
+            matches!(
+                serve(db, &downloads, &admin, denied).await,
+                Err(Error::Forbidden)
+            ),
+            "unauthorized dimensional export must be forbidden"
+        );
+    }
     // A printed copy, when this machine has a browser to print with.
     if let (Ok(binary), Ok(root)) = (
         std::env::var("BILIBI_PDF_CHROMIUM"),
@@ -788,6 +854,65 @@ async fn main() -> Outcome<()> {
     assert!(narrowed_trial.html.contains("Narrowed by dimension"));
     assert_eq!(narrowed_trial.query["values"], "plant-a");
     println!("trial balance page filters and splits by dimension");
+
+    // A breakdown value name starting with a formula prefix is escaped in CSV headers.
+    let department = ledger
+        .list_dimensions(db, &manager, COMPANY, false)
+        .await?
+        .into_iter()
+        .find(|d| d.code == "department")
+        .expect("department");
+    let formula_val = ledger
+        .create_dimension_value(
+            db,
+            &manager,
+            COMPANY,
+            &NewDimensionValue::new(department.id, "formula", "=SUM(A1)"),
+        )
+        .await?;
+    ledger
+        .post_entry(
+            db,
+            &manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: date(2026, 10, 13),
+                description: "Formula header check".into(),
+                reference: None,
+                lines: vec![
+                    NewLine::debit(costs, money("10.00"))
+                        .tagged([tag(department.id, formula_val.id)]),
+                    NewLine::credit(cash, money("10.00")),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let mut formula_pl = query.clone();
+    formula_pl.insert("format".into(), "csv".into());
+    formula_pl.insert("breakdown".into(), "department".into());
+    let formula_pl_csv = serve(db, &downloads, &manager, formula_pl).await?;
+    assert_eq!(
+        formula_pl_csv.lines().next(),
+        Some("\"Account\",\"Total\",\"'=SUM(A1)\",\"No value\"")
+    );
+    let formula_tb_csv = serve(
+        db,
+        &downloads,
+        &manager,
+        HashMap::from([
+            ("view".to_owned(), "trial-balance".to_owned()),
+            ("to".to_owned(), "2026-10-31".to_owned()),
+            ("format".to_owned(), "csv".to_owned()),
+            ("breakdown".to_owned(), "department".to_owned()),
+        ]),
+    )
+    .await?;
+    let formula_tb_header = formula_tb_csv.lines().next().unwrap_or_default();
+    assert!(
+        formula_tb_header.contains("\"'=SUM(A1) debit balance\",\"'=SUM(A1) credit balance\""),
+        "{formula_tb_header}"
+    );
     println!("dimension reports ok");
     Ok(())
 }
