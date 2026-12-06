@@ -311,7 +311,7 @@ For more than 500 rows (up to 20 batches of 500, 10,000 rows) stage the source i
 
 | Operation | What it does |
 |---|---|
-| `opening_balances.stage` | Retains one batch (`part` 1 to 20, up to 500 rows, 128 KiB) of a source reference. Each row is checked as it arrives (account, amounts, dimension values); batches share a header, conversion date and currency. An identical retry changes nothing; different rows under a used batch number are refused, because a batch is never edited. Nothing is submitted. |
+| `opening_balances.stage` | Retains one batch (`part` 1 to 20, up to 500 rows, 128 KiB) of a source reference. Each row is checked as it arrives (account, amounts, dimension values); batches share a header, conversion date, currency and optional `replaces_journal_id`. An identical retry changes nothing; different rows under a used batch number are refused, because a batch is never edited. Nothing is submitted. |
 | `opening_balances.stages` | Lists the sources: batches, rows, whether batches 1 to the last are all present, and whether each is staging, submitted or discarded. |
 | `opening_balances.submit_staged` | Checks every batch together (every batch present, unique source ids, accounts active, balanced, dimension requirements) and submits one opening journal for approval, with `replaces_journal_id` if the batches named one. A refusal names the batch and row. Whoever submits must have staged every batch, so the person who approves is independent of everyone who prepared the source. An identical retry returns the recorded journal. |
 | `opening_balances.discard` | Retires a source that was not submitted. Its batches stay as evidence (`opening_stage`, `opening_stage_discard` datasets) and the reference is not reused. |
