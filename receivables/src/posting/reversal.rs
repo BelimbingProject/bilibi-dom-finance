@@ -32,6 +32,7 @@ pub(crate) struct PreparedReversal {
     pub after: Value,
     pub owner: EntryOwner,
     pub reversal: Reversal,
+    pub fiscal_notes: Vec<bilibi_finance_ledger::FiscalAdjustmentPreview>,
 }
 
 impl Receivables {
@@ -87,11 +88,30 @@ impl Receivables {
             description: format!("Reversal of receipt {}", payment.payment_reference),
             reference: None,
         };
+        let fiscal_notes = if payment.discount_total.is_positive() {
+            let preview_date = date.to_string();
+            let adjustments = self
+                .payment_adjustments_on(
+                    client,
+                    scope.tenant(),
+                    company,
+                    &payment,
+                    true,
+                    Some(&preview_date),
+                )
+                .await?;
+            self.ledger
+                .fiscal_preview_adjustments_on(client, scope, company, &adjustments)
+                .await?
+        } else {
+            Vec::new()
+        };
         Ok(PreparedReversal {
             before: payment,
             after: data,
             owner: owner("payment", id),
             reversal,
+            fiscal_notes,
         })
     }
 
@@ -108,6 +128,7 @@ impl Receivables {
             after: mut data,
             owner,
             reversal,
+            ..
         } = self
             .prepare_reversal(tx.sql(), scope, company, id, attrs)
             .await?;
@@ -136,9 +157,17 @@ impl Receivables {
             })
         })
         .await?;
-        let result = read_payment(tx.sql(), tenant, company, id).await?;
+        let mut result = read_payment(tx.sql(), tenant, company, id).await?;
         if result.discount_total.is_positive() {
             self.record_cash_discount_event(tx, scope, company, id, true)
+                .await?;
+            let adjustments = self
+                .payment_adjustments_on(tx.sql(), tenant, company, &result, true, None)
+                .await?;
+            self.ledger
+                .fiscal_stage_adjustments_on(tx, scope, company, &adjustments)
+                .await?;
+            self.payment_fiscal_on(tx.sql(), scope, company, &mut result)
                 .await?;
         }
         Ok(result)
@@ -153,7 +182,10 @@ impl Receivables {
     ) -> Result<Payment> {
         let client = db.get().await.map_err(Error::from)?;
         authorize(&**client, scope, company, VIEW).await?;
-        read_payment(&**client, scope.tenant(), company, id).await
+        let mut payment = read_payment(&**client, scope.tenant(), company, id).await?;
+        self.payment_fiscal_on(&**client, scope, company, &mut payment)
+            .await?;
+        Ok(payment)
     }
 
     pub async fn list_payments(

@@ -40,12 +40,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-pub(crate) type Outcome<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub type Outcome<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// The company the section clears documents for.
 pub(crate) const COMPANY: i64 = 2;
-pub(crate) const CLIENT_ID: &str = "walkthrough-client";
-pub(crate) const CLIENT_SECRET: &str = "walkthrough-secret";
+pub const CLIENT_ID: &str = "walkthrough-client";
+pub const CLIENT_SECRET: &str = "walkthrough-secret";
 
 pub(crate) fn show<T: Debug>(step: &str, result: Result<T, EinvoiceError>) {
     match result {
@@ -131,7 +131,7 @@ struct CancelGate {
 
 /// The stand-in authority's state for the run.
 #[derive(Default)]
-pub(crate) struct StandIn {
+pub struct StandIn {
     logins: AtomicUsize,
     token: Mutex<String>,
     /// The next authorized call answers 401, as an expired token does.
@@ -541,7 +541,7 @@ async fn cancel(
 }
 
 /// Serves the stand-in on a free loopback port and answers its base URL.
-pub(crate) async fn serve(standin: Arc<StandIn>) -> Outcome<String> {
+pub async fn serve(standin: Arc<StandIn>) -> Outcome<String> {
     let app = Router::new()
         .route("/connect/token", post(token))
         .route("/api/v1.0/documentsubmissions/", post(submit))
@@ -562,7 +562,7 @@ pub(crate) async fn serve(standin: Arc<StandIn>) -> Outcome<String> {
 }
 
 /// Saves one setting as the Settings screen would.
-pub(crate) async fn save(
+pub async fn save(
     db: &mut Db,
     services: &Services,
     scope: &Scope,
@@ -593,7 +593,7 @@ pub(crate) async fn save(
 
 /// A throwaway RSA certificate whose subject carries the company's tax and
 /// registration numbers, and its key, as PEM; the files are removed on return.
-pub(crate) fn certificate() -> Outcome<(String, String)> {
+pub fn certificate() -> Outcome<(String, String)> {
     let dir = std::env::temp_dir().join(format!("einvoice-clearance-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
@@ -625,7 +625,7 @@ pub(crate) fn text(value: &str) -> Option<String> {
     Some(value.to_owned())
 }
 
-pub(crate) fn buyer() -> DraftParty {
+pub fn buyer() -> DraftParty {
     DraftParty {
         name: text("Buyer Two Sdn Bhd"),
         tax_id: text("C29702635060"),
@@ -690,7 +690,7 @@ pub(crate) fn draft(code: &str, original: Option<i64>) -> Draft {
 }
 
 /// Waits until no e-invoice job is waiting or running, then prints them.
-pub(crate) async fn jobs_settle(client: &tokio_postgres::Client) -> Outcome<()> {
+pub async fn jobs_settle(client: &tokio_postgres::Client) -> Outcome<()> {
     for _ in 0..240 {
         let waiting: i64 = client
             .query_one(

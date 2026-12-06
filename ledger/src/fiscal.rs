@@ -104,6 +104,111 @@ pub struct FiscalReference {
     pub href: String,
 }
 
+/// Whether a settlement adjustment note reduces (credit note) or restores
+/// (debit note) the value of an earlier invoice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FiscalAdjustmentKind {
+    CreditNote,
+    DebitNote,
+}
+
+impl FiscalAdjustmentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CreditNote => "credit_note",
+            Self::DebitNote => "debit_note",
+        }
+    }
+}
+
+/// One posted settlement adjustment (such as an early-payment cash discount or
+/// its reversal) that may need a fiscal credit or debit note referencing the
+/// original invoice's validated fiscal document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FiscalAdjustment {
+    /// The posting module (`finance/receivables`).
+    pub module: String,
+    /// Unique source record key (`cash_discount:42` or
+    /// `cash_discount_reversal:42`).
+    pub record: String,
+    pub kind: FiscalAdjustmentKind,
+    /// The original invoice's record in the posting module (`document:17`).
+    pub original_record: String,
+    /// The ledger entry that recognised this adjustment (the receipt entry or
+    /// its reversal entry).
+    pub ledger_entry_id: i64,
+    /// Reference of the settlement (e.g., `RCP-00001`).
+    pub settlement_reference: String,
+    /// Reference of the original invoice (e.g., `INV-00001`).
+    pub invoice_reference: String,
+    /// `YYYY-MM-DD` of the settlement or reversal.
+    pub adjustment_date: String,
+    pub currency_code: String,
+    pub amount: Decimal,
+    pub exchange_rate: Decimal,
+    pub functional_amount: Decimal,
+    pub functional_currency_code: String,
+    /// For a debit note reversing an earlier adjustment, the source record of
+    /// the credit note it reverses (`cash_discount:42`).
+    pub reverses_record: Option<String>,
+    pub description: String,
+}
+
+/// Read-only preview of what staging one fiscal adjustment note would do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FiscalAdjustmentPreview {
+    pub record: String,
+    pub kind: FiscalAdjustmentKind,
+    pub settlement_reference: String,
+    pub invoice_reference: String,
+    pub currency_code: String,
+    pub amount: Decimal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exchange_rate: Option<Decimal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_document_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_code_number: Option<String>,
+    pub document_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub already_staged: Option<FiscalStanding>,
+    pub will_stage: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
+}
+
+/// Outcome of staging one fiscal adjustment note.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedFiscalNote {
+    pub record: String,
+    pub kind: FiscalAdjustmentKind,
+    pub document_id: i64,
+    pub code_number: String,
+    pub status: String,
+    pub href: String,
+    /// True when newly staged now; false when an existing non-replaceable note
+    /// already stood for the same source record.
+    pub created: bool,
+}
+
+/// Why a fiscal adjustment was skipped instead of staging a note.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedFiscalNote {
+    pub record: String,
+    pub kind: FiscalAdjustmentKind,
+    pub reason: String,
+}
+
+/// Outcome of staging a batch of fiscal adjustment notes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FiscalStagingResult {
+    pub staged: Vec<StagedFiscalNote>,
+    pub skipped: Vec<SkippedFiscalNote>,
+}
+
 /// Reads a module's posted records for the module that issues their fiscal
 /// documents. The reader authorizes the person with its own view capability.
 pub trait FiscalSources: Send + Sync {
@@ -135,6 +240,21 @@ pub trait FiscalSources: Send + Sync {
         company_id: i64,
         limit: i64,
     ) -> FiscalFuture<'a, Vec<FiscalChoice>>;
+
+    /// Posted settlement adjustments eligible for fiscal credit/debit notes,
+    /// optionally narrowed to one adjustment record (`cash_discount:42`),
+    /// ordered credit notes before debit notes and oldest first up to `limit`.
+    fn adjustments<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        company_id: i64,
+        record: Option<&'a str>,
+        limit: i64,
+    ) -> FiscalFuture<'a, Vec<FiscalAdjustment>> {
+        let _ = (client, scope, company_id, record, limit);
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 /// The contribution payload: `Contribution::new(FISCAL_SOURCES, "<module id>/fiscal_sources", provenance, &FiscalSourcesDefinition { sources: &Posted })`.
@@ -241,6 +361,34 @@ pub trait FiscalDocuments: Send + Sync {
         module: &'a str,
         records: &'a [String],
     ) -> FiscalFuture<'a, FiscalStandings>;
+
+    /// Read-only preview of what staging fiscal notes for `adjustments` would
+    /// do, writing nothing.
+    fn preview_adjustments<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        company_id: i64,
+        adjustments: &'a [FiscalAdjustment],
+    ) -> FiscalFuture<'a, Vec<FiscalAdjustmentPreview>> {
+        let _ = (client, scope, company_id, adjustments);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Stages fiscal credit/debit notes for `adjustments` inside the caller's
+    /// audited transaction (which already holds the company's write lock).
+    /// Idempotent: an adjustment that already has a non-replaceable note
+    /// returns it with `created: false` and writes nothing.
+    fn stage_adjustments<'a, 'c>(
+        &'a self,
+        tx: &'a mut bilibi_database::MutationTransaction<'c>,
+        scope: &'a Scope,
+        company_id: i64,
+        adjustments: &'a [FiscalAdjustment],
+    ) -> FiscalFuture<'a, FiscalStagingResult> {
+        let _ = (tx, scope, company_id, adjustments);
+        Box::pin(async { Ok(FiscalStagingResult::default()) })
+    }
 }
 
 /// The contribution payload: `Contribution::new(FISCAL_DOCUMENTS, "<module id>/fiscal_documents", provenance, &FiscalDocumentsDefinition { documents: &Issued })`.
@@ -472,4 +620,73 @@ pub(crate) async fn validation_url(
         }
     }
     Ok(None)
+}
+
+impl crate::Ledger {
+    /// Posted settlement adjustments across mounted `FISCAL_SOURCES` readers,
+    /// optionally narrowed to one adjustment `record`.
+    pub async fn fiscal_adjustments_on(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company_id: i64,
+        record: Option<&str>,
+        limit: i64,
+    ) -> crate::Result<Vec<FiscalAdjustment>> {
+        let mut all = Vec::new();
+        for (_, reader) in SOURCES.get().into_iter().flatten() {
+            all.extend(
+                reader
+                    .adjustments(client, scope, company_id, record, limit)
+                    .await?,
+            );
+        }
+        Ok(all)
+    }
+
+    /// Read-only preview of staging fiscal adjustment notes across mounted
+    /// `FISCAL_DOCUMENTS` issuers; empty when none is mounted.
+    pub async fn fiscal_preview_adjustments_on(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company_id: i64,
+        adjustments: &[FiscalAdjustment],
+    ) -> crate::Result<Vec<FiscalAdjustmentPreview>> {
+        if adjustments.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut all = Vec::new();
+        for issuer in DOCUMENTS.get().into_iter().flatten() {
+            all.extend(
+                issuer
+                    .preview_adjustments(client, scope, company_id, adjustments)
+                    .await?,
+            );
+        }
+        Ok(all)
+    }
+
+    /// Stages fiscal adjustment notes inside the caller's audited transaction
+    /// through mounted `FISCAL_DOCUMENTS` issuers; empty when none is mounted.
+    pub async fn fiscal_stage_adjustments_on(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        adjustments: &[FiscalAdjustment],
+    ) -> crate::Result<FiscalStagingResult> {
+        if adjustments.is_empty() {
+            return Ok(FiscalStagingResult::default());
+        }
+        let mut combined = FiscalStagingResult::default();
+        for issuer in DOCUMENTS.get().into_iter().flatten() {
+            let outcome = issuer
+                .stage_adjustments(tx, scope, company_id, adjustments)
+                .await?;
+            combined.staged.extend(outcome.staged);
+            combined.skipped.extend(outcome.skipped);
+        }
+        Ok(combined)
+    }
 }

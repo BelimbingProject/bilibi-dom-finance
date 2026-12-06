@@ -259,6 +259,8 @@ pub(crate) fn owed(
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Allocation {
+    #[serde(default)]
+    pub id: i64,
     pub document_id: i64,
     pub currency_code: String,
     pub invoice_exchange_rate: Decimal,
@@ -283,6 +285,10 @@ pub struct Allocation {
     pub cash_discount_term_id: Option<i64>,
     #[serde(default)]
     pub discount_account_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fiscal_credit_note: Option<bilibi_finance_ledger::FiscalStanding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fiscal_debit_note: Option<bilibi_finance_ledger::FiscalStanding>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaymentReversal {

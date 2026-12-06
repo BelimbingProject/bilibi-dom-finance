@@ -43,6 +43,7 @@ WALKTHROUGHS=(
   'auditor-pack|auditor-pack|'
   'bad-debt|bad-debt|'
   'cash-discounts|cash-discounts|'
+  'cash-discount-einvoice|cash-discount-einvoice|'
   'chart-templates|chart-templates|'
   'exchange-rates|exchange-rates||seed'
   'fx-revaluation|fx-revaluation||seed'

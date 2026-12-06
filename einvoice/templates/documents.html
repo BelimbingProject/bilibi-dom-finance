@@ -1,8 +1,11 @@
 {% import "components.html" as ui %}
+{% import "feedback.html" as feedback %}
 {% import "lists.html" as lists %}
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="einvoice-documents") %}
   {% call ui::header(title_actions=title_actions, actions=actions) %}E-invoices{% endcall %}
   {{ toolbar }}
+  {{ settlement_banner }}
   {% if unavailable %}
     {% call lists::empty_state(e=EmptyState::missing("Documents unavailable", "This company's documents cannot be read with your current access.").id("einvoice-documents-unavailable")) %}{% endcall %}
   {% else %}

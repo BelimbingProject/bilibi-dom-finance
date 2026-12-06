@@ -119,10 +119,12 @@ pub use exchange_rates::{
     EXCHANGE_RATE_PLACES,
 };
 pub use fiscal::{
-    sst_numbers_on, FiscalChoice, FiscalDocuments, FiscalDocumentsDefinition, FiscalFuture,
-    FiscalLine, FiscalParty, FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources,
-    FiscalSourcesDefinition, FiscalStanding, FiscalStandings, FiscalStart, FiscalTone, SstNumbers,
-    SstRegistration, SstRegistrationDefinition, FISCAL_DOCUMENTS, FISCAL_SOURCES, SST_REGISTRATION,
+    sst_numbers_on, FiscalAdjustment, FiscalAdjustmentKind, FiscalAdjustmentPreview, FiscalChoice,
+    FiscalDocuments, FiscalDocumentsDefinition, FiscalFuture, FiscalLine, FiscalParty,
+    FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources, FiscalSourcesDefinition,
+    FiscalStagingResult, FiscalStanding, FiscalStandings, FiscalStart, FiscalTone,
+    SkippedFiscalNote, SstNumbers, SstRegistration, SstRegistrationDefinition, StagedFiscalNote,
+    FISCAL_DOCUMENTS, FISCAL_SOURCES, SST_REGISTRATION,
 };
 pub use money::{MinorUnits, Money, MoneyError};
 pub use opening::{OpeningBalances, OpeningImport, OpeningProgress};

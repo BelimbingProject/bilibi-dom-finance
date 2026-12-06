@@ -44,6 +44,7 @@ mod posting;
 mod posting_setup;
 mod print_layouts;
 mod print_values;
+mod settlement_notes;
 mod web;
 mod workers;
 
@@ -76,6 +77,7 @@ pub(crate) use fiscal::NAMED_SOURCES;
 pub use list::{DocumentPage, DocumentQuery, FailedDocuments};
 pub use myinvois::signer::SigningKey;
 pub use pdf::{qr_code_svg, PdfArtifact, PdfFile, ARTIFACT_OWNER};
+pub use settlement_notes::SettlementNoteStatus;
 
 use bilibi_artifacts::Artifacts;
 use bilibi_branding::Branding;
@@ -129,6 +131,7 @@ inventory::submit! {
                 parties: services.get("base/tenancy.parties")?,
                 });
                 agent_operations::bind(owner.clone())?;
+                settlement_notes::bind(owner.clone())?;
                 Ok(owner)
             } },
             Service { id: web::PAGES, factory: |services| Ok(Arc::new(

@@ -204,13 +204,12 @@ fn review(company: i64, prepared: &PreparedIssue) -> Value {
 // FIFO head immediately before mutation to catch earlier steps' changes.
 async fn fence(
     client: &dyn OperationClient,
+    operation: &str,
     input: &Value,
     review: &Value,
     consume: bool,
 ) -> bilibi_agent_api::Result<()> {
-    let facts =
-        json!({"operation":"finance.einvoice.document.issue","input":input,"review":review})
-            .to_string();
+    let facts = json!({"operation":operation,"input":input,"review":review}).to_string();
     let row = client.query_opt("SELECT encode(sha256(convert_to($1,'UTF8')),'hex'), COALESCE(NULLIF(current_setting('finance.einvoice_reviews',true),''),'[]')::jsonb", &[&facts]).await?.ok_or(Error::Internal)?;
     let digest: String = row.get(0);
     let mut pending: Vec<String> =
@@ -251,7 +250,14 @@ impl WriteHandler for Issue {
                 .await
                 .map_err(failure)?;
             let review = review(company, &prepared);
-            fence(client, input, &review, false).await?;
+            fence(
+                client,
+                "finance.einvoice.document.issue",
+                input,
+                &review,
+                false,
+            )
+            .await?;
             Ok(review.into())
         })
     }
@@ -291,7 +297,14 @@ impl WriteHandler for Issue {
                 .prepare_issue(tx.sql(), scope, company, &draft, profile, environment)
                 .await
                 .map_err(failure)?;
-            fence(tx.sql(), input, &review(company, &prepared), true).await?;
+            fence(
+                tx.sql(),
+                "finance.einvoice.document.issue",
+                input,
+                &review(company, &prepared),
+                true,
+            )
+            .await?;
             let document = service
                 .record_issue(tx, scope, company, prepared)
                 .await
@@ -392,6 +405,130 @@ impl WriteHandler for Submit {
     }
 }
 
+fn optional_record(input: &Value) -> Result<Option<String>> {
+    match input.get("record") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.len() > 100 {
+                return Err(invalid("record", "is invalid"));
+            }
+            Ok(Some(trimmed.to_owned()))
+        }
+        Some(_) => Err(invalid("record", "is invalid")),
+    }
+}
+
+fn stage_review(
+    company: i64,
+    previews: &[bilibi_finance_ledger::FiscalAdjustmentPreview],
+) -> Value {
+    let to_stage: Vec<_> = previews.iter().filter(|p| p.will_stage).collect();
+    let already_staged: Vec<_> = previews
+        .iter()
+        .filter(|p| p.already_staged.is_some())
+        .collect();
+    let skipped: Vec<_> = previews
+        .iter()
+        .filter(|p| !p.will_stage && p.already_staged.is_none())
+        .collect();
+    json!({
+        "company_id": company,
+        "authority": Einvoice::authority().id(),
+        "summary": "Stage immutable fiscal credit/debit notes for cash-discount settlements. Idempotent; no submission or second ledger entry.",
+        "changes": {
+            "to_stage": to_stage,
+            "already_staged": already_staged,
+            "skipped": skipped,
+        }
+    })
+}
+
+/// Stages pending fiscal credit/debit notes for cash-discount settlements and
+/// their reversals, idempotently.
+struct StageSettlementNotes;
+impl WriteHandler for StageSettlementNotes {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let service = owner()?;
+            let company = id(input, "company_id").map_err(failure)?;
+            let target = service
+                .operation_company(client, scope, company, ISSUE)
+                .await
+                .map_err(failure)?;
+            if target.archived {
+                return Err(failure(EinvoiceError::CompanyArchived));
+            }
+            let record = optional_record(input).map_err(failure)?;
+            let previews = service
+                .preview_stage_settlement_notes_on(client, scope, company, record.as_deref())
+                .await
+                .map_err(failure)?;
+            let review = stage_review(company, &previews);
+            fence(
+                client,
+                "finance.einvoice.settlement_note.stage",
+                input,
+                &review,
+                false,
+            )
+            .await?;
+            Ok(review.into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let service = owner()?;
+            let company = id(input, "company_id").map_err(failure)?;
+            authorize(tx.sql(), scope, company, ISSUE)
+                .await
+                .map_err(failure)?;
+            bilibi_company::require_writable(tx.sql(), scope, company, true)
+                .await
+                .map_err(|e| {
+                    failure(match e {
+                        WriteError::Archived => EinvoiceError::CompanyArchived,
+                        WriteError::NotFound => EinvoiceError::CompanyNotFound,
+                        WriteError::Access(e) => refusal(e),
+                        _ => EinvoiceError::Failed(Error::Internal),
+                    })
+                })?;
+            let record = optional_record(input).map_err(failure)?;
+            let previews = service
+                .preview_stage_settlement_notes_on(tx.sql(), scope, company, record.as_deref())
+                .await
+                .map_err(failure)?;
+            let review = stage_review(company, &previews);
+            fence(
+                tx.sql(),
+                "finance.einvoice.settlement_note.stage",
+                input,
+                &review,
+                true,
+            )
+            .await?;
+            let outcome = service
+                .stage_settlement_notes_on(tx, scope, company, record.as_deref())
+                .await
+                .map_err(failure)?;
+            Ok(json!({"record": outcome, "path": "/finance/einvoice/documents"}).into())
+        })
+    }
+}
+
 enum Read {
     Get,
     List,
@@ -402,6 +539,8 @@ enum Read {
     SourceDraft,
     /// The code lists a draft's choices come from.
     Codes,
+    /// Cash-discount settlement adjustments and their fiscal note standing.
+    SettlementNotes,
 }
 impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
@@ -455,6 +594,24 @@ impl ReadHandler for Read {
                     .choice_codes_on(client, scope, company)
                     .await
                     .map_err(failure)?,
+                Self::SettlementNotes => {
+                    let record = optional_record(input).map_err(failure)?;
+                    let pending_only = input
+                        .get("pending_only")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let records = service
+                        .list_settlement_notes_on(
+                            client,
+                            scope,
+                            company,
+                            record.as_deref(),
+                            pending_only,
+                        )
+                        .await
+                        .map_err(failure)?;
+                    json!({"records": records})
+                }
                 Self::Get => json!(service
                     .operation_document(
                         client,
@@ -557,6 +714,18 @@ fn source_draft() -> Value {
         json!({"company_id":identifier(),"source":object(&["module","record"],json!({"module":string(100),"record":string(100)}))}),
     )
 }
+fn settlement_note_list() -> Value {
+    object(
+        &["company_id"],
+        json!({"company_id":identifier(),"record":string(100),"pending_only":{"type":"boolean"}}),
+    )
+}
+fn settlement_note_stage() -> Value {
+    object(
+        &["company_id"],
+        json!({"company_id":identifier(),"record":string(100)}),
+    )
+}
 fn output() -> Value {
     json!({"type":"object","description":"Immutable fiscal document with exact decimal strings and ISO instants, a newest-first summary cursor page, or reviewed immutable issue snapshots. No credentials. Issuance returns a null navigation path."})
 }
@@ -571,6 +740,8 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/einvoice.operations"
         Operation {key:"finance.einvoice.source.list",title:"List records that can get an e-invoice",summary:"Read the newest issued invoices and credit notes with no e-invoice that stands, each as the source to start one from; complete is false when older ones were not looked at.",keywords:&["invoice","credit note"],capability:VIEW,input:company_only,output,handler:Handler::Read(&Read::Sources),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.einvoice.document.prefill",title:"Prefill an e-invoice from its source",summary:"Read the draft an e-invoice of one issued invoice or credit note starts from: its buyer and lines, with the codes this company last sent for them. Records nothing.",keywords:&["draft","invoice"],capability:VIEW,input:source_draft,output,handler:Handler::Read(&Read::SourceDraft),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.einvoice.code.list",title:"List e-invoice codes",summary:"Read the company's classification, state, country, tax type and registration type codes with their names, for a draft's choices.",keywords:&["classification","tax type","state"],capability:VIEW,input:company_only,output,handler:Handler::Read(&Read::Codes),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.einvoice.settlement_note.list",title:"List cash-discount e-invoice notes",summary:"Read posted cash-discount settlements and reversals with their staged e-invoice credit/debit note standing and readiness.",keywords:&["cash discount","credit note","debit note"],capability:VIEW,input:settlement_note_list,output,handler:Handler::Read(&Read::SettlementNotes),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.einvoice.settlement_note.stage",title:"Stage cash-discount e-invoice notes",summary:"Idempotently stage fiscal credit notes (Type 02) and reversal debit notes (Type 03) for posted cash-discount settlements referencing validated original e-invoices. Does not submit or post a second ledger entry.",keywords:&["cash discount","credit note","debit note","stage"],capability:ISSUE,input:settlement_note_stage,output,handler:Handler::SafeWrite(&StageSettlementNotes),channels:Channels::Every,step_up:&[]},
     ],
     guides:&[Guide {key:"finance.einvoice",title:"Source-linked fiscal documents",summary:"Review and issue fiscal documents without duplicating source accounting; inspect documents and their clearance status.",keywords:&[],capability:VIEW,body:include_str!("../guide.md")}],
 }) }
