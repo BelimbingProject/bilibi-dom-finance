@@ -1038,6 +1038,7 @@ impl AdvancePage {
         let event = v["type"].as_str().ok_or(Error::Invalid)?;
         self.flash = None;
         match event {
+            "clear-flash" => Ok(false),
             "open_allocate" => {
                 self.open_dialog(db, scope, "allocate", None).await?;
                 Ok(false)

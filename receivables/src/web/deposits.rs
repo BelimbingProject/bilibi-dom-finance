@@ -158,7 +158,7 @@ impl DepositsTab {
 
     pub(super) fn filter_and_render(
         &mut self,
-        list: &ListState,
+        list: &mut ListState,
         customers: &[Customer],
         accounts: &[Account],
         figures: &f::Figures,
@@ -268,12 +268,11 @@ impl DepositsTab {
             }
         });
         let total = shown.len() as u64;
-        let offset = ((list.page.saturating_sub(1)) * list.page_size) as usize;
-        let page_rows: Vec<&Prepayment> = shown
-            .into_iter()
-            .skip(offset)
-            .take(list.page_size as usize)
-            .collect();
+        let size = list.page_size.max(1);
+        list.page = list.page.clamp(1, total.div_ceil(size).max(1));
+        let offset = ((list.page - 1) * size) as usize;
+        let page_rows: Vec<&Prepayment> =
+            shown.into_iter().skip(offset).take(size as usize).collect();
 
         let mut customer_choices = vec![Choice::new("All customers", "")];
         customer_choices.extend(
@@ -437,7 +436,7 @@ impl DepositsTab {
             filters_event: "filter",
             ..Pagination::new(
                 "receivables-deposits-pagination",
-                PageCounts::new(list.page, list.page_size, total),
+                PageCounts::new(list.page, size, total),
                 &SIZES,
             )
         })?);

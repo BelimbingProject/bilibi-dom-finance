@@ -492,7 +492,7 @@ impl Payments {
             })?;
             body.push(&tabs_html);
             body.push(&self.deposits.filter_and_render(
-                &self.list,
+                &mut self.list,
                 &self.customers,
                 &self.accounts,
                 &self.figures,

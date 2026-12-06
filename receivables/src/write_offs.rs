@@ -201,11 +201,11 @@ async fn validate(
     settlement_date(client, scope, company, document, day, "entry_date").await?;
     // A proposed journal cannot retrospectively consume a balance that a later
     // receipt/credit has already settled, including subsequently reversed receipts.
-    let later:bool=client.query_opt("SELECT EXISTS(SELECT 1 FROM finance_receivables_allocations a JOIN finance_receivables_payments p ON p.id=a.payment_id AND p.tenant_id=$1 AND p.company_id=$2 LEFT JOIN finance_receivables_payment_reversals r ON r.payment_id=p.id AND r.tenant_id=$1 AND r.company_id=$2 WHERE a.tenant_id=$1 AND a.company_id=$2 AND a.document_id=$3 AND (p.payment_date>$4::text::date OR r.reversal_date>$4::text::date)) OR EXISTS(SELECT 1 FROM finance_receivables_documents c WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.credited_document_id=$3 AND c.status='issued' AND c.issue_date>$4::text::date)",&[&scope.tenant(),&company,&document,&day.to_string()]).await?.ok_or(Error::Internal)?.get(0);
+    let later:bool=client.query_opt("SELECT EXISTS(SELECT 1 FROM finance_receivables_allocations a JOIN finance_receivables_payments p ON p.id=a.payment_id AND p.tenant_id=$1 AND p.company_id=$2 LEFT JOIN finance_receivables_payment_reversals r ON r.payment_id=p.id AND r.tenant_id=$1 AND r.company_id=$2 WHERE a.tenant_id=$1 AND a.company_id=$2 AND a.document_id=$3 AND (p.payment_date>$4::text::date OR r.reversal_date>$4::text::date)) OR EXISTS(SELECT 1 FROM finance_receivables_prepayment_allocation_lines pal JOIN finance_receivables_prepayment_allocations pa ON pa.id=pal.allocation_id AND pa.tenant_id=$1 AND pa.company_id=$2 LEFT JOIN finance_receivables_prepayment_allocation_reversals par ON par.allocation_id=pa.id AND par.tenant_id=$1 AND par.company_id=$2 WHERE pal.tenant_id=$1 AND pal.company_id=$2 AND pal.document_id=$3 AND (pa.allocation_date>$4::text::date OR par.reversal_date>$4::text::date)) OR EXISTS(SELECT 1 FROM finance_receivables_documents c WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.credited_document_id=$3 AND c.status='issued' AND c.issue_date>$4::text::date)",&[&scope.tenant(),&company,&document,&day.to_string()]).await?.ok_or(Error::Internal)?.get(0);
     if later {
         return Err(invalid(
             "entry_date",
-            "cannot precede a recorded receipt, reversal or credit note",
+            "cannot precede a recorded receipt, prepayment allocation, reversal or credit note",
         ));
     }
     let book = service.ledger.get_book_on(client, scope, company).await?;
