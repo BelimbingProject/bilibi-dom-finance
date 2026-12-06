@@ -560,7 +560,7 @@ impl Contras {
                 ),
                 ToolbarControl::select(
                     "ledger-contras-status",
-                    &format!("{FILTERS_FORM}[status]"),
+                    "status",
                     "Status",
                     status,
                     vec![
