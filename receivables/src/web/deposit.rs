@@ -16,8 +16,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
     params, BackLink, BadgeKind, Button, ButtonVariant, Card, Cell, EmptyState, Facts, Field,
-    FlexRow, Form, Header, Html, IconButton, InputKind, ListColumns, ModalWidth, PageVariant,
-    SectionHeading, StatusKind,
+    FlexRow, FlexTable, Form, Header, Html, IconButton, InputKind, ListColumns, ModalWidth,
+    PageVariant, SectionHeading, StatusKind, TableEmpty,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -509,13 +509,22 @@ impl Deposit {
                     class: "p-5 pb-0",
                     ..SectionHeading::default()
                 })?;
-                b.push(&f::table(
-                    &self.allocations,
-                    "allocations_grid",
-                    "Allocations from this deposit",
+                let mut table = FlexTable::new(
+                    &self.allocations.id,
+                    self.allocations.flex_columns(),
                     alloc_rows,
+                );
+                table.event = "allocations_grid";
+                table.caption = "Allocations from this deposit";
+                table.actions = self.can_post && p.allocations.iter().any(|a| a.reversal.is_none());
+                table.framed = false;
+                table.zoom = self.allocations.zoom;
+                table.suggestions = self.allocations.flex_suggestions();
+                table.add_query = &self.allocations.add_query;
+                table.empty = Some(TableEmpty::Content(Html::text(
                     "This deposit has not been allocated to any invoice yet.",
-                )?);
+                )));
+                b.push(&render(table)?);
                 b
             },
             ..Card::default()

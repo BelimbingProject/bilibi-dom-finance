@@ -753,6 +753,7 @@ impl State {
             State::Receipt(s) => s.mounted(db, scope).await,
             State::Deposit(s) => s.mounted(db, scope).await,
             State::Receipts(s) => s.mounted(db, scope).await,
+            State::Settings(s) => s.mounted(db, scope).await,
             _ => Ok(()),
         }
     }

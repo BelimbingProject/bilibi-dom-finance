@@ -137,6 +137,16 @@ impl Settings {
         db: &mut bilibi_database::Db,
         scope: &Scope,
     ) -> Result<String> {
+        self.mounted(db, scope).await?;
+        self.load(db, scope).await?;
+        self.body(db, scope).await
+    }
+
+    pub(super) async fn mounted(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         self.receipts_into.clear();
         self.receipts_cut = false;
         if let Ok((payments, cut)) = self
@@ -169,8 +179,7 @@ impl Settings {
                 .extend(prepayments.iter().map(|p| p.deposit_account_id));
             self.receipts_cut |= cut;
         }
-        self.load(db, scope).await?;
-        self.body(db, scope).await
+        Ok(())
     }
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
