@@ -1,8 +1,6 @@
 //! Account activity drill-down: the entries behind one account's figure,
 //! optionally narrowed to lines matching an analytical dimension slice.
-use crate::{
-    authorize, Account, Error, Ledger, MinorUnits, Money, Reports, ReportsError, Result, VIEW,
-};
+use crate::{Account, Error, Ledger, MinorUnits, Money, Reports, ReportsError, Result, VIEW};
 use bilibi_finance_ledger::{Entry, EntryQuery, TotalsQuery};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;

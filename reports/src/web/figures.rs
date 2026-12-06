@@ -11,8 +11,8 @@ use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::{AccountType, MinorUnits, Money, People, NO_VALUE_CHOICE};
 use bilibi_ui::{
-    params, Alert, Card, EmptyState, FlexRow, FlexTable, Html, ListColumns, ListState, RecordLink,
-    SectionHeading, StatItem, StatStrip, StatusKind, TableEmpty,
+    params, Alert, BuiltinColumn, Card, EmptyState, FlexRow, FlexTable, Html, ListColumns,
+    ListState, RecordLink, SectionHeading, StatItem, StatStrip, StatusKind, TableEmpty,
 };
 use std::collections::HashMap;
 
