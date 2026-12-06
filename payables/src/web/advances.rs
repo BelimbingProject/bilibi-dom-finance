@@ -12,11 +12,13 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     error_sentence, params, Alert, Attrs, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card,
     Cell, Choice, Combobox, CreateButton, EmptyState, ErrorSummary, Field, FilterToolbar, FlexRow,
-    FlexTable, Form, Html, InputKind, ListColumns, Modal, ModalWidth, RecordLink, SectionHeading,
-    StatusKind, TableEmpty, ToolbarControl,
+    FlexTable, Form, Html, InputKind, ListColumns, Modal, ModalWidth, PageCounts, Pagination,
+    RecordLink, SectionHeading, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+
+const READ_LIMIT: usize = 2000;
 
 pub(super) enum AdvanceOutcome {
     Stay,
@@ -44,12 +46,15 @@ pub(super) struct AdvancesTab {
     prepayments: Vec<Prepayment>,
     vendors: Vec<Vendor>,
     accounts: Vec<Account>,
+    bank_linked: Vec<i64>,
     book: Option<fx::BookCurrency>,
     currencies: Vec<fx::CurrencyOption>,
     units_map: fx::UnitsMap,
+    payable_account_id: Option<i64>,
     default_advance_account_id: Option<i64>,
     summary_columns: ListColumns,
     columns: ListColumns,
+    cut: bool,
     draft: Option<AdvanceDraft>,
     unavailable: bool,
 }
@@ -77,9 +82,11 @@ impl AdvancesTab {
             prepayments: Vec::new(),
             vendors: Vec::new(),
             accounts: Vec::new(),
+            bank_linked: Vec::new(),
             book: None,
             currencies: Vec::new(),
             units_map: fx::UnitsMap::new(),
+            payable_account_id: None,
             default_advance_account_id: None,
             summary_columns: mount(
                 "payables-open-advances-summary-table",
@@ -106,9 +113,53 @@ impl AdvancesTab {
                 ],
                 &["amount", "remaining"],
             )?,
+            cut: false,
             draft: None,
             unavailable: false,
         })
+    }
+
+    async fn load_form_context(
+        &mut self,
+        pages: &Pages,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) {
+        self.book = pages.book_currency(db, scope).await;
+        self.currencies = pages.currency_options(db, scope, self.book.as_ref()).await;
+        self.units_map = pages.units_map(db, scope, self.book.as_ref()).await;
+        self.accounts = pages
+            .ledger
+            .list_accounts(db, scope, company)
+            .await
+            .unwrap_or_default();
+        self.bank_linked = pages
+            .ledger
+            .bank_linked_account_ids(db, scope, company)
+            .await
+            .unwrap_or_default();
+        self.vendors.clear();
+        let mut vendor_input = json!({ "company_id": company, "page_size": 100 });
+        loop {
+            let Ok(answer) = pages
+                .contracts
+                .read(db, scope, "finance.payables.vendor.list", &vendor_input)
+                .await
+            else {
+                break;
+            };
+            let page: Vec<Vendor> =
+                serde_json::from_value(answer["result"]["records"].clone()).unwrap_or_default();
+            self.vendors.extend(page);
+            if answer["result"]["next_after_id"].is_null() || self.vendors.len() >= READ_LIMIT {
+                break;
+            }
+            vendor_input["after_id"] = answer["result"]["next_after_id"].clone();
+        }
+        let settings = pages.payables.get_settings(db, scope, company).await.ok();
+        self.payable_account_id = settings.as_ref().map(|s| s.payable_account_id);
+        self.default_advance_account_id = settings.and_then(|s| s.supplier_advance_account_id);
     }
 
     pub(super) async fn reload(
@@ -121,30 +172,13 @@ impl AdvancesTab {
     ) -> Result<()> {
         self.summary = None;
         self.prepayments.clear();
+        self.cut = false;
         self.unavailable = false;
         let Some(company) = company(scope) else {
             self.unavailable = true;
             return Ok(());
         };
-        self.book = pages.book_currency(db, scope).await;
-        self.currencies = pages.currency_options(db, scope, self.book.as_ref()).await;
-        self.units_map = pages.units_map(db, scope, self.book.as_ref()).await;
-        self.accounts = pages
-            .ledger
-            .list_accounts(db, scope, company)
-            .await
-            .unwrap_or_default();
-        self.vendors = pages
-            .payables
-            .list_vendors(db, scope, company, 0, 500)
-            .await
-            .unwrap_or_default();
-        self.default_advance_account_id = pages
-            .payables
-            .get_settings(db, scope, company)
-            .await
-            .ok()
-            .and_then(|s| s.supplier_advance_account_id);
+        self.load_form_context(pages, db, scope, company).await;
 
         if let Ok(answer) = pages
             .contracts
@@ -166,23 +200,39 @@ impl AdvancesTab {
             }
         }
 
-        let mut list_input = json!({
-            "company_id": company,
-            "page_size": 100,
-        });
-        if let Some(st) = status {
-            list_input["status"] = json!(st);
+        let mut records: Vec<Prepayment> = Vec::new();
+        let mut after_id: Option<i64> = None;
+        loop {
+            let mut list_input = json!({
+                "company_id": company,
+                "page_size": 100,
+            });
+            if let Some(st) = status {
+                list_input["status"] = json!(st);
+            }
+            if let Some(after) = after_id {
+                list_input["after_id"] = json!(after);
+            }
+            let Ok(answer) = pages
+                .contracts
+                .read(db, scope, "finance.payables.prepayment.list", &list_input)
+                .await
+            else {
+                self.unavailable = true;
+                return Ok(());
+            };
+            let page: Vec<Prepayment> =
+                serde_json::from_value(answer["result"]["records"].clone()).unwrap_or_default();
+            records.extend(page);
+            match answer["result"]["next_after_id"].as_i64() {
+                None => break,
+                Some(_) if records.len() >= READ_LIMIT => {
+                    self.cut = true;
+                    break;
+                }
+                Some(next) => after_id = Some(next),
+            }
         }
-        let Ok(answer) = pages
-            .contracts
-            .read(db, scope, "finance.payables.prepayment.list", &list_input)
-            .await
-        else {
-            self.unavailable = true;
-            return Ok(());
-        };
-        let mut records: Vec<Prepayment> =
-            serde_json::from_value(answer["result"]["records"].clone()).unwrap_or_default();
         let needle = search.trim().to_ascii_lowercase();
         if !needle.is_empty() {
             records.retain(|p| {
@@ -202,21 +252,49 @@ impl AdvancesTab {
         Ok(())
     }
 
+    pub(super) fn total(&self) -> u64 {
+        self.prepayments.len() as u64
+    }
+
+    pub(super) fn load_page_columns(&mut self, page: u64, page_size: u64) {
+        let total = self.total();
+        let size = page_size.max(1);
+        let page = page.clamp(1, total.div_ceil(size).max(1));
+        let offset = ((page - 1) * size) as usize;
+        let end = (offset + size as usize).min(self.prepayments.len());
+        self.columns
+            .load(&self.prepayments[offset..end], |p| p.id.to_string());
+    }
+
     pub(super) async fn open_new(
         &mut self,
         pages: &Pages,
         db: &mut bilibi_database::Db,
         scope: &Scope,
     ) -> Result<()> {
+        if let Some(company) = company(scope) {
+            if self.accounts.is_empty() {
+                self.load_form_context(pages, db, scope, company).await;
+            }
+        }
         let today = pages.today(db, scope).await?.to_string();
         let book_code = self
             .book
             .as_ref()
             .map(|b| b.code.clone())
             .unwrap_or_default();
+        let mut paid_from_account_id = String::new();
+        if let Some(company) = company(scope) {
+            if let Ok(Some(last)) = pages.payables.last_paid_from(db, scope, company).await {
+                if self.is_eligible_paid_from(last) {
+                    paid_from_account_id = last.to_string();
+                }
+            }
+        }
         self.draft = Some(AdvanceDraft {
             payment_date: today,
             currency_code: book_code,
+            paid_from_account_id,
             prepayment_account_id: self
                 .default_advance_account_id
                 .map(|id| id.to_string())
@@ -241,6 +319,28 @@ impl AdvancesTab {
         )
     }
 
+    fn is_eligible_paid_from(&self, id: i64) -> bool {
+        self.accounts.iter().any(|a| {
+            a.id == id
+                && a.postable()
+                && matches!(a.account_type, AccountType::Asset | AccountType::Liability)
+                && Some(a.id) != self.payable_account_id
+        })
+    }
+
+    fn paid_from_choices(&self) -> Vec<Choice> {
+        let eligible: Vec<Account> = self
+            .accounts
+            .iter()
+            .filter(|a| self.is_eligible_paid_from(a.id))
+            .cloned()
+            .collect();
+        bilibi_finance_ledger::money_first(eligible, &self.bank_linked)
+            .into_iter()
+            .map(|a| Choice::new(&a.name, a.id.to_string()).detail(&a.code))
+            .collect()
+    }
+
     fn account_choices(&self, types: &[AccountType]) -> Vec<Choice> {
         self.accounts
             .iter()
@@ -252,7 +352,7 @@ impl AdvancesTab {
     fn vendor_choices(&self) -> Vec<Choice> {
         self.vendors
             .iter()
-            .filter(|v| v.active)
+            .filter(|v| v.active && v.party.active())
             .map(|v| {
                 let c = Choice::new(&v.party.name, v.id.to_string());
                 if v.code.is_empty() {
@@ -264,12 +364,15 @@ impl AdvancesTab {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render(
         &self,
         content: &mut Html,
         can_post: bool,
         search: &str,
         status: &str,
+        page: u64,
+        page_size: u64,
         framed: bool,
     ) -> Result<()> {
         if let Some(summary) = &self.summary {
@@ -318,8 +421,18 @@ impl AdvancesTab {
             return Ok(());
         }
 
-        let mut rows = Vec::with_capacity(self.prepayments.len());
-        for p in &self.prepayments {
+        let total = self.total();
+        let size = page_size.max(1);
+        let page = page.clamp(1, total.div_ceil(size).max(1));
+        let offset = ((page - 1) * size) as usize;
+        let page_rows: Vec<&Prepayment> = self
+            .prepayments
+            .iter()
+            .skip(offset)
+            .take(size as usize)
+            .collect();
+        let mut rows = Vec::with_capacity(page_rows.len());
+        for p in page_rows {
             let txn_units =
                 fx::minor_units_for(&self.units_map, self.book_units(), &p.currency_code);
             let amount = fx::format_amount_pair(
@@ -428,6 +541,18 @@ impl AdvancesTab {
         }
         table.empty = Some(TableEmpty::Content(render(empty)?));
         content.push(&render(table)?);
+        let mut pager = Pagination::new(
+            "payables-advances-pagination",
+            PageCounts::new(page, size, total),
+            &super::payments::SIZES,
+        );
+        pager.filters_event = "filter";
+        content.push(&render(pager)?);
+        if self.cut {
+            content.push(&Html::text(
+                "Only the first supplier advances are listed. Search or filter to narrow them.",
+            ));
+        }
         Ok(())
     }
 
@@ -641,7 +766,7 @@ impl AdvancesTab {
             .aria_label("Paid from account")
             .value(d.paid_from_account_id.clone())
             .placeholder("Choose bank or cash account")
-            .options(self.account_choices(&[AccountType::Asset, AccountType::Liability]))
+            .options(self.paid_from_choices())
             .errors(field_errors("paid_from_account_id", "Paid from account"))
             .attrs(Attrs {
                 required: true,

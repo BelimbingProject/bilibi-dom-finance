@@ -170,9 +170,9 @@ impl Receivables {
         }
 
         let inputs = match &attrs["allocations"] {
-            Value::Null => &[][..],
+            Value::Null => return Err(invalid("allocations", "needs at least one invoice")),
             Value::Array(rows) => rows.as_slice(),
-            singleton => std::slice::from_ref(singleton),
+            _ => return Err(invalid("allocations", "must be an array")),
         };
         if inputs.is_empty() {
             return Err(invalid("allocations", "needs at least one invoice"));

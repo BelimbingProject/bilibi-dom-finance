@@ -135,7 +135,7 @@ impl DepositsTab {
         if let Some(acct) = setup.and_then(|s| s.customer_deposit_account_id) {
             values.insert("prepayment_account_id".into(), acct.to_string());
         }
-        if let Some(latest) = self.all.last() {
+        if let Some(latest) = self.all.iter().max_by_key(|p| p.id).filter(|_| !self.cut) {
             if accounts.iter().any(|a| {
                 a.id == latest.deposit_account_id
                     && a.postable()

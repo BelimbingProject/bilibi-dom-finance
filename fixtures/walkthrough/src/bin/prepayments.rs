@@ -553,6 +553,19 @@ async fn main() -> Outcome<()> {
         )
         .await;
     assert!(matches!(cross_cur_ar, Err(ReceivableError::Invalid(_))));
+    let non_array_ar = receivables
+        .allocate_prepayment(
+            db,
+            &manager,
+            COMPANY,
+            usd_dep_id,
+            &json!({
+                "allocation_date": "2026-02-02",
+                "allocations": {"document_id": usd_inv_a.id, "amount": "100.00"}
+            }),
+        )
+        .await;
+    assert!(matches!(non_array_ar, Err(ReceivableError::Invalid(_))));
 
     // Allocate 400 USD to Invoice A via agent contract -> Realized FX Gain = 1800 - 1760 = +40.00 MYR
     let ar_alloc_a_res = write_contract(
@@ -1569,6 +1582,7 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     assert!(ap_advances_html.contains("Supplier advances"));
+    assert!(ap_advances_html.contains("payables-advances-pagination"));
     assert!(ap_advances_html.contains(&format!("#{}", open_usd_adv.prepayment_number)));
     assert!(ap_advances_html.contains("Global Components Ltd"));
 

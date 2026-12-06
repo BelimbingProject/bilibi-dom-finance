@@ -29,7 +29,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-const SIZES: [u64; 3] = [25, 50, 100];
+pub(super) const SIZES: [u64; 3] = [25, 50, 100];
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -253,6 +253,10 @@ impl Payments {
             self.advances
                 .reload(&self.pages, db, scope, &self.list.search, status.as_deref())
                 .await?;
+            let total = self.advances.total();
+            let size = self.list.page_size.max(1);
+            self.list.page = self.list.page.clamp(1, total.div_ceil(size).max(1));
+            self.advances.load_page_columns(self.list.page, size);
             return Ok(());
         }
         if self.batches_tab() {
@@ -413,6 +417,8 @@ impl Payments {
                 self.can_batch,
                 &self.list.search,
                 status,
+                self.list.page,
+                self.list.page_size,
                 self.framed,
             )?;
         } else {

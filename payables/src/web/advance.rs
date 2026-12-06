@@ -38,6 +38,7 @@ enum Dialog {
         reference: String,
         description: String,
         amounts: BTreeMap<i64, String>,
+        doc_ids: Vec<i64>,
         errors: BTreeMap<String, Vec<String>>,
         notice: Option<String>,
     },
@@ -165,35 +166,49 @@ impl AdvancePage {
         }
 
         if prep.reversal.is_none() && prep.remaining_amount.is_positive() {
-            let docs = self
-                .pages
-                .payables
-                .list_documents(
-                    db,
-                    scope,
-                    company,
-                    &DocumentQuery {
-                        party_key: Some(prep.party_key.clone()),
-                        status: Some("posted".into()),
-                        document_type: Some("bill".into()),
-                        ..DocumentQuery::default()
-                    },
-                )
-                .await
-                .unwrap_or_default();
-            for doc in docs {
-                if doc.currency_code != prep.currency_code {
-                    continue;
+            const READ_LIMIT: usize = 2000;
+            let mut after: Option<(jiff::civil::Date, i64)> = None;
+            let mut fetched = 0usize;
+            loop {
+                let docs = self
+                    .pages
+                    .payables
+                    .list_documents(
+                        db,
+                        scope,
+                        company,
+                        &DocumentQuery {
+                            party_key: Some(prep.party_key.clone()),
+                            status: Some("posted".into()),
+                            document_type: Some("bill".into()),
+                            after,
+                            limit: 100,
+                            ..DocumentQuery::default()
+                        },
+                    )
+                    .await
+                    .unwrap_or_default();
+                let count = docs.len();
+                let last = docs.last().map(|d| (d.document_date, d.id));
+                for doc in docs {
+                    if doc.currency_code != prep.currency_code {
+                        continue;
+                    }
+                    if let Some(rem) = doc.outstanding.filter(|m| m.is_positive()) {
+                        self.open_bills.push(OpenBillOption {
+                            id: doc.id,
+                            number: doc.document_number,
+                            party_number: doc.party_document_number.clone(),
+                            issue_date: doc.document_date,
+                            outstanding: rem,
+                        });
+                    }
                 }
-                if let Some(rem) = doc.outstanding.filter(|m| m.is_positive()) {
-                    self.open_bills.push(OpenBillOption {
-                        id: doc.id,
-                        number: doc.document_number,
-                        party_number: doc.party_document_number.clone(),
-                        issue_date: doc.document_date,
-                        outstanding: rem,
-                    });
+                fetched += count;
+                if count < 100 || fetched >= READ_LIMIT {
+                    break;
                 }
+                after = last;
             }
         }
 
@@ -252,6 +267,7 @@ impl AdvancePage {
                     reference: String::new(),
                     description: String::new(),
                     amounts: BTreeMap::new(),
+                    doc_ids: Vec::new(),
                     errors: BTreeMap::new(),
                     notice: None,
                 });
@@ -640,6 +656,16 @@ impl AdvancePage {
         )
     }
 
+    fn bill_short_label(&self, doc_id: i64) -> String {
+        if let Some(b) = self.open_bills.iter().find(|b| b.id == doc_id) {
+            format!("Bill {}", f::number(b.number))
+        } else if let Some(d) = self.bills.get(&doc_id) {
+            format!("Bill {}", f::number(d.document_number))
+        } else {
+            format!("Bill #{doc_id}")
+        }
+    }
+
     fn render_dialog(&self, p: &Prepayment, txn_units: Option<MinorUnits>) -> Result<Option<Html>> {
         let Some(dialog) = &self.dialog else {
             return Ok(None);
@@ -650,6 +676,7 @@ impl AdvancePage {
                 reference,
                 description,
                 amounts,
+                doc_ids,
                 errors,
                 notice,
             } => {
@@ -662,18 +689,57 @@ impl AdvancePage {
                         body: Html::text(n),
                     })?);
                 }
+                let field_err = |k: &str, label: &str| -> Vec<String> {
+                    errors
+                        .get(k)
+                        .into_iter()
+                        .flatten()
+                        .map(|m| error_sentence(label, m))
+                        .collect()
+                };
                 let mut summary = ErrorSummary::new("payables-advance-alloc-errors");
                 let mut has_summary = false;
                 for (path, msgs) in errors {
-                    let (el, label) = match path.as_str() {
-                        "allocation_date" => ("payables-advance-alloc-date", "Allocation date"),
-                        "allocations" => ("payables-advance-alloc-bills", "Allocations"),
-                        "reference" => ("payables-advance-alloc-reference", "Reference"),
-                        "description" => ("payables-advance-alloc-description", "Description"),
-                        _ => ("payables-advance-alloc-bills", path.as_str()),
+                    let (el, label): (String, String) = match path.as_str() {
+                        "base" => continue,
+                        "allocation_date" => (
+                            "payables-advance-alloc-date".into(),
+                            "Allocation date".into(),
+                        ),
+                        "allocations" => ("payables-advance-alloc-bills".into(), "Allocations".into()),
+                        "prepayment_id" => ("payables-advance-alloc-bills".into(), "Advance".into()),
+                        "reference" => (
+                            "payables-advance-alloc-reference".into(),
+                            "Reference".into(),
+                        ),
+                        "description" => (
+                            "payables-advance-alloc-description".into(),
+                            "Description".into(),
+                        ),
+                        other => {
+                            if let Some((idx_str, field)) =
+                                other.strip_prefix("allocations.").and_then(|r| r.split_once('.'))
+                            {
+                                if let Some(&doc_id) =
+                                    idx_str.parse::<usize>().ok().and_then(|i| doc_ids.get(i))
+                                {
+                                    let bill_short = self.bill_short_label(doc_id);
+                                    let label = if field == "amount" {
+                                        format!("Amount for {bill_short}")
+                                    } else {
+                                        bill_short
+                                    };
+                                    (format!("payables-advance-alloc-bill-{doc_id}"), label)
+                                } else {
+                                    ("payables-advance-alloc-bills".into(), "Allocations".into())
+                                }
+                            } else {
+                                ("payables-advance-alloc-bills".into(), "Allocations".into())
+                            }
+                        }
                     };
                     for m in msgs {
-                        summary.push(el, error_sentence(label, m));
+                        summary.push(el.as_str(), error_sentence(&label, m));
                         has_summary = true;
                     }
                 }
@@ -737,14 +803,16 @@ impl AdvancePage {
                         .label("Allocation date")
                         .kind(InputKind::Date)
                         .value(allocation_date)
-                        .required(),
+                        .required()
+                        .errors(field_err("allocation_date", "Allocation date")),
                 )?);
                 let mut bill_fields = Html::EMPTY;
                 for b in &self.open_bills {
                     let val = amounts.get(&b.id).map(String::as_str).unwrap_or("");
+                    let bill_short = format!("Bill {}", f::number(b.number));
                     let bill_label = format!(
-                        "Bill {}{} — issued {} (outstanding {} {})",
-                        f::number(b.number),
+                        "{}{} — issued {} (outstanding {} {})",
+                        bill_short,
                         b.party_number
                             .as_deref()
                             .map(|n| format!(" ({n})"))
@@ -753,13 +821,27 @@ impl AdvancePage {
                         fx::display_amount(b.outstanding, txn_units),
                         p.currency_code,
                     );
+                    let mut bill_errors = Vec::new();
+                    for (idx, &doc_id) in doc_ids.iter().enumerate() {
+                        if doc_id == b.id {
+                            bill_errors.extend(field_err(
+                                &format!("allocations.{idx}.amount"),
+                                &format!("Amount for {bill_short}"),
+                            ));
+                            bill_errors.extend(field_err(
+                                &format!("allocations.{idx}.document_id"),
+                                &bill_short,
+                            ));
+                        }
+                    }
                     bill_fields.push(&render(
                         Field::in_form("alloc", &format!("bill_{}", b.id))
                             .id(format!("payables-advance-alloc-bill-{}", b.id))
                             .label(&bill_label)
                             .value(val)
                             .placeholder("0.00")
-                            .attr("inputmode", "decimal"),
+                            .attr("inputmode", "decimal")
+                            .errors(bill_errors),
                     )?);
                 }
                 body.push(&render(BillsGroup {
@@ -771,14 +853,16 @@ impl AdvancePage {
                         .id("payables-advance-alloc-reference")
                         .label("Reference")
                         .value(reference)
-                        .attr("maxlength", "100"),
+                        .attr("maxlength", "100")
+                        .errors(field_err("reference", "Reference")),
                 )?);
                 body.push(&render(
                     Field::in_form("alloc", "description")
                         .id("payables-advance-alloc-description")
                         .label("Description")
                         .value(description)
-                        .attr("maxlength", "500"),
+                        .attr("maxlength", "500")
+                        .errors(field_err("description", "Description")),
                 )?);
 
                 let mut actions = render(Button {
@@ -1045,11 +1129,13 @@ impl AdvancePage {
                     reference: ref_val,
                     description: desc_val,
                     amounts,
+                    doc_ids,
                     errors,
                     notice,
                 }) = &mut self.dialog
                 {
                     errors.clear();
+                    doc_ids.clear();
                     *notice = None;
                     if let Some(d) = values.get("allocation_date") {
                         *allocation_date = d.clone();
@@ -1073,6 +1159,7 @@ impl AdvancePage {
                     for (doc_id, amt) in amounts.iter() {
                         let trimmed = amt.trim();
                         if !trimmed.is_empty() && trimmed != "0" && trimmed != "0.00" {
+                            doc_ids.push(*doc_id);
                             alloc_lines.push(json!({
                                 "document_id": doc_id,
                                 "amount": trimmed,

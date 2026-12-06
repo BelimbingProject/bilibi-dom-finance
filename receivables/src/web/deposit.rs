@@ -27,13 +27,19 @@ struct AllocDraft {
     reference: String,
     description: String,
     amounts: HashMap<i64, String>,
+    doc_ids: Vec<i64>,
     errors: Errors,
 }
 
 enum ModalState {
     Allocate(AllocDraft),
     ReverseDeposit(HashMap<String, String>, Errors),
-    ReverseAllocation(i64, HashMap<String, String>, Errors),
+    ReverseAllocation {
+        alloc_id: i64,
+        alloc_number: i64,
+        values: HashMap<String, String>,
+        errors: Errors,
+    },
 }
 
 pub(super) struct Deposit {
@@ -183,6 +189,7 @@ impl Deposit {
             reference: String::new(),
             description: String::new(),
             amounts: HashMap::new(),
+            doc_ids: Vec::new(),
             errors: Errors::default(),
         }));
     }
@@ -241,11 +248,12 @@ impl Deposit {
         } else {
             today
         };
-        self.modal = Some(ModalState::ReverseAllocation(
+        self.modal = Some(ModalState::ReverseAllocation {
             alloc_id,
-            HashMap::from([("reversal_date".to_owned(), rev_date)]),
-            Errors::default(),
-        ));
+            alloc_number: alloc.allocation_number,
+            values: HashMap::from([("reversal_date".to_owned(), rev_date)]),
+            errors: Errors::default(),
+        });
     }
 
     fn eligible_invoices<'a>(&'a self, p: &Record) -> Vec<&'a Document> {
@@ -595,9 +603,12 @@ impl Deposit {
             Some(ModalState::ReverseDeposit(values, errors)) => {
                 Some(self.reverse_deposit_dialog(&p, values, errors)?)
             }
-            Some(ModalState::ReverseAllocation(alloc_id, values, errors)) => {
-                Some(self.reverse_alloc_dialog(*alloc_id, values, errors)?)
-            }
+            Some(ModalState::ReverseAllocation {
+                alloc_number,
+                values,
+                errors,
+                ..
+            }) => Some(self.reverse_alloc_dialog(*alloc_number, values, errors)?),
             None => None,
         };
         f::frame(
@@ -612,18 +623,47 @@ impl Deposit {
     fn allocate_dialog(&self, p: &Record, draft: &AllocDraft) -> Result<Html> {
         let open = self.eligible_invoices(p);
         let txn_fig = f::Figures::for_currency(&p.currency_code, p.currency_minor_units);
-        let labels = vec![
+        let mut labels = vec![
             (
                 "allocation_date".to_owned(),
                 "receivables-allocate-allocation_date".to_owned(),
                 "Allocation date".to_owned(),
             ),
             (
+                "reference".to_owned(),
+                "receivables-allocate-reference".to_owned(),
+                "Reference".to_owned(),
+            ),
+            (
+                "description".to_owned(),
+                "receivables-allocate-description".to_owned(),
+                "Description".to_owned(),
+            ),
+            (
                 "allocations".to_owned(),
                 "deposit-allocate-form".to_owned(),
                 "Allocations".to_owned(),
             ),
+            (
+                "prepayment_id".to_owned(),
+                "deposit-allocate-form".to_owned(),
+                "Deposit".to_owned(),
+            ),
         ];
+        for (idx, &doc_id) in draft.doc_ids.iter().enumerate() {
+            let inv_ref = self
+                .documents
+                .iter()
+                .find(|d| d.id == doc_id)
+                .map_or_else(|| format!("Invoice #{doc_id}"), reference);
+            let el = format!("receivables-allocate-inv-{doc_id}");
+            labels.push((
+                format!("allocations.{idx}.amount"),
+                el.clone(),
+                format!("Amount for {inv_ref}"),
+            ));
+            labels.push((format!("allocations.{idx}.document_id"), el, inv_ref));
+        }
         let mut fields = render(draft.errors.summary("deposit-allocate-errors", &labels))?;
         fields.push(&render(
             Field::in_form("alloc", "allocation_date")
@@ -656,13 +696,28 @@ impl Deposit {
             )));
         } else {
             for inv in &open {
+                let inv_ref = reference(inv);
                 let owed = inv.outstanding.unwrap_or_default();
                 let label = format!(
                     "{} · due {} · owes {}",
-                    reference(inv),
+                    inv_ref,
                     bilibi_finance_ledger::dates::display_text(f::optional(&inv.due_date)),
                     txn_fig.money(owed),
                 );
+                let mut inv_errors = Vec::new();
+                for (idx, &doc_id) in draft.doc_ids.iter().enumerate() {
+                    if doc_id == inv.id {
+                        inv_errors.extend(draft.errors.under(
+                            &format!("allocations.{idx}.amount"),
+                            &format!("Amount for {inv_ref}"),
+                        ));
+                        inv_errors.extend(
+                            draft
+                                .errors
+                                .under(&format!("allocations.{idx}.document_id"), &inv_ref),
+                        );
+                    }
+                }
                 let val = draft.amounts.get(&inv.id).map(String::as_str).unwrap_or("");
                 fields.push(&render(
                     Field::in_form("alloc", &format!("inv_{}", inv.id))
@@ -670,7 +725,8 @@ impl Deposit {
                         .label(&label)
                         .placeholder("0.00")
                         .value(val)
-                        .attr("inputmode", "decimal"),
+                        .attr("inputmode", "decimal")
+                        .errors(inv_errors),
                 )?);
             }
         }
@@ -804,7 +860,7 @@ impl Deposit {
 
     fn reverse_alloc_dialog(
         &self,
-        alloc_id: i64,
+        alloc_number: i64,
         values: &HashMap<String, String>,
         errors: &Errors,
     ) -> Result<Html> {
@@ -869,7 +925,7 @@ impl Deposit {
         })?;
         f::modal(
             "deposit-alloc-reverse-modal",
-            &format!("Reverse allocation #{alloc_id}"),
+            &format!("Reverse allocation #{alloc_number}"),
             "Restores both this deposit's remaining balance and the allocated invoices.",
             "cancel_modal",
             ModalWidth::Narrow,
@@ -908,6 +964,7 @@ impl Deposit {
                 let mut reference = String::new();
                 let mut description = String::new();
                 let mut amounts = HashMap::new();
+                let mut doc_ids = Vec::new();
                 let mut items = Vec::new();
                 if let Some(map) = v.as_object() {
                     for (k, val) in map {
@@ -927,6 +984,7 @@ impl Deposit {
                             if let Ok(doc_id) = id_str.parse::<i64>() {
                                 if !text.is_empty() {
                                     amounts.insert(doc_id, text.clone());
+                                    doc_ids.push(doc_id);
                                     items.push(json!({"document_id": doc_id, "amount": text}));
                                 }
                             }
@@ -968,6 +1026,7 @@ impl Deposit {
                             reference,
                             description,
                             amounts,
+                            doc_ids,
                             errors: Errors(errors),
                         }));
                     }
@@ -977,6 +1036,7 @@ impl Deposit {
                             reference,
                             description,
                             amounts,
+                            doc_ids,
                             errors: Errors(BTreeMap::from([(
                                 String::from("base"),
                                 vec![super::worded(msg, DENIED)],
@@ -1026,8 +1086,12 @@ impl Deposit {
                 }
             }
             "reverse_allocation" => {
-                let alloc_id = match &self.modal {
-                    Some(ModalState::ReverseAllocation(id, _, _)) => *id,
+                let (alloc_id, alloc_number) = match &self.modal {
+                    Some(ModalState::ReverseAllocation {
+                        alloc_id,
+                        alloc_number,
+                        ..
+                    }) => (*alloc_id, *alloc_number),
                     _ => {
                         return Ok(LiveBody {
                             html: self.body(db, scope).await?,
@@ -1061,21 +1125,23 @@ impl Deposit {
                         self.load(db, scope).await?;
                     }
                     Written::Invalid(errors) => {
-                        self.modal = Some(ModalState::ReverseAllocation(
+                        self.modal = Some(ModalState::ReverseAllocation {
                             alloc_id,
-                            form,
-                            Errors(errors),
-                        ));
+                            alloc_number,
+                            values: form,
+                            errors: Errors(errors),
+                        });
                     }
                     Written::Refused(msg) => {
-                        self.modal = Some(ModalState::ReverseAllocation(
+                        self.modal = Some(ModalState::ReverseAllocation {
                             alloc_id,
-                            form,
-                            Errors(BTreeMap::from([(
+                            alloc_number,
+                            values: form,
+                            errors: Errors(BTreeMap::from([(
                                 String::from("base"),
                                 vec![super::worded(msg, DENIED)],
                             )])),
-                        ));
+                        });
                     }
                 }
             }
