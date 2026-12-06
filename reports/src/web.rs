@@ -1,8 +1,10 @@
 //! Bilimbi Reports.Web.{ReportsLive,AccountActivityLive}, Finance 4abfaf82.
 //! Page state owns navigation and posting invalidation; figures remain in Reports.
+mod actions;
 mod activity;
 mod classifications;
 mod figures;
+mod header;
 mod sections;
 mod statements;
 
@@ -321,40 +323,6 @@ impl State {
         Ok(())
     }
 
-    /// The company's dimensions, and the values of the one narrowed to, for
-    /// the profit and loss toolbar.
-    async fn load_dimension_choices(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
-        let company = company(scope)?;
-        self.dimensions.clear();
-        self.dim_values.clear();
-        let contracts = self.pages.contracts.clone();
-        if let Ok(value) = contracts
-            .read(
-                db,
-                scope,
-                "finance.ledger.dimension.list",
-                &serde_json::json!({"company_id": company}),
-            )
-            .await
-        {
-            self.dimensions = DimensionChoice::parse(&value["result"]["records"]);
-        }
-        if let Some(id) = self.dims.filter_dimension(&self.dimensions).map(|d| d.id) {
-            if let Ok(value) = contracts
-                .read(
-                    db,
-                    scope,
-                    "finance.ledger.dimension.value.list",
-                    &serde_json::json!({"company_id": company, "dimension_id": id}),
-                )
-                .await
-            {
-                self.dim_values = DimensionChoice::parse(&value["result"]["records"]);
-            }
-        }
-        Ok(())
-    }
-
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -380,19 +348,7 @@ impl State {
             return Ok(());
         }
         if kind == "dimensions" {
-            let mut dims = DimensionControls::from_event(value);
-            if self.dims.dimension.is_some() && dims.dimension != self.dims.dimension {
-                // The old values belong to another dimension.
-                dims.values.clear();
-                dims.include_untagged = false;
-            }
-            self.dims = dims;
-            self.auditor_pack = None;
-            let mut query = self.query.clone();
-            self.dims.write_query(&mut query);
-            self.query = query;
-            self.canonicalize();
-            return self.load(db, scope).await;
+            return self.handle_dimensions_event(db, scope, value).await;
         }
         if kind == "open_issue_snapshot" {
             if self.view() == "overview" || !self.may(db, scope, crate::ISSUE).await? {
@@ -415,97 +371,12 @@ impl State {
             return Ok(());
         }
         if kind == "confirm_issue_snapshot" {
-            let confirm = self.issue_confirm.take();
-            if !self.may(db, scope, crate::ISSUE).await? {
-                self.flash = Some((
-                    StatusKind::Error,
-                    "You do not have permission to do that.".into(),
-                ));
-                return Ok(());
-            }
-            let current = crate::Period {
-                from: self.filter.period.from,
-                to: self.filter.period.to,
-            };
-            let through = confirm
-                .as_ref()
-                .map(|(pin, _)| *pin)
-                .or_else(|| self.pinned())
-                .or_else(|| self.loaded_through());
-            let Some(fp) = confirm
-                .map(|(_, fp)| fp)
-                .or_else(|| self.displayed_fingerprint.clone())
-            else {
-                self.flash = Some((
-                    StatusKind::Error,
-                    "The report could not be verified. Reload the page and try again.".into(),
-                ));
-                self.load(db, scope).await?;
-                return Ok(());
-            };
-            let (flash, needs_reload) = statements::submit_issue_snapshot(
-                &self.pages,
-                db,
-                scope,
-                credential,
-                self.view(),
-                &self.query,
-                current,
-                through,
-                &fp,
-                company(scope)?,
-            )
-            .await;
-            if let Some(flash) = flash {
-                self.flash = Some(flash);
-            }
-            if needs_reload {
-                self.load(db, scope).await?;
-            }
-            return Ok(());
+            return self
+                .handle_confirm_issue_snapshot(db, scope, credential)
+                .await;
         }
         if kind == "export_auditor_pack" {
-            // A mounted control is never authority: every event asks again,
-            // and a missing export grant gets Bilimbi's generic denial, not
-            // the facade's auditor-access sentence about source modules.
-            if !self.may(db, scope, crate::EXPORT).await? {
-                self.flash = Some((
-                    StatusKind::Error,
-                    "You do not have permission to do that.".into(),
-                ));
-                return Ok(());
-            }
-            self.reclock(db, scope).await?;
-            let result = match company(scope) {
-                Ok(company) => {
-                    self.pages
-                        .reports
-                        .export_auditor_pack(
-                            db,
-                            scope,
-                            company,
-                            period(&self.query, &self.clock, self.years).to,
-                        )
-                        .await
-                }
-                Err(_) => Err(ReportsError::Unauthorized),
-            };
-            self.flash = Some(match result {
-                Ok(artifact) => {
-                    let message = if artifact.reference.kind == "ledger-pack" {
-                        "Ledger pack generated. Payroll and other source records are excluded. Posted payroll journals are included."
-                    } else {
-                        "Auditor pack generated."
-                    };
-                    self.auditor_pack = Some(artifact.id);
-                    (StatusKind::Success, message.into())
-                }
-                Err(error) => (
-                    StatusKind::Error,
-                    crate::auditor_pack::export_refusal(&error).into(),
-                ),
-            });
-            return Ok(());
+            return self.handle_export_auditor_pack(db, scope).await;
         }
         if kind == "browser_timezone" {
             self.browser_zone = value["timezone"].as_str().map(str::to_owned);
@@ -600,7 +471,7 @@ impl State {
         if let Some(header) = report.and_then(figures::Report::header) {
             export_query.insert("through".into(), header.through_entry_number.to_string());
         }
-        before.push(figures::header(
+        before.push(header::header(
             report,
             self.activity,
             self.pinned().is_some(),
@@ -621,21 +492,14 @@ impl State {
                     .collect(),
             })?);
             if self.notices_unavailable {
-                after.push(figures::live_warning()?);
+                after.push(header::live_warning()?);
             }
-            if self.view() == "profit-and-loss" {
-                let controls = self
-                    .dims
-                    .controls("report", &self.dimensions, &self.dim_values);
-                if !controls.is_empty() {
-                    let mut toolbar = bilibi_ui::FilterToolbar::new("report-dimensions", controls);
-                    toolbar.event = "dimensions";
-                    after.push(render(toolbar)?);
-                }
+            if let Some(toolbar) = self.render_dimension_toolbar()? {
+                after.push(toolbar);
             }
         }
         if let Some(Err(error)) = &self.loaded {
-            after.push(figures::refusal(error, self.activity)?);
+            after.push(header::refusal(error, self.activity)?);
         }
         if let Some(Ok(report)) = &self.loaded {
             after.extend(report.render(
@@ -647,26 +511,8 @@ impl State {
                 self.framed,
             )?);
         }
-        if let Some((through, _)) = &self.issue_confirm {
-            let warning = match &self.loaded {
-                Some(Ok(figures::Report::CashFlow(cf))) if !cf.ambiguous_entries.is_empty() => {
-                    let nums: Vec<String> = cf
-                        .ambiguous_entries
-                        .iter()
-                        .map(|e| format!("#{}", e.entry_number))
-                        .collect();
-                    Some(format!(
-                        "Warning: compound entries {} have ambiguous cash allocation and leave an unexplained difference.",
-                        nums.join(", ")
-                    ))
-                }
-                _ => None,
-            };
-            after.push(statements::issue_snapshot_dialog(
-                statements::view_label(self.view()),
-                Some(*through),
-                warning.as_deref(),
-            )?);
+        if let Some(dialog) = self.issue_confirm_dialog()? {
+            after.push(dialog);
         }
         let mut flash = NO_FLASH;
         if let Some((kind, text)) = &self.flash {

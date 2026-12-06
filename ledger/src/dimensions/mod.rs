@@ -32,6 +32,7 @@ pub use evaluator::{
     AccountDimensionRequirement, LineDimensionTag,
 };
 pub(crate) use evaluator::{evaluate_for_account_on, validate_line_dimensions_on};
+pub use schemas::with_dimensions;
 pub(crate) use slice::{
     entries_of as entries_by_dimension, trial_balance_of as trial_balance_by_dimension,
     ResolvedSlice,

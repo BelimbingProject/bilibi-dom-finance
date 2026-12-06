@@ -7,8 +7,8 @@
 //! facade decides each refusal first, in these words, from [`State`]. The
 //! facade authorizes and holds the company lock; these run inside it.
 use crate::{
-    ClosingAction, ClosingEvent, FieldError, FiscalYear, LineDimensionTag, NewFiscalYear, Period,
-    PeriodStatus, YearStatus,
+    duties, ClosingAction, ClosingEvent, FieldError, FiscalYear, LineDimensionTag, Money,
+    NewFiscalYear, NewLine, Period, PeriodStatus, YearStatus,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Result};
@@ -541,5 +541,70 @@ impl crate::Ledger {
         let tenant = scope.tenant();
         crate::fiscal_year(client, tenant, company_id, fiscal_year_id).await?;
         Ok(events(client, tenant, company_id, fiscal_year_id).await?)
+    }
+}
+
+/// Reverses each closed income or expense balance, keeping that balance's
+/// dimension tags, and posts the year's net to retained earnings. That plug
+/// carries no tags: it is not itself a closed balance.
+pub(crate) fn closing_lines(balances: &[ClosingBalance], retained_id: i64) -> Vec<NewLine> {
+    let profit_or_loss: Decimal = balances.iter().map(|balance| balance.net).sum();
+    let mut lines: Vec<NewLine> = balances
+        .iter()
+        .map(|balance| {
+            side(balance.account_id, -balance.net).tagged(balance.dimensions.iter().copied())
+        })
+        .collect();
+    if !profit_or_loss.is_zero() {
+        lines.push(side(retained_id, profit_or_loss));
+    }
+    lines
+}
+
+/// A positive net is a debit, a negative one a credit.
+fn side(account_id: i64, net: Decimal) -> NewLine {
+    if net.is_sign_positive() {
+        NewLine::debit(account_id, Money::stored(net))
+    } else {
+        NewLine::credit(account_id, Money::stored(-net))
+    }
+}
+
+/// The approval exception a reopen records: it overrides a close.
+pub(crate) struct Reopen {
+    action: &'static str,
+    subject_type: &'static str,
+    subject_id: i64,
+    subject: String,
+}
+
+impl Reopen {
+    pub(crate) fn with_reason<'a>(&self, reason: &'a str) -> duties::Override<'a> {
+        duties::Override {
+            action: self.action,
+            subject_type: self.subject_type,
+            subject_id: self.subject_id,
+            subject: self.subject.clone(),
+            reason,
+        }
+    }
+}
+
+pub(crate) fn duties_reopen(
+    subject_type: &'static str,
+    label: &str,
+    subject_id: i64,
+    start: Date,
+    end: Date,
+) -> Reopen {
+    Reopen {
+        action: if subject_type == "period" {
+            "period_reopen"
+        } else {
+            "fiscal_year_reopen"
+        },
+        subject_type,
+        subject_id,
+        subject: format!("{label} {start} to {end}"),
     }
 }
