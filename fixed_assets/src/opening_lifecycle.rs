@@ -47,9 +47,13 @@ impl FixedAssets {
             .ok_or_else(|| invalid("csv", "must fit within 128 KiB without null characters"))?;
         let rows = crate::opening_csv::parse(csv.as_bytes(), ",")
             .map_err(|e| invalid("csv", format!("cannot read CSV: {e:?}")))?;
-        if !(2..=501).contains(&rows.len())
-            || rows[0].iter().map(String::as_str).collect::<Vec<_>>() != crate::opening::HEADER
-        {
+        let Some(dim_codes) = rows
+            .first()
+            .and_then(|header| crate::opening_dims::header_dimensions(header))
+        else {
+            return Err(invalid("csv", crate::opening_dims::HEADER_RULE));
+        };
+        if !(2..=501).contains(&rows.len()) {
             return Err(invalid(
                 "csv",
                 "requires the module's CSV header and 1 to 500 rows per batch",
@@ -89,7 +93,33 @@ impl FixedAssets {
                     "already identifies different source bytes or register instructions; use a new source reference",
                 ));
             }
+            if row.get::<_, i32>(0) as i64 != part {
+                let other_header = existing["csv"]
+                    .as_str()
+                    .and_then(|csv| crate::opening_csv::parse(csv.as_bytes(), ",").ok())
+                    .and_then(|parsed| parsed.into_iter().next());
+                if other_header.as_ref() != rows.first() {
+                    return Err(invalid(
+                        "csv",
+                        "needs the same header as the batches already staged for this source reference",
+                    ));
+                }
+            }
             retry |= row.get::<_, i32>(0) as i64 == part;
+        }
+        if !retry {
+            let catalog =
+                crate::opening_dims::Catalog::load(&self.ledger, c, s, company, &dim_codes).await?;
+            for (index, row) in rows.iter().enumerate().skip(1) {
+                if row.len() != rows[0].len() {
+                    return Err(invalid(
+                        "csv",
+                        format!("row {}: has the wrong number of columns", index + 1),
+                    ));
+                }
+                let trimmed: Vec<&str> = row.iter().map(|v| v.trim()).collect();
+                catalog.parse_row(index + 1, &trimmed[crate::opening::HEADER.len()..])?;
+            }
         }
         if !retry && c.query_opt("SELECT id FROM finance_fixed_assets_opening_batches WHERE tenant_id=$1 AND company_id=$2 AND source_reference=$3",&[&s.tenant(),&company,&reference]).await?.is_some() {return Err(invalid("source_reference","has already been reconciled; use a new source reference"));}
         Ok(

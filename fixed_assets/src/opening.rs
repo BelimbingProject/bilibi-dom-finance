@@ -18,10 +18,14 @@ pub(super) const HEADER: &[&str] = &[
     "remaining_life_months",
     "residual_value",
 ];
+pub(super) struct PreparedRow {
+    facts: Value,
+    tags: Vec<LineDimensionTag>,
+}
 pub(super) struct Prepared {
     pub review: Value,
     context: OpeningContext,
-    rows: Vec<Value>,
+    rows: Vec<PreparedRow>,
     balances: BTreeMap<i64, Money>,
     existing: Option<Value>,
 }
@@ -105,21 +109,20 @@ impl FixedAssets {
         let replacement = self.opening_replacement(c, s, company, input).await?;
         let parsed = crate::opening_csv::parse(csv.as_bytes(), ",")
             .map_err(|e| invalid("csv", format!("cannot read CSV: {e:?}")))?;
-        if parsed
+        let Some(dim_codes) = parsed
             .first()
-            .map(|r| r.iter().map(String::as_str).collect::<Vec<_>>())
-            != Some(HEADER.to_vec())
-            || !(2..=10001).contains(&parsed.len())
+            .and_then(|r| crate::opening_dims::header_dimensions(r))
+        else {
+            return Err(invalid("csv", crate::opening_dims::HEADER_RULE));
+        };
+        if !(2..=10001).contains(&parsed.len())
             || (input["staged"] != true && (parsed.len() > 501 || csv.len() > 131072))
         {
-            return Err(invalid(
-                "csv",
-                format!(
-                    "requires header {} and 1 to 500 rows directly, or up to 10000 rows from staged batches",
-                    HEADER.join(",")
-                ),
-            ));
+            return Err(invalid("csv", crate::opening_dims::HEADER_RULE));
         }
+        let header_len = parsed[0].len();
+        let catalog =
+            crate::opening_dims::Catalog::load(&self.ledger, c, s, company, &dim_codes).await?;
         let chart = self.ledger.list_accounts_on(c, s, company).await?;
         let wanted: Vec<i64> = parsed
             .iter()
@@ -134,12 +137,14 @@ impl FixedAssets {
             .collect();
         let mut seen = BTreeSet::new();
         let mut rows = vec![];
+        let mut row_balances = vec![];
         let mut balances = BTreeMap::new();
         let mut roles = BTreeMap::new();
         let mut classes = BTreeMap::<(i64, i64, i64), (Money, Money)>::new();
+        let mut tagged_rows = 0usize;
         for (index, row) in parsed.into_iter().enumerate().skip(1) {
             let fail = |text: &str| invalid("csv", format!("row {}: {text}", index + 1));
-            if row.len() != HEADER.len() {
+            if row.len() != header_len {
                 return Err(fail("has the wrong number of columns"));
             }
             let row: Vec<_> = row.iter().map(|v| v.trim()).collect();
@@ -220,10 +225,17 @@ impl FixedAssets {
                         fail("the prospective schedule exceeds the supported date range")
                     })?;
             }
+            let row_dims = catalog.parse_row(index + 1, &row[HEADER.len()..])?;
             // An opening register freezes an explicit prospective straight-line estimate.
             // No historical schedule is reconstructed or caught up.
             let source_evidence = evidence.remove(row[0]).unwrap_or(Value::Null);
             let mut facts = json!({"source_id":row[0],"description":row[1],"category_revision_id":revision,"acquisition_date":acquisition.to_string(),"in_service_date":service.to_string(),"cost":cost,"accumulated_depreciation":accumulated,"remaining_life_months":months,"residual_value":residual,"carrying_value":cost-accumulated,"method":"straight_line","opening_date":context.entry.entry_date.to_string(),"category_method":r["method"],"source_evidence":source_evidence});
+            if !row_dims.assignments.is_empty() {
+                tagged_rows += 1;
+                facts["dimensions"] = json!(row_dims.assignments);
+            }
+            let mut checked_accounts = Vec::new();
+            let depreciable = months > 0 && accumulated + residual < cost;
             for (field, role, balance) in [
                 ("cost_account_id", "cost", cost),
                 (
@@ -242,25 +254,47 @@ impl FixedAssets {
                         "one opening account cannot represent both cost and accumulated depreciation",
                     ));
                 }
+                if role == "cost" || accumulated.is_positive() || depreciable {
+                    checked_accounts.push(a);
+                }
                 let total = balances.entry(id).or_insert(Money::ZERO);
                 *total = Money::new((*total + balance).amount(), book.minor_units)
                     .map_err(|e| fail(&e.to_string()))?;
                 facts[field] = json!(id);
                 facts[format!("{field}_code")] = json!(a.code);
             }
+            if depreciable {
+                let expense_id = r["expense_account_id"].as_i64().ok_or(Error::Internal)?;
+                if let Some(expense) = chart.iter().find(|a| a.id == expense_id) {
+                    checked_accounts.push(expense);
+                }
+            }
+            catalog.validate_accounts(index + 1, &row_dims.tags, &checked_accounts)?;
+            let cost_account_id = facts["cost_account_id"].as_i64().ok_or(Error::Invalid)?;
+            let accumulated_account_id = facts["accumulated_account_id"]
+                .as_i64()
+                .ok_or(Error::Invalid)?;
+            row_balances.push(crate::opening_dims::RowBalance {
+                cost_account_id,
+                accumulated_account_id,
+                cost,
+                accumulated,
+                assignments: row_dims.assignments,
+            });
             let key = (
                 r["category_id"].as_i64().ok_or(Error::Invalid)?,
-                facts["cost_account_id"].as_i64().ok_or(Error::Invalid)?,
-                facts["accumulated_account_id"]
-                    .as_i64()
-                    .ok_or(Error::Invalid)?,
+                cost_account_id,
+                accumulated_account_id,
             );
             let totals = classes.entry(key).or_insert((Money::ZERO, Money::ZERO));
             totals.0 = Money::new((totals.0 + cost).amount(), book.minor_units)
                 .map_err(|e| fail(&e.to_string()))?;
             totals.1 = Money::new((totals.1 + accumulated).amount(), book.minor_units)
                 .map_err(|e| fail(&e.to_string()))?;
-            rows.push(facts);
+            rows.push(PreparedRow {
+                facts,
+                tags: row_dims.tags,
+            });
         }
         if !evidence.is_empty() {
             return Err(invalid(
@@ -270,33 +304,16 @@ impl FixedAssets {
         }
         let evidence =
             crate::opening_evidence::read(input, context.entry.entry_date, book.minor_units)?;
-        // Class totals explain the source register; only account totals reconcile
-        // to the ledger because an account may be shared by several classes.
+        // Class totals explain the source register; account (and dimension-split)
+        // totals reconcile to the approved opening entry.
         let class_totals: Vec<Value> = classes.into_iter().map(|((category, cost_account, accumulated_account), (cost, accumulated))| json!({"category_id":category,"category_name":revisions.values().find(|r|r["category_id"]==category).map(|r|r["category_name"].clone()),"cost_account_id":cost_account,"cost_account":chart.iter().find(|a|a.id==cost_account).map(|a|format!("{} · {}",a.name,a.code)),"accumulated_account_id":accumulated_account,"accumulated_account":chart.iter().find(|a|a.id==accumulated_account).map(|a|format!("{} · {}",a.name,a.code)),"cost":cost,"accumulated_depreciation":accumulated,"carrying_value":cost-accumulated})).collect();
-        let mut reconciliation = vec![];
-        for (&account, &balance) in &balances {
-            let expected = context
-                .balances
-                .get(&account)
-                .copied()
-                .unwrap_or(Money::ZERO);
-            if expected != balance {
-                return Err(invalid(
-                    "csv",
-                    format!(
-                        "account {}: register balance {} does not reconcile to opening balance {} (difference {})",
-                        chart
-                            .iter()
-                            .find(|a| a.id == account)
-                            .map_or("", |a| a.code.as_str()),
-                        balance.display(book.minor_units),
-                        expected.display(book.minor_units),
-                        (balance - expected).display(book.minor_units)
-                    ),
-                ));
-            }
-            reconciliation.push(json!({"account_id":account,"account_code":chart.iter().find(|a|a.id==account).map(|a|a.code.clone()),"register_balance":balance,"opening_balance":expected,"difference":Money::ZERO}));
-        }
+        let reconciliation = crate::opening_dims::reconcile(
+            &context,
+            book.minor_units,
+            &chart,
+            &balances,
+            &row_balances,
+        )?;
         if replacement.is_none() && c.query_opt("SELECT id FROM finance_fixed_assets_assets WHERE tenant_id=$1 AND company_id=$2 AND opening_date IS NULL LIMIT 1",&[&s.tenant(),&company]).await?.is_some() {return Err(invalid("csv","import the opening register before registering ordinary acquisitions"));}
         if let Some(old) = &replacement {
             let old_id = old["id"].as_i64().ok_or(Error::Invalid)?;
@@ -327,8 +344,9 @@ impl FixedAssets {
                     .await?,
             )
             .await?;
+        let review_rows: Vec<Value> = rows.iter().map(|r| r.facts.clone()).collect();
         Ok(Prepared {
-            review: json!({"state":"previewed","replaces_batch_id":input["replaces_batch_id"],"reason":input["reason"],"staged":input["staged"]==true,"conversion_date":context.entry.entry_date.to_string(),"entry_id":context.entry.id,"entry_number":context.entry.entry_number,"source_reference":reference,"currency_code":book.currency_code,"minor_units":book.minor_units,"rows":rows,"class_totals":class_totals,"source_evidence":evidence,"month_convention":CONVENTION,"reconciliation":reconciliation,"posts":false,"approval":approval,"already_imported":false,"depreciation":"Prospective straight-line depreciation of source carrying value less residual value over the remaining useful life. A full first month is recognized at month-end, including a mid-month cut-off."}),
+            review: json!({"state":"previewed","replaces_batch_id":input["replaces_batch_id"],"reason":input["reason"],"staged":input["staged"]==true,"conversion_date":context.entry.entry_date.to_string(),"entry_id":context.entry.id,"entry_number":context.entry.entry_number,"source_reference":reference,"currency_code":book.currency_code,"minor_units":book.minor_units,"rows":review_rows,"tagged_rows":tagged_rows,"class_totals":class_totals,"source_evidence":evidence,"month_convention":CONVENTION,"reconciliation":reconciliation,"posts":false,"approval":approval,"already_imported":false,"depreciation":"Prospective straight-line depreciation of source carrying value less residual value over the remaining useful life. A full first month is recognized at month-end, including a mid-month cut-off."}),
             context,
             rows,
             balances,
@@ -395,8 +413,9 @@ impl FixedAssets {
         let batch=tx.mutate(move |sql|Box::pin(async move {
             let (batch,change)=store::insert(sql,store::Table::OpeningBatch,json!({"tenant_id":tenant,"company_id":company,"source_reference":source,"source_csv":csv,"currency_code":entry.currency_code,"conversion_date":entry.entry_date.to_string(),"entry_id":entry.id,"entry_number":entry.entry_number,"recorded_by_user_id":actor,"recorded_by_impersonator_id":imp})).await?;
             let mut changes=vec![change];
-            for facts in rows {
-                let (asset,change)=store::insert(sql,store::Table::Asset,json!({"tenant_id":tenant,"company_id":company,"asset_number":1,"category_revision_id":facts["category_revision_id"],"description":facts["description"],"acquisition_date":facts["acquisition_date"],"in_service_date":facts["in_service_date"],"cost":facts["cost"],"residual_value":facts["residual_value"],"method":"straight_line","life_months":facts["remaining_life_months"],"entry_id":entry.id,"entry_number":entry.entry_number,"opening_date":facts["opening_date"],"opening_accumulated":facts["accumulated_depreciation"],"recorded_by_user_id":actor,"recorded_by_impersonator_id":imp})).await?;
+            for row in rows {
+                let facts = row.facts;
+                let (asset,change)=store::insert(sql,store::Table::Asset,json!({"tenant_id":tenant,"company_id":company,"asset_number":1,"category_revision_id":facts["category_revision_id"],"description":facts["description"],"acquisition_date":facts["acquisition_date"],"in_service_date":facts["in_service_date"],"cost":facts["cost"],"residual_value":facts["residual_value"],"method":"straight_line","life_months":facts["remaining_life_months"],"entry_id":entry.id,"entry_number":entry.entry_number,"opening_date":facts["opening_date"],"opening_accumulated":facts["accumulated_depreciation"],"dimensions":row.tags,"recorded_by_user_id":actor,"recorded_by_impersonator_id":imp})).await?;
                 changes.push(change);
                 changes.push(store::insert(sql,store::Table::OpeningItem,json!({"tenant_id":tenant,"company_id":company,"batch_id":batch["id"],"source_id":facts["source_id"],"asset_id":asset["id"],"source_facts":facts})).await?.1);
             }

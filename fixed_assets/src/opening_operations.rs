@@ -62,7 +62,7 @@ fn context_schema() -> Value {
     value
 }
 fn base_schema() -> Value {
-    json!({"type":"object","required":["company_id","source_reference","currency_code","csv"],"properties":{"company_id":{"type":"integer","minimum":1},"source_reference":{"type":"string","maxLength":100},"currency_code":{"type":"string","maxLength":3},"csv":{"type":"string","maxLength":131072,"description":"UTF-8 CSV; obtain the exact required header from opening.context. Import the complete opening register, at most 500 rows."},"override_reason":{"type":"string","maxLength":500}}})
+    json!({"type":"object","required":["company_id","source_reference","currency_code","csv"],"properties":{"company_id":{"type":"integer","minimum":1},"source_reference":{"type":"string","maxLength":100},"currency_code":{"type":"string","maxLength":3},"csv":{"type":"string","maxLength":131072,"description":"UTF-8 CSV; obtain the base 9-column header from opening.context, followed by optional dimension:<code> columns (a cell holds a value code, or is blank). Import the complete opening register, at most 500 rows."},"override_reason":{"type":"string","maxLength":500}}})
 }
 fn evidence_schema() -> Value {
     let history = json!({"type":"object","required":["kind","effective_date","reference","note"],"properties":{

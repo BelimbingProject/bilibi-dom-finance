@@ -1,5 +1,7 @@
 //! Disposable opening-state conversion: browser first on Company 001, MCP on
 //! clean Company 002, then facade controls on Company 003. No product seeds.
+#[path = "../conversion_asset_dimensions.rs"]
+mod conversion_asset_dimensions;
 #[path = "../conversion_credits.rs"]
 mod conversion_credits;
 #[path = "../conversion_lifecycle.rs"]
@@ -1754,6 +1756,9 @@ async fn main() -> Outcome<()> {
             prove_historical_controls(db, &app.services).await?;
             prove_source_bridge(db, &app.services).await?;
             conversion_credits::prove(&pool, db, &app.services).await?;
+            conversion_asset_dimensions::prove(&pool, db, &app.services).await?;
+        } else {
+            conversion_asset_dimensions::prove(&pool, db, &app.services).await?;
         }
     }
     Ok(())

@@ -293,6 +293,59 @@ impl Detail {
                 html
             }
         };
+        let dim_facts = if a.dimensions.is_empty() {
+            Vec::new()
+        } else {
+            let catalog = acquire::dimension_catalog(db, &self.pages, s, false).await;
+            let opening_dims = d
+                .opening
+                .as_ref()
+                .and_then(|o| o["dimensions"].as_array())
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            a.dimensions
+                .iter()
+                .map(|tag| {
+                    let from_catalog =
+                        catalog
+                            .iter()
+                            .find(|c| c.id == tag.dimension_id)
+                            .and_then(|dim| {
+                                dim.values.iter().find(|v| v.id == tag.value_id).map(|val| {
+                                    (dim.name.clone(), val.name.clone(), val.code.clone())
+                                })
+                            });
+                    let from_opening = opening_dims
+                        .iter()
+                        .find(|o| {
+                            o["dimension_id"].as_i64() == Some(tag.dimension_id)
+                                && o["value_id"].as_i64() == Some(tag.value_id)
+                        })
+                        .map(|o| {
+                            (
+                                o["dimension_name"]
+                                    .as_str()
+                                    .unwrap_or("Dimension")
+                                    .to_owned(),
+                                o["value_name"].as_str().unwrap_or("").to_owned(),
+                                o["value_code"].as_str().unwrap_or("").to_owned(),
+                            )
+                        });
+                    let (dim_name, val_name, val_code) = from_catalog.or(from_opening).unwrap_or((
+                        format!("Dimension {}", tag.dimension_id),
+                        format!("Value {}", tag.value_id),
+                        String::new(),
+                    ));
+                    let value = if val_code.is_empty() || val_code == val_name {
+                        val_name
+                    } else {
+                        format!("{val_name} ({val_code})")
+                    };
+                    (dim_name, value)
+                })
+                .collect::<Vec<_>>()
+        };
         let mut items = vec![
             fact("Status", Html::text(standing.status())),
             fact("Category", Html::text(&d.revision.name)),
@@ -335,6 +388,13 @@ impl Detail {
                 cell: time_cell(&display, &a.recorded_at)?,
             })?,
         ));
+        for (title, value) in &dim_facts {
+            items.push(Fact {
+                title,
+                value: Html::text(value),
+                ..Default::default()
+            });
+        }
         render(Card {
             id: "asset-facts",
             body: render(Facts {
