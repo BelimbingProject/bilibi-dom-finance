@@ -376,7 +376,7 @@ impl Deposit {
 
 #[derive(askama::Template)]
 #[template(
-    source = r#"<div id="receivables-deposit-attachments" data-live-panel="receivables-deposit-attachments" data-target="receivables-deposit-attachments"></div>"#,
+    source = r#"<div id="receivables-deposit-attachments-slot" data-live-ignore><div id="receivables-deposit-attachments"></div></div>"#,
     ext = "html"
 )]
 struct SlotHtml;
