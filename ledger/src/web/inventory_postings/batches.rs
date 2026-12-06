@@ -279,7 +279,7 @@ impl BatchDetail {
         if let Some(lid) = self.line_filter {
             ev_in["batch_line_id"] = json!(lid);
         }
-        let (events, events_next): (Vec<EventRow>, Option<i64>) = match load_cursor_pages(
+        let (events, events_next): (Vec<EventRow>, Option<i64>) = load_cursor_pages(
             &self.pages,
             db,
             scope,
@@ -290,10 +290,7 @@ impl BatchDetail {
             self.events_pages,
         )
         .await?
-        {
-            Ok(res) => res,
-            Err(_) => (Vec::new(), None),
-        };
+        .unwrap_or_default();
         self.events_next = events_next;
 
         let mut actions = Html::EMPTY;

@@ -878,7 +878,12 @@ fn fold_inventory_closing_balances(
             }
         }
     }
-    let mut out: Vec<(String, Vec<(i64, i64)>, periods::ClosingBalance)> = merged
+    struct SortableBalance {
+        code: String,
+        dims: Vec<(i64, i64)>,
+        balance: periods::ClosingBalance,
+    }
+    let mut out: Vec<SortableBalance> = merged
         .into_iter()
         .filter(|(_, net)| !net.is_zero())
         .map(|((account_id, dims), net)| {
@@ -892,23 +897,24 @@ fn fold_inventory_closing_balances(
                     value_id,
                 })
                 .collect();
-            (
+            SortableBalance {
                 code,
                 dims,
-                periods::ClosingBalance {
+                balance: periods::ClosingBalance {
                     account_id,
                     net,
                     dimensions,
                 },
-            )
+            }
         })
         .collect();
-    out.sort_by(|(c1, d1, _), (c2, d2, _)| {
-        c1.cmp(c2)
-            .then_with(|| d1.len().cmp(&d2.len()))
-            .then_with(|| d1.cmp(d2))
+    out.sort_by(|a, b| {
+        a.code
+            .cmp(&b.code)
+            .then_with(|| a.dims.len().cmp(&b.dims.len()))
+            .then_with(|| a.dims.cmp(&b.dims))
     });
-    out.into_iter().map(|(_, _, b)| b).collect()
+    out.into_iter().map(|entry| entry.balance).collect()
 }
 
 impl WriteHandler for Write {
