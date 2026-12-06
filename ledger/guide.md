@@ -22,7 +22,7 @@ For conversion, read opening_balances.get for status and reversal. opening_balan
 
 For an opening trial balance over 500 rows or split by dimension, read the finance.ledger.opening_stages guide.
 
-An identical opening retry (reference, date, currency, exact CSV bytes) returns the recorded journal even after approval; changed data under the same reference is refused. To fix a waiting opening, reject/withdraw and resubmit with a new reference, or submit with replaces_journal_id and a new reference as its submitter. journal.replace refuses opening journals (check journal.get's opening flag). After posting, reverse and submit a manual correction journal. Do not split oversized files.
+An identical opening retry (reference, date, currency, exact CSV bytes) returns the recorded journal even after approval; changed data under the same reference is refused. To fix a waiting opening, reject/withdraw and resubmit with a new reference, or submit with replaces_journal_id and a new reference as its submitter. journal.replace refuses opening journals (check journal.get's opening flag). After posting, reverse and submit a manual correction journal. Never split a conversion into repeated opening journals.
 
 After opening approval, read each owner's opening.context and guide and import reconciled registers without posting via finance.receivables.opening.import, finance.payables.opening.import, finance.fixed_assets.opening.import and finance.reconciliation.opening.import. Imports block reversal; correct via the owner. Never enter ordinary invoices or bills. Retain source SST, payroll, YTD and comparative schedules via finance.reports.source_period.import/.list and explain YTD differences in finance.reports.source_period.bridge.
 
