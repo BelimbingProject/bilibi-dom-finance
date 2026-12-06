@@ -64,6 +64,7 @@
 //! Results are plain records; the schema, SQL and validation stay private.
 mod accounts;
 mod agent_operations;
+pub use agent_operations::with_dimensions as dimension_input_schema;
 mod bank_links;
 mod bookkeeping;
 mod books;
@@ -74,6 +75,7 @@ mod control_operations;
 mod conversion;
 mod currency;
 pub mod dates;
+mod dimension_controls;
 mod dimensions;
 mod duties;
 mod entries;
@@ -105,12 +107,16 @@ pub use contributions::{
     SUBMIT_JOURNALS, VIEW,
 };
 pub use conversion::OpeningContext;
+pub use dimension_controls::{DimensionControls, Named as DimensionChoice, NO_VALUE_CHOICE};
 pub use dimensions::{
     evaluate_account_rules, parse_dimension_tags, validate_line_dimensions_pure,
-    AccountDimensionRequirement, Dimension, DimensionChange, DimensionRequirement, DimensionRule,
-    DimensionRuleChange, DimensionRuleTarget, DimensionSummary, DimensionValue,
-    DimensionValueChange, LineDimensionAssignment, LineDimensionTag, NewDimension,
-    NewDimensionRule, NewDimensionValue, DEFAULT_RULE_PRIORITY,
+    AccountDimensionRequirement, Dimension, DimensionAccountTotal, DimensionChange,
+    DimensionColumn, DimensionRef, DimensionRequirement, DimensionRule, DimensionRuleChange,
+    DimensionRuleTarget, DimensionSlice, DimensionSummary, DimensionTotals, DimensionTrialBalance,
+    DimensionTrialRow, DimensionValue, DimensionValueChange, DimensionView,
+    LineDimensionAssignment, LineDimensionTag, NewDimension, NewDimensionRule, NewDimensionValue,
+    SliceSummary, TrialFigures, ValueRef, ViewSummary, DEFAULT_RULE_PRIORITY, MAX_SLICE_VALUES,
+    NO_VALUE,
 };
 pub use evidence::EvidencePage;
 pub use exchange_rates::{

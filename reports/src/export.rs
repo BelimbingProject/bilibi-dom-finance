@@ -27,7 +27,7 @@ fn cash_flow_row_label(row: &crate::CashFlowRow) -> String {
 
 #[derive(Template)]
 #[template(
-    source = r#"<!doctype html><html><head><meta charset="utf-8"><title>{{ title }}</title></head><body><h1>{{ title }}</h1><p>Management reports, not audited statements. {{ currency }}</p><table width="100%" cellpadding="6"><thead><tr>{% for cell in headers %}<th align="{% if loop.first %}left{% else %}right{% endif %}">{{ cell }}</th>{% endfor %}</tr></thead><tbody>{% for row in pdf_rows %}<tr>{% for cell in row %}<td align="{% if loop.first %}left{% else %}right{% endif %}">{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></body></html>"#,
+    source = r#"<!doctype html><html><head><meta charset="utf-8"><title>{{ title }}</title></head><body><h1>{{ title }}</h1><p>Management reports, not audited statements. {{ currency }}</p>{% if !note.is_empty() %}<p>{{ note }}</p>{% endif %}<table width="100%" cellpadding="6"><thead><tr>{% for cell in headers %}<th align="{% if loop.first %}left{% else %}right{% endif %}">{{ cell }}</th>{% endfor %}</tr></thead><tbody>{% for row in pdf_rows %}<tr>{% for cell in row %}<td align="{% if loop.first %}left{% else %}right{% endif %}">{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></body></html>"#,
     ext = "html"
 )]
 struct Sheet {
@@ -36,23 +36,34 @@ struct Sheet {
     headers: Vec<String>,
     rows: Vec<Vec<String>>,
     pdf_rows: Vec<Vec<String>>,
+    /// What the figures were narrowed to and split by, when they were.
+    note: String,
 }
 impl Sheet {
     fn new(title: &str, h: &Header, display: &DisplayContext) -> Self {
         let mut headers = vec!["Account".into()];
-        headers.extend(h.columns.iter().map(|c| match c {
-            Column::Period { from, to }
-                if *from == from.first_of_month() && *to == from.last_of_month() =>
-            {
-                display.month_label(*from)
-            }
-            Column::Period { from, to } => format!(
-                "{} to {}",
-                bilibi_finance_ledger::dates::display(*from),
-                bilibi_finance_ledger::dates::display(*to)
-            ),
-            Column::AsOf { as_of } => {
-                format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
+        let split = h.dimensions.as_ref().is_some_and(|d| !d.columns.is_empty());
+        headers.extend(h.columns.iter().map(|c| {
+            match c {
+                Column::Period { .. } if split => "Total".to_owned(),
+                Column::Slice { slot, .. } => h
+                    .dimensions
+                    .as_ref()
+                    .and_then(|d| d.columns.get(*slot))
+                    .map_or_else(|| "Value".into(), |column| column.name.clone()),
+                Column::Period { from, to }
+                    if *from == from.first_of_month() && *to == from.last_of_month() =>
+                {
+                    display.month_label(*from)
+                }
+                Column::Period { from, to } => format!(
+                    "{} to {}",
+                    bilibi_finance_ledger::dates::display(*from),
+                    bilibi_finance_ledger::dates::display(*to)
+                ),
+                Column::AsOf { as_of } => {
+                    format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
+                }
             }
         }));
         Self {
@@ -61,6 +72,12 @@ impl Sheet {
             headers,
             rows: Vec::new(),
             pdf_rows: Vec::new(),
+            note: h
+                .dimensions
+                .as_ref()
+                .map(crate::web::narrowing_text)
+                .map(|text| format!("Dimensions — {text}"))
+                .unwrap_or_default(),
         }
     }
     fn line(&mut self, name: &str, values: &[Money], h: &Header) {
@@ -128,8 +145,10 @@ impl Sheet {
             }
             format!("\"{}\"", text.replace('"', "\"\""))
         }
+        let note = (!self.note.is_empty()).then(|| vec![self.note.clone()]);
         std::iter::once(&self.headers)
             .chain(self.rows.iter())
+            .chain(note.iter())
             .map(|row| {
                 row.iter()
                     .enumerate()
@@ -193,6 +212,110 @@ impl HtmlOwner for Printable {
     }
 }
 impl Downloads {
+    /// The trial balance as of `to`, narrowed and split by dimension as the
+    /// address says, at the page's entry cutoff.
+    async fn trial_balance_sheet(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+        company: i64,
+        display: &DisplayContext,
+    ) -> Result<Sheet, Error> {
+        let _ = display;
+        let as_of = query
+            .get("to")
+            .and_then(|s| s.parse().ok())
+            .ok_or(Error::Invalid)?;
+        let through = query
+            .get("through")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|n| *n >= 0);
+        let dims = bilibi_finance_ledger::DimensionControls::from_query(query);
+        let client = db.get().await?;
+        let trial = self
+            .reports
+            .ledger
+            .trial_balance_by_dimension_on(&**client, scope, company, as_of, through, &dims.view())
+            .await
+            .map_err(|_| Error::Invalid)?;
+        let units = trial.minor_units;
+        let mut headers: Vec<String> = [
+            "Account",
+            "Debit balance",
+            "Credit balance",
+            "Total debits",
+            "Total credits",
+        ]
+        .map(String::from)
+        .into();
+        for column in &trial.columns {
+            headers.push(format!("{} debit balance", column.name));
+            headers.push(format!("{} credit balance", column.name));
+        }
+        let note = crate::DimensionNote {
+            view: trial.view.clone(),
+            columns: trial.columns.clone(),
+        };
+        let mut sheet = Sheet {
+            title: format!(
+                "Trial balance as of {}",
+                bilibi_finance_ledger::dates::display(as_of)
+            ),
+            currency: trial.currency_code.clone(),
+            headers,
+            rows: Vec::new(),
+            pdf_rows: Vec::new(),
+            note: if trial.view.filters.is_empty() && trial.view.breakdown.is_none() {
+                String::new()
+            } else {
+                format!("Dimensions — {}", crate::web::narrowing_text(&note))
+            },
+        };
+        let both = |sheet: &mut Sheet, name: String, cells: Vec<Money>| {
+            sheet.rows.push(
+                std::iter::once(name.clone())
+                    .chain(cells.iter().map(|m| m.shown(units)))
+                    .collect(),
+            );
+            sheet.pdf_rows.push(
+                std::iter::once(name)
+                    .chain(cells.iter().map(|m| m.display(units)))
+                    .collect(),
+            );
+        };
+        for row in &trial.rows {
+            let mut cells = vec![
+                row.total.debit_balance,
+                row.total.credit_balance,
+                row.total.debits,
+                row.total.credits,
+            ];
+            for cell in &row.cells {
+                cells.push(cell.debit_balance);
+                cells.push(cell.credit_balance);
+            }
+            both(
+                &mut sheet,
+                format!("{} · {}", row.account.name, row.account.code),
+                cells,
+            );
+        }
+        let (debits, credits) = trial
+            .rows
+            .iter()
+            .fold((Money::ZERO, Money::ZERO), |(d, c), row| {
+                (d + row.total.debits, c + row.total.credits)
+            });
+        let mut totals = vec![trial.total_debit, trial.total_credit, debits, credits];
+        for column in &trial.column_totals {
+            totals.push(column.debit_balance);
+            totals.push(column.credit_balance);
+        }
+        both(&mut sheet, "Total".into(), totals);
+        Ok(sheet)
+    }
+
     async fn sheet(
         &self,
         db: &Db,
@@ -213,6 +336,14 @@ impl Downloads {
                 .and_then(|s| s.parse().ok())
                 .ok_or(Error::Invalid)
         };
+        if query
+            .get("view")
+            .is_some_and(|view| view == "trial-balance")
+        {
+            return self
+                .trial_balance_sheet(db, scope, query, company, &display)
+                .await;
+        }
         let period = Period {
             from: parse_date("from")?,
             to: parse_date("to")?,
@@ -231,11 +362,25 @@ impl Downloads {
         let view = query.get("view").map(String::as_str).unwrap_or("overview");
         match view {
             "profit-and-loss" => {
-                let r = self
-                    .reports
-                    .profit_and_loss(db, scope, company, &periods, through)
-                    .await
-                    .map_err(|_| Error::Forbidden)?;
+                let dims = bilibi_finance_ledger::DimensionControls::from_query(query);
+                let r = if dims.is_active() {
+                    let view = dims.view();
+                    // A breakdown is one period; its columns are the values.
+                    let shown = if view.breakdown.is_some() {
+                        &periods[..1]
+                    } else {
+                        &periods[..]
+                    };
+                    self.reports
+                        .profit_and_loss_by_dimension(db, scope, company, shown, through, &view)
+                        .await
+                        .map_err(|_| Error::Invalid)?
+                } else {
+                    self.reports
+                        .profit_and_loss(db, scope, company, &periods, through)
+                        .await
+                        .map_err(|_| Error::Forbidden)?
+                };
                 let mut s = Sheet::new("Profit and loss", &r.header, &display);
                 s.groups(&r.groups, &r.header);
                 s.line("Net income", &r.net_income, &r.header);

@@ -9,7 +9,7 @@ use crate::{
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
-use bilibi_finance_ledger::{AccountType, MinorUnits, Money, People};
+use bilibi_finance_ledger::{AccountType, MinorUnits, Money, People, NO_VALUE_CHOICE};
 use bilibi_ui::{
     params, Alert, BackLink, BuiltinColumn, Button, Card, EmptyState, FlexRow, FlexTable, Html,
     ListColumns, ListState, RecordLink, SectionHeading, StatItem, StatStrip, StatusKind,
@@ -214,6 +214,9 @@ pub(super) fn header(
                 type_label(a.account.account_type),
                 window(a)
             )));
+            if let Some(note) = dimension_words(query) {
+                subtitle.push(&text("activity-dimensions", &format!(" · {note}"), false)?);
+            }
             if query.get("closing").is_some_and(|v| v == "excluded") {
                 subtitle.push(&text(
                     "activity-closing",
@@ -233,6 +236,16 @@ pub(super) fn header(
         )?;
         if pinned {
             subtitle.push(&Html::text(" · figures frozen"));
+        }
+        if let Some(note) = report
+            .and_then(Report::header)
+            .and_then(|h| h.dimensions.as_ref())
+        {
+            subtitle.push(&text(
+                "report-dimensions-note",
+                &format!(" · {}", narrowing_text(note)),
+                false,
+            )?);
         }
         for (format, label, id) in [
             ("pdf", "Print", "report-pdf"),
@@ -408,7 +421,7 @@ fn overview(
             .columns
             .iter()
             .enumerate()
-            .map(|(i, c)| (format!("v{i}"), column_label(c, display))),
+            .map(|(i, c)| (format!("v{i}"), column_label(c, &r.header, display))),
     );
     labels.push(("change".into(), "Change".into()));
     let table = table(
@@ -483,6 +496,45 @@ fn sections(
                     }
                     Column::AsOf { as_of } => {
                         q.insert("to".into(), as_of.to_string());
+                    }
+                    Column::Slice { from, to, slot } => {
+                        q.insert("from".into(), from.to_string());
+                        q.insert("to".into(), to.to_string());
+                        q.insert("closing".into(), "excluded".into());
+                        if let Some(note) = &h.dimensions {
+                            if let (Some(by), Some(column)) =
+                                (&note.view.breakdown, note.columns.get(slot))
+                            {
+                                q.insert("by".into(), by.code.clone());
+                                q.insert(
+                                    "by_value".into(),
+                                    column
+                                        .value_code
+                                        .clone()
+                                        .unwrap_or_else(|| NO_VALUE_CHOICE.into()),
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(note) = &h.dimensions {
+                    // The figure counts only what the narrowing kept.
+                    if let Some(slice) = note.view.filters.first() {
+                        q.insert("dimension".into(), slice.dimension.code.clone());
+                        if !slice.values.is_empty() {
+                            q.insert(
+                                "values".into(),
+                                slice
+                                    .values
+                                    .iter()
+                                    .map(|v| v.code.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(","),
+                            );
+                        }
+                        if slice.include_untagged {
+                            q.insert("untagged".into(), "1".into());
+                        }
                     }
                 }
                 let link = render(RecordLink {
@@ -585,9 +637,17 @@ pub(super) fn statement(
             h.columns
                 .iter()
                 .enumerate()
-                .map(|(i, c)| (format!("v{i}"), column_label(c, display))),
+                .map(|(i, c)| (format!("v{i}"), column_label(c, h, display))),
         );
-        body.push(&table(id, &labels, rows, title, None, columns, list)?);
+        // A breakdown has a column per value, so its arrangement is its own.
+        let key = h
+            .dimensions
+            .as_ref()
+            .filter(|note| !note.columns.is_empty())
+            .map(|_| breakdown_key(id, &labels));
+        body.push(&table_keyed(
+            id, key, &labels, rows, title, None, columns, list,
+        )?);
     }
     // The unframed FlexTable notch rises above its card. Keep the label
     // outside that card so the shared component can reserve the notch's gap.
@@ -614,15 +674,50 @@ pub(super) fn table(
     columns: &mut HashMap<&'static str, ListColumns>,
     list: &ListState,
 ) -> Result<Html> {
+    table_keyed(id, None, labels, rows, caption, empty, columns, list)
+}
+
+/// The arrangement key of a breakdown's table: one per distinct set of
+/// columns, kept for the life of the process (a few per company's values).
+fn breakdown_key(id: &str, labels: &[(String, String)]) -> &'static str {
+    static KEYS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, &'static str>>> =
+        std::sync::OnceLock::new();
+    let signature = format!(
+        "{id}:{}",
+        labels
+            .iter()
+            .map(|(key, label)| format!("{key}={label}"))
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    let mut keys = KEYS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    keys.entry(signature.clone())
+        .or_insert_with(|| Box::leak(signature.into_boxed_str()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn table_keyed(
+    id: &'static str,
+    key_override: Option<&'static str>,
+    labels: &[(String, String)],
+    rows: Vec<FlexRow>,
+    caption: &str,
+    empty: Option<EmptyState>,
+    columns: &mut HashMap<&'static str, ListColumns>,
+    list: &ListState,
+) -> Result<Html> {
     // Different comparison widths have different columns; each keeps its own arrangement.
-    let key = match (id, labels.len()) {
+    let key = key_override.unwrap_or(match (id, labels.len()) {
         ("profit-and-loss", 2) => "profit-and-loss-single",
         ("balance-sheet", 2) => "balance-sheet-single",
         ("cash-position", 2) => "cash-position-single",
         ("cash-flow", 2) => "cash-flow-single",
         ("changes-in-equity", 2) => "changes-in-equity-single",
         _ => id,
-    };
+    });
     if !columns.contains_key(key) {
         let builtins = labels
             .iter()
@@ -671,8 +766,61 @@ fn type_label(t: AccountType) -> &'static str {
         AccountType::Expense => "Expenses",
     }
 }
-fn column_label(c: &Column, display: &DisplayContext) -> String {
+/// The narrowing an entries address carries, in words, from its codes.
+fn dimension_words(query: &HashMap<String, String>) -> Option<String> {
+    let slices = bilibi_finance_ledger::DimensionControls::drill_slices(query);
+    if slices.is_empty() {
+        return None;
+    }
+    Some(
+        slices
+            .iter()
+            .map(|slice| {
+                let mut kept = slice.values.clone();
+                if slice.include_untagged {
+                    kept.push(bilibi_finance_ledger::NO_VALUE.to_owned());
+                }
+                format!("{}: {}", slice.dimension, kept.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
+}
+
+/// What a dimension view kept and split by, in words: "Cost center: Plant A,
+/// No value; by Department".
+pub(crate) fn narrowing_text(note: &crate::DimensionNote) -> String {
+    let mut parts: Vec<String> = note
+        .view
+        .filters
+        .iter()
+        .map(|slice| {
+            let mut kept: Vec<String> = slice.values.iter().map(|v| v.name.clone()).collect();
+            if slice.include_untagged {
+                kept.push(bilibi_finance_ledger::NO_VALUE.to_owned());
+            }
+            format!("{}: {}", slice.dimension.name, kept.join(", "))
+        })
+        .collect();
+    if let Some(by) = &note.view.breakdown {
+        parts.push(format!("by {}", by.name));
+    }
+    parts.join("; ")
+}
+
+fn column_label(c: &Column, h: &Header, display: &DisplayContext) -> String {
+    if let Column::Period { .. } = c {
+        // The first column of a breakdown is what the others add up to.
+        if h.dimensions.as_ref().is_some_and(|d| !d.columns.is_empty()) {
+            return "Total".into();
+        }
+    }
     match c {
+        Column::Slice { slot, .. } => h
+            .dimensions
+            .as_ref()
+            .and_then(|d| d.columns.get(*slot))
+            .map_or_else(|| "Value".into(), |column| column.name.clone()),
         Column::Period { from, to }
             if *from == from.first_of_month() && *to == from.last_of_month() =>
         {

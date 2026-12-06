@@ -558,6 +558,18 @@ pub(crate) async fn list(
     company_id: i64,
     query: &EntryQuery,
 ) -> std::result::Result<Vec<Entry>, LedgerError> {
+    list_filtered(client, tenant, company_id, query, &[]).await
+}
+
+/// [`list`], keeping only entries with a line (on the query's account, when
+/// it names one) that satisfies every dimension filter.
+pub(crate) async fn list_filtered(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+    query: &EntryQuery,
+    filters: &[crate::dimensions::ResolvedSlice],
+) -> std::result::Result<Vec<Entry>, LedgerError> {
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     let invalid = |id: i64| id < 1;
     if !(1..=MAX_LIMIT).contains(&limit)
@@ -588,9 +600,19 @@ pub(crate) async fn list(
                       WHERE company_id=$2 AND account_id=$6)) \
                  AND ($7::text IS NULL OR e.entry_date > $7::text::date \
                       OR (e.entry_date = $7::text::date AND e.id > $8)) \
-                 AND (NOT $10 OR ({not_closing})) \
+                 AND (NOT $10 OR ({not_closing})){slice} \
                  ORDER BY e.entry_date, e.id LIMIT $9",
                 not_closing = periods::NOT_CLOSING,
+                slice = if filters.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " AND EXISTS (SELECT 1 FROM finance_ledger_entry_lines l \
+                         WHERE l.entry_id = e.id AND l.company_id = $2 \
+                         AND ($6::bigint IS NULL OR l.account_id = $6){})",
+                        crate::dimensions::ResolvedSlice::sql(filters)
+                    )
+                },
             ),
             &[
                 &tenant,

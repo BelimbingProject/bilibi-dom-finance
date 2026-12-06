@@ -48,6 +48,7 @@ WALKTHROUGHS=(
   'exchange-rates|exchange-rates||seed'
   'fx-revaluation|fx-revaluation||seed'
   'dimensions|dimensions|'
+  'dimension-reports|dimension-reports|'
   'multi-currency-journals|multi-currency-journals|'
   'multi-currency-receivables|multi-currency-receivables|'
   'conversion|conversion|||slow'

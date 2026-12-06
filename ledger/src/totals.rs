@@ -20,6 +20,10 @@ pub(crate) struct Window {
     pub to: Option<Date>,
     pub through: Option<i64>,
     pub exclude_closing: bool,
+    /// Lines must satisfy every filter (`dimensions::slice`).
+    pub filters: Vec<crate::dimensions::ResolvedSlice>,
+    /// Splits each account's sums by this dimension's value.
+    pub breakdown: Option<i64>,
 }
 
 impl Window {
@@ -35,6 +39,8 @@ impl Window {
             to: query.to,
             through: query.through_entry_number,
             exclude_closing: query.exclude_closing,
+            filters: Vec::new(),
+            breakdown: None,
         })
     }
 }
@@ -80,6 +86,30 @@ pub(crate) async fn by_owner(
     Ok((through, totals))
 }
 
+/// Every account (and value of the window's breakdown dimension) with a
+/// posting in the window, by code: the account, the value id (`None` for the
+/// lines with no value, and for every row with no breakdown), debits, credits.
+pub(crate) async fn by_dimension(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+    window: &Window,
+) -> Result<(i64, Vec<(Account, Option<i64>, Money, Money)>), LedgerError> {
+    let (through, rows) = sums(client, tenant, company_id, window, false).await?;
+    let totals = rows
+        .iter()
+        .map(|(row, account)| {
+            (
+                account.clone(),
+                row.get::<_, Option<i64>>("value_id"),
+                amount(row, "debits"),
+                amount(row, "credits"),
+            )
+        })
+        .collect();
+    Ok((through, totals))
+}
+
 /// One statement: the pin, then the sums joined to their accounts. The pin's
 /// row always comes back, with no account when nothing was posted in the
 /// window.
@@ -95,23 +125,35 @@ async fn sums(
     } else {
         ("NULL::varchar", "t.owner_module")
     };
+    let (value, join, group) = match window.breakdown {
+        Some(dimension) => (
+            "bd.dimension_value_id",
+            format!(
+                " LEFT JOIN finance_ledger_entry_line_dimensions bd ON bd.entry_line_id = l.id \
+                 AND bd.dimension_id = {dimension}"
+            ),
+            "1, 2, 3",
+        ),
+        None => ("NULL::bigint", String::new(), "1, 2"),
+    };
+    let slices = crate::dimensions::ResolvedSlice::sql(&window.filters);
     let rows = client
         .query(
             &format!(
                 "WITH pin AS (SELECT COALESCE($3::bigint, (SELECT max(entry_number) \
                    FROM finance_ledger_entries WHERE tenant_id=$1 AND company_id=$2), 0) AS through, COALESCE((SELECT max(entry_number) FROM finance_ledger_entries WHERE tenant_id=$1 AND company_id=$2),0) AS maximum), \
-                 totals AS (SELECT l.account_id, {owner} AS owner_module, \
+                 totals AS (SELECT l.account_id, {owner} AS owner_module, {value} AS value_id, \
                    sum(l.debit) AS debits, sum(l.credit) AS credits \
-                   FROM finance_ledger_entry_lines l JOIN finance_ledger_entries e ON e.id = l.entry_id \
+                   FROM finance_ledger_entry_lines l JOIN finance_ledger_entries e ON e.id = l.entry_id{join} \
                    WHERE l.tenant_id=$1 AND l.company_id=$2 AND e.entry_number <= (SELECT through FROM pin) \
                    AND ($4::text IS NULL OR e.entry_date >= $4::text::date) \
                    AND ($5::text IS NULL OR e.entry_date <= $5::text::date) \
-                   AND (NOT $6 OR ({not_closing})) \
-                   GROUP BY 1, 2) \
+                   AND (NOT $6 OR ({not_closing})){slices} \
+                   GROUP BY {group}) \
                  SELECT pin.through, pin.maximum, a.id, a.code, a.name, a.account_type, a.parent_id, a.is_group, a.active, \
-                   a.retained_earnings, t.owner_module, t.debits, t.credits \
+                   a.retained_earnings, t.owner_module, t.value_id, t.debits, t.credits \
                  FROM pin LEFT JOIN (totals t JOIN finance_ledger_accounts a ON a.id = t.account_id) ON true \
-                 ORDER BY a.code, {order}",
+                 ORDER BY a.code, {order}, t.value_id NULLS FIRST",
                 not_closing = periods::NOT_CLOSING,
             ),
             &[

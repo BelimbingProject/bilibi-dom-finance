@@ -40,6 +40,7 @@ Reports remain labelled as management reports until notes to the accounts are bu
 | --- | --- |
 | `profit_and_loss` | Income and expense for one to four periods, by section, and `net_income` |
 | `balance_sheet` | Assets, liabilities and equity as of one to four dates, with `earnings`, `current_year_earnings`, `earlier_years_earnings` ([earnings split](#balance-sheet-earnings)), `total_assets`, `total_liabilities_and_equity` |
+| `profit_and_loss_by_dimension` | The profit and loss narrowed to some values of an analytical dimension and, for one period, split into a column per value ([Profit and loss by dimension](#profit-and-loss-by-dimension)) |
 | `cash_position` | The balances of the accounts the cash sections cover, as of one to four dates |
 | `cash_flow` | Indirect statement of cash flows (MFRS 107 / IAS 7) for one to four periods: profit or loss, non-cash adjustments, working capital changes, investing, financing, opening and closing cash, and any unexplained difference naming its accounts |
 | `cash_flow_classifications` | Every chart account and group with its effective and default cash flow classifications and unmatched codes |
@@ -54,7 +55,7 @@ Reports remain labelled as management reports until notes to the accounts are bu
 | `evidence_datasets`, `evidence_page` | Issued reports, immutable conversion sign-offs and retained source-period schedules and their corrections for the auditor's pack |
 | `previous_year`, `previous_period` | Calendar comparison helpers; see [Comparative periods](#comparative-periods) |
 
-The shared page and agent contracts also expose `finance.reports.cash_flow.get`, `finance.reports.changes_in_equity.get`, `finance.reports.cash_flow_classifications.get`, `finance.reports.cash_flow_classifications.set`, `finance.reports.issue`, `finance.reports.issued.list` and `finance.reports.issued.get`.
+The shared page and agent contracts also expose `finance.reports.profit_and_loss.get`, `finance.reports.cash_flow.get`, `finance.reports.changes_in_equity.get`, `finance.reports.cash_flow_classifications.get`, `finance.reports.cash_flow_classifications.set`, `finance.reports.issue`, `finance.reports.issued.list` and `finance.reports.issued.get`.
 
 Every amount is a list with one value per column, in the order the periods or dates were given; the first column is the reporting period and the rest its comparatives. Every management report takes `through_entry_number`. A conversion report captures its own ledger-entry boundary and each subledger's opening-batch and settlement boundaries.
 
@@ -97,6 +98,12 @@ Per-account cash flow overrides live in the `finance.reports.cash_flow_classific
 ## Balance sheet earnings
 
 `current_year_earnings` and `earlier_years_earnings` split the aggregate `earnings` already included in the equity total; they are not added to that total again. Each column uses the financial year containing its own as-of date; when no year contains that date, both split values are absent and the unsplit amount appears as “Unclosed earnings (financial year not defined)”, rather than attributing it to a guessed year.
+
+## Profit and loss by dimension
+
+The profit and loss can be **narrowed** to some values of one analytical dimension (a cost center, a department) and **split** into a column per value. The inputs are `dimension` (code), `values` (value codes), `include_untagged` and `breakdown` (a dimension code, which may differ from the narrowed one); the page keeps them in its address (`dimension`, `values`, `untagged`, `breakdown`) and the toolbar below the tabs posts them. A line with no value is its own **No value** column or choice, so the parts always reconcile: the columns of a split add up to its first column, **Total**, and narrowing to every value plus No value is the unnarrowed report. A split shows one period (the comparison is off while it is on); a narrowing alone keeps the comparison columns. `Header::dimensions` names what was kept and the split's columns (each `Column::Slice` points at one by `slot`) and is absent when no dimension is used, so such a report reads as before. Every figure links to the entries behind it, narrowed the same way (`dimension`, `values`, `untagged`, and `by`, `by_value` for a split column), and those entries and totals add up the lines that match. Print, Save a copy and Export spreadsheet carry the same columns and a line saying what was kept; the same export reads the ledger's trial balance with `view=trial-balance` (`to` is its date). Issuing a snapshot of a dimension view is not offered: a snapshot freezes the whole statement.
+
+Only dimensions tagged on the ledger's own lines are read; item, customer, worker and fixed-asset detail stays with its subledger. The ledger sums the lines (Reports reads none of its tables), so a company with many values reads one row per account and value.
 
 ## Comparative periods
 

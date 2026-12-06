@@ -1278,33 +1278,49 @@ impl ReadHandler for Read {
                         } else {
                             None
                         };
-                    let rows = entries::list(
-                        client,
-                        tenant,
-                        company,
-                        &EntryQuery {
-                            from: optional_date(input, "from").map_err(invalid)?,
-                            to: optional_date(input, "to").map_err(invalid)?,
-                            limit: Some(limit as u32),
-                            after,
-                            account_id: input["account_id"].as_i64(),
-                            through_entry_number: input["through_entry_number"].as_i64(),
-                            exclude_closing: input["exclude_closing"].as_bool().unwrap_or(false),
-                        },
-                    )
-                    .await
+                    let view = crate::DimensionView::from_input(input)
+                        .map_err(|errors| invalid(LedgerError::Invalid(errors)))?;
+                    let query = EntryQuery {
+                        from: optional_date(input, "from").map_err(invalid)?,
+                        to: optional_date(input, "to").map_err(invalid)?,
+                        limit: Some(limit as u32),
+                        after,
+                        account_id: input["account_id"].as_i64(),
+                        through_entry_number: input["through_entry_number"].as_i64(),
+                        exclude_closing: input["exclude_closing"].as_bool().unwrap_or(false),
+                    };
+                    let rows = if view.filters.is_empty() {
+                        entries::list(client, tenant, company, &query).await
+                    } else {
+                        crate::dimensions::entries_by_dimension(
+                            client,
+                            tenant,
+                            company,
+                            &query,
+                            &view.filters,
+                        )
+                        .await
+                    }
                     .map_err(invalid)?;
                     json!({"next_after":rows.last().map(|e|json!({"after_date":e.entry_date.to_string(),"after_id":e.id})),"records":rows})
                 }
-                Self::TrialBalance => json!(trial_balance_of(
-                    client,
-                    tenant,
-                    company,
-                    date(input, "as_of").map_err(invalid)?,
-                    input["through_entry_number"].as_i64(),
-                )
-                .await
-                .map_err(invalid)?),
+                Self::TrialBalance => {
+                    let as_of = date(input, "as_of").map_err(invalid)?;
+                    let through = input["through_entry_number"].as_i64();
+                    let view = crate::DimensionView::from_input(input)
+                        .map_err(|errors| invalid(LedgerError::Invalid(errors)))?;
+                    if view.is_empty() {
+                        json!(trial_balance_of(client, tenant, company, as_of, through)
+                            .await
+                            .map_err(invalid)?)
+                    } else {
+                        json!(crate::dimensions::trial_balance_by_dimension(
+                            client, tenant, company, as_of, through, &view
+                        )
+                        .await
+                        .map_err(invalid)?)
+                    }
+                }
                 Self::ChartBalances => json!(chart_balances_of(
                     client,
                     tenant,
@@ -1632,13 +1648,32 @@ fn entry_schema() -> Value {
 fn entries_schema() -> Value {
     schema(
         &[],
-        json!({"from":day(),"to":day(),"after_date":day(),"after_id":identifier(),"account_id":identifier(),"through_entry_number":{"type":"integer","minimum":0},"exclude_closing":boolean(),"page_size":{"type":"integer","minimum":1,"maximum":100}}),
+        with_dimensions(
+            json!({"from":day(),"to":day(),"after_date":day(),"after_id":identifier(),"account_id":identifier(),"through_entry_number":{"type":"integer","minimum":0},"exclude_closing":boolean(),"page_size":{"type":"integer","minimum":1,"maximum":100}}),
+            false,
+        ),
     )
+}
+/// The dimension inputs a figure takes: narrow to some values of one
+/// dimension (`dimension`, `values`, `include_untagged`), and with `breakdown`
+/// split into a column per value. See [`crate::DimensionView::from_input`].
+pub fn with_dimensions(mut properties: Value, breakdown: bool) -> Value {
+    let map = properties.as_object_mut().expect("schema properties");
+    map.insert("dimension".into(), json!({"type":"string","maxLength":32,"description":"Code of an analytical dimension to narrow to (such as a cost center). Needs values, include_untagged or both."}));
+    map.insert("values".into(), json!({"type":"array","items":{"type":"string","maxLength":50},"description":"Value codes of that dimension to keep."}));
+    map.insert("include_untagged".into(), json!({"type":"boolean","description":"Also keep lines with no value of that dimension (the No value choice), so the parts add up to the whole."}));
+    if breakdown {
+        map.insert("breakdown".into(), json!({"type":"string","maxLength":32,"description":"Code of a dimension to split the figures by: one column per value used, and one for No value."}));
+    }
+    properties
 }
 fn trial_balance_schema() -> Value {
     schema(
         &["as_of"],
-        json!({"as_of":day(),"through_entry_number":{"type":"integer","minimum":0}}),
+        with_dimensions(
+            json!({"as_of":day(),"through_entry_number":{"type":"integer","minimum":0}}),
+            true,
+        ),
     )
 }
 fn currencies_schema() -> Value {

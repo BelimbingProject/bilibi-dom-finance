@@ -38,6 +38,7 @@ mod configuration;
 mod contributions;
 mod controls;
 mod conversion;
+mod dimensional;
 pub use conversion::ConversionPins;
 mod conversion_operations;
 mod conversion_page;
@@ -264,6 +265,16 @@ pub enum Column {
         #[serde(serialize_with = "as_text")]
         as_of: Date,
     },
+    /// One column of a breakdown by dimension value: the period's figures
+    /// for the lines with the value `Header::dimensions.columns[slot]` names
+    /// (or with no value of the dimension).
+    Slice {
+        #[serde(serialize_with = "as_text")]
+        from: Date,
+        #[serde(serialize_with = "as_text")]
+        to: Date,
+        slot: usize,
+    },
 }
 
 /// What every report names: the company, its book's currency, the last entry
@@ -276,6 +287,18 @@ pub struct Header {
     pub minor_units: MinorUnits,
     pub through_entry_number: i64,
     pub columns: Vec<Column>,
+    /// What the figures were narrowed to and split by, and the names of the
+    /// breakdown's columns (each `Column::Slice` points at one by `slot`).
+    /// Absent when no dimension was used, so such a report reads as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dimensions: Option<DimensionNote>,
+}
+
+/// The dimension view of a report: see [`Header::dimensions`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DimensionNote {
+    pub view: bilibi_finance_ledger::ViewSummary,
+    pub columns: Vec<bilibi_finance_ledger::DimensionColumn>,
 }
 
 /// One account of a report with one amount per column, on its type's natural
@@ -375,6 +398,10 @@ pub struct ActivityQuery {
     pub limit: Option<u32>,
     /// The `(entry_date, id)` of the last entry already read.
     pub after: Option<(Date, i64)>,
+    /// Counts only lines that satisfy every slice, as the dimension column
+    /// the figure came from did; the entries are those with such a line and
+    /// the totals and each entry's own amounts add up the matching lines.
+    pub dimensions: Vec<bilibi_finance_ledger::DimensionSlice>,
 }
 /// An entry behind an account's figure, with all its lines and the account's
 /// own debit and credit in it.
@@ -454,6 +481,8 @@ pub(crate) struct Read {
     pub(crate) columns: Vec<Totals>,
     pub(crate) layout: Value,
     pub(crate) cash_defaults: Option<Vec<i64>>,
+    /// Set when the read was narrowed or split by dimension.
+    pub(crate) dimensions: Option<DimensionNote>,
 }
 impl Read {
     pub(crate) fn header(&self, columns: Vec<Column>) -> Header {
@@ -463,6 +492,7 @@ impl Read {
             minor_units: self.minor_units,
             through_entry_number: self.through_entry_number,
             columns,
+            dimensions: self.dimensions.clone(),
         }
     }
     /// One report's sections, each account's section and the unmatched codes.
@@ -649,59 +679,119 @@ impl Reports {
             .into_iter()
             .find(|account| account.id == account_id && !account.is_group)
             .ok_or(ReportsError::AccountNotFound)?;
-        let totals = self
-            .ledger
-            .account_totals(
-                db,
-                scope,
-                company_id,
-                &TotalsQuery {
-                    from: query.from,
-                    to: query.to,
-                    through_entry_number: query.through_entry_number,
-                    exclude_closing: query.exclude_closing,
-                },
+        let window = TotalsQuery {
+            from: query.from,
+            to: query.to,
+            through_entry_number: query.through_entry_number,
+            exclude_closing: query.exclude_closing,
+        };
+        let (totals, entries) = if query.dimensions.is_empty() {
+            let totals = self
+                .ledger
+                .account_totals(db, scope, company_id, &window)
+                .await?;
+            let entries = self
+                .ledger
+                .list_entries(
+                    db,
+                    scope,
+                    company_id,
+                    &EntryQuery {
+                        from: query.from,
+                        to: query.to,
+                        limit: Some(limit),
+                        after: query.after,
+                        account_id: Some(account.id),
+                        through_entry_number: Some(totals.through_entry_number),
+                        exclude_closing: query.exclude_closing,
+                    },
+                )
+                .await?;
+            let rows = totals
+                .rows
+                .iter()
+                .map(|row| (row.account.id, row.debits, row.credits))
+                .collect::<Vec<_>>();
+            (
+                (
+                    totals.from,
+                    totals.to,
+                    totals.through_entry_number,
+                    totals.currency_code,
+                    totals.minor_units,
+                    rows,
+                ),
+                entries,
             )
-            .await?;
-        let entries = self
-            .ledger
-            .list_entries(
-                db,
-                scope,
-                company_id,
-                &EntryQuery {
-                    from: query.from,
-                    to: query.to,
-                    limit: Some(limit),
-                    after: query.after,
-                    account_id: Some(account.id),
-                    through_entry_number: Some(totals.through_entry_number),
-                    exclude_closing: query.exclude_closing,
-                },
+        } else {
+            let client = db.get().await.map_err(Error::from)?;
+            let view = bilibi_finance_ledger::DimensionView {
+                filters: query.dimensions.clone(),
+                breakdown: None,
+            };
+            let totals = self
+                .ledger
+                .account_totals_by_dimension_on(&**client, scope, company_id, &window, &view)
+                .await?;
+            let entries = self
+                .ledger
+                .list_entries_by_dimension_on(
+                    &**client,
+                    scope,
+                    company_id,
+                    &EntryQuery {
+                        from: query.from,
+                        to: query.to,
+                        limit: Some(limit),
+                        after: query.after,
+                        account_id: Some(account.id),
+                        through_entry_number: Some(totals.through_entry_number),
+                        exclude_closing: query.exclude_closing,
+                    },
+                    &query.dimensions,
+                )
+                .await?;
+            let rows = totals
+                .rows
+                .iter()
+                .map(|row| (row.account.id, row.debits, row.credits))
+                .collect::<Vec<_>>();
+            (
+                (
+                    totals.from,
+                    totals.to,
+                    totals.through_entry_number,
+                    totals.currency_code,
+                    totals.minor_units,
+                    rows,
+                ),
+                entries,
             )
-            .await?;
-        let (debits, credits) = totals
-            .rows
+        };
+        let (from, to, through_entry_number, currency_code, minor_units, rows) = totals;
+        let (debits, credits) = rows
             .iter()
-            .find(|row| row.account.id == account.id)
-            .map_or((Money::ZERO, Money::ZERO), |row| (row.debits, row.credits));
+            .filter(|(id, _, _)| *id == account.id)
+            .fold((Money::ZERO, Money::ZERO), |(d, c), (_, debit, credit)| {
+                (d + *debit, c + *credit)
+            });
         let more = entries.len() == limit as usize;
         Ok(AccountActivity {
             company_id,
-            from: totals.from,
-            to: totals.to,
-            through_entry_number: totals.through_entry_number,
-            currency_code: totals.currency_code,
-            minor_units: totals.minor_units,
+            from,
+            to,
+            through_entry_number,
+            currency_code,
+            minor_units,
             debits,
             credits,
             entries: entries
                 .into_iter()
                 .map(|entry| {
-                    let own = entry
-                        .lines
-                        .iter()
-                        .filter(|line| line.account_id == account.id);
+                    let own = entry.lines.iter().filter(|line| {
+                        line.account_id == account.id
+                            && Ledger::line_matches(line, &query.dimensions)
+                    });
                     let (debit, credit) = own.fold((Money::ZERO, Money::ZERO), |(d, c), line| {
                         (d + line.debit, c + line.credit)
                     });
@@ -1031,24 +1121,78 @@ impl Reports {
         windows: Vec<TotalsQuery>,
         through: Option<i64>,
     ) -> Result<Read> {
+        self.read_view(client, scope, company_id, windows, through, None)
+            .await
+    }
+
+    /// [`Reports::read`], narrowed and split by `view` when it names a filter
+    /// or a breakdown. With a breakdown the first window's column is followed
+    /// by one column per value (and one for no value), which add up to it.
+    pub(crate) async fn read_view(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        windows: Vec<TotalsQuery>,
+        through: Option<i64>,
+        view: Option<&bilibi_finance_ledger::DimensionView>,
+    ) -> Result<Read> {
+        let view = view.filter(|view| !view.is_empty());
+        if view.is_some_and(|view| view.breakdown.is_some()) && windows.len() != 1 {
+            return Err(ReportsError::Ledger(LedgerError::Invalid(vec![
+                bilibi_finance_ledger::FieldError::new(
+                    "breakdown",
+                    "A breakdown by dimension shows one period; ask for one period.",
+                ),
+            ])));
+        }
         let mut through = through;
         let mut book = None;
-        let mut columns = Vec::with_capacity(windows.len());
+        let mut note = None;
+        let mut columns: Vec<Totals> = Vec::with_capacity(windows.len());
         for mut window in windows {
             window.through_entry_number = through;
+            let Some(view) = view else {
+                let totals = self
+                    .ledger
+                    .account_totals_on(client, scope, company_id, &window)
+                    .await?;
+                through = Some(totals.through_entry_number);
+                columns.push(
+                    totals
+                        .rows
+                        .iter()
+                        .map(|row| (row.account.id, (row.debits, row.credits)))
+                        .collect(),
+                );
+                book.get_or_insert((totals.currency_code, totals.minor_units));
+                continue;
+            };
             let totals = self
                 .ledger
-                .account_totals_on(client, scope, company_id, &window)
+                .account_totals_by_dimension_on(client, scope, company_id, &window, view)
                 .await?;
             through = Some(totals.through_entry_number);
-            columns.push(
-                totals
-                    .rows
+            let mut whole: Totals = Default::default();
+            let mut parts: Vec<Totals> = vec![Default::default(); totals.columns.len()];
+            for row in &totals.rows {
+                let entry = whole.entry(row.account.id).or_default();
+                *entry = (entry.0 + row.debits, entry.1 + row.credits);
+                if let Some(slot) = totals
+                    .columns
                     .iter()
-                    .map(|row| (row.account.id, (row.debits, row.credits)))
-                    .collect(),
-            );
+                    .position(|column| column.value_id == row.value_id)
+                {
+                    parts[slot].insert(row.account.id, (row.debits, row.credits));
+                }
+            }
+            columns.push(whole);
+            columns.extend(parts);
             book.get_or_insert((totals.currency_code, totals.minor_units));
+            note = Some(DimensionNote {
+                view: totals.view,
+                columns: totals.columns,
+            });
         }
         let (currency_code, minor_units) = book.ok_or(ReportsError::InvalidOption)?;
         let accounts = self
@@ -1101,6 +1245,7 @@ impl Reports {
             columns,
             layout,
             cash_defaults,
+            dimensions: note,
         })
     }
 

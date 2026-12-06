@@ -9,12 +9,14 @@ mod statements;
 pub(crate) use self::activity::clear_flash;
 pub(super) use self::activity::{company, render};
 use self::activity::{period, period_event, PageView};
+pub(crate) use self::figures::narrowing_text;
 use crate::{ActivityQuery, Reports, ReportsError};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{
     filter::Outcome, Clock, DisplayContext, DisplayPolicy, FinancialYears, PeriodFilter,
 };
+use bilibi_finance_ledger::{DimensionChoice, DimensionControls, DimensionSlice};
 use bilibi_locale::Locales;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -78,6 +80,13 @@ struct State {
     framed: bool,
     auditor_pack: Option<String>,
     can_issue: bool,
+    /// The dimension filter and breakdown of the profit and loss.
+    dims: DimensionControls,
+    dimensions: Vec<DimensionChoice>,
+    dim_values: Vec<DimensionChoice>,
+    /// What an account's entries page counts: the figure's narrowing and the
+    /// clicked column.
+    drill: Vec<DimensionSlice>,
     displayed_fingerprint: Option<String>,
     issue_confirm: Option<(i64, String)>,
     flash: Option<(StatusKind, String)>,
@@ -138,6 +147,10 @@ impl State {
             framed: request.framed,
             auditor_pack: None,
             can_issue: false,
+            dims: DimensionControls::from_query(&query),
+            dimensions: Vec::new(),
+            dim_values: Vec::new(),
+            drill: DimensionControls::drill_slices(&query),
             displayed_fingerprint: None,
             issue_confirm: None,
             flash: None,
@@ -182,6 +195,8 @@ impl State {
             if self.query.get("closing").is_some_and(|v| v == "excluded") {
                 query.insert("closing".into(), "excluded".into());
             }
+            DimensionControls::keep_drill_keys(&self.query, &mut query);
+            self.drill = DimensionControls::drill_slices(&query);
         } else {
             query.extend(self.filter.period.params().map(|(k, v)| (k.into(), v)));
             query.insert("view".into(), self.view().into());
@@ -190,6 +205,11 @@ impl State {
             }) {
                 query.insert("compare".into(), value.clone());
             }
+            // Only the profit and loss reads by dimension.
+            if self.view() == "profit-and-loss" {
+                self.dims = DimensionControls::from_query(&self.query);
+                self.dims.write_query(&mut query);
+            }
         }
         if let Some(pin) = self.pinned() {
             query.insert("through".into(), pin.to_string());
@@ -197,7 +217,7 @@ impl State {
         self.query = query;
     }
 
-    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         // Clear before reading: a commit during the read schedules another pass.
         self.dirty.store(false, Ordering::SeqCst);
         self.can_issue = self.may(db, scope, crate::ISSUE).await?;
@@ -205,7 +225,7 @@ impl State {
         let mut loaded_fingerprint = None;
         let company = company(scope)?;
         let through = self.pinned();
-        let reports = &self.pages.reports;
+        let reports = self.pages.reports.clone();
         self.loaded = Some(if self.activity {
             let date = |k: &str| self.query.get(k).and_then(|v| v.parse().ok());
             let query = ActivityQuery {
@@ -213,6 +233,7 @@ impl State {
                 to: date("to"),
                 through_entry_number: through,
                 exclude_closing: self.query.get("closing").is_some_and(|s| s == "excluded"),
+                dimensions: self.drill.clone(),
                 limit: Some(100),
                 after: date("after_date").zip(params::positive_id(
                     self.query.get("after_id").map(String::as_str),
@@ -261,7 +282,26 @@ impl State {
                         .map(figures::Report::Overview),
                     Err(error) => Err(error),
                 }
+            } else if self.view() == "profit-and-loss" && self.dims.is_active() {
+                self.load_dimension_choices(db, scope).await?;
+                let view = self.dims.view();
+                // A breakdown shows one period; its columns are the values.
+                let periods = if view.breakdown.is_some() {
+                    Some(vec![current])
+                } else {
+                    statements::periods_for(&self.query, current)
+                };
+                match periods {
+                    Some(periods) => reports
+                        .profit_and_loss_by_dimension(db, scope, company, &periods, through, &view)
+                        .await
+                        .map(figures::Report::Profit),
+                    None => Err(ReportsError::InvalidOption),
+                }
             } else {
+                if self.view() == "profit-and-loss" {
+                    self.load_dimension_choices(db, scope).await?;
+                }
                 match statements::issue_target(self.view(), &self.query, current) {
                     Some(issue) => match reports
                         .load_live_statement(db, scope, company, &issue, through, self.can_issue)
@@ -278,6 +318,40 @@ impl State {
             }
         });
         self.displayed_fingerprint = loaded_fingerprint;
+        Ok(())
+    }
+
+    /// The company's dimensions, and the values of the one narrowed to, for
+    /// the profit and loss toolbar.
+    async fn load_dimension_choices(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        let company = company(scope)?;
+        self.dimensions.clear();
+        self.dim_values.clear();
+        let contracts = self.pages.contracts.clone();
+        if let Ok(value) = contracts
+            .read(
+                db,
+                scope,
+                "finance.ledger.dimension.list",
+                &serde_json::json!({"company_id": company}),
+            )
+            .await
+        {
+            self.dimensions = DimensionChoice::parse(&value["result"]["records"]);
+        }
+        if let Some(id) = self.dims.filter_dimension(&self.dimensions).map(|d| d.id) {
+            if let Ok(value) = contracts
+                .read(
+                    db,
+                    scope,
+                    "finance.ledger.dimension.value.list",
+                    &serde_json::json!({"company_id": company, "dimension_id": id}),
+                )
+                .await
+            {
+                self.dim_values = DimensionChoice::parse(&value["result"]["records"]);
+            }
+        }
         Ok(())
     }
 
@@ -304,6 +378,21 @@ impl State {
         }
         if self.activity {
             return Ok(());
+        }
+        if kind == "dimensions" {
+            let mut dims = DimensionControls::from_event(value);
+            if self.dims.dimension.is_some() && dims.dimension != self.dims.dimension {
+                // The old values belong to another dimension.
+                dims.values.clear();
+                dims.include_untagged = false;
+            }
+            self.dims = dims;
+            self.auditor_pack = None;
+            let mut query = self.query.clone();
+            self.dims.write_query(&mut query);
+            self.query = query;
+            self.canonicalize();
+            return self.load(db, scope).await;
         }
         if kind == "open_issue_snapshot" {
             if self.view() == "overview" || !self.may(db, scope, crate::ISSUE).await? {
@@ -517,7 +606,7 @@ impl State {
             self.pinned().is_some(),
             &export_query,
             self.auditor_pack.as_deref(),
-            self.can_issue,
+            self.can_issue && !(self.view() == "profit-and-loss" && self.dims.is_active()),
         )?);
         if !self.activity {
             let addresses = VIEWS.map(|(view, _)| self.address(view));
@@ -533,6 +622,16 @@ impl State {
             })?);
             if self.notices_unavailable {
                 after.push(figures::live_warning()?);
+            }
+            if self.view() == "profit-and-loss" {
+                let controls = self
+                    .dims
+                    .controls("report", &self.dimensions, &self.dim_values);
+                if !controls.is_empty() {
+                    let mut toolbar = bilibi_ui::FilterToolbar::new("report-dimensions", controls);
+                    toolbar.event = "dimensions";
+                    after.push(render(toolbar)?);
+                }
             }
         }
         if let Some(Err(error)) = &self.loaded {
@@ -611,6 +710,11 @@ impl State {
     fn address(&self, view: &str) -> String {
         let mut query = self.query.clone();
         query.insert("view".into(), view.into());
+        if view != "profit-and-loss" {
+            for key in ["dimension", "values", "untagged", "breakdown"] {
+                query.remove(key);
+            }
+        }
         params::address(PATH, &query)
     }
 }
