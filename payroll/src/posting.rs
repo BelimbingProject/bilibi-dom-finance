@@ -160,12 +160,17 @@ impl Payroll {
         scope: &Scope,
         company: i64,
         document: Document,
+        can_read: bool,
     ) -> Result<PreparedPost> {
         let identity = document.source();
         if store::already_posted(client, scope.tenant(), company, identity.kind, identity.id)
             .await?
         {
-            return Err(PayrollError::AlreadyPosted);
+            return Err(if can_read {
+                PayrollError::AlreadyPosted
+            } else {
+                PayrollError::SourceNotFound
+            });
         }
         let document = match document {
             Document::Run(run) => Document::Run(source::run(client, scope, company, run.id).await?),
@@ -183,11 +188,15 @@ impl Payroll {
             .collect::<Result<_>>()?;
         let book = self.ledger.get_book_on(client, scope, company).await?;
         if book.currency_code != document.currency() {
-            return Err(failed(format!(
-                "the book is kept in {}, the source in {}",
-                book.currency_code,
-                document.currency()
-            )));
+            return Err(if can_read {
+                failed(format!(
+                    "the book is kept in {}, the source in {}",
+                    book.currency_code,
+                    document.currency()
+                ))
+            } else {
+                PayrollError::SourceNotFound
+            });
         }
         let entry = build(&document, &book, &settings, &mappings)?;
         let total = total(&entry.lines, book.minor_units)?;
@@ -278,7 +287,7 @@ impl Payroll {
             }),
         };
         let prepared = self
-            .prepare_post_on(tx.sql(), scope, company, cloned)
+            .prepare_post_on(tx.sql(), scope, company, cloned, true)
             .await?;
         let posting = self
             .post_prepared_on(&mut tx, scope, company, prepared)

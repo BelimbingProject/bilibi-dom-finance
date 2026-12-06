@@ -68,6 +68,26 @@ async fn refresh(
         .html)
 }
 
+fn assert_no_keys(value: &Value, forbidden: &[&str]) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                assert!(
+                    !forbidden.contains(&k.as_str()),
+                    "unexpected sensitive key {k} in {value}"
+                );
+                assert_no_keys(v, forbidden);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                assert_no_keys(item, forbidden);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub async fn run(db: &mut Db, services: &Services, historical: i64) -> Outcome<()> {
     let payroll = services.get::<Payroll>(bilibi_finance_payroll::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
@@ -394,7 +414,51 @@ pub async fn run(db: &mut Db, services: &Services, historical: i64) -> Outcome<(
         .await?
         .contains("Boundary 500"));
     // #254 shared Payroll WriteHandlers: verify redacted outputs (no raw actor IDs)
-    // and clean refusals on missing sources or postings.
+    // in both preview and commit, and NotFound / redaction when payroll.view is absent.
+    let actor_keys = [
+        "changed_by_user_id",
+        "changed_by_impersonator_id",
+        "posted_by_user_id",
+        "posted_by_impersonator_id",
+        "reversed_by_user_id",
+        "reversed_by_impersonator_id",
+        "updated_by_user_id",
+        "updated_by_impersonator_id",
+    ];
+    let preview_settings = crate::preview_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.settings.set",
+        &json!({
+            "company_id": 1,
+            "net_pay_account_id": settings.net_pay_account_id,
+            "claims_payable_account_id": settings.claims_payable_account_id,
+            "reason": "Payroll preview redaction check",
+        }),
+    )
+    .await?;
+    assert_no_keys(&preview_settings, &actor_keys);
+    if let Some(unreversed) = payroll
+        .list_postings(db, &manager, 1)
+        .await?
+        .into_iter()
+        .find(|p| p.reversal.is_none())
+    {
+        let preview_rev = crate::preview_write_operation(
+            db,
+            services,
+            &manager,
+            "finance.payroll.posting.reverse",
+            &json!({
+                "company_id": 1,
+                "posting_id": unreversed.id,
+                "reason": "Preview ledger redaction check",
+            }),
+        )
+        .await?;
+        assert_no_keys(&preview_rev, &actor_keys);
+    }
     let saved_settings = crate::commit_write_operation(
         db,
         services,
@@ -408,12 +472,7 @@ pub async fn run(db: &mut Db, services: &Services, historical: i64) -> Outcome<(
         }),
     )
     .await?;
-    for hidden in ["updated_by_user_id", "updated_by_impersonator_id"] {
-        assert!(
-            saved_settings["result"]["settings"].get(hidden).is_none(),
-            "payroll.settings.set leaked {hidden}: {saved_settings}"
-        );
-    }
+    assert_no_keys(&saved_settings, &actor_keys);
     assert_eq!(
         saved_settings["result"]["settings"]["net_pay_account_id"],
         settings.net_pay_account_id
@@ -433,16 +492,85 @@ pub async fn run(db: &mut Db, services: &Services, historical: i64) -> Outcome<(
         }),
     )
     .await?;
-    for hidden in ["updated_by_user_id", "updated_by_impersonator_id"] {
-        assert!(
-            saved_mapping["result"]["mapping"].get(hidden).is_none(),
-            "payroll.mapping.save leaked {hidden}: {saved_mapping}"
-        );
-    }
+    assert_no_keys(&saved_mapping, &actor_keys);
     assert_eq!(
         saved_mapping["result"]["mapping"]["code"],
         "history-boundary"
     );
+    grants
+        .set_direct(
+            db,
+            &admin,
+            1,
+            bilibi_finance_payroll::VIEW,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let no_view_reverse_preview = crate::preview_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.posting.reverse",
+        &json!({"company_id": 1, "posting_id": historical, "reason": "Missing view"}),
+    )
+    .await;
+    let no_view_reverse = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.posting.reverse",
+        &json!({"company_id": 1, "posting_id": historical, "reason": "Missing view"}),
+    )
+    .await;
+    let no_view_settings = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.settings.set",
+        &json!({
+            "company_id": 1,
+            "net_pay_account_id": settings.net_pay_account_id,
+            "claims_payable_account_id": settings.claims_payable_account_id,
+        }),
+    )
+    .await;
+    let no_view_mapping = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.mapping.save",
+        &json!({
+            "company_id": 1,
+            "kind": "component",
+            "code": "history-boundary",
+            "direction": "deduction",
+            "liability_account_id": settings.net_pay_account_id,
+        }),
+    )
+    .await;
+    grants
+        .set_direct(db, &admin, 1, bilibi_finance_payroll::VIEW, None)
+        .await?;
+    for attempt in [no_view_reverse_preview, no_view_reverse] {
+        assert!(
+            matches!(
+                attempt
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
+                Some(bilibi_agent_api::Error::NotFound)
+            ),
+            "expected NotFound without payroll.view on already-reversed posting, got {attempt:?}"
+        );
+    }
+    let no_view_settings = no_view_settings?;
+    assert!(no_view_settings["result"]["settings"]
+        .get("net_pay_account_id")
+        .is_none());
+    assert!(no_view_settings["result"]["path"].is_null());
+    let no_view_mapping = no_view_mapping?;
+    assert!(no_view_mapping["result"]["mapping"].get("code").is_none());
+    assert!(no_view_mapping["result"]["path"].is_null());
     for (op, payload, missing_source_allowed) in [
         (
             "finance.payroll.run.post",

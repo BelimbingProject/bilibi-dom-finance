@@ -113,16 +113,34 @@ fn parse_match(input: &Value) -> crate::Result<NewMatch> {
     })
 }
 
-fn parse_open(input: &Value) -> NewReconciliation {
-    NewReconciliation {
-        end_date: input["end_date"]
-            .as_str()
-            .and_then(|s| s.trim().parse::<Date>().ok()),
-        statement_balance: input["statement_balance"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-    }
+fn parse_open(input: &Value) -> crate::Result<NewReconciliation> {
+    let end_date = match input.get("end_date") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(s)) => Some(s.trim().parse::<Date>().map_err(|_| {
+            ReconciliationError::Invalid(vec![FieldError::new("end_date", "is invalid")])
+        })?),
+        Some(_) => {
+            return Err(ReconciliationError::Invalid(vec![FieldError::new(
+                "end_date",
+                "is invalid",
+            )]));
+        }
+    };
+    let statement_balance = match input.get("statement_balance") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => {
+            return Err(ReconciliationError::Invalid(vec![FieldError::new(
+                "statement_balance",
+                "is invalid",
+            )]));
+        }
+    };
+    Ok(NewReconciliation {
+        end_date,
+        statement_balance,
+    })
 }
 
 fn match_view(m: &Match) -> Value {
@@ -272,7 +290,7 @@ impl WriteHandler for OpenReconciliation {
             let service = owner().map_err(failure)?;
             let company_id = company(input).map_err(failure)?;
             let bank_account_id = positive_id(input, "bank_account_id").map_err(failure)?;
-            let new = parse_open(input);
+            let new = parse_open(input).map_err(failure)?;
             let sql = tx(c)?;
             authorize_op(sql, s, company_id, MANAGE_RECONCILIATIONS)
                 .await
@@ -313,7 +331,7 @@ impl WriteHandler for OpenReconciliation {
             let service = owner().map_err(failure)?;
             let company_id = company(input).map_err(failure)?;
             let bank_account_id = positive_id(input, "bank_account_id").map_err(failure)?;
-            let new = parse_open(input);
+            let new = parse_open(input).map_err(failure)?;
             authorize_op(tx.sql(), s, company_id, MANAGE_RECONCILIATIONS)
                 .await
                 .map_err(failure)?;

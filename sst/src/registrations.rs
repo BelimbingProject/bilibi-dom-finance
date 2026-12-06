@@ -243,6 +243,7 @@ impl Sst {
         s: &Scope,
         company: i64,
         input: &RegistrationInput,
+        can_read: bool,
     ) -> Result<(Option<Registration>, serde_json::Value)> {
         authorize(sql, s, company, MANAGE_SETTINGS).await?;
         let tenant = s.tenant();
@@ -313,6 +314,9 @@ impl Sst {
                 || latest.service_tax_basis != service_tax_basis;
             if let Some(through) = reported_through(sql, tenant, company).await? {
                 if changed && start <= through {
+                    if !can_read {
+                        return Err(SstError::ReturnNotFound);
+                    }
                     errors.push(FieldError::new("period_start", format!("must fall after {through}, the end of the last finalised return's period, to change the cycle or basis")));
                 }
             }
@@ -392,7 +396,7 @@ impl Sst {
             .write(c, s, company, MANAGE_SETTINGS, "finance.sst.register")
             .await?;
         let (unchanged, fields) = self
-            .prepare_register_on(tx.sql(), s, company, input)
+            .prepare_register_on(tx.sql(), s, company, input, true)
             .await?;
         if let Some(latest) = unchanged {
             return Ok(latest);

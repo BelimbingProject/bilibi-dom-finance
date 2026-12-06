@@ -168,6 +168,30 @@ async fn fence(
     Ok(())
 }
 
+async fn can_read_view(
+    tx_sql: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+    company: i64,
+) -> bilibi_agent_api::Result<bool> {
+    match authorize(tx_sql, scope, company, VIEW).await {
+        Ok(()) => Ok(true),
+        Err(PayrollError::Unauthorized) => Ok(false),
+        Err(error) => Err(failure(error)),
+    }
+}
+
+fn redact_ledger_preview(mut ledger: Value) -> Value {
+    if let Some(bookkeeping) = ledger.get_mut("bookkeeping").and_then(Value::as_object_mut) {
+        bookkeeping.remove("changed_by_user_id");
+        bookkeeping.remove("changed_by_impersonator_id");
+    }
+    if let Some(original) = ledger.get_mut("original").and_then(Value::as_object_mut) {
+        original.remove("posted_by_user_id");
+        original.remove("posted_by_impersonator_id");
+    }
+    ledger
+}
+
 fn posting_view(p: &Posting) -> Value {
     let mut out = json!({
         "id": p.id,
@@ -228,9 +252,13 @@ impl WriteHandler for SetSettings {
             let service = owner()?;
             let company = id(input, "company_id").map_err(failure)?;
             let tx_sql = sql(client)?;
+            authorize(tx_sql, scope, company, MANAGE_SETTINGS)
+                .await
+                .map_err(failure)?;
             require_writable(tx_sql, scope, company, false)
                 .await
                 .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx_sql, scope, company).await?;
             let change = parse_settings_change(input).map_err(failure)?;
             let prepared = service
                 .prepare_put_settings(tx_sql, scope, company, &change)
@@ -251,6 +279,11 @@ impl WriteHandler for SetSettings {
                 false,
             )
             .await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({ "company_id": company })
+            };
             Ok(review.into())
         })
     }
@@ -263,9 +296,13 @@ impl WriteHandler for SetSettings {
         Box::pin(async move {
             let service = owner()?;
             let company = id(input, "company_id").map_err(failure)?;
+            authorize(tx.sql(), scope, company, MANAGE_SETTINGS)
+                .await
+                .map_err(failure)?;
             require_writable(tx.sql(), scope, company, true)
                 .await
                 .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx.sql(), scope, company).await?;
             let change = parse_settings_change(input).map_err(failure)?;
             let prepared = service
                 .prepare_put_settings(tx.sql(), scope, company, &change)
@@ -290,9 +327,14 @@ impl WriteHandler for SetSettings {
                 .put_settings_prepared(tx, scope, company, prepared)
                 .await
                 .map_err(failure)?;
+            let settings = if can_read {
+                json!(settings)
+            } else {
+                json!({ "company_id": company })
+            };
             Ok(json!({
                 "settings": settings,
-                "path": "/finance/payroll/setup",
+                "path": can_read.then_some("/finance/payroll/setup"),
             })
             .into())
         })
@@ -315,9 +357,13 @@ impl WriteHandler for SaveMapping {
             let service = owner()?;
             let company = id(input, "company_id").map_err(failure)?;
             let tx_sql = sql(client)?;
+            authorize(tx_sql, scope, company, MANAGE_SETTINGS)
+                .await
+                .map_err(failure)?;
             require_writable(tx_sql, scope, company, false)
                 .await
                 .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx_sql, scope, company).await?;
             let change = parse_mapping_change(input).map_err(failure)?;
             let prepared = service
                 .prepare_put_mapping(tx_sql, scope, company, &change)
@@ -341,6 +387,11 @@ impl WriteHandler for SaveMapping {
                 false,
             )
             .await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({ "company_id": company })
+            };
             Ok(review.into())
         })
     }
@@ -353,9 +404,13 @@ impl WriteHandler for SaveMapping {
         Box::pin(async move {
             let service = owner()?;
             let company = id(input, "company_id").map_err(failure)?;
+            authorize(tx.sql(), scope, company, MANAGE_SETTINGS)
+                .await
+                .map_err(failure)?;
             require_writable(tx.sql(), scope, company, true)
                 .await
                 .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx.sql(), scope, company).await?;
             let change = parse_mapping_change(input).map_err(failure)?;
             let prepared = service
                 .prepare_put_mapping(tx.sql(), scope, company, &change)
@@ -383,9 +438,14 @@ impl WriteHandler for SaveMapping {
                 .put_mapping_prepared(tx, scope, company, prepared)
                 .await
                 .map_err(failure)?;
+            let mapping = if can_read {
+                json!(mapping)
+            } else {
+                json!({ "id": mapping.id })
+            };
             Ok(json!({
                 "mapping": mapping,
-                "path": "/finance/payroll/setup",
+                "path": can_read.then_some("/finance/payroll/setup"),
             })
             .into())
         })
@@ -418,13 +478,18 @@ impl SourcePost {
         scope: &Scope,
         company: i64,
         source_id: i64,
+        can_read: bool,
     ) -> Result<Document> {
         service.require_source()?;
         match self {
             Self::Run => {
                 let run = source::run(client, scope, company, source_id).await?;
                 if !run.finalised {
-                    return Err(PayrollError::NotFinalised);
+                    return Err(if can_read {
+                        PayrollError::NotFinalised
+                    } else {
+                        PayrollError::SourceNotFound
+                    });
                 }
                 Ok(Document::Run(run))
             }
@@ -457,13 +522,17 @@ impl WriteHandler for SourcePost {
             authorize(tx_sql, scope, company, POST_POSTINGS)
                 .await
                 .map_err(failure)?;
+            require_writable(tx_sql, scope, company, false)
+                .await
+                .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx_sql, scope, company).await?;
             let source_id = id(input, self.id_field()).map_err(failure)?;
             let doc = self
-                .load(service, tx_sql, scope, company, source_id)
+                .load(service, tx_sql, scope, company, source_id, can_read)
                 .await
                 .map_err(failure)?;
             let prepared = service
-                .prepare_post_on(tx_sql, scope, company, doc)
+                .prepare_post_on(tx_sql, scope, company, doc, can_read)
                 .await
                 .map_err(failure)?;
             let ledger_review = service
@@ -490,6 +559,16 @@ impl WriteHandler for SourcePost {
                 "ledger": ledger_review,
             });
             fence(client, self.key(), input, &review, false).await?;
+            let review = if can_read {
+                let mut out = review;
+                out["ledger"] = redact_ledger_preview(out["ledger"].take());
+                out
+            } else {
+                json!({
+                    "company_id": company,
+                    self.id_field(): source_id,
+                })
+            };
             Ok(review.into())
         })
     }
@@ -502,19 +581,20 @@ impl WriteHandler for SourcePost {
         Box::pin(async move {
             let service = owner()?;
             let company = id(input, "company_id").map_err(failure)?;
-            require_writable(tx.sql(), scope, company, true)
-                .await
-                .map_err(|e| failure(write_refusal(e)))?;
             authorize(tx.sql(), scope, company, POST_POSTINGS)
                 .await
                 .map_err(failure)?;
+            require_writable(tx.sql(), scope, company, true)
+                .await
+                .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx.sql(), scope, company).await?;
             let source_id = id(input, self.id_field()).map_err(failure)?;
             let doc = self
-                .load(service, tx.sql(), scope, company, source_id)
+                .load(service, tx.sql(), scope, company, source_id, can_read)
                 .await
                 .map_err(failure)?;
             let prepared = service
-                .prepare_post_on(tx.sql(), scope, company, doc)
+                .prepare_post_on(tx.sql(), scope, company, doc, can_read)
                 .await
                 .map_err(failure)?;
             let ledger_review = service
@@ -545,9 +625,14 @@ impl WriteHandler for SourcePost {
                 .post_prepared_on(tx, scope, company, prepared)
                 .await
                 .map_err(failure)?;
+            let posting = if can_read {
+                posting_view(&posting)
+            } else {
+                json!({ "id": posting.id, "outcome": "posted" })
+            };
             Ok(json!({
-                "posting": posting_view(&posting),
-                "path": "/finance/payroll",
+                "posting": posting,
+                "path": can_read.then_some("/finance/payroll"),
             })
             .into())
         })
@@ -573,7 +658,10 @@ impl WriteHandler for ReversePosting {
             authorize(tx_sql, scope, company, POST_POSTINGS)
                 .await
                 .map_err(failure)?;
-            let can_read = authorize(tx_sql, scope, company, VIEW).await.is_ok();
+            require_writable(tx_sql, scope, company, false)
+                .await
+                .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx_sql, scope, company).await?;
             let posting_id = id(input, "posting_id").map_err(failure)?;
             let why = reason(Some(text(input, "reason").map_err(failure)?), true)
                 .map_err(failure)?
@@ -615,6 +703,16 @@ impl WriteHandler for ReversePosting {
                 false,
             )
             .await?;
+            let review = if can_read {
+                let mut out = review;
+                out["ledger"] = redact_ledger_preview(out["ledger"].take());
+                out
+            } else {
+                json!({
+                    "company_id": company,
+                    "posting_id": posting_id,
+                })
+            };
             Ok(review.into())
         })
     }
@@ -627,13 +725,13 @@ impl WriteHandler for ReversePosting {
         Box::pin(async move {
             let service = owner()?;
             let company = id(input, "company_id").map_err(failure)?;
-            require_writable(tx.sql(), scope, company, true)
-                .await
-                .map_err(|e| failure(write_refusal(e)))?;
             authorize(tx.sql(), scope, company, POST_POSTINGS)
                 .await
                 .map_err(failure)?;
-            let can_read = authorize(tx.sql(), scope, company, VIEW).await.is_ok();
+            require_writable(tx.sql(), scope, company, true)
+                .await
+                .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx.sql(), scope, company).await?;
             let posting_id = id(input, "posting_id").map_err(failure)?;
             let why = reason(Some(text(input, "reason").map_err(failure)?), true)
                 .map_err(failure)?
@@ -685,9 +783,14 @@ impl WriteHandler for ReversePosting {
                 .reverse_prepared_on(tx, scope, company, prepared)
                 .await
                 .map_err(failure)?;
+            let posting = if can_read {
+                posting_view(&posting)
+            } else {
+                json!({ "id": posting.id, "outcome": "reversed" })
+            };
             Ok(json!({
-                "posting": posting_view(&posting),
-                "path": "/finance/payroll",
+                "posting": posting,
+                "path": can_read.then_some("/finance/payroll"),
             })
             .into())
         })

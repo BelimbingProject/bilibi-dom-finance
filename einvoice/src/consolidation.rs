@@ -357,6 +357,7 @@ impl Einvoice {
         company_id: i64,
         request: &ConsolidationRequest,
         now: Timestamp,
+        can_read: bool,
     ) -> Result<PreparedConsolidation> {
         if request
             .document_ids
@@ -382,14 +383,24 @@ impl Einvoice {
         )
         .await?;
         let sources: Vec<Recorded> = match &request.document_ids {
-            None if eligible.is_empty() => return Err(EinvoiceError::NothingToConsolidate),
+            None if eligible.is_empty() => {
+                return Err(if can_read {
+                    EinvoiceError::NothingToConsolidate
+                } else {
+                    EinvoiceError::DocumentNotFound
+                });
+            }
             None => eligible,
             Some(ids) => {
                 if let Some(id) = ids
                     .iter()
                     .find(|id| !eligible.iter().any(|d| d.document.id == **id))
                 {
-                    return Err(EinvoiceError::NotConsolidatable(*id));
+                    return Err(if can_read {
+                        EinvoiceError::NotConsolidatable(*id)
+                    } else {
+                        EinvoiceError::DocumentNotFound
+                    });
                 }
                 eligible
                     .into_iter()
@@ -402,7 +413,11 @@ impl Einvoice {
             .filter(|source| source.recognised_by_source())
             .count();
         if linked != 0 && linked != sources.len() {
-            return Err(EinvoiceError::MixedSourceLinks);
+            return Err(if can_read {
+                EinvoiceError::MixedSourceLinks
+            } else {
+                EinvoiceError::DocumentNotFound
+            });
         }
         let lines = group(&sources);
         let name = bilibi_company::identity(tx_sql, scope, company_id)
@@ -445,7 +460,11 @@ impl Einvoice {
         if documents::code_number_taken(tx_sql, company_id, &environment, &valid.code_number)
             .await?
         {
-            return Err(EinvoiceError::CodeNumberTaken);
+            return Err(if can_read {
+                EinvoiceError::CodeNumberTaken
+            } else {
+                EinvoiceError::DocumentNotFound
+            });
         }
         let buyer = valid
             .buyer
@@ -560,7 +579,7 @@ impl Einvoice {
             )
             .await?;
         let prepared = self
-            .prepare_consolidated_document(tx.sql(), scope, company_id, request, now)
+            .prepare_consolidated_document(tx.sql(), scope, company_id, request, now, true)
             .await?;
         let document_id = self
             .record_consolidated_document_on(&mut tx, scope, company_id, prepared)

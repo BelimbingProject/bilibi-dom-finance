@@ -1061,10 +1061,17 @@ impl Payables {
             ) if !can_read => return Err(PayablesError::DocumentNotFound),
             Err(error) => return Err(error),
         };
-        let preview = self
+        let preview = match self
             .ledger
             .preview_approval_on(c, s, company, &match_override(&d, &held, &reason))
-            .await?;
+            .await
+        {
+            Ok(preview) => preview,
+            Err(bilibi_finance_ledger::LedgerError::SamePerson) if !can_read => {
+                return Err(PayablesError::DocumentNotFound);
+            }
+            Err(error) => return Err(error.into()),
+        };
         Ok(json!({
             "document_id": id,
             "document_number": d.document_number,

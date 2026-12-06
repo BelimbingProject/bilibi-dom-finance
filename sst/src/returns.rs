@@ -923,18 +923,31 @@ impl Sst {
         company: i64,
         tax_type: TaxType,
         period_start: Date,
+        can_read: bool,
     ) -> Result<(Registration, Period)> {
         let tenant = s.tenant();
         let registration = registrations::governing(sql, tenant, company, period_start)
             .await?
-            .ok_or(SstError::NotRegistered)?;
+            .ok_or(if can_read {
+                SstError::NotRegistered
+            } else {
+                SstError::ReturnNotFound
+            })?;
         if registration.number(tax_type).is_none() {
-            return Err(SstError::NotRegisteredForTax);
+            return Err(if can_read {
+                SstError::NotRegisteredForTax
+            } else {
+                SstError::ReturnNotFound
+            });
         }
         let (start, end) = registration
             .cycle()
             .period(period_start)
-            .ok_or(SstError::NotATaxablePeriod)?;
+            .ok_or(if can_read {
+                SstError::NotATaxablePeriod
+            } else {
+                SstError::ReturnNotFound
+            })?;
         let period = Period {
             tax_type,
             period_start: start,
@@ -942,13 +955,25 @@ impl Sst {
         };
         let returns = period_returns(sql, tenant, company, &period).await?;
         if returns.iter().any(|r| r.status == ReturnStatus::Open) {
-            return Err(SstError::ReturnOpen);
+            return Err(if can_read {
+                SstError::ReturnOpen
+            } else {
+                SstError::ReturnNotFound
+            });
         }
         if returns.iter().any(|r| r.status == ReturnStatus::Finalised) {
-            return Err(SstError::ReturnFinalised);
+            return Err(if can_read {
+                SstError::ReturnFinalised
+            } else {
+                SstError::ReturnNotFound
+            });
         }
         if overlapping(sql, tenant, company, &period).await? {
-            return Err(SstError::PeriodOverlaps);
+            return Err(if can_read {
+                SstError::PeriodOverlaps
+            } else {
+                SstError::ReturnNotFound
+            });
         }
         Ok((registration, period))
     }
@@ -982,7 +1007,7 @@ impl Sst {
             .write(c, s, company, PREPARE_RETURNS, "finance.sst.open-return")
             .await?;
         let (registration, period) = self
-            .prepare_open_return_on(tx.sql(), s, company, tax_type, period_start)
+            .prepare_open_return_on(tx.sql(), s, company, tax_type, period_start, true)
             .await?;
         let tax_return = self
             .open_return_on(&mut tx, s, company, &registration, &period)
@@ -1048,7 +1073,11 @@ impl Sst {
         }
         let registration = registrations::governing(sql, tenant, company, period.period_start)
             .await?
-            .ok_or(SstError::NotRegistered)?;
+            .ok_or(if can_read {
+                SstError::NotRegistered
+            } else {
+                SstError::ReturnNotFound
+            })?;
         let copies = amended
             .standing(i64::MAX)
             .into_iter()

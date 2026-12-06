@@ -416,7 +416,10 @@ impl Panel {
                     format!("{name} was removed; its bytes stay retained."),
                 );
             }
-            Err(error) => self.notice(true, super::contract_message(error)?),
+            Err(error) => self.notice(
+                true,
+                super::contract_message(error, crate::AttachmentError::AttachmentNotFound)?,
+            ),
         }
         Ok(())
     }

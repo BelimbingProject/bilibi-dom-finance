@@ -299,12 +299,16 @@ impl WriteHandler for SetRegistration {
             let service = owner()?;
             let company = id(input, "company_id").map_err(failure)?;
             let tx_sql = sql(client)?;
+            authorize(tx_sql, scope, company, MANAGE_SETTINGS)
+                .await
+                .map_err(failure)?;
             require_writable(tx_sql, scope, company, false)
                 .await
                 .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx_sql, scope, company).await?;
             let reg_input = parse_registration_input(input).map_err(failure)?;
             let (unchanged, fields) = service
-                .prepare_register_on(tx_sql, scope, company, &reg_input)
+                .prepare_register_on(tx_sql, scope, company, &reg_input, can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({
@@ -320,6 +324,11 @@ impl WriteHandler for SetRegistration {
                 false,
             )
             .await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({ "company_id": company })
+            };
             Ok(review.into())
         })
     }
@@ -332,12 +341,16 @@ impl WriteHandler for SetRegistration {
         Box::pin(async move {
             let service = owner()?;
             let company = id(input, "company_id").map_err(failure)?;
+            authorize(tx.sql(), scope, company, MANAGE_SETTINGS)
+                .await
+                .map_err(failure)?;
             require_writable(tx.sql(), scope, company, true)
                 .await
                 .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx.sql(), scope, company).await?;
             let reg_input = parse_registration_input(input).map_err(failure)?;
             let (unchanged, fields) = service
-                .prepare_register_on(tx.sql(), scope, company, &reg_input)
+                .prepare_register_on(tx.sql(), scope, company, &reg_input, can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({
@@ -357,9 +370,14 @@ impl WriteHandler for SetRegistration {
                 .register_prepared_on(tx, scope, company, unchanged, fields)
                 .await
                 .map_err(failure)?;
+            let record = if can_read {
+                registration_view(&registration)
+            } else {
+                json!({ "id": registration.id })
+            };
             Ok(json!({
-                "record": registration_view(&registration),
-                "path": "/finance/sst/setup",
+                "record": record,
+                "path": can_read.then_some("/finance/sst/setup"),
             })
             .into())
         })
@@ -381,9 +399,13 @@ impl WriteHandler for SetMapping {
             let service = owner()?;
             let company = id(input, "company_id").map_err(failure)?;
             let tx_sql = sql(client)?;
+            authorize(tx_sql, scope, company, MANAGE_SETTINGS)
+                .await
+                .map_err(failure)?;
             require_writable(tx_sql, scope, company, false)
                 .await
                 .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx_sql, scope, company).await?;
             let map_input = parse_mapping_input(input).map_err(failure)?;
             let (unchanged, fields) = service
                 .prepare_map_tax_code_on(tx_sql, scope, company, &map_input)
@@ -395,6 +417,11 @@ impl WriteHandler for SetMapping {
                 "mapping": fields,
             });
             fence(client, "finance.sst.mapping.set", input, &review, false).await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({ "company_id": company })
+            };
             Ok(review.into())
         })
     }
@@ -407,9 +434,13 @@ impl WriteHandler for SetMapping {
         Box::pin(async move {
             let service = owner()?;
             let company = id(input, "company_id").map_err(failure)?;
+            authorize(tx.sql(), scope, company, MANAGE_SETTINGS)
+                .await
+                .map_err(failure)?;
             require_writable(tx.sql(), scope, company, true)
                 .await
                 .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx.sql(), scope, company).await?;
             let map_input = parse_mapping_input(input).map_err(failure)?;
             let (unchanged, fields) = service
                 .prepare_map_tax_code_on(tx.sql(), scope, company, &map_input)
@@ -425,9 +456,14 @@ impl WriteHandler for SetMapping {
                 .map_tax_code_prepared_on(tx, scope, company, unchanged, fields)
                 .await
                 .map_err(failure)?;
+            let record = if can_read {
+                mapping_view(&mapping)
+            } else {
+                json!({ "id": mapping.id })
+            };
             Ok(json!({
-                "record": mapping_view(&mapping),
-                "path": "/finance/sst/setup",
+                "record": record,
+                "path": can_read.then_some("/finance/sst/setup"),
             })
             .into())
         })
@@ -455,9 +491,10 @@ impl WriteHandler for PrepareReturn {
             require_writable(tx_sql, scope, company, false)
                 .await
                 .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx_sql, scope, company).await?;
             let (tax_type, period_start) = parse_prepare(input).map_err(failure)?;
             let (_reg, period) = service
-                .prepare_open_return_on(tx_sql, scope, company, tax_type, period_start)
+                .prepare_open_return_on(tx_sql, scope, company, tax_type, period_start, can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({
@@ -467,6 +504,15 @@ impl WriteHandler for PrepareReturn {
                 "period_end": period.period_end.to_string(),
             });
             fence(client, "finance.sst.return.prepare", input, &review, false).await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({
+                    "company_id": company,
+                    "tax_type": tax_type,
+                    "period_start": period_start.to_string(),
+                })
+            };
             Ok(review.into())
         })
     }
@@ -485,9 +531,10 @@ impl WriteHandler for PrepareReturn {
             require_writable(tx.sql(), scope, company, true)
                 .await
                 .map_err(|e| failure(write_refusal(e)))?;
+            let can_read = can_read_view(tx.sql(), scope, company).await?;
             let (tax_type, period_start) = parse_prepare(input).map_err(failure)?;
             let (reg, period) = service
-                .prepare_open_return_on(tx.sql(), scope, company, tax_type, period_start)
+                .prepare_open_return_on(tx.sql(), scope, company, tax_type, period_start, can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({
@@ -501,9 +548,14 @@ impl WriteHandler for PrepareReturn {
                 .open_return_on(tx, scope, company, &reg, &period)
                 .await
                 .map_err(failure)?;
+            let record = if can_read {
+                return_view(&opened)
+            } else {
+                json!({ "id": opened.id, "status": opened.status })
+            };
             Ok(json!({
-                "record": return_view(&opened),
-                "path": format!("/finance/sst/returns/{}", opened.id),
+                "record": record,
+                "path": can_read.then(|| format!("/finance/sst/returns/{}", opened.id)),
             })
             .into())
         })
@@ -548,6 +600,14 @@ impl WriteHandler for FinaliseReturn {
                 "currency_code": figures.currency_code,
             });
             fence(client, "finance.sst.return.finalise", input, &review, false).await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({
+                    "company_id": company,
+                    "return_id": return_id,
+                })
+            };
             Ok(review.into())
         })
     }
@@ -594,9 +654,14 @@ impl WriteHandler for FinaliseReturn {
                 .finalise_return_on(tx, scope, company, return_id, &figures)
                 .await
                 .map_err(failure)?;
+            let record = if can_read {
+                return_view(&finalised)
+            } else {
+                json!({ "id": finalised.id, "status": finalised.status })
+            };
             Ok(json!({
-                "record": return_view(&finalised),
-                "path": format!("/finance/sst/returns/{}", finalised.id),
+                "record": record,
+                "path": can_read.then(|| format!("/finance/sst/returns/{}", finalised.id)),
             })
             .into())
         })
@@ -637,6 +702,14 @@ impl WriteHandler for DiscardReturn {
                 "reason": valid_reason,
             });
             fence(client, "finance.sst.return.discard", input, &review, false).await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({
+                    "company_id": company,
+                    "return_id": return_id,
+                })
+            };
             Ok(review.into())
         })
     }
@@ -672,9 +745,14 @@ impl WriteHandler for DiscardReturn {
                 .discard_return_on(tx, scope, company, return_id, valid_reason)
                 .await
                 .map_err(failure)?;
+            let record = if can_read {
+                return_view(&discarded)
+            } else {
+                json!({ "id": discarded.id, "status": discarded.status })
+            };
             Ok(json!({
-                "record": return_view(&discarded),
-                "path": format!("/finance/sst/returns/{}", discarded.id),
+                "record": record,
+                "path": can_read.then(|| format!("/finance/sst/returns/{}", discarded.id)),
             })
             .into())
         })
@@ -719,6 +797,14 @@ impl WriteHandler for AmendReturn {
                 "copied_adjustments": copies.len(),
             });
             fence(client, "finance.sst.return.amend", input, &review, false).await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({
+                    "company_id": company,
+                    "amends_return_id": return_id,
+                })
+            };
             Ok(review.into())
         })
     }
@@ -767,9 +853,14 @@ impl WriteHandler for AmendReturn {
                 )
                 .await
                 .map_err(failure)?;
+            let record = if can_read {
+                return_view(&opened)
+            } else {
+                json!({ "id": opened.id, "status": opened.status })
+            };
             Ok(json!({
-                "record": return_view(&opened),
-                "path": format!("/finance/sst/returns/{}", opened.id),
+                "record": record,
+                "path": can_read.then(|| format!("/finance/sst/returns/{}", opened.id)),
             })
             .into())
         })
@@ -809,6 +900,14 @@ impl WriteHandler for AddAdjustment {
                 "adjustment": fields,
             });
             fence(client, "finance.sst.adjustment.add", input, &review, false).await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({
+                    "company_id": company,
+                    "return_id": return_id,
+                })
+            };
             Ok(review.into())
         })
     }
@@ -850,9 +949,14 @@ impl WriteHandler for AddAdjustment {
                 .add_adjustment_on(tx, scope, company, fields)
                 .await
                 .map_err(failure)?;
+            let record = if can_read {
+                adjustment_view(&adjustment)
+            } else {
+                json!({ "id": adjustment.id, "action": adjustment.action })
+            };
             Ok(json!({
-                "record": adjustment_view(&adjustment),
-                "path": format!("/finance/sst/returns/{}", adjustment.return_id),
+                "record": record,
+                "path": can_read.then(|| format!("/finance/sst/returns/{}", adjustment.return_id)),
             })
             .into())
         })
@@ -927,6 +1031,14 @@ impl WriteHandler for WithdrawAdjustment {
                 false,
             )
             .await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({
+                    "company_id": company,
+                    "adjustment_id": adjustment_id,
+                })
+            };
             Ok(review.into())
         })
     }
@@ -977,9 +1089,14 @@ impl WriteHandler for WithdrawAdjustment {
                 .withdraw_adjustment_on(tx, scope, company, &adjustment, description)
                 .await
                 .map_err(map_withdraw_reason_error)?;
+            let record = if can_read {
+                adjustment_view(&withdrawal)
+            } else {
+                json!({ "id": withdrawal.id, "action": withdrawal.action })
+            };
             Ok(json!({
-                "record": adjustment_view(&withdrawal),
-                "path": format!("/finance/sst/returns/{}", withdrawal.return_id),
+                "record": record,
+                "path": can_read.then(|| format!("/finance/sst/returns/{}", withdrawal.return_id)),
             })
             .into())
         })

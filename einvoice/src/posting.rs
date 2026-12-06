@@ -513,6 +513,9 @@ impl Einvoice {
                 }
             };
         if unchanged {
+            if !can_read {
+                return Err(EinvoiceError::DocumentNotFound);
+            }
             return Ok(None);
         }
         match bridge {
@@ -621,6 +624,9 @@ impl Einvoice {
             }),
         );
         if unchanged {
+            if !can_read {
+                return Err(EinvoiceError::DocumentNotFound);
+            }
             payload.insert("outcome".into(), json!("unchanged"));
             crate::clearance::action(
                 tx,

@@ -20,6 +20,18 @@ use jiff::{civil::Date, Timestamp};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+fn redact_ledger_preview(mut ledger: Value) -> Value {
+    if let Some(bookkeeping) = ledger.get_mut("bookkeeping").and_then(Value::as_object_mut) {
+        bookkeeping.remove("changed_by_user_id");
+        bookkeeping.remove("changed_by_impersonator_id");
+    }
+    if let Some(original) = ledger.get_mut("original").and_then(Value::as_object_mut) {
+        original.remove("posted_by_user_id");
+        original.remove("posted_by_impersonator_id");
+    }
+    ledger
+}
+
 struct ChoosePostingAccount;
 
 fn posting_account_of(input: &Value) -> crate::Result<PostingAccount> {
@@ -205,14 +217,27 @@ impl WriteHandler for IssueConsolidated {
             let tx_sql = client
                 .transaction()
                 .ok_or_else(|| bilibi_agent_api::Error::from(Error::Internal))?;
+            let can_read = match authorize(tx_sql, scope, company, VIEW).await {
+                Ok(()) => true,
+                Err(EinvoiceError::Unauthorized) => false,
+                Err(error) => return Err(consolidation_failure(error)),
+            };
             let request = consolidation_request(input).map_err(consolidation_failure)?;
             let prepared = service
-                .prepare_consolidated_document(tx_sql, scope, company, &request, Timestamp::now())
+                .prepare_consolidated_document(
+                    tx_sql,
+                    scope,
+                    company,
+                    &request,
+                    Timestamp::now(),
+                    can_read,
+                )
                 .await
                 .map_err(consolidation_failure)?;
+            let month_text = prepared.month_text.clone();
             let review = json!({
                 "company_id": company,
-                "month": prepared.month_text,
+                "month": month_text,
                 "code_number": prepared.valid.code_number,
                 "environment": prepared.environment,
                 "document_count": prepared.document_count,
@@ -229,6 +254,14 @@ impl WriteHandler for IssueConsolidated {
                 false,
             )
             .await?;
+            let review = if can_read {
+                review
+            } else {
+                json!({
+                    "company_id": company,
+                    "month": month_text,
+                })
+            };
             Ok(review.into())
         })
     }
@@ -254,7 +287,14 @@ impl WriteHandler for IssueConsolidated {
             };
             let request = consolidation_request(input).map_err(consolidation_failure)?;
             let prepared = service
-                .prepare_consolidated_document(tx.sql(), scope, company, &request, Timestamp::now())
+                .prepare_consolidated_document(
+                    tx.sql(),
+                    scope,
+                    company,
+                    &request,
+                    Timestamp::now(),
+                    can_read,
+                )
                 .await
                 .map_err(consolidation_failure)?;
             let review = json!({
@@ -396,7 +436,11 @@ impl WriteHandler for RetryPosting {
             };
             fence(client, self.key(), input, &review, false).await?;
             let review = if can_read {
-                review
+                let mut out = review;
+                if let Some(posting) = out.get_mut("posting") {
+                    *posting = redact_ledger_preview(posting.take());
+                }
+                out
             } else {
                 json!({
                     "company_id": company,

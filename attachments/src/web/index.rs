@@ -509,7 +509,12 @@ impl Index {
                 self.dialog_alert = None;
             }
             // The dialog stays open with the refusal inside it.
-            Err(error) => self.dialog_alert = Some(super::contract_message(error)?),
+            Err(error) => {
+                self.dialog_alert = Some(super::contract_message(
+                    error,
+                    AttachmentError::CompanyNotFound,
+                )?)
+            }
         }
         Ok(())
     }

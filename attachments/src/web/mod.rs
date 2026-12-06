@@ -38,7 +38,10 @@ pub(crate) const DENIED: &str = "You do not have permission to do that.";
 
 /// A contract refusal in the words the pages already use. A lost sign-in, a
 /// step-up or an internal failure stays an `Err`.
-pub(crate) fn contract_message(error: bilibi_agent_api::Error) -> Result<String> {
+pub(crate) fn contract_message(
+    error: bilibi_agent_api::Error,
+    not_found: crate::AttachmentError,
+) -> Result<String> {
     use crate::AttachmentError;
     use crate::FieldError;
     use bilibi_agent_api::Error as E;
@@ -75,7 +78,7 @@ pub(crate) fn contract_message(error: bilibi_agent_api::Error) -> Result<String>
                 refusal(AttachmentError::Invalid(errors))
             }
         }
-        E::NotFound => refusal(AttachmentError::AttachmentNotFound),
+        E::NotFound => refusal(not_found),
         _ => Ok("Something went wrong. Reload the page and try again.".into()),
     }
 }
