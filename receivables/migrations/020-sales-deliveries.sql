@@ -21,7 +21,7 @@ CREATE TABLE finance_receivables_sales_deliveries (
     document_id bigint,
     job_id bigint,
     waiting_reason text NOT NULL DEFAULT 'Waiting for all delivery lines.',
-    attempted_at timestamp without time zone,
+    attempted_at timestamptz,
     UNIQUE (tenant_id, company_id, delivery_id),
     UNIQUE (tenant_id, company_id, id),
     UNIQUE (tenant_id, company_id, document_id),
