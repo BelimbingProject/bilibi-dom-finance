@@ -941,7 +941,11 @@ impl Deposit {
         credential: &str,
         v: &Value,
     ) -> Result<LiveBody> {
-        match v["type"].as_str().ok_or(Error::Invalid)? {
+        let event = v["type"].as_str().ok_or(Error::Invalid)?;
+        if !matches!(event, "clear-flash" | "allocations_grid") {
+            self.flash.0 = None;
+        }
+        match event {
             "clear-flash" => self.flash.dismiss(v),
             "allocations_grid" => {
                 self.allocations.handle(
@@ -1160,6 +1164,7 @@ impl LiveState<Scope, Error> for Deposit {
             match r.input {
                 LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await,
                 LiveInput::Params(query) => {
+                    self.flash.0 = None;
                     self.requested = RecordActions::requested(query);
                     self.mounted(r.db, r.scope).await?;
                     Ok(LiveBody {

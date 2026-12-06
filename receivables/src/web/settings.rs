@@ -19,7 +19,7 @@ use super::{
     format::{self as f, Errors},
     render, Account, Flash, Pages, Written, DENIED, READ_LIMIT,
 };
-use crate::{Payment, Series, Setup, SetupChange, TaxCode, MANAGE_SETUP};
+use crate::{Payment, Prepayment, Series, Setup, SetupChange, TaxCode, MANAGE_SETUP};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -137,6 +137,8 @@ impl Settings {
         db: &mut bilibi_database::Db,
         scope: &Scope,
     ) -> Result<String> {
+        self.receipts_into.clear();
+        self.receipts_cut = false;
         if let Ok((payments, cut)) = self
             .pages
             .read_all::<Payment>(
@@ -148,8 +150,24 @@ impl Settings {
             )
             .await
         {
-            self.receipts_into = payments.iter().map(|p| p.deposit_account_id).collect();
-            self.receipts_cut = cut;
+            self.receipts_into
+                .extend(payments.iter().map(|p| p.deposit_account_id));
+            self.receipts_cut |= cut;
+        }
+        if let Ok((prepayments, cut)) = self
+            .pages
+            .read_all::<Prepayment>(
+                db,
+                scope,
+                "finance.receivables.prepayment.list",
+                json!({}),
+                ("after", "next_after"),
+            )
+            .await
+        {
+            self.receipts_into
+                .extend(prepayments.iter().map(|p| p.deposit_account_id));
+            self.receipts_cut |= cut;
         }
         self.load(db, scope).await?;
         self.body(db, scope).await
@@ -300,7 +318,7 @@ impl Settings {
             }
         } else if key == "receivable_account_id" && self.receipts_cut {
             format!(
-                "{hint} Only the first {READ_LIMIT} receipts were checked for accounts receipts are paid into; the ledger refuses such an account."
+                "{hint} Only the first {READ_LIMIT} receipts and deposits were checked for accounts money is paid into; the ledger refuses such an account."
             )
         } else {
             hint.to_owned()

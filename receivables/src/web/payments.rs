@@ -743,7 +743,20 @@ impl Payments {
         v: &serde_json::Value,
     ) -> Result<LiveBody> {
         let mut redirect = None;
-        match v["type"].as_str().ok_or(Error::Invalid)? {
+        let event = v["type"].as_str().ok_or(Error::Invalid)?;
+        if !matches!(
+            event,
+            "clear-flash"
+                | "grid"
+                | "deposits_grid"
+                | "deposit_summary_grid"
+                | "deposit_change"
+                | "receipt_change"
+                | "apply_oldest"
+        ) {
+            self.flash.0 = None;
+        }
+        match event {
             "clear-flash" => self.flash.dismiss(v),
             "filter" => {
                 let current_tab = self.list.filters.get("tab").cloned().unwrap_or_default();
@@ -1024,6 +1037,7 @@ impl LiveState<Scope, Error> for Payments {
             match r.input {
                 LiveInput::Refresh => self.load(r.db, r.scope).await?,
                 LiveInput::Params(values) => {
+                    self.flash.0 = None;
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }

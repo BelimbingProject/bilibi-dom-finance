@@ -167,7 +167,13 @@ pub(super) async fn eligible_offsets(
         .await?;
     let rows=client.query("SELECT receivable_account_id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND receivable_account_id IS NOT NULL UNION SELECT receivable_account_id FROM finance_receivables_setups WHERE tenant_id=$1 AND company_id=$2",&[&scope.tenant(),&company]).await?;
     let mut barred: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
-    let deposits = client.query("SELECT DISTINCT deposit_account_id FROM finance_receivables_payments WHERE tenant_id=$1 AND company_id=$2",&[&scope.tenant(),&company]).await?;
+    let deposits = client
+        .query(
+            "SELECT deposit_account_id FROM finance_receivables_payments WHERE tenant_id=$1 AND company_id=$2 \
+             UNION SELECT deposit_account_id FROM finance_receivables_prepayments WHERE tenant_id=$1 AND company_id=$2",
+            &[&scope.tenant(), &company],
+        )
+        .await?;
     barred.extend(deposits.iter().map(|r| r.get::<_, i64>(0)));
     Ok(chart
         .into_iter()
