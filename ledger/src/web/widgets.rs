@@ -215,6 +215,16 @@ pub(crate) fn source_label(module: &str) -> String {
     }
 }
 
+/// The source of an owned entry, distinguishing contra settlements from
+/// inventory batches within `finance/ledger`.
+pub(crate) fn owner_source_label(module: &str, record: &str) -> String {
+    if module == "finance/ledger" && record.starts_with("contra:") {
+        "Contra settlement".into()
+    } else {
+        source_label(module)
+    }
+}
+
 pub(crate) fn id_param(values: &std::collections::HashMap<String, String>) -> Result<i64> {
     values
         .get("id")
