@@ -1,7 +1,7 @@
 //! Staged events tab and held-exception banner for `/finance/ledger/inventory`.
 use super::{
-    format_signed_decimal, month_label_from_ym, role_pair_label, InventoryPage, PostReview,
-    SummaryView,
+    format_signed_decimal, load_more_bar, month_label_from_ym, role_pair_label, InventoryPage,
+    PostReview, SummaryView,
 };
 use crate::web::{figure, render, DENIED};
 use crate::{dates, POST_ENTRIES};
@@ -67,18 +67,28 @@ pub(super) fn held_banner(
     on_mappings_tab: bool,
     mappings_href: &str,
 ) -> Result<Html> {
-    if summary.held_count <= 0 {
+    if summary.held_count <= 0 && summary.unmapped_pairs.is_empty() {
         return Ok(Html::EMPTY);
     }
-    let noun = if summary.held_count == 1 {
-        "event is"
+    let title = if summary.held_count > 0 {
+        let noun = if summary.held_count == 1 {
+            "event is"
+        } else {
+            "events are"
+        };
+        format!(
+            "{} inventory {noun} held and excluded from GL posting.",
+            summary.held_count
+        )
     } else {
-        "events are"
+        let unmapped: i64 = summary.unmapped_pairs.iter().map(|p| p.count).sum();
+        let noun = if unmapped == 1 {
+            "event is"
+        } else {
+            "events are"
+        };
+        format!("{unmapped} pending inventory {noun} missing an account mapping.")
     };
-    let title = format!(
-        "{} inventory {noun} held and excluded from GL posting.",
-        summary.held_count
-    );
     let mut parts: Vec<String> = Vec::new();
     for pair in &summary.unmapped_pairs {
         parts.push(format!(
@@ -89,7 +99,14 @@ pub(super) fn held_banner(
         ));
     }
     for b in &summary.held_by_code {
-        if b.hold_code != "unmapped_roles" {
+        if b.hold_code == "unmapped_roles" {
+            if summary.unmapped_pairs.is_empty() {
+                parts.push(format!(
+                    "role mapping saved — run Post inventory journals ({})",
+                    b.count
+                ));
+            }
+        } else {
             let reason = match b.hold_code.as_str() {
                 "unmapped_cost_center" => "cost center dimension/value missing",
                 "currency_mismatch" => "currency differs from book currency",
@@ -241,10 +258,18 @@ impl InventoryPage {
         } else {
             "No inventory cost events have arrived yet."
         })));
+        let mut card_body = render(table)?;
+        if self.events_next.is_some() {
+            card_body.push(&load_more_bar(
+                "ledger-inventory-events-more",
+                Some("events"),
+                true,
+            )?);
+        }
         content.push(&render(Card {
             id: "ledger-inventory-events-card",
             inner_class: "p-0",
-            body: render(table)?,
+            body: card_body,
             ..Card::default()
         })?);
         Ok((content, count))

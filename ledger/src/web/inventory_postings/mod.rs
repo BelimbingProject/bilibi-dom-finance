@@ -198,9 +198,16 @@ pub(super) struct InventoryPage {
     pub history_columns: ListColumns,
     pub summary: SummaryView,
     pub events: Vec<EventRow>,
+    pub events_pages: usize,
+    pub events_next: Option<i64>,
     pub batches: Vec<BatchRow>,
+    pub batches_pages: usize,
+    pub batches_next: Option<i64>,
     pub mappings: Vec<MappingRow>,
     pub mapping_changes: Vec<MappingChangeRow>,
+    pub history_pages: usize,
+    pub history_next: Option<i64>,
+    pub history_open: bool,
     pub accounts: Vec<view::Account>,
     pub periods: Vec<(String, String)>,
     pub minor_units: u8,
@@ -273,9 +280,16 @@ impl InventoryPage {
             history_columns,
             summary: SummaryView::default(),
             events: Vec::new(),
+            events_pages: 1,
+            events_next: None,
             batches: Vec::new(),
+            batches_pages: 1,
+            batches_next: None,
             mappings: Vec::new(),
             mapping_changes: Vec::new(),
+            history_pages: 1,
+            history_next: None,
+            history_open: false,
             accounts: Vec::new(),
             periods: Vec::new(),
             minor_units: 2,
@@ -297,6 +311,12 @@ impl InventoryPage {
             || !self.filter("period").is_empty()
             || !self.filter("status").is_empty()
             || !self.filter("hold_code").is_empty()
+    }
+
+    fn reset_pages(&mut self) {
+        self.events_pages = 1;
+        self.batches_pages = 1;
+        self.history_pages = 1;
     }
 
     fn query(&self) -> HashMap<String, String> {
@@ -355,7 +375,7 @@ impl InventoryPage {
         self.load_periods(db, scope, company).await?;
         match self.showing {
             Showing::Events => {
-                let mut input = json!({"page_size": 100});
+                let mut input = json!({});
                 if !period.is_empty() {
                     input["period"] = json!(period);
                 }
@@ -368,31 +388,47 @@ impl InventoryPage {
                 if !self.list.search.trim().is_empty() {
                     input["search"] = json!(self.list.search.trim());
                 }
-                match self
-                    .pages
-                    .read(db, scope, "finance.ledger.inventory.event.list", input)
-                    .await?
+                match load_cursor_pages(
+                    &self.pages,
+                    db,
+                    scope,
+                    "finance.ledger.inventory.event.list",
+                    input,
+                    "after_id",
+                    "next_after_id",
+                    self.events_pages,
+                )
+                .await?
                 {
-                    Read::Found(v) => {
-                        self.events = view::parse(v["records"].clone()).unwrap_or_default();
+                    Ok((rows, next)) => {
+                        self.events = rows;
+                        self.events_next = next;
                     }
-                    other => return Ok(Some(other)),
+                    Err(other) => return Ok(Some(other)),
                 }
             }
             Showing::Batches => {
-                let mut input = json!({"page_size": 100});
+                let mut input = json!({});
                 if !period.is_empty() {
                     input["period"] = json!(period);
                 }
-                match self
-                    .pages
-                    .read(db, scope, "finance.ledger.inventory.batch.list", input)
-                    .await?
+                match load_cursor_pages(
+                    &self.pages,
+                    db,
+                    scope,
+                    "finance.ledger.inventory.batch.list",
+                    input,
+                    "after_id",
+                    "next_after_id",
+                    self.batches_pages,
+                )
+                .await?
                 {
-                    Read::Found(v) => {
-                        self.batches = view::parse(v["records"].clone()).unwrap_or_default();
+                    Ok((rows, next)) => {
+                        self.batches = rows;
+                        self.batches_next = next;
                     }
-                    other => return Ok(Some(other)),
+                    Err(other) => return Ok(Some(other)),
                 }
             }
             Showing::Mappings => {
@@ -411,23 +447,23 @@ impl InventoryPage {
                     }
                     other => return Ok(Some(other)),
                 }
-                if let Read::Found(v) = self
-                    .pages
-                    .read(
-                        db,
-                        scope,
-                        "finance.ledger.inventory.mapping_changes.list",
-                        json!({"page_size": 100}),
-                    )
-                    .await?
+                if let Ok((rows, next)) = load_cursor_pages(
+                    &self.pages,
+                    db,
+                    scope,
+                    "finance.ledger.inventory.mapping_changes.list",
+                    json!({}),
+                    "after",
+                    "next_after",
+                    self.history_pages,
+                )
+                .await?
                 {
-                    self.mapping_changes = view::parse(v["records"].clone()).unwrap_or_default();
+                    self.mapping_changes = rows;
+                    self.history_next = next;
                 }
                 if let Ok(chart) = self.pages.chart(db, scope).await? {
-                    self.accounts = chart
-                        .into_iter()
-                        .filter(|a| a.active && !a.is_group)
-                        .collect();
+                    self.accounts = chart;
                 }
             }
         }
@@ -602,6 +638,69 @@ impl InventoryPage {
     }
 }
 
+#[derive(askama::Template)]
+#[template(
+    source = r#"<div class="{% if padded %}p-3{% else %}mt-3{% endif %}">{{ button|safe }}</div>"#,
+    ext = "html"
+)]
+struct LoadMoreBar {
+    padded: bool,
+    button: Html,
+}
+
+pub(super) fn load_more_bar(id: &str, target: Option<&str>, padded: bool) -> Result<Html> {
+    let mut button = Button {
+        id,
+        button_type: "button",
+        event: "load_more",
+        working: "Loading…",
+        body: Html::text("Load more"),
+        ..Button::default()
+    };
+    if let Some(target) = target {
+        button.name = "target";
+        button.value = target;
+    }
+    render(LoadMoreBar {
+        padded,
+        button: render(button)?,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn load_cursor_pages<T: serde::de::DeserializeOwned>(
+    pages: &Pages,
+    db: &mut Db,
+    scope: &Scope,
+    contract: &'static str,
+    base_input: serde_json::Value,
+    cursor_in: &str,
+    cursor_out: &str,
+    max_pages: usize,
+) -> Result<std::result::Result<(Vec<T>, Option<i64>), Read>> {
+    let mut all = Vec::new();
+    let mut after: Option<i64> = None;
+    for _ in 0..max_pages.max(1) {
+        let mut input = base_input.clone();
+        input["page_size"] = json!(100);
+        if let Some(id) = after {
+            input[cursor_in] = json!(id);
+        }
+        match pages.read(db, scope, contract, input).await? {
+            Read::Found(v) => {
+                let batch: Vec<T> = view::parse(v["records"].clone()).unwrap_or_default();
+                all.extend(batch);
+                after = v[cursor_out].as_i64();
+                if after.is_none() {
+                    break;
+                }
+            }
+            other => return Ok(Err(other)),
+        }
+    }
+    Ok(Ok((all, after)))
+}
+
 pub(super) fn role_pair_label(account_role: &str, counterpart_role: &str) -> String {
     let a = crate::inventory_accounting::InventoryAccountRole::parse(account_role)
         .map_or(account_role, |r| r.label());
@@ -629,6 +728,7 @@ impl LiveState<Scope, Error> for InventoryPage {
             if let LiveInput::Params(query) = r.input {
                 self.showing = Showing::parse(query);
                 self.list = ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
+                self.reset_pages();
             }
             if let LiveInput::Event(value) = r.input {
                 let event = event_type(value)?;
@@ -639,19 +739,34 @@ impl LiveState<Scope, Error> for InventoryPage {
                             Some("mappings") => Showing::Mappings,
                             _ => Showing::Events,
                         };
+                        self.reset_pages();
                     }
                     "filters" => {
                         let fields =
                             params::form_values_checked(value, FILTERS_FORM, params::FIELD_LIMIT)
                                 .map_err(Error::refused)?;
                         self.list.apply_filters(&fields);
+                        self.reset_pages();
                     }
                     "clear_filters" => {
                         for v in self.list.filters.values_mut() {
                             v.clear();
                         }
                         self.list.search.clear();
+                        self.reset_pages();
                     }
+                    "load_more" => match value["target"].as_str() {
+                        Some("events") if self.events_next.is_some() => self.events_pages += 1,
+                        Some("batches") if self.batches_next.is_some() => self.batches_pages += 1,
+                        Some("history") => {
+                            self.history_open = true;
+                            if self.history_next.is_some() {
+                                self.history_pages += 1;
+                            }
+                        }
+                        Some("events") | Some("batches") => {}
+                        _ => return Err(Error::Invalid),
+                    },
                     "grid" => {
                         let values = params::string_values_checked(value, params::FIELD_LIMIT)
                             .map_err(Error::refused)?;
@@ -671,10 +786,7 @@ impl LiveState<Scope, Error> for InventoryPage {
                     "close_post" => self.post_review = None,
                     "confirm_post" => self.confirm_post(r.db, r.scope, r.credential).await?,
                     "open_mapping" => {
-                        let pair = value["pair"]
-                            .as_str()
-                            .or_else(|| value["value"].as_str())
-                            .and_then(|s| s.split_once(':'));
+                        let pair = value["pair"].as_str().and_then(|s| s.split_once(':'));
                         self.open_mapping_dialog(
                             r.db,
                             r.scope,

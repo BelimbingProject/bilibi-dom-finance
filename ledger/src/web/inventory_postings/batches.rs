@@ -1,6 +1,7 @@
 //! Summarised inventory posting batches tab and `/finance/ledger/inventory/batches/{id}` detail page.
 use super::{
-    format_signed_decimal, month_label_from_ym, role_pair_label, EventRow, InventoryPage, PATH,
+    format_signed_decimal, load_cursor_pages, load_more_bar, month_label_from_ym, role_pair_label,
+    EventRow, InventoryPage, PATH,
 };
 use crate::dates;
 use crate::web::{
@@ -138,10 +139,18 @@ impl InventoryPage {
         table.empty = Some(TableEmpty::Content(Html::text(
             "No summarised inventory batches have posted yet.",
         )));
+        let mut card_body = render(table)?;
+        if self.batches_next.is_some() {
+            card_body.push(&load_more_bar(
+                "ledger-inventory-batches-more",
+                Some("batches"),
+                true,
+            )?);
+        }
         content.push(&render(Card {
             id: "ledger-inventory-batches-card",
             inner_class: "p-0",
-            body: render(table)?,
+            body: card_body,
             ..Card::default()
         })?);
         Ok((content, count))
@@ -154,6 +163,8 @@ pub(crate) struct BatchDetail {
     line_filter: Option<i64>,
     line_columns: ListColumns,
     event_columns: ListColumns,
+    events_pages: usize,
+    events_next: Option<i64>,
 }
 
 impl BatchDetail {
@@ -192,6 +203,8 @@ impl BatchDetail {
             line_filter,
             line_columns,
             event_columns,
+            events_pages: 1,
+            events_next: None,
         })
     }
 
@@ -262,18 +275,26 @@ impl BatchDetail {
             )
             .await?;
 
-        let mut ev_in = json!({"batch_id": self.id, "page_size": 100});
+        let mut ev_in = json!({"batch_id": self.id});
         if let Some(lid) = self.line_filter {
             ev_in["batch_line_id"] = json!(lid);
         }
-        let events: Vec<EventRow> = match self
-            .pages
-            .read(db, scope, "finance.ledger.inventory.event.list", ev_in)
-            .await?
+        let (events, events_next): (Vec<EventRow>, Option<i64>) = match load_cursor_pages(
+            &self.pages,
+            db,
+            scope,
+            "finance.ledger.inventory.event.list",
+            ev_in,
+            "after_id",
+            "next_after_id",
+            self.events_pages,
+        )
+        .await?
         {
-            Read::Found(v) => view::parse(v["records"].clone()).unwrap_or_default(),
-            _ => Vec::new(),
+            Ok(res) => res,
+            Err(_) => (Vec::new(), None),
         };
+        self.events_next = events_next;
 
         let mut actions = Html::EMPTY;
         actions.push(&render(BackLink {
@@ -498,11 +519,15 @@ impl BatchDetail {
             ev_rows,
         );
         ev_table.caption = "Source inventory events";
+        ev_table.event = "event_grid";
         ev_table.zoom = self.event_columns.zoom;
         ev_table.suggestions = self.event_columns.flex_suggestions();
         ev_table.add_query = &self.event_columns.add_query;
         ev_table.empty = Some(TableEmpty::Content(Html::text("No source events matched.")));
         events_head.push(&render(ev_table)?);
+        if self.events_next.is_some() {
+            events_head.push(&load_more_bar("ledger-batch-events-more", None, false)?);
+        }
         stack.push(&render(Card {
             id: "ledger-batch-events-card",
             inner_class: "p-5 sm:p-6",
@@ -555,14 +580,18 @@ impl LiveState<Scope, Error> for BatchDetail {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Params(query) = r.input {
-                self.line_filter = query
+                let next_filter = query
                     .get("line")
                     .and_then(|v| v.parse::<i64>().ok())
                     .filter(|id| *id > 0);
+                if next_filter != self.line_filter {
+                    self.events_pages = 1;
+                }
+                self.line_filter = next_filter;
             }
             if let LiveInput::Event(value) = r.input {
                 match value["type"].as_str() {
-                    Some("line_grid") | Some("grid") => {
+                    Some("grid") => {
                         let values = params::string_values_checked(value, params::FIELD_LIMIT)
                             .map_err(Error::refused)?;
                         if let ColumnsOutcome::Sort(_) = self.line_columns.handle(&values) {}
@@ -571,6 +600,11 @@ impl LiveState<Scope, Error> for BatchDetail {
                         let values = params::string_values_checked(value, params::FIELD_LIMIT)
                             .map_err(Error::refused)?;
                         if let ColumnsOutcome::Sort(_) = self.event_columns.handle(&values) {}
+                    }
+                    Some("load_more") => {
+                        if self.events_next.is_some() {
+                            self.events_pages += 1;
+                        }
                     }
                     _ => return Err(Error::Invalid),
                 }

@@ -296,6 +296,7 @@ pub struct PlannedInventoryLine {
     pub account_code: String,
     pub account_name: String,
     pub cost_center: Option<String>,
+    pub dimension_id: Option<i64>,
     pub dimension_value_id: Option<i64>,
     pub debit: Money,
     pub credit: Money,
@@ -537,7 +538,12 @@ impl Ledger {
 
 pub(crate) fn valid_period_str(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.len() != 7 || trimmed.as_bytes()[4] != b'-' {
+    let b = trimmed.as_bytes();
+    if b.len() != 7
+        || b[4] != b'-'
+        || !b[..4].iter().all(u8::is_ascii_digit)
+        || !b[5..].iter().all(u8::is_ascii_digit)
+    {
         return None;
     }
     let year: i32 = trimmed[0..4].parse().ok()?;
@@ -545,5 +551,5 @@ pub(crate) fn valid_period_str(raw: &str) -> Option<String> {
     if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) {
         return None;
     }
-    Some(format!("{year:04}-{month:02}"))
+    Some(trimmed.to_owned())
 }

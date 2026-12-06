@@ -75,9 +75,7 @@ struct InventoryCostPayload {
     reverses_movement_id: Option<String>,
     #[serde(default)]
     reversal_reason: Option<String>,
-    #[serde(default)]
     source_reference: Value,
-    #[serde(default)]
     analytical_dimensions: Value,
 }
 
@@ -127,16 +125,8 @@ impl Subscribe for InventoryCostSubscriber {
                 .map(str::to_owned);
             let currency = payload.currency_code.trim().to_ascii_uppercase();
             let period = valid_period_str(&payload.period).ok_or(Error::Invalid)?;
-            let source_ref = if payload.source_reference.is_object() {
-                payload.source_reference
-            } else {
-                json!({})
-            };
-            let dimensions = if payload.analytical_dimensions.is_object() {
-                payload.analytical_dimensions
-            } else {
-                json!({})
-            };
+            let source_ref = &payload.source_reference;
+            let dimensions = &payload.analytical_dimensions;
 
             let row = tx
                 .query_one(
@@ -196,8 +186,8 @@ impl Subscribe for InventoryCostSubscriber {
                         &payload.reverses_transaction_id,
                         &payload.reverses_movement_id,
                         &payload.reversal_reason,
-                        &source_ref,
-                        &dimensions,
+                        source_ref,
+                        dimensions,
                     ],
                 )
                 .await?;
@@ -262,6 +252,9 @@ fn validate_payload(event: &Event, p: &InventoryCostPayload) -> DbResult<()> {
         if cc.trim().chars().count() > 64 {
             return Err(Error::Invalid);
         }
+    }
+    if !p.source_reference.is_object() || !p.analytical_dimensions.is_object() {
+        return Err(Error::Invalid);
     }
     if event.name == COST_REVERSED_EVENT && p.reverses_transaction_id.is_none() {
         return Err(Error::Invalid);

@@ -185,7 +185,7 @@ inventory::submit! {
             ("finance-ledger-019-line-dimensions", include_str!("../migrations/019-line-dimensions.sql")),
             ("finance-ledger-020-opening-stages", include_str!("../migrations/020-opening-stages.sql")),
             ("finance-ledger-021-batch-balance-triggers", include_str!("../migrations/021-batch-balance-triggers.sql")),
-            ("finance-ledger-020-inventory-accounting", include_str!("../migrations/020-inventory-accounting.sql")),
+            ("finance-ledger-022-inventory-accounting", include_str!("../migrations/022-inventory-accounting.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;

@@ -1,6 +1,6 @@
 //! Account mappings tab, inline combobox editors, create dialog and change
 //! history for `/finance/ledger/inventory?tab=mappings`.
-use super::{role_pair_label, InventoryPage, MappingDraft, RemoveConfirm};
+use super::{load_more_bar, role_pair_label, InventoryPage, MappingDraft, RemoveConfirm};
 use crate::inventory_accounting::{InventoryAccountRole, InventoryCounterpartRole};
 use crate::web::{dialog_actions, error_text, instant, render, view, Failure, Refusal, DENIED};
 use crate::{AccountName, MANAGE_ACCOUNTS};
@@ -16,9 +16,13 @@ use serde_json::{json, Value};
 fn asset_choices(accounts: &[view::Account]) -> Vec<Choice> {
     let mut choices = vec![Choice::new("Choose an asset account", "")];
     choices.extend(
-        view::by_name(accounts.iter().filter(|a| a.account_type == "asset"))
-            .into_iter()
-            .map(view::account_choice),
+        view::by_name(
+            accounts
+                .iter()
+                .filter(|a| a.active && !a.is_group && a.account_type == "asset"),
+        )
+        .into_iter()
+        .map(view::account_choice),
     );
     choices
 }
@@ -26,7 +30,7 @@ fn asset_choices(accounts: &[view::Account]) -> Vec<Choice> {
 fn all_choices(accounts: &[view::Account]) -> Vec<Choice> {
     let mut choices = vec![Choice::new("Choose an account", "")];
     choices.extend(
-        view::by_name(accounts.iter())
+        view::by_name(accounts.iter().filter(|a| a.active && !a.is_group))
             .into_iter()
             .map(view::account_choice),
     );
@@ -410,18 +414,27 @@ impl InventoryPage {
             rows,
         );
         table.caption = "Inventory mapping change history";
+        table.event = "history_grid";
         table.framed = true;
         table.zoom = self.history_columns.zoom;
         table.suggestions = self.history_columns.flex_suggestions();
         table.add_query = &self.history_columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text("No mapping changes yet.")));
+        let mut fold_body = render(table)?;
+        if self.history_next.is_some() {
+            fold_body.push(&load_more_bar(
+                "ledger-inventory-history-more",
+                Some("history"),
+                false,
+            )?);
+        }
         let mut wrap = Html::EMPTY;
         wrap.push(&render(Fold {
             id: "ledger-inventory-mapping-history-fold",
             title: "Mapping change history",
             summary: &summary,
-            open: false,
-            body: render(table)?,
+            open: self.history_open,
+            body: fold_body,
         })?);
         Ok(wrap)
     }
@@ -623,7 +636,6 @@ impl InventoryPage {
         }
         let id = v["mapping_id"]
             .as_str()
-            .or_else(|| v["value"].as_str())
             .and_then(|s| s.parse::<i64>().ok())
             .ok_or(Error::Invalid)?;
         let Some(existing) = self.mappings.iter().find(|m| m.id == id).cloned() else {

@@ -137,7 +137,7 @@ impl InventoryPostingSweep {
                       AND c.id = e.company_id
                       AND c.deleted_at IS NULL
                       AND c.status <> 'archived'
-                     WHERE e.tenant_id = $1 AND e.status = 'pending'
+                     WHERE e.tenant_id = $1 AND e.status IN ('pending', 'held')
                      ORDER BY e.company_id",
                     &[&tenant],
                 )

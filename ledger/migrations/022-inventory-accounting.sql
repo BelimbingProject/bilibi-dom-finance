@@ -1,4 +1,4 @@
--- finance/ledger 020: inventory accounting mappings, idempotent event staging,
+-- finance/ledger 022: inventory accounting mappings, idempotent event staging,
 -- summarised posting batches, and line-level drill-down for Factory events.
 
 CREATE TABLE finance_ledger_inventory_mappings (

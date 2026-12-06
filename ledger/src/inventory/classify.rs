@@ -363,7 +363,8 @@ legs AS (
   FROM pairs
   UNION ALL
   SELECT period, effective_date, cp_acc_id AS account_id, norm_cc, cp_dim_val_id AS dim_val_id,
-         -pair_net AS signed_net, -raw_sum AS raw_signed, pair_events
+         -pair_net AS signed_net, -raw_sum AS raw_signed,
+         CASE WHEN cp_acc_id = inv_acc_id THEN 0::bigint ELSE pair_events END AS pair_events
   FROM pairs
 ),
 line_agg AS (
@@ -604,6 +605,7 @@ pub(crate) async fn preview_company_on(
                 account_code: acc.map_or_else(String::new, |a| a.code.clone()),
                 account_name: acc.map_or_else(String::new, |a| a.name.clone()),
                 cost_center: l.cost_center,
+                dimension_id: l.dim_val_id.and(ctx.cc_dim_id),
                 dimension_value_id: l.dim_val_id,
                 debit: l.debit,
                 credit: l.credit,

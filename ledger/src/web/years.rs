@@ -320,7 +320,7 @@ impl Years {
                 if Pages::company(scope) == Some(*hold_company) {
                     hold_body.push(&Html::text(" "));
                     hold_body.push(&render(bilibi_ui::ActionLink {
-                        href: "/finance/ledger/inventory?tab=events&status=held",
+                        href: "/finance/ledger/inventory?tab=events",
                         body: Html::text("Go to inventory postings"),
                         ..bilibi_ui::ActionLink::default()
                     })?);
