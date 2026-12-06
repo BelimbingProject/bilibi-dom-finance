@@ -19,7 +19,7 @@
 //! code number.
 mod draft;
 
-use self::draft::{is_concrete_record, Evaluated, PreparedNote};
+use self::draft::{is_concrete_record, validated_originals, Evaluated, PreparedNote};
 use crate::authority::Authority;
 use crate::code_lists::{self, Codes};
 use crate::documents;
@@ -156,6 +156,20 @@ impl Einvoice {
         let mut reserved_codes = BTreeSet::new();
         let mut previews = Vec::with_capacity(adjustments.len());
         let known = known_notes(client, scope, company_id, adjustments).await?;
+        let originals = if can_issue {
+            validated_originals(
+                client,
+                scope.tenant(),
+                company_id,
+                authority.source_document_type(false),
+                adjustments,
+                &known,
+                false,
+            )
+            .await?
+        } else {
+            BTreeMap::new()
+        };
 
         for adj in adjustments {
             let debit = adj.kind == FiscalAdjustmentKind::DebitNote;
@@ -209,6 +223,7 @@ impl Einvoice {
                     &codes,
                     &staged_in_batch,
                     &known,
+                    &originals,
                     &reserved_codes,
                     now,
                 )
@@ -317,6 +332,16 @@ impl Einvoice {
         let mut staged_in_batch = BTreeSet::new();
         let reserved_codes = BTreeSet::new();
         let known = known_notes(tx.sql(), scope, company_id, adjustments).await?;
+        let originals = validated_originals(
+            tx.sql(),
+            scope.tenant(),
+            company_id,
+            authority.source_document_type(false),
+            adjustments,
+            &known,
+            true,
+        )
+        .await?;
 
         for adj in adjustments {
             if !is_concrete_record(&adj.record) || adj.ledger_entry_id <= 0 {
@@ -338,6 +363,7 @@ impl Einvoice {
                     &codes,
                     &staged_in_batch,
                     &known,
+                    &originals,
                     &reserved_codes,
                     now,
                 )
