@@ -345,4 +345,4 @@ For the end-to-end disposable proof, run `cargo run -p bilibi-finance-walkthroug
 
 ## Contra settlements
 
-Receivables participates in same-party Ledger contra settlements through `CONTRA_RECEIVABLES` (`finance-receivables-020-contra-settlements`), deducting active contra settlements from `finance_receivables_residual` and `finance_receivables_functional_residual`, listing them in `Document::contra_settlements` and the invoice's Receipts and credits card, and exporting `contra_settlement` and `contra_reversal` evidence datasets. Cross-currency contra settlements remain out of scope for this slice (follow-up).
+Receivables participates in same-party Ledger contra settlements through `CONTRA_RECEIVABLES` (`finance-receivables-021-contra-settlements`), deducting active contra settlements from `finance_receivables_residual` and `finance_receivables_functional_residual`, listing them in `Document::contra_settlements` and the invoice's Receipts and credits card, and exporting `contra_settlement` and `contra_reversal` evidence datasets. Cross-currency contra settlements remain out of scope for this slice (follow-up).

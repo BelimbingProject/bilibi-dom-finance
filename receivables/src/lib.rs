@@ -11,6 +11,7 @@ mod deliveries;
 mod document_page;
 mod documents;
 mod evidence;
+mod evidence_datasets;
 mod fiscal;
 mod fx;
 mod mail;
