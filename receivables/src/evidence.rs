@@ -674,9 +674,13 @@ pub struct EvidencePage {
     pub next: Option<i64>,
 }
 
-fn column(field: &str) -> String {
+fn column(dataset: &str, field: &str) -> String {
     if field.ends_with("_at") {
-        format!("to_char(r.{field},'{ISO}')")
+        if dataset.starts_with("contra_") {
+            format!("to_char(r.{field} AT TIME ZONE 'UTC','{ISO}')")
+        } else {
+            format!("to_char(r.{field},'{ISO}')")
+        }
     } else if field.ends_with("_date") {
         format!("to_char(r.{field},'YYYY-MM-DD')")
     } else if matches!(
@@ -777,7 +781,7 @@ impl Receivables {
                 } else if dataset == "sales_delivery" && *field == "attempted_at" {
                     format!("to_char(timezone('UTC',r.attempted_at),'{ISO}')")
                 } else {
-                    column(field)
+                    column(dataset, field)
                 }
             })
             .collect::<Vec<_>>()

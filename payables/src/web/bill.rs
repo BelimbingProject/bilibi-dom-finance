@@ -3,6 +3,7 @@
 //! The page is drawn in `bill/view.rs`; an address with `?do=void` or
 //! `?do=approve_exception` (its local icon buttons) opens that dialog.
 mod settlements;
+mod summary;
 mod view;
 
 use super::{company, format as f, render, Pages, Written};

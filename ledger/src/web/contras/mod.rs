@@ -1,19 +1,18 @@
 //! Contra settlements list, creation modal, drop-target handling, and preview.
 mod form;
+mod table;
 use super::{
-    event_type, figure, no_company, render, shell, unavailable, view, EntryLink, Failure, Flash,
-    Pages, Read, Refusal, Review, CONTRA_TARGET,
+    event_type, no_company, render, shell, unavailable, view, Failure, Flash, Pages, Read, Refusal,
+    Review, CONTRA_TARGET,
 };
-use crate::{dates, Contra, ContraContext, ContraOpenItem, MinorUnits, Money, POST_ENTRIES};
-use askama::Template;
+use crate::{Contra, ContraContext, ContraOpenItem, MinorUnits, Money, POST_ENTRIES};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, BadgeKind, BuiltinColumn, Card, Cell, Choice, CreateButton, EmptyState, Filter,
-    FilterToolbar, FlexRow, FlexTable, Header, Html, ListColumns, ListSpec, ListState, PageCounts,
-    PageVariant, Pagination, TableEmpty, ToolbarControl,
+    params, BuiltinColumn, Choice, CreateButton, Filter, FilterToolbar, Header, Html, ListColumns,
+    ListSpec, ListState, PageVariant, ToolbarControl,
 };
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -23,7 +22,7 @@ use std::{
 };
 
 pub(super) const INDEX: &str = "/finance/ledger/contras";
-const SIZES: [u64; 3] = [25, 50, 100];
+pub(super) const SIZES: [u64; 3] = [25, 50, 100];
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -58,8 +57,8 @@ pub(super) struct Draft {
 
 pub(super) struct Contras {
     pages: Pages,
-    list: ListState,
-    columns: ListColumns,
+    pub(super) list: ListState,
+    pub(super) columns: ListColumns,
     flash: Flash,
     draft: Option<Draft>,
     pub(super) accounts: Vec<view::Account>,
@@ -467,63 +466,6 @@ impl Contras {
             .take(self.list.page_size as usize)
             .collect();
 
-        self.columns.load(&page_items, |c| c.id.to_string());
-        let mut rows = Vec::with_capacity(page_items.len());
-        for c in &page_items {
-            let u = MinorUnits::new(i64::from(c.currency_minor_units));
-            let status = if c.reversal.is_some() {
-                Badge::status(BadgeKind::Warning, "Reversed")
-            } else {
-                Badge::status(BadgeKind::Success, "Posted")
-            };
-            let amount_label = if c.currency_code != c.functional_currency_code {
-                format!("{} {}", c.amount.display(u), c.currency_code)
-            } else {
-                c.amount.display(u)
-            };
-            let mut row = FlexRow::new(c.id.to_string())
-                .slot(
-                    "contra",
-                    render(ContraLink {
-                        href: &format!("{INDEX}/{}", c.id),
-                        label: &c.contra_reference,
-                    })?,
-                )
-                .cell("date", Cell::text(dates::display_text(&c.contra_date)))
-                .cell(
-                    "party",
-                    Cell::text(format!("{} ({})", c.party_name, c.party_code)),
-                )
-                .slot(
-                    "invoice",
-                    render(ContraLink {
-                        href: &format!(
-                            "/finance/receivables/invoices/{}",
-                            c.receivable_document_id
-                        ),
-                        label: &c.receivable_document_reference,
-                    })?,
-                )
-                .slot(
-                    "bill",
-                    render(ContraLink {
-                        href: &format!("/finance/payables/bills/{}", c.payable_document_id),
-                        label: &c.payable_document_reference,
-                    })?,
-                )
-                .slot("amount", figure(&amount_label)?)
-                .slot("status", render(status)?)
-                .slot(
-                    "entry",
-                    render(EntryLink {
-                        id: c.ledger_entry_id,
-                        label: &format!("#{}", c.ledger_entry_number),
-                    })?,
-                );
-            row.dom_id = Some(format!("ledger-contra-{}", c.id));
-            rows.push(row);
-        }
-
         let actions = if self.can_post {
             render(CreateButton {
                 noun: "Contra settlement",
@@ -573,30 +515,7 @@ impl Contras {
         );
         body.push(&render(toolbar)?);
 
-        let mut table = FlexTable::new("ledger-contras-table", self.columns.flex_columns(), rows)
-            .phone_columns(&["contra", "party", "amount", "status"]);
-        table.caption = "Contra settlements";
-        table.framed = false;
-        table.zoom = self.columns.zoom;
-        table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
-        table.empty = Some(TableEmpty::Content(render(EmptyState::missing(
-            "No contra settlements yet",
-            "Offset an open customer invoice against an open supplier bill for a party traded on both sides.",
-        ))?));
-
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "ledger-contras-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, total),
-            &SIZES,
-        ))?);
-        body.push(&render(Card {
-            id: "ledger-contras-card",
-            inner_class: "p-0",
-            body: card,
-            ..Card::default()
-        })?);
+        body.push(&self.list_card(&page_items, total)?);
 
         if let Some(draft) = &self.draft {
             body.push(&self.render_modal(draft)?);
@@ -791,14 +710,4 @@ impl LiveState<Scope, Error> for Contras {
             self.view(r.db, r.scope).await
         })
     }
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"<a href="{{ href }}" class="text-link hover:underline">{{ label }}</a>"#,
-    ext = "html"
-)]
-struct ContraLink<'a> {
-    href: &'a str,
-    label: &'a str,
 }

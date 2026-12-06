@@ -399,14 +399,14 @@ const CONTRA_SELECT: &str = "SELECT c.id, c.company_id, c.contra_number, c.contr
  c.amount, c.functional_receivable_amount, c.functional_payable_amount, \
  c.realized_fx_gain_loss, c.reference, c.description, \
  c.ledger_entry_id, c.ledger_entry_number, c.recorded_by_user_id, c.recorded_by_impersonator_id, \
- to_char(c.recorded_at, 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), \
+ to_char(c.recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), \
  (SELECT jsonb_build_object( \
    'id', r.id, 'contra_id', r.contra_id, 'reversal_date', r.reversal_date::text, \
    'reason', r.reason, 'ledger_entry_id', r.ledger_entry_id, \
    'ledger_entry_number', r.ledger_entry_number, \
    'reversed_by_user_id', r.reversed_by_user_id, \
    'reversed_by_impersonator_id', r.reversed_by_impersonator_id, \
-   'reversed_at', to_char(r.reversed_at, 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
+   'reversed_at', to_char(r.reversed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
  ) FROM finance_ledger_contra_reversals r \
   WHERE r.tenant_id = c.tenant_id AND r.company_id = c.company_id AND r.contra_id = c.id) \
  FROM finance_ledger_contras c";

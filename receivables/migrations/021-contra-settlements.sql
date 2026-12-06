@@ -20,7 +20,7 @@ CREATE TABLE finance_receivables_contra_settlements (
   ledger_entry_number bigint NOT NULL CHECK (ledger_entry_number > 0),
   recorded_by_user_id bigint NOT NULL,
   recorded_by_impersonator_id bigint,
-  recorded_at timestamp(6) NOT NULL DEFAULT (clock_timestamp() AT TIME ZONE 'UTC'),
+  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   UNIQUE (contra_id, company_id),
   UNIQUE (id, company_id),
   FOREIGN KEY (document_id, company_id) REFERENCES finance_receivables_documents(id, company_id),
@@ -50,7 +50,7 @@ CREATE TABLE finance_receivables_contra_reversals (
   ledger_entry_number bigint NOT NULL CHECK (ledger_entry_number > 0),
   reversed_by_user_id bigint NOT NULL,
   reversed_by_impersonator_id bigint,
-  reversed_at timestamp(6) NOT NULL DEFAULT (clock_timestamp() AT TIME ZONE 'UTC'),
+  reversed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   UNIQUE (contra_settlement_id),
   UNIQUE (contra_id, company_id),
   FOREIGN KEY (contra_settlement_id, company_id) REFERENCES finance_receivables_contra_settlements(id, company_id)

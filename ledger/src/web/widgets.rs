@@ -1,0 +1,230 @@
+//! Shared askama templates and small HTML/param helpers for ledger pages.
+use super::view;
+use askama::Template;
+use bilibi_database::{Error, Result};
+use bilibi_datetime::{DisplayContext, Format, Precision};
+use bilibi_ui::Html;
+use jiff::Timestamp;
+use serde_json::Value;
+
+/// Dialog actions sit at the end of the row. The shared form starts its
+/// action line at the left, so this row fills that line.
+pub(crate) fn dialog_actions(buttons: Html) -> Result<Html> {
+    render(DialogActions { buttons })
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="flex w-full flex-wrap justify-end gap-2">{{ buttons|safe }}</div>"#,
+    ext = "html"
+)]
+struct DialogActions {
+    buttons: Html,
+}
+
+pub(crate) fn render(template: impl Template) -> Result<Html> {
+    Html::render(&template).map_err(|_| Error::Internal)
+}
+
+/// A timestamp from a contract answer, in the person's own display mode.
+pub(crate) fn instant(display: &DisplayContext, iso: &str, id: &str) -> Result<Html> {
+    let Ok(at) = iso.parse::<Timestamp>() else {
+        return Ok(Html::text(iso));
+    };
+    let rendered = display.render(at, Format::DateTime, Precision::Minute);
+    render(TimeView {
+        id,
+        instant: bilibi_ui::flex_table::Instant::new(
+            &rendered.iso,
+            &rendered.text,
+            &rendered.company,
+            &rendered.utc,
+            rendered.mode.as_str(),
+        ),
+    })
+}
+
+#[derive(Template)]
+#[template(
+    source = "{% import \"flex_table.html\" as table %}{% call table::instant(id=id, i=instant) %}{% endcall %}",
+    ext = "html"
+)]
+struct TimeView<'a> {
+    id: &'a str,
+    instant: bilibi_ui::flex_table::Instant,
+}
+
+/// Tells the workspace which record this page shows, so another tile can follow it.
+#[derive(Template)]
+#[template(
+    source = r#"{% import "workspace.html" as workspace %}{% call workspace::announce(kind=kind, record_id=record_id) %}{% endcall %}"#,
+    ext = "html"
+)]
+pub(crate) struct Announce<'a> {
+    pub kind: &'a str,
+    pub record_id: &'a str,
+}
+
+/// A figure in a table cell: right-aligned digits that line up.
+#[derive(Template)]
+#[template(
+    source = r#"<span class="tabular-nums">{{ text }}</span>"#,
+    ext = "html"
+)]
+pub(crate) struct Figure {
+    pub text: String,
+}
+
+/// A plain link to an entry's page.
+#[derive(Template)]
+#[template(
+    source = r#"<a href="/finance/ledger/journals/entry-{{ id }}" class="text-link hover:underline">{{ label }}</a>"#,
+    ext = "html"
+)]
+pub(crate) struct EntryLink<'a> {
+    pub id: i64,
+    pub label: &'a str,
+}
+
+/// An account named for a person: its name, then its code in muted italics,
+/// both escaped. The plain-text form for a select option is
+/// `view::account_label`.
+#[derive(Template)]
+#[template(
+    source = r#"{{ name }} <span class="font-normal italic text-ink-muted">{{ code }}</span>"#,
+    ext = "html"
+)]
+pub(crate) struct AccountName<'a> {
+    pub name: &'a str,
+    pub code: &'a str,
+}
+
+pub(crate) fn account_name(account: &view::Account) -> Result<Html> {
+    render(AccountName {
+        name: &account.name,
+        code: &account.code,
+    })
+}
+
+/// A plain link to an account's page.
+#[derive(Template)]
+#[template(
+    source = r#"<a href="/finance/ledger/accounts/{{ id }}" class="text-link hover:underline">{{ label }}</a>"#,
+    ext = "html"
+)]
+pub(crate) struct AccountLink<'a> {
+    pub id: i64,
+    pub label: &'a str,
+}
+
+/// A plain link to the page of the record that owns an entry.
+#[derive(Template)]
+#[template(
+    source = r#"<a href="{{ href }}" class="text-link hover:underline">{{ label }}</a>"#,
+    ext = "html"
+)]
+pub(crate) struct RecordLink<'a> {
+    pub href: &'a str,
+    pub label: &'a str,
+}
+
+/// The page and name of the record that owns an entry ("invoice", "bill",
+/// "receipt"), when its module has one; a link only, never a read of the
+/// sibling's records.
+pub(crate) fn owner_page(module: &str, record: &str) -> Option<(String, &'static str)> {
+    let (kind, id) = record.split_once(':')?;
+    let id: i64 = id.parse().ok().filter(|id| *id > 0)?;
+    let (path, noun) = match (module, kind) {
+        ("finance/receivables", "document") => ("/finance/receivables/invoices", "invoice"),
+        ("finance/receivables", "payment") => ("/finance/receivables/receipts", "receipt"),
+        ("finance/payables", "document") => ("/finance/payables/bills", "bill"),
+        ("finance/payables", "payment") => ("/finance/payables/payments", "payment"),
+        ("finance/ledger", "inventory_batch") => {
+            ("/finance/ledger/inventory/batches", "inventory batch")
+        }
+        _ => return None,
+    };
+    Some((format!("{path}/{id}"), noun))
+}
+
+/// A plain link to a manual journal's page.
+#[derive(Template)]
+#[template(
+    source = r#"<a href="/finance/ledger/journals/{{ id }}" class="text-link hover:underline">{{ label }}</a>"#,
+    ext = "html"
+)]
+pub(crate) struct JournalLink<'a> {
+    pub id: i64,
+    pub label: &'a str,
+}
+
+/// A list filter that picks one coded record (an account, a currency): a
+/// searchable combobox, name first and code muted, sized like the toolbar's
+/// selects and posted on the same `filters` event. `TODO(platform)`: the
+/// shared `FilterToolbar` has no combobox control yet, so it sits beside it.
+pub(crate) fn filter_combobox(
+    id: &str,
+    key: &str,
+    label: &str,
+    value: &str,
+    all: &str,
+    options: Vec<bilibi_ui::Choice>,
+) -> Result<Html> {
+    let mut choices = vec![bilibi_ui::Choice::new(all, "")];
+    choices.extend(options);
+    render(bilibi_ui::Form {
+        id: &format!("{id}-filter"),
+        event: "filters",
+        change: true,
+        class: "ui-compact-controls mb-2 w-full sm:w-fit sm:min-w-36",
+        body: render(
+            bilibi_ui::Combobox::new(
+                id,
+                format!("{}[{key}]", bilibi_ui::list_state::FILTERS_FORM),
+            )
+            .aria_label(label)
+            .placeholder(all)
+            .wrapper_class("mb-0")
+            .value(value)
+            .options(choices),
+        )?,
+        actions: Html::EMPTY,
+    })
+}
+
+pub(crate) fn figure(text: &str) -> Result<Html> {
+    render(Figure {
+        text: text.to_owned(),
+    })
+}
+
+/// The module that owns an entry, in the words a bookkeeper uses.
+pub(crate) fn source_label(module: &str) -> String {
+    match module {
+        "opening" => "Opening".into(),
+        "finance/payables" => "Payables".into(),
+        "finance/receivables" => "Receivables".into(),
+        "finance/reconciliation" => "Bank reconciliation".into(),
+        "finance/payroll" => "Payroll".into(),
+        "finance/fixed_assets" => "Fixed assets".into(),
+        "finance/einvoice" => "E-invoicing".into(),
+        "finance/sst" => "Tax return".into(),
+        "finance/ledger" => "Inventory".into(),
+        other => other.rsplit('/').next().unwrap_or(other).replace('_', " "),
+    }
+}
+
+pub(crate) fn id_param(values: &std::collections::HashMap<String, String>) -> Result<i64> {
+    values
+        .get("id")
+        .and_then(|id| id.parse().ok())
+        .filter(|id| *id > 0)
+        .ok_or(Error::NotFound)
+}
+
+pub(crate) fn event_type(event: &Value) -> Result<&str> {
+    event
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or(Error::Invalid)
+}

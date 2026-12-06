@@ -64,6 +64,7 @@ pub use balances::{
     TaxQuery, TaxTotal, TieOut,
 };
 mod evidence;
+mod evidence_datasets;
 pub use evidence::EvidencePage;
 mod match_operations;
 mod matching;

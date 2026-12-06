@@ -696,6 +696,8 @@ fn column(table: &str, field: &str) -> String {
             | "finance_ledger_inventory_mapping_changes"
             | "finance_ledger_inventory_batches"
             | "finance_ledger_inventory_events"
+            | "finance_ledger_contras"
+            | "finance_ledger_contra_reversals"
     );
     if field.ends_with("_at") {
         if utc_tz {

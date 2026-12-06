@@ -332,45 +332,56 @@ pub(crate) async fn document_record(
         functional_outstanding,
         match_status: None,
         match_events: match_events(c, tenant, company, id, true).await?,
-        contra_settlements: contra_settlements(c, tenant, company, id).await?,
+        contra_settlements: contra_settlements_at(c, tenant, company, id, None).await?,
     })
     .map(|mut d| {
         d.match_status = matching::status(&d);
         d
     }))
 }
-async fn contra_settlements(
+pub(crate) async fn contra_settlements_at(
     c: &dyn OperationClient,
     tenant: i64,
     company: i64,
     document: i64,
+    as_of: Option<(&str, i64)>,
 ) -> DbResult<Vec<crate::ContraSettlement>> {
-    let mut list = Vec::new();
-    for r in c
-        .query(
-            "SELECT jsonb_build_object(\
-                'id',cs.id,'contra_id',cs.contra_id,'contra_number',cs.contra_number,\
-                'contra_reference',cs.contra_reference,'contra_date',cs.contra_date::text,\
-                'document_id',cs.document_id,'vendor_id',cs.vendor_id,\
-                'currency_code',cs.currency_code,'currency_minor_units',cs.currency_minor_units,\
-                'book_currency_code',cs.book_currency_code,\
-                'amount',cs.amount::text,'functional_settled_amount',cs.functional_settled_amount::text,\
-                'entry_id',cs.entry_id,'entry_number',cs.entry_number,\
-                'reversed',cr.id IS NOT NULL,'reversal_date',cr.reversal_date::text,\
-                'reversal_reason',cr.reason,'reversal_entry_id',cr.entry_id,\
-                'reversal_entry_number',cr.entry_number\
-             ) FROM finance_payables_contra_settlements cs \
-             LEFT JOIN finance_payables_contra_reversals cr \
-               ON cr.contra_settlement_id=cs.id AND cr.tenant_id=$1 AND cr.company_id=$2 \
-             WHERE cs.tenant_id=$1 AND cs.company_id=$2 AND cs.document_id=$3 \
-             ORDER BY cs.contra_date, cs.id",
-            &[&tenant, &company, &document],
+    let (rev_filter, settlement_filter) = if as_of.is_some() {
+        (
+            " AND cr.reversal_date<=$4::text::date AND cr.entry_number<=$5",
+            " AND cs.contra_date<=$4::text::date AND cs.entry_number<=$5",
         )
-        .await?
-    {
-        list.push(serde_json::from_value(r.get(0)).map_err(|_| Error::Invalid)?);
-    }
-    Ok(list)
+    } else {
+        ("", "")
+    };
+    let sql = format!(
+        "SELECT jsonb_build_object(\
+            'id',cs.id,'contra_id',cs.contra_id,'contra_number',cs.contra_number,\
+            'contra_reference',cs.contra_reference,'contra_date',cs.contra_date::text,\
+            'document_id',cs.document_id,'vendor_id',cs.vendor_id,\
+            'currency_code',cs.currency_code,'currency_minor_units',cs.currency_minor_units,\
+            'book_currency_code',cs.book_currency_code,\
+            'amount',cs.amount::text,'functional_settled_amount',cs.functional_settled_amount::text,\
+            'entry_id',cs.entry_id,'entry_number',cs.entry_number,\
+            'reversed',cr.id IS NOT NULL,'reversal_date',cr.reversal_date::text,\
+            'reversal_reason',cr.reason,'reversal_entry_id',cr.entry_id,\
+            'reversal_entry_number',cr.entry_number\
+         ) FROM finance_payables_contra_settlements cs \
+         LEFT JOIN finance_payables_contra_reversals cr \
+           ON cr.contra_settlement_id=cs.id AND cr.tenant_id=$1 AND cr.company_id=$2{rev_filter} \
+         WHERE cs.tenant_id=$1 AND cs.company_id=$2 AND cs.document_id=$3{settlement_filter} \
+         ORDER BY cs.contra_date, cs.id"
+    );
+    let rows = match as_of {
+        Some((day, entry)) => {
+            c.query(&sql, &[&tenant, &company, &document, &day, &entry])
+                .await?
+        }
+        None => c.query(&sql, &[&tenant, &company, &document]).await?,
+    };
+    rows.into_iter()
+        .map(|r| serde_json::from_value(r.get(0)).map_err(|_| Error::Invalid))
+        .collect()
 }
 
 /// Current balance uses the same temporal calculation as reports and writes.
