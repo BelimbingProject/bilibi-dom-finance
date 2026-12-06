@@ -147,14 +147,16 @@ impl Opening {
             .await?
         {
             Ok(done) => {
-                let part = done["record"]["parts"].as_array().map_or(0, Vec::len);
+                let part = done["result"]["record"]["parts"]
+                    .as_array()
+                    .map_or(0, Vec::len);
                 self.flash.success(format!(
                     "Batch staged. {part} {} staged for this source; nothing is submitted until you review and submit them together.",
                     if part == 1 { "batch is" } else { "batches are" }
                 ));
                 self.batches.csv.clear();
                 self.batches.part.clear();
-                self.batches.date = done["record"]["conversion_date"]
+                self.batches.date = done["result"]["record"]["conversion_date"]
                     .as_str()
                     .unwrap_or("")
                     .to_owned();
@@ -196,7 +198,7 @@ impl Opening {
                 self.batches.reviewing = Some(reference.to_owned());
                 self.review = Some(review);
             }
-            Err(Failure::Refused(refusal)) => self.flash.error(refusal.message()),
+            Err(Failure::Refused(refusal)) => self.flash.error(plain(&refusal)),
             Err(other) => self.flash.error(other.text("The staged balances")),
         }
         Ok(())
@@ -225,7 +227,7 @@ impl Opening {
                 self.batches.discarding = Some(reference.to_owned());
                 self.batches.discard = Some(review);
             }
-            Err(Failure::Refused(refusal)) => self.flash.error(refusal.message()),
+            Err(Failure::Refused(refusal)) => self.flash.error(plain(&refusal)),
             Err(other) => self.flash.error(other.text("The staged balances")),
         }
         Ok(())
@@ -255,7 +257,7 @@ impl Opening {
                     "{reference} is discarded. Its batches stay on record; stage the balances again under a new name."
                 ));
             }
-            Err(Failure::Refused(refusal)) => self.flash.error(refusal.message()),
+            Err(Failure::Refused(refusal)) => self.flash.error(plain(&refusal)),
             Err(other) => self.flash.error(other.text("The staged balances")),
         }
         Ok(())
@@ -549,4 +551,31 @@ struct Spaced {
 )]
 struct ThreeUp {
     fields: Html,
+}
+
+/// A refusal's messages as sentences, without the field names the page's
+/// other forms put in front of them (this card has no field for them).
+fn plain(refusal: &Refusal) -> String {
+    let mut messages: Vec<String> = refusal.fields.values().flatten().cloned().collect();
+    messages.dedup();
+    if messages.is_empty() {
+        return refusal.message();
+    }
+    messages
+        .into_iter()
+        .map(|m| {
+            if m.ends_with(['.', '!', '?']) {
+                m
+            } else {
+                format!("{m}.")
+            }
+        })
+        .map(|m| {
+            let mut c = m.chars();
+            c.next().map_or(String::new(), |f| {
+                f.to_uppercase().collect::<String>() + c.as_str()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
