@@ -489,7 +489,14 @@ inventory::submit! {
                     step_up: &[],
                 },
             ],
-            guides: &[],
+            guides: &[bilibi_agent_api::Guide {
+                key: "finance.ledger.contra",
+                title: "Contra settlements",
+                summary: "Offset an open receivable invoice against an open payable bill for the same Core party and currency, and reverse atomically.",
+                keywords: &["contra", "offset", "netting"],
+                capability: VIEW,
+                body: include_str!("../../contra-guide.md"),
+            }],
         }
     )
 }

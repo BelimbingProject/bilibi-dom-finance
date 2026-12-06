@@ -28,4 +28,4 @@ After opening approval, read each owner's opening.context and guide and import r
 
 For shared decisions use base.workflow.approvals.list and finance.ledger.journal.approval.decide (policy, recall and review share that prefix). journal.approve/reject support one unambiguous stage without a required approval reason. Read base.workflow.approvals.exceptions filtered to finance.ledger.manual_journal; read authority never grants review.
 
-For same-party contra settlements, read finance.ledger.contra.context/.list/.get, preview/commit finance.ledger.contra.post (same company, Core party and currency; partial allowed; cross-currency refused), and reverse atomically with finance.ledger.contra.reverse.
+For same-party contra settlements, read the finance.ledger.contra guide.
