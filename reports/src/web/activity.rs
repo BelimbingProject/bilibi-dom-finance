@@ -38,7 +38,7 @@ pub(super) fn window(a: &AccountActivity) -> String {
 
 pub(super) fn activity(
     a: &AccountActivity,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
     query: &HashMap<String, String>,
     display: &DisplayContext,
@@ -166,6 +166,7 @@ pub(super) fn activity(
             if query.get("closing").is_some_and(|v| v == "excluded") {
                 q.insert("closing".into(), "excluded".into());
             }
+            bilibi_finance_ledger::DimensionControls::keep_drill_keys(query, &mut q);
             parts.push(fig_render(Button {
                 id: "activity-next",
                 href: &params::address(&format!("{PATH}/accounts/{}", a.account.id), &q),

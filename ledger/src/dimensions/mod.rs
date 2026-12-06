@@ -17,6 +17,7 @@ mod assignments;
 mod evaluator;
 mod operations;
 mod schemas;
+mod slice;
 mod store;
 mod types;
 mod validation;
@@ -31,6 +32,16 @@ pub use evaluator::{
     AccountDimensionRequirement, LineDimensionTag,
 };
 pub(crate) use evaluator::{evaluate_for_account_on, validate_line_dimensions_on};
+pub use schemas::with_dimensions;
+pub(crate) use slice::{
+    entries_of as entries_by_dimension, trial_balance_of as trial_balance_by_dimension,
+    ResolvedSlice,
+};
+pub use slice::{
+    DimensionAccountTotal, DimensionColumn, DimensionRef, DimensionSlice, DimensionTotals,
+    DimensionTrialBalance, DimensionTrialRow, DimensionView, SliceSummary, TrialFigures, ValueRef,
+    ViewSummary, MAX_SLICE_VALUES, NO_VALUE,
+};
 pub(crate) use store::{
     find_dimension, find_rule, find_value, list_dimensions, list_rules, list_values,
 };

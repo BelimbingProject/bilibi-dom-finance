@@ -116,6 +116,7 @@ they govern this code and are not copied here.
   of another type once the type changes, `Draft::reconcile` in
   `ledger/src/web/accounts.rs`) and offer only eligible choices, instead of a
   hint beside an option the ledger will refuse.
+- Narrow or split a figure by analytical dimension through the ledger's `DimensionView`/`DimensionControls` (`ledger/src/dimensions/slice.rs`, `ledger/src/dimension_controls.rs`) and `account_totals_by_dimension_on`, `trial_balance_by_dimension_on`, `list_entries_by_dimension_on`, with dimension and value *codes*; never a join to the `finance_ledger_*dimension*` tables or a second filter of a page's own. Untagged lines are the explicit "No value" column, so the parts add up to the unnarrowed report; a page reads its choices through `finance.ledger.dimension.list` and `.value.list` and its figures through the report contract.
 - Offer an account as a choice with `bilibi_ui::Combobox` over
   `view::account_choice` (`ledger/src/web/view.rs`; `Account::choice` in
   Receivables, `Choice::new(name, id).detail(code)` elsewhere), never a native

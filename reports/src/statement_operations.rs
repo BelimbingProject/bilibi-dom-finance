@@ -216,6 +216,40 @@ impl ReadHandler for CashFlowRead {
     }
 }
 
+struct ProfitAndLossRead;
+impl ReadHandler for ProfitAndLossRead {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = company_id(input)?;
+            let periods = parse_periods(input)?;
+            let through = through_entry(input)?;
+            let view =
+                bilibi_finance_ledger::DimensionView::from_input(input).map_err(|errors| {
+                    refusal(ReportsError::Ledger(
+                        bilibi_finance_ledger::LedgerError::Invalid(errors),
+                    ))
+                })?;
+            let sql = client.sql_client().await?;
+            authorize(sql, scope, company.get(), VIEW)
+                .await
+                .map_err(refusal)?;
+            let report = owner()?
+                .profit_and_loss_view(sql, scope, company.get(), &periods, through, &view)
+                .await
+                .map_err(refusal)?;
+            Ok(encode(&report).map_err(refusal)?.into())
+        })
+    }
+}
+
 struct EquityRead;
 impl ReadHandler for EquityRead {
     fn owner(&self) -> &'static str {
@@ -673,6 +707,14 @@ fn periods_schema() -> Value {
     s["properties"]["through_entry_number"] = json!({"type":"integer","minimum":0,"nullable":true});
     s
 }
+fn profit_and_loss_schema() -> Value {
+    let mut s = periods_schema();
+    let extra = bilibi_finance_ledger::dimension_input_schema(json!({}), true);
+    if let (Some(properties), Some(extra)) = (s["properties"].as_object_mut(), extra.as_object()) {
+        properties.extend(extra.clone());
+    }
+    s
+}
 fn set_classifications_schema() -> Value {
     let mut s = company_schema();
     s["required"] = json!(["company_id", "classifications"]);
@@ -716,6 +758,7 @@ fn output() -> Value {
 
 inventory::submit! { Contribution::new(DEFINITIONS, "finance/reports.statement-operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[
+        Operation { key: "finance.reports.profit_and_loss.get", title: "Read profit and loss", summary: "Read income and expense by section for 1 to 4 periods, excluding year-end closing entries. Narrow to some values of an analytical dimension (dimension, values, include_untagged) and, for one period, split into a column per value with breakdown; the No value column holds untagged lines so the columns add up to the total. header.dimensions names the columns.", keywords: &["profit and loss", "income statement", "cost center", "dimension"], capability: VIEW, input: profit_and_loss_schema, output, handler: Handler::Read(&ProfitAndLossRead), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.reports.cash_flow.get", title: "Read statement of cash flows", summary: "Read the indirect statement of cash flows (MFRS 107 / IAS 7) for 1 to 4 periods, reconciled to opening and closing cash.", keywords: &["cash flow", "mfrs 107", "ias 7"], capability: VIEW, input: periods_schema, output, handler: Handler::Read(&CashFlowRead), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.reports.changes_in_equity.get", title: "Read statement of changes in equity", summary: "Read opening equity, profit or loss, closing transfers, other movements and closing equity for 1 to 4 periods.", keywords: &["equity", "retained earnings"], capability: VIEW, input: periods_schema, output, handler: Handler::Read(&EquityRead), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.reports.cash_flow_classifications.get", title: "Read cash flow classifications", summary: "Read each chart account's effective and default cash flow classification.", keywords: &["cash flow", "classification"], capability: VIEW, input: company_schema, output, handler: Handler::Read(&Classifications), channels: Channels::Every, step_up: &[] },

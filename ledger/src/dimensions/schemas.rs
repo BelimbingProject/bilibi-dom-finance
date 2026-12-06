@@ -27,6 +27,20 @@ fn output() -> Value {
     json!({"type": "object", "description": "Company analytical dimension records, rule evaluations, or deterministic review facts. Writes answer path: null."})
 }
 
+/// The dimension inputs a figure takes: narrow to some values of one
+/// dimension (`dimension`, `values`, `include_untagged`), and with `breakdown`
+/// split into a column per value. See [`crate::DimensionView::from_input`].
+pub fn with_dimensions(mut properties: Value, breakdown: bool) -> Value {
+    let map = properties.as_object_mut().expect("schema properties");
+    map.insert("dimension".into(), json!({"type":"string","maxLength":32,"description":"Code of an analytical dimension to narrow to (such as a cost center). Needs values, include_untagged or both."}));
+    map.insert("values".into(), json!({"type":"array","items":{"type":"string","maxLength":50},"description":"Value codes of that dimension to keep."}));
+    map.insert("include_untagged".into(), json!({"type":"boolean","description":"Also keep lines with no value of that dimension (the No value choice), so the parts add up to the whole."}));
+    if breakdown {
+        map.insert("breakdown".into(), json!({"type":"string","maxLength":32,"description":"Code of a dimension to split the figures by: one column per value used, and one for No value."}));
+    }
+    properties
+}
+
 fn list_schema() -> Value {
     schema(&[], json!({"active_only": boolean()}))
 }

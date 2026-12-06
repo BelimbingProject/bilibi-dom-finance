@@ -293,6 +293,40 @@ pub(crate) struct TrialRow {
     pub credits: String,
     pub debit_balance: String,
     pub credit_balance: String,
+    /// One set of figures per breakdown column; empty without a breakdown.
+    #[serde(default)]
+    pub cells: Vec<TrialFigures>,
+}
+
+/// An account's or a column's figures on the dimensional trial balance.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct TrialFigures {
+    pub debit_balance: String,
+    pub credit_balance: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct TrialColumn {
+    pub value_code: Option<String>,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct TrialNarrowing {
+    pub dimension: TrialDimension,
+    pub values: Vec<TrialDimension>,
+    pub include_untagged: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct TrialDimension {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct TrialView {
+    #[serde(default)]
+    pub filters: Vec<TrialNarrowing>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -304,6 +338,12 @@ pub(crate) struct TrialBalance {
     pub rows: Vec<TrialRow>,
     pub total_debit: String,
     pub total_credit: String,
+    #[serde(default)]
+    pub columns: Vec<TrialColumn>,
+    #[serde(default)]
+    pub column_totals: Vec<TrialFigures>,
+    #[serde(default)]
+    pub view: TrialView,
 }
 
 /// Reads a contract answer into a page type; anything else is a contract the

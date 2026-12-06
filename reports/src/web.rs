@@ -1,20 +1,24 @@
 //! Bilimbi Reports.Web.{ReportsLive,AccountActivityLive}, Finance 4abfaf82.
 //! Page state owns navigation and posting invalidation; figures remain in Reports.
+mod actions;
 mod activity;
 mod classifications;
 mod figures;
+mod header;
 mod sections;
 mod statements;
 
 pub(crate) use self::activity::clear_flash;
 pub(super) use self::activity::{company, render};
 use self::activity::{period, period_event, PageView};
+pub(crate) use self::figures::narrowing_text;
 use crate::{ActivityQuery, Reports, ReportsError};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{
     filter::Outcome, Clock, DisplayContext, DisplayPolicy, FinancialYears, PeriodFilter,
 };
+use bilibi_finance_ledger::{DimensionChoice, DimensionControls, DimensionSlice};
 use bilibi_locale::Locales;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -70,7 +74,7 @@ struct State {
     loaded: Option<crate::Result<figures::Report>>,
     /// Who posted each entry of the account entries page.
     names: bilibi_finance_ledger::People,
-    columns: HashMap<&'static str, ListColumns>,
+    columns: HashMap<String, ListColumns>,
     posting: Option<crate::PostingSubscription>,
     bridge: Option<JoinHandle<()>>,
     dirty: Arc<AtomicBool>,
@@ -78,6 +82,13 @@ struct State {
     framed: bool,
     auditor_pack: Option<String>,
     can_issue: bool,
+    /// The dimension filter and breakdown of the profit and loss.
+    dims: DimensionControls,
+    dimensions: Vec<DimensionChoice>,
+    dim_values: Vec<DimensionChoice>,
+    /// What an account's entries page counts: the figure's narrowing and the
+    /// clicked column.
+    drill: Vec<DimensionSlice>,
     displayed_fingerprint: Option<String>,
     issue_confirm: Option<(i64, String)>,
     flash: Option<(StatusKind, String)>,
@@ -138,6 +149,10 @@ impl State {
             framed: request.framed,
             auditor_pack: None,
             can_issue: false,
+            dims: DimensionControls::from_query(&query),
+            dimensions: Vec::new(),
+            dim_values: Vec::new(),
+            drill: DimensionControls::drill_slices(&query),
             displayed_fingerprint: None,
             issue_confirm: None,
             flash: None,
@@ -182,6 +197,8 @@ impl State {
             if self.query.get("closing").is_some_and(|v| v == "excluded") {
                 query.insert("closing".into(), "excluded".into());
             }
+            DimensionControls::keep_drill_keys(&self.query, &mut query);
+            self.drill = DimensionControls::drill_slices(&query);
         } else {
             query.extend(self.filter.period.params().map(|(k, v)| (k.into(), v)));
             query.insert("view".into(), self.view().into());
@@ -190,6 +207,11 @@ impl State {
             }) {
                 query.insert("compare".into(), value.clone());
             }
+            // Only the profit and loss reads by dimension.
+            if self.view() == "profit-and-loss" {
+                self.dims = DimensionControls::from_query(&self.query);
+                self.dims.write_query(&mut query);
+            }
         }
         if let Some(pin) = self.pinned() {
             query.insert("through".into(), pin.to_string());
@@ -197,7 +219,7 @@ impl State {
         self.query = query;
     }
 
-    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         // Clear before reading: a commit during the read schedules another pass.
         self.dirty.store(false, Ordering::SeqCst);
         self.can_issue = self.may(db, scope, crate::ISSUE).await?;
@@ -205,7 +227,7 @@ impl State {
         let mut loaded_fingerprint = None;
         let company = company(scope)?;
         let through = self.pinned();
-        let reports = &self.pages.reports;
+        let reports = self.pages.reports.clone();
         self.loaded = Some(if self.activity {
             let date = |k: &str| self.query.get(k).and_then(|v| v.parse().ok());
             let query = ActivityQuery {
@@ -213,6 +235,7 @@ impl State {
                 to: date("to"),
                 through_entry_number: through,
                 exclude_closing: self.query.get("closing").is_some_and(|s| s == "excluded"),
+                dimensions: self.drill.clone(),
                 limit: Some(100),
                 after: date("after_date").zip(params::positive_id(
                     self.query.get("after_id").map(String::as_str),
@@ -261,7 +284,26 @@ impl State {
                         .map(figures::Report::Overview),
                     Err(error) => Err(error),
                 }
+            } else if self.view() == "profit-and-loss" && self.dims.is_active() {
+                self.load_dimension_choices(db, scope).await?;
+                let view = self.dims.view();
+                // A breakdown shows one period; its columns are the values.
+                let periods = if view.breakdown.is_some() {
+                    Some(vec![current])
+                } else {
+                    statements::periods_for(&self.query, current)
+                };
+                match periods {
+                    Some(periods) => reports
+                        .profit_and_loss_by_dimension(db, scope, company, &periods, through, &view)
+                        .await
+                        .map(figures::Report::Profit),
+                    None => Err(ReportsError::InvalidOption),
+                }
             } else {
+                if self.view() == "profit-and-loss" {
+                    self.load_dimension_choices(db, scope).await?;
+                }
                 match statements::issue_target(self.view(), &self.query, current) {
                     Some(issue) => match reports
                         .load_live_statement(db, scope, company, &issue, through, self.can_issue)
@@ -305,6 +347,9 @@ impl State {
         if self.activity {
             return Ok(());
         }
+        if kind == "dimensions" {
+            return self.handle_dimensions_event(db, scope, value).await;
+        }
         if kind == "open_issue_snapshot" {
             if self.view() == "overview" || !self.may(db, scope, crate::ISSUE).await? {
                 self.flash = Some((
@@ -326,97 +371,12 @@ impl State {
             return Ok(());
         }
         if kind == "confirm_issue_snapshot" {
-            let confirm = self.issue_confirm.take();
-            if !self.may(db, scope, crate::ISSUE).await? {
-                self.flash = Some((
-                    StatusKind::Error,
-                    "You do not have permission to do that.".into(),
-                ));
-                return Ok(());
-            }
-            let current = crate::Period {
-                from: self.filter.period.from,
-                to: self.filter.period.to,
-            };
-            let through = confirm
-                .as_ref()
-                .map(|(pin, _)| *pin)
-                .or_else(|| self.pinned())
-                .or_else(|| self.loaded_through());
-            let Some(fp) = confirm
-                .map(|(_, fp)| fp)
-                .or_else(|| self.displayed_fingerprint.clone())
-            else {
-                self.flash = Some((
-                    StatusKind::Error,
-                    "The report could not be verified. Reload the page and try again.".into(),
-                ));
-                self.load(db, scope).await?;
-                return Ok(());
-            };
-            let (flash, needs_reload) = statements::submit_issue_snapshot(
-                &self.pages,
-                db,
-                scope,
-                credential,
-                self.view(),
-                &self.query,
-                current,
-                through,
-                &fp,
-                company(scope)?,
-            )
-            .await;
-            if let Some(flash) = flash {
-                self.flash = Some(flash);
-            }
-            if needs_reload {
-                self.load(db, scope).await?;
-            }
-            return Ok(());
+            return self
+                .handle_confirm_issue_snapshot(db, scope, credential)
+                .await;
         }
         if kind == "export_auditor_pack" {
-            // A mounted control is never authority: every event asks again,
-            // and a missing export grant gets Bilimbi's generic denial, not
-            // the facade's auditor-access sentence about source modules.
-            if !self.may(db, scope, crate::EXPORT).await? {
-                self.flash = Some((
-                    StatusKind::Error,
-                    "You do not have permission to do that.".into(),
-                ));
-                return Ok(());
-            }
-            self.reclock(db, scope).await?;
-            let result = match company(scope) {
-                Ok(company) => {
-                    self.pages
-                        .reports
-                        .export_auditor_pack(
-                            db,
-                            scope,
-                            company,
-                            period(&self.query, &self.clock, self.years).to,
-                        )
-                        .await
-                }
-                Err(_) => Err(ReportsError::Unauthorized),
-            };
-            self.flash = Some(match result {
-                Ok(artifact) => {
-                    let message = if artifact.reference.kind == "ledger-pack" {
-                        "Ledger pack generated. Payroll and other source records are excluded. Posted payroll journals are included."
-                    } else {
-                        "Auditor pack generated."
-                    };
-                    self.auditor_pack = Some(artifact.id);
-                    (StatusKind::Success, message.into())
-                }
-                Err(error) => (
-                    StatusKind::Error,
-                    crate::auditor_pack::export_refusal(&error).into(),
-                ),
-            });
-            return Ok(());
+            return self.handle_export_auditor_pack(db, scope).await;
         }
         if kind == "browser_timezone" {
             self.browser_zone = value["timezone"].as_str().map(str::to_owned);
@@ -511,13 +471,13 @@ impl State {
         if let Some(header) = report.and_then(figures::Report::header) {
             export_query.insert("through".into(), header.through_entry_number.to_string());
         }
-        before.push(figures::header(
+        before.push(header::header(
             report,
             self.activity,
             self.pinned().is_some(),
             &export_query,
             self.auditor_pack.as_deref(),
-            self.can_issue,
+            self.can_issue && !(self.view() == "profit-and-loss" && self.dims.is_active()),
         )?);
         if !self.activity {
             let addresses = VIEWS.map(|(view, _)| self.address(view));
@@ -532,11 +492,14 @@ impl State {
                     .collect(),
             })?);
             if self.notices_unavailable {
-                after.push(figures::live_warning()?);
+                after.push(header::live_warning()?);
+            }
+            if let Some(toolbar) = self.render_dimension_toolbar()? {
+                after.push(toolbar);
             }
         }
         if let Some(Err(error)) = &self.loaded {
-            after.push(figures::refusal(error, self.activity)?);
+            after.push(header::refusal(error, self.activity)?);
         }
         if let Some(Ok(report)) = &self.loaded {
             after.extend(report.render(
@@ -548,26 +511,8 @@ impl State {
                 self.framed,
             )?);
         }
-        if let Some((through, _)) = &self.issue_confirm {
-            let warning = match &self.loaded {
-                Some(Ok(figures::Report::CashFlow(cf))) if !cf.ambiguous_entries.is_empty() => {
-                    let nums: Vec<String> = cf
-                        .ambiguous_entries
-                        .iter()
-                        .map(|e| format!("#{}", e.entry_number))
-                        .collect();
-                    Some(format!(
-                        "Warning: compound entries {} have ambiguous cash allocation and leave an unexplained difference.",
-                        nums.join(", ")
-                    ))
-                }
-                _ => None,
-            };
-            after.push(statements::issue_snapshot_dialog(
-                statements::view_label(self.view()),
-                Some(*through),
-                warning.as_deref(),
-            )?);
+        if let Some(dialog) = self.issue_confirm_dialog()? {
+            after.push(dialog);
         }
         let mut flash = NO_FLASH;
         if let Some((kind, text)) = &self.flash {
@@ -611,6 +556,11 @@ impl State {
     fn address(&self, view: &str) -> String {
         let mut query = self.query.clone();
         query.insert("view".into(), view.into());
+        if view != "profit-and-loss" {
+            for key in ["dimension", "values", "untagged", "breakdown"] {
+                query.remove(key);
+            }
+        }
         params::address(PATH, &query)
     }
 }

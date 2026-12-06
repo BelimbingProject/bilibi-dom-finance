@@ -125,7 +125,7 @@ fn italic_line(id: &str, label: &str, values: &[Money], h: &Header) -> Result<Fl
 
 pub(super) fn render_cash_flow(
     r: &CashFlow,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
     display: &DisplayContext,
     framed: bool,
@@ -349,7 +349,7 @@ pub(super) fn render_cash_flow(
 
 pub(super) fn render_changes_in_equity(
     r: &ChangesInEquity,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
     display: &DisplayContext,
     framed: bool,
@@ -601,13 +601,14 @@ pub(super) fn view_label(view: &str) -> &'static str {
     }
 }
 
-pub(super) fn issue_target(
-    view: &str,
+/// The periods a statement view shows: the one asked for, and its comparison
+/// unless the address turns it off.
+pub(super) fn periods_for(
     query: &HashMap<String, String>,
     current: crate::Period,
-) -> Option<crate::Issue> {
+) -> Option<Vec<crate::Period>> {
     let compare = query.get("compare").map(String::as_str);
-    let periods = if compare == Some("none") {
+    Some(if compare == Some("none") {
         vec![current]
     } else {
         let prev = if compare == Some("previous") {
@@ -616,7 +617,15 @@ pub(super) fn issue_target(
             crate::previous_year(current).ok()?
         };
         vec![current, prev]
-    };
+    })
+}
+
+pub(super) fn issue_target(
+    view: &str,
+    query: &HashMap<String, String>,
+    current: crate::Period,
+) -> Option<crate::Issue> {
+    let periods = periods_for(query, current)?;
     Some(match view {
         "profit-and-loss" => crate::Issue::ProfitAndLoss(periods),
         "balance-sheet" => crate::Issue::BalanceSheet(periods.iter().map(|p| p.to).collect()),

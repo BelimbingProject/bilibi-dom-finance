@@ -1,19 +1,18 @@
 //! Presentation of Bilimbi Reports.Web.Figures. Never calculates ledger totals.
-use super::activity::{activity, window};
+use super::activity::activity;
 use super::statements::{render_cash_flow, render_changes_in_equity};
 use super::{render as page_render, PATH};
 use crate::{
     AccountActivity, BalanceSheet, CashFlow, CashPosition, ChangesInEquity, Column, Group, Header,
-    Overview, ProfitAndLoss, ReportsError, Section,
+    Overview, ProfitAndLoss, Section,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
-use bilibi_finance_ledger::{AccountType, MinorUnits, Money, People};
+use bilibi_finance_ledger::{AccountType, MinorUnits, Money, People, NO_VALUE_CHOICE};
 use bilibi_ui::{
-    params, Alert, BackLink, BuiltinColumn, Button, Card, EmptyState, FlexRow, FlexTable, Html,
-    ListColumns, ListState, RecordLink, SectionHeading, StatItem, StatStrip, StatusKind,
-    TableEmpty,
+    params, Alert, BuiltinColumn, Card, EmptyState, FlexRow, FlexTable, Html, ListColumns,
+    ListState, RecordLink, SectionHeading, StatItem, StatStrip, StatusKind, TableEmpty,
 };
 use std::collections::HashMap;
 
@@ -51,7 +50,7 @@ impl Report {
     }
     pub(super) fn render(
         &self,
-        columns: &mut HashMap<&'static str, ListColumns>,
+        columns: &mut HashMap<String, ListColumns>,
         list: &ListState,
         query: &HashMap<String, String>,
         display: &DisplayContext,
@@ -186,160 +185,9 @@ impl Report {
     }
 }
 
-pub(super) fn header(
-    report: Option<&Report>,
-    activity: bool,
-    pinned: bool,
-    query: &HashMap<String, String>,
-    auditor_pack: Option<&str>,
-    can_issue: bool,
-) -> Result<Html> {
-    let mut subtitle = Html::EMPTY;
-    let mut actions = Html::EMPTY;
-    let mut title = "Reports".to_owned();
-    let mut back = Html::EMPTY;
-    let mut account_id = None;
-    if activity {
-        title = "Account entries".into();
-        back = render(BackLink {
-            href: PATH,
-            title: "Reports",
-            ..BackLink::default()
-        })?;
-        if let Some(Report::Activity(a)) = report {
-            title = format!("{} · {}", a.account.name, a.account.code);
-            account_id = Some(a.account.id.to_string());
-            subtitle.push(&Html::text(&format!(
-                "{} · {}",
-                type_label(a.account.account_type),
-                window(a)
-            )));
-            if query.get("closing").is_some_and(|v| v == "excluded") {
-                subtitle.push(&text(
-                    "activity-closing",
-                    " · year-end closing entries left out",
-                    false,
-                )?);
-            }
-        }
-    } else if let Some(header) = report.and_then(Report::header) {
-        subtitle = text(
-            "report-currency",
-            &format!(
-                "{} · Management reports, not audited statements.",
-                header.currency_code
-            ),
-            false,
-        )?;
-        if pinned {
-            subtitle.push(&Html::text(" · figures frozen"));
-        }
-        for (format, label, id) in [
-            ("pdf", "Print", "report-pdf"),
-            ("save", "Save a copy", "report-save"),
-            ("csv", "Export spreadsheet", "report-csv"),
-        ] {
-            let mut params = query.clone();
-            params.insert("format".into(), format.into());
-            actions.push(&render(Button {
-                id,
-                href: &params::address("/finance/reports/export", &params),
-                body: Html::text(label),
-                ..Button::default()
-            })?);
-        }
-        // The shared button has no patch-link variant. A page event changes
-        // only URL/read state, retaining the mounted page just as patch does.
-        actions.push(&render(Button {
-            id: "export-auditor-pack",
-            event: "export_auditor_pack",
-            button_type: "button",
-            body: Html::text("Auditor pack"),
-            ..Button::default()
-        })?);
-        if let Some(artifact) = auditor_pack {
-            actions.push(&render(Button {
-                id: "download-auditor-pack",
-                href: &format!("/finance/reports/auditor-packs/{artifact}"),
-                body: Html::text("Download auditor pack"),
-                ..Button::default()
-            })?);
-        }
-        if can_issue && !matches!(report, Some(Report::Overview(_))) {
-            actions.push(&render(Button {
-                id: "issue-snapshot",
-                event: "open_issue_snapshot",
-                button_type: "button",
-                body: Html::text("Issue snapshot"),
-                ..Button::default()
-            })?);
-        }
-        if pinned {
-            actions.push(&render(Button {
-                id: "unpin-report",
-                event: "unpin",
-                button_type: "button",
-                body: Html::text("Show latest figures"),
-                ..Button::default()
-            })?);
-        }
-    }
-    // Bilimbi shows only the back link above a refused account's empty state.
-    let missing = activity && !matches!(report, Some(Report::Activity(_)));
-    let title_actions = Html::EMPTY;
-    // Back is the header's last action, as on every record page; it stands
-    // alone only when there is no header to hold it.
-    let back = if missing {
-        back
-    } else {
-        actions.push(&back);
-        Html::EMPTY
-    };
-    render(HeaderView {
-        title: &title,
-        subtitle,
-        title_actions,
-        actions,
-        back,
-        account_id: account_id.as_deref(),
-        missing,
-    })
-}
-
-pub(super) fn live_warning() -> Result<Html> {
-    render(Alert {
-        id: "report-live-warning",
-        kind: StatusKind::Warning,
-        body: Html::text("Live updates are off. Reload to see the latest figures."),
-        ..Alert::default()
-    })
-}
-pub(super) fn refusal(error: &ReportsError, activity: bool) -> Result<Html> {
-    let state = match error {
-        ReportsError::Unauthorized => EmptyState::forbidden("view the ledger"),
-        _ if activity => EmptyState::missing(
-            "Account not found",
-            "This company's chart has no such account, or the link's options are not valid.",
-        ),
-        ReportsError::BookNotOpen => EmptyState::missing(
-            "The ledger is not open",
-            "Reports read the company's book, which has not been opened yet.",
-        ),
-        _ => EmptyState::missing(
-            "These figures cannot be shown",
-            "The company or the report options could not be read. Choose another period or reload the page.",
-        ),
-    };
-    render(state.id(if activity {
-        "activity-refusal"
-    } else {
-        "report-refusal"
-    }))
-}
-
 fn overview(
     r: &Overview,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
     query: &HashMap<String, String>,
     display: &DisplayContext,
@@ -408,7 +256,7 @@ fn overview(
             .columns
             .iter()
             .enumerate()
-            .map(|(i, c)| (format!("v{i}"), column_label(c, display))),
+            .map(|(i, c)| (format!("v{i}"), column_label(c, &r.header, display))),
     );
     labels.push(("change".into(), "Change".into()));
     let table = table(
@@ -483,6 +331,45 @@ fn sections(
                     }
                     Column::AsOf { as_of } => {
                         q.insert("to".into(), as_of.to_string());
+                    }
+                    Column::Slice { from, to, slot } => {
+                        q.insert("from".into(), from.to_string());
+                        q.insert("to".into(), to.to_string());
+                        q.insert("closing".into(), "excluded".into());
+                        if let Some(note) = &h.dimensions {
+                            if let (Some(by), Some(column)) =
+                                (&note.view.breakdown, note.columns.get(slot))
+                            {
+                                q.insert("by".into(), by.code.clone());
+                                q.insert(
+                                    "by_value".into(),
+                                    column
+                                        .value_code
+                                        .clone()
+                                        .unwrap_or_else(|| NO_VALUE_CHOICE.into()),
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(note) = &h.dimensions {
+                    // The figure counts only what the narrowing kept.
+                    if let Some(slice) = note.view.filters.first() {
+                        q.insert("dimension".into(), slice.dimension.code.clone());
+                        if !slice.values.is_empty() {
+                            q.insert(
+                                "values".into(),
+                                slice
+                                    .values
+                                    .iter()
+                                    .map(|v| v.code.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(","),
+                            );
+                        }
+                        if slice.include_untagged {
+                            q.insert("untagged".into(), "1".into());
+                        }
                     }
                 }
                 let link = render(RecordLink {
@@ -564,7 +451,7 @@ pub(super) fn statement(
     h: &Header,
     rows: Vec<FlexRow>,
     empty: Option<(&str, &str)>,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
     display: &DisplayContext,
 ) -> Result<Html> {
@@ -585,9 +472,24 @@ pub(super) fn statement(
             h.columns
                 .iter()
                 .enumerate()
-                .map(|(i, c)| (format!("v{i}"), column_label(c, display))),
+                .map(|(i, c)| (format!("v{i}"), column_label(c, h, display))),
         );
-        body.push(&table(id, &labels, rows, title, None, columns, list)?);
+        // A breakdown has a column per value, so its arrangement is its own.
+        let key = h
+            .dimensions
+            .as_ref()
+            .filter(|note| !note.columns.is_empty())
+            .map(|_| {
+                let cols = labels
+                    .iter()
+                    .map(|(key, label)| format!("{key}={label}"))
+                    .collect::<Vec<_>>()
+                    .join("|");
+                format!("{id}:{cols}")
+            });
+        body.push(&table_keyed(
+            id, key, &labels, rows, title, None, columns, list,
+        )?);
     }
     // The unframed FlexTable notch rises above its card. Keep the label
     // outside that card so the shared component can reserve the notch's gap.
@@ -611,19 +513,36 @@ pub(super) fn table(
     rows: Vec<FlexRow>,
     caption: &str,
     empty: Option<EmptyState>,
-    columns: &mut HashMap<&'static str, ListColumns>,
+    columns: &mut HashMap<String, ListColumns>,
+    list: &ListState,
+) -> Result<Html> {
+    table_keyed(id, None, labels, rows, caption, empty, columns, list)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn table_keyed(
+    id: &'static str,
+    key_override: Option<String>,
+    labels: &[(String, String)],
+    rows: Vec<FlexRow>,
+    caption: &str,
+    empty: Option<EmptyState>,
+    columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
 ) -> Result<Html> {
     // Different comparison widths have different columns; each keeps its own arrangement.
-    let key = match (id, labels.len()) {
-        ("profit-and-loss", 2) => "profit-and-loss-single",
-        ("balance-sheet", 2) => "balance-sheet-single",
-        ("cash-position", 2) => "cash-position-single",
-        ("cash-flow", 2) => "cash-flow-single",
-        ("changes-in-equity", 2) => "changes-in-equity-single",
-        _ => id,
-    };
-    if !columns.contains_key(key) {
+    let key = key_override.unwrap_or_else(|| {
+        match (id, labels.len()) {
+            ("profit-and-loss", 2) => "profit-and-loss-single",
+            ("balance-sheet", 2) => "balance-sheet-single",
+            ("cash-position", 2) => "cash-position-single",
+            ("cash-flow", 2) => "cash-flow-single",
+            ("changes-in-equity", 2) => "changes-in-equity-single",
+            _ => id,
+        }
+        .to_owned()
+    });
+    if !columns.contains_key(&key) {
         let builtins = labels
             .iter()
             .map(|(key, label)| {
@@ -638,11 +557,11 @@ pub(super) fn table(
             })
             .collect();
         columns.insert(
-            key,
+            key.clone(),
             ListColumns::mount(id, builtins).map_err(|_| Error::Internal)?,
         );
     }
-    let host = &columns[key];
+    let host = &columns[&key];
     let mut flex = host.flex_columns();
     for c in &mut flex {
         if let Some((_, label)) = labels.iter().find(|(key, _)| *key == c.id) {
@@ -662,7 +581,7 @@ pub(super) fn table(
     render(t)
 }
 
-fn type_label(t: AccountType) -> &'static str {
+pub(super) fn type_label(t: AccountType) -> &'static str {
     match t {
         AccountType::Asset => "Assets",
         AccountType::Liability => "Liabilities",
@@ -671,8 +590,43 @@ fn type_label(t: AccountType) -> &'static str {
         AccountType::Expense => "Expenses",
     }
 }
-fn column_label(c: &Column, display: &DisplayContext) -> String {
+/// What a dimension view kept and split by, in words: "Cost center: Plant A,
+/// No value; by Department".
+pub(crate) fn narrowing_text(note: &crate::DimensionNote) -> String {
+    view_words(&note.view)
+}
+
+pub(super) fn view_words(view: &bilibi_finance_ledger::ViewSummary) -> String {
+    let mut parts: Vec<String> = view
+        .filters
+        .iter()
+        .map(|slice| {
+            let mut kept: Vec<String> = slice.values.iter().map(|v| v.name.clone()).collect();
+            if slice.include_untagged {
+                kept.push(bilibi_finance_ledger::NO_VALUE.to_owned());
+            }
+            format!("{}: {}", slice.dimension.name, kept.join(", "))
+        })
+        .collect();
+    if let Some(by) = &view.breakdown {
+        parts.push(format!("by {}", by.name));
+    }
+    parts.join("; ")
+}
+
+fn column_label(c: &Column, h: &Header, display: &DisplayContext) -> String {
+    if let Column::Period { .. } = c {
+        // The first column of a breakdown is what the others add up to.
+        if h.dimensions.as_ref().is_some_and(|d| !d.columns.is_empty()) {
+            return "Total".into();
+        }
+    }
     match c {
+        Column::Slice { slot, .. } => h
+            .dimensions
+            .as_ref()
+            .and_then(|d| d.columns.get(*slot))
+            .map_or_else(|| "Value".into(), |column| column.name.clone()),
         Column::Period { from, to }
             if *from == from.first_of_month() && *to == from.last_of_month() =>
         {
@@ -725,17 +679,6 @@ pub(super) struct AccountName<'a> {
 pub(super) struct EntryLink {
     pub(super) id: i64,
     pub(super) number: i64,
-}
-#[derive(Template)]
-#[template(path = "header.html")]
-struct HeaderView<'a> {
-    title: &'a str,
-    subtitle: Html,
-    title_actions: Html,
-    actions: Html,
-    back: Html,
-    account_id: Option<&'a str>,
-    missing: bool,
 }
 #[derive(Template)]
 #[template(path = "overview.html")]

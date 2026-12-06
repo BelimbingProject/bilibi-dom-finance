@@ -63,7 +63,9 @@
 //!
 //! Results are plain records; the schema, SQL and validation stay private.
 mod accounts;
+mod agent_operation_schemas;
 mod agent_operations;
+pub use dimensions::with_dimensions as dimension_input_schema;
 mod bank_links;
 mod bookkeeping;
 mod books;
@@ -74,6 +76,7 @@ mod control_operations;
 mod conversion;
 mod currency;
 pub mod dates;
+mod dimension_controls;
 mod dimensions;
 mod duties;
 mod entries;
@@ -91,6 +94,7 @@ mod money;
 mod opening;
 mod opening_csv;
 mod periods;
+use periods::{closing_lines, duties_reopen, Reopen};
 mod postings;
 mod saved_templates;
 mod templates;
@@ -105,12 +109,16 @@ pub use contributions::{
     SUBMIT_JOURNALS, VIEW,
 };
 pub use conversion::OpeningContext;
+pub use dimension_controls::{DimensionControls, Named as DimensionChoice, NO_VALUE_CHOICE};
 pub use dimensions::{
     evaluate_account_rules, parse_dimension_tags, validate_line_dimensions_pure,
-    AccountDimensionRequirement, Dimension, DimensionChange, DimensionRequirement, DimensionRule,
-    DimensionRuleChange, DimensionRuleTarget, DimensionSummary, DimensionValue,
-    DimensionValueChange, LineDimensionAssignment, LineDimensionTag, NewDimension,
-    NewDimensionRule, NewDimensionValue, DEFAULT_RULE_PRIORITY,
+    AccountDimensionRequirement, Dimension, DimensionAccountTotal, DimensionChange,
+    DimensionColumn, DimensionRef, DimensionRequirement, DimensionRule, DimensionRuleChange,
+    DimensionRuleTarget, DimensionSlice, DimensionSummary, DimensionTotals, DimensionTrialBalance,
+    DimensionTrialRow, DimensionValue, DimensionValueChange, DimensionView,
+    LineDimensionAssignment, LineDimensionTag, NewDimension, NewDimensionRule, NewDimensionValue,
+    SliceSummary, TrialFigures, ValueRef, ViewSummary, DEFAULT_RULE_PRIORITY, MAX_SLICE_VALUES,
+    NO_VALUE,
 };
 pub use evidence::EvidencePage;
 pub use exchange_rates::{
@@ -4366,32 +4374,6 @@ pub(crate) fn same_person(one: (i64, Option<i64>), other: (i64, Option<i64>)) ->
         .any(|person| theirs.iter().flatten().any(|other| other == person))
 }
 
-/// Reverses each closed income or expense balance, keeping that balance's
-/// dimension tags, and posts the year's net to retained earnings. That plug
-/// carries no tags: it is not itself a closed balance.
-fn closing_lines(balances: &[periods::ClosingBalance], retained_id: i64) -> Vec<NewLine> {
-    let profit_or_loss: rust_decimal::Decimal = balances.iter().map(|balance| balance.net).sum();
-    let mut lines: Vec<NewLine> = balances
-        .iter()
-        .map(|balance| {
-            side(balance.account_id, -balance.net).tagged(balance.dimensions.iter().copied())
-        })
-        .collect();
-    if !profit_or_loss.is_zero() {
-        lines.push(side(retained_id, profit_or_loss));
-    }
-    lines
-}
-
-/// A positive net is a debit, a negative one a credit.
-fn side(account_id: i64, net: rust_decimal::Decimal) -> NewLine {
-    if net.is_sign_positive() {
-        NewLine::debit(account_id, Money::stored(net))
-    } else {
-        NewLine::credit(account_id, Money::stored(-net))
-    }
-}
-
 async fn fiscal_year(
     client: &dyn bilibi_agent_api::OperationClient,
     tenant: i64,
@@ -4420,43 +4402,6 @@ async fn controlled_view(
             .years
             .len(),
     })
-}
-
-/// The approval exception a reopen records: it overrides a close.
-struct Reopen {
-    action: &'static str,
-    subject_type: &'static str,
-    subject_id: i64,
-    subject: String,
-}
-impl Reopen {
-    fn with_reason<'a>(&self, reason: &'a str) -> duties::Override<'a> {
-        duties::Override {
-            action: self.action,
-            subject_type: self.subject_type,
-            subject_id: self.subject_id,
-            subject: self.subject.clone(),
-            reason,
-        }
-    }
-}
-fn duties_reopen(
-    subject_type: &'static str,
-    label: &str,
-    subject_id: i64,
-    start: Date,
-    end: Date,
-) -> Reopen {
-    Reopen {
-        action: if subject_type == "period" {
-            "period_reopen"
-        } else {
-            "fiscal_year_reopen"
-        },
-        subject_type,
-        subject_id,
-        subject: format!("{label} {start} to {end}"),
-    }
 }
 
 mod party_links;

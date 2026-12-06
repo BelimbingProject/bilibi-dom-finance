@@ -412,6 +412,7 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
                 exclude_closing: true,
                 limit: Some(2),
                 after: None,
+                dimensions: Vec::new(),
             },
         )
         .await?;
@@ -439,6 +440,7 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
                     exclude_closing: true,
                     limit: Some(2),
                     after,
+                    dimensions: Vec::new(),
                 },
             )
             .await?;

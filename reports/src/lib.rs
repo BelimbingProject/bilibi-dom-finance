@@ -29,6 +29,7 @@
 //! company configures in the [`SECTIONS`] setting (see `layout.rs`). Section
 //! headings and account choices are the company's data; a report reads them as
 //! they are when it runs.
+mod activity;
 mod agent_operations;
 mod auditor_pack;
 mod cash_flow;
@@ -38,6 +39,7 @@ mod configuration;
 mod contributions;
 mod controls;
 mod conversion;
+mod dimensional;
 pub use conversion::ConversionPins;
 mod conversion_operations;
 mod conversion_page;
@@ -54,6 +56,7 @@ mod statement;
 mod statement_operations;
 mod web;
 
+pub use activity::{AccountActivity, ActivityEntry, ActivityQuery};
 pub use auditor_pack::AuditorPack;
 pub use bilibi_finance_ledger::{PostingEvent, PostingSubscription};
 pub use cash_flow::{
@@ -70,7 +73,7 @@ pub use statement::{previous_period, previous_year};
 use bilibi_company::WriteError;
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction};
 use bilibi_finance_ledger::{
-    Account, AccountType, Entry, EntryQuery, Ledger, LedgerError, MinorUnits, Money, TotalsQuery,
+    Account, AccountType, Ledger, LedgerError, MinorUnits, Money, TotalsQuery,
 };
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_party_ids::OrganisationId;
@@ -94,8 +97,6 @@ pub const VIEW: &str = "finance.ledger.view";
 const IMPLEMENTATION_VERSION: &str = "3";
 /// A report reads one to four columns.
 const MAX_COLUMNS: usize = 4;
-/// Entries an account's activity lists at a time when no limit is given.
-const DEFAULT_ENTRY_LIMIT: u32 = 100;
 
 inventory::submit! {
     Module {
@@ -264,6 +265,16 @@ pub enum Column {
         #[serde(serialize_with = "as_text")]
         as_of: Date,
     },
+    /// One column of a breakdown by dimension value: the period's figures
+    /// for the lines with the value `Header::dimensions.columns[slot]` names
+    /// (or with no value of the dimension).
+    Slice {
+        #[serde(serialize_with = "as_text")]
+        from: Date,
+        #[serde(serialize_with = "as_text")]
+        to: Date,
+        slot: usize,
+    },
 }
 
 /// What every report names: the company, its book's currency, the last entry
@@ -276,6 +287,18 @@ pub struct Header {
     pub minor_units: MinorUnits,
     pub through_entry_number: i64,
     pub columns: Vec<Column>,
+    /// What the figures were narrowed to and split by, and the names of the
+    /// breakdown's columns (each `Column::Slice` points at one by `slot`).
+    /// Absent when no dimension was used, so such a report reads as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dimensions: Option<DimensionNote>,
+}
+
+/// The dimension view of a report: see [`Header::dimensions`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DimensionNote {
+    pub view: bilibi_finance_ledger::ViewSummary,
+    pub columns: Vec<bilibi_finance_ledger::DimensionColumn>,
 }
 
 /// One account of a report with one amount per column, on its type's natural
@@ -359,53 +382,6 @@ pub struct Overview {
     pub cash: Vec<Money>,
 }
 
-/// Bounds of [`Reports::account_activity`].
-#[derive(Clone, Debug, Default)]
-pub struct ActivityQuery {
-    /// Entry dates, both inclusive.
-    pub from: Option<Date>,
-    pub to: Option<Date>,
-    /// The report's entry number, so the activity lists exactly the entries
-    /// its figure counted.
-    pub through_entry_number: Option<i64>,
-    /// Leaves out year-end closing entries and their reversals, as a profit
-    /// and loss figure does.
-    pub exclude_closing: bool,
-    /// 1 to 500, 100 when absent.
-    pub limit: Option<u32>,
-    /// The `(entry_date, id)` of the last entry already read.
-    pub after: Option<(Date, i64)>,
-}
-/// An entry behind an account's figure, with all its lines and the account's
-/// own debit and credit in it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ActivityEntry {
-    #[serde(flatten)]
-    pub entry: Entry,
-    pub debit: Money,
-    pub credit: Money,
-}
-/// One account's debits and credits over a window and the entries behind
-/// them, in date order. `more` is true when the page came back full; the next
-/// page (which may be empty) is read by passing the last entry's date and id
-/// as `after`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct AccountActivity {
-    pub company_id: i64,
-    pub account: Account,
-    #[serde(serialize_with = "as_optional_text")]
-    pub from: Option<Date>,
-    #[serde(serialize_with = "as_optional_text")]
-    pub to: Option<Date>,
-    pub through_entry_number: i64,
-    pub currency_code: String,
-    pub minor_units: MinorUnits,
-    pub debits: Money,
-    pub credits: Money,
-    pub entries: Vec<ActivityEntry>,
-    pub more: bool,
-}
-
 /// What [`Reports::issue_report`] freezes: a statement with the periods or
 /// dates its live read takes, or the ledger's trial balance as of a date.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -454,6 +430,8 @@ pub(crate) struct Read {
     pub(crate) columns: Vec<Totals>,
     pub(crate) layout: Value,
     pub(crate) cash_defaults: Option<Vec<i64>>,
+    /// Set when the read was narrowed or split by dimension.
+    pub(crate) dimensions: Option<DimensionNote>,
 }
 impl Read {
     pub(crate) fn header(&self, columns: Vec<Column>) -> Header {
@@ -463,6 +441,7 @@ impl Read {
             minor_units: self.minor_units,
             through_entry_number: self.through_entry_number,
             columns,
+            dimensions: self.dimensions.clone(),
         }
     }
     /// One report's sections, each account's section and the unmatched codes.
@@ -623,97 +602,6 @@ impl Reports {
             liabilities: sheet.groups[1].totals.clone(),
             equity: sheet.groups[2].totals.clone(),
             cash,
-        })
-    }
-
-    /// The entries behind one account's figure: the account, its debits and
-    /// credits over the window, and those entries in date order with all
-    /// their lines and the account's own debit and credit in each. Given a
-    /// report's window and `through_entry_number` it lists exactly the
-    /// entries the figure counted, and its debits and credits equal the
-    /// figure. `AccountNotFound` for an account of another company.
-    pub async fn account_activity(
-        &self,
-        db: &bilibi_database::Db,
-        scope: &Scope,
-        company_id: i64,
-        account_id: i64,
-        query: &ActivityQuery,
-    ) -> Result<AccountActivity> {
-        self.authorize(db, scope, company_id, VIEW).await?;
-        let limit = query.limit.unwrap_or(DEFAULT_ENTRY_LIMIT);
-        let account = self
-            .ledger
-            .list_accounts(db, scope, company_id)
-            .await?
-            .into_iter()
-            .find(|account| account.id == account_id && !account.is_group)
-            .ok_or(ReportsError::AccountNotFound)?;
-        let totals = self
-            .ledger
-            .account_totals(
-                db,
-                scope,
-                company_id,
-                &TotalsQuery {
-                    from: query.from,
-                    to: query.to,
-                    through_entry_number: query.through_entry_number,
-                    exclude_closing: query.exclude_closing,
-                },
-            )
-            .await?;
-        let entries = self
-            .ledger
-            .list_entries(
-                db,
-                scope,
-                company_id,
-                &EntryQuery {
-                    from: query.from,
-                    to: query.to,
-                    limit: Some(limit),
-                    after: query.after,
-                    account_id: Some(account.id),
-                    through_entry_number: Some(totals.through_entry_number),
-                    exclude_closing: query.exclude_closing,
-                },
-            )
-            .await?;
-        let (debits, credits) = totals
-            .rows
-            .iter()
-            .find(|row| row.account.id == account.id)
-            .map_or((Money::ZERO, Money::ZERO), |row| (row.debits, row.credits));
-        let more = entries.len() == limit as usize;
-        Ok(AccountActivity {
-            company_id,
-            from: totals.from,
-            to: totals.to,
-            through_entry_number: totals.through_entry_number,
-            currency_code: totals.currency_code,
-            minor_units: totals.minor_units,
-            debits,
-            credits,
-            entries: entries
-                .into_iter()
-                .map(|entry| {
-                    let own = entry
-                        .lines
-                        .iter()
-                        .filter(|line| line.account_id == account.id);
-                    let (debit, credit) = own.fold((Money::ZERO, Money::ZERO), |(d, c), line| {
-                        (d + line.debit, c + line.credit)
-                    });
-                    ActivityEntry {
-                        entry,
-                        debit,
-                        credit,
-                    }
-                })
-                .collect(),
-            account,
-            more,
         })
     }
 
@@ -1031,24 +919,78 @@ impl Reports {
         windows: Vec<TotalsQuery>,
         through: Option<i64>,
     ) -> Result<Read> {
+        self.read_view(client, scope, company_id, windows, through, None)
+            .await
+    }
+
+    /// [`Reports::read`], narrowed and split by `view` when it names a filter
+    /// or a breakdown. With a breakdown the first window's column is followed
+    /// by one column per value (and one for no value), which add up to it.
+    pub(crate) async fn read_view(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        windows: Vec<TotalsQuery>,
+        through: Option<i64>,
+        view: Option<&bilibi_finance_ledger::DimensionView>,
+    ) -> Result<Read> {
+        let view = view.filter(|view| !view.is_empty());
+        if view.is_some_and(|view| view.breakdown.is_some()) && windows.len() != 1 {
+            return Err(ReportsError::Ledger(LedgerError::Invalid(vec![
+                bilibi_finance_ledger::FieldError::new(
+                    "breakdown",
+                    "A breakdown by dimension shows one period; ask for one period.",
+                ),
+            ])));
+        }
         let mut through = through;
         let mut book = None;
-        let mut columns = Vec::with_capacity(windows.len());
+        let mut note = None;
+        let mut columns: Vec<Totals> = Vec::with_capacity(windows.len());
         for mut window in windows {
             window.through_entry_number = through;
+            let Some(view) = view else {
+                let totals = self
+                    .ledger
+                    .account_totals_on(client, scope, company_id, &window)
+                    .await?;
+                through = Some(totals.through_entry_number);
+                columns.push(
+                    totals
+                        .rows
+                        .iter()
+                        .map(|row| (row.account.id, (row.debits, row.credits)))
+                        .collect(),
+                );
+                book.get_or_insert((totals.currency_code, totals.minor_units));
+                continue;
+            };
             let totals = self
                 .ledger
-                .account_totals_on(client, scope, company_id, &window)
+                .account_totals_by_dimension_on(client, scope, company_id, &window, view)
                 .await?;
             through = Some(totals.through_entry_number);
-            columns.push(
-                totals
-                    .rows
+            let mut whole: Totals = Default::default();
+            let mut parts: Vec<Totals> = vec![Default::default(); totals.columns.len()];
+            for row in &totals.rows {
+                let entry = whole.entry(row.account.id).or_default();
+                *entry = (entry.0 + row.debits, entry.1 + row.credits);
+                if let Some(slot) = totals
+                    .columns
                     .iter()
-                    .map(|row| (row.account.id, (row.debits, row.credits)))
-                    .collect(),
-            );
+                    .position(|column| column.value_id == row.value_id)
+                {
+                    parts[slot].insert(row.account.id, (row.debits, row.credits));
+                }
+            }
+            columns.push(whole);
+            columns.extend(parts);
             book.get_or_insert((totals.currency_code, totals.minor_units));
+            note = Some(DimensionNote {
+                view: totals.view,
+                columns: totals.columns,
+            });
         }
         let (currency_code, minor_units) = book.ok_or(ReportsError::InvalidOption)?;
         let accounts = self
@@ -1101,6 +1043,7 @@ impl Reports {
             columns,
             layout,
             cash_defaults,
+            dimensions: note,
         })
     }
 
@@ -1233,14 +1176,4 @@ fn as_text<T: std::fmt::Display, S: serde::Serializer>(
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     serializer.collect_str(value)
-}
-
-fn as_optional_text<T: std::fmt::Display, S: serde::Serializer>(
-    value: &Option<T>,
-    serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    match value {
-        Some(value) => serializer.collect_str(value),
-        None => serializer.serialize_none(),
-    }
 }
