@@ -1040,6 +1040,7 @@ impl InvoiceDelivery {
                     .ok_or(Error::NotFound)?;
                 if old["document_id"].is_null()
                     && old["status"] == "delivered"
+                    && old["waiting_reason"] != "Waiting for all delivery lines."
                     && old["waiting_reason"] != reason
                 {
                     let tenant = scope.tenant();

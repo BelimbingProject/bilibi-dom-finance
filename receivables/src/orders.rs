@@ -245,7 +245,10 @@ impl Subscribe for Orders {
                             "SELECT to_jsonb(d) FROM finance_receivables_sales_deliveries d \
                              WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.order_id=$3 \
                                AND d.document_id IS NULL AND d.status='delivered' \
-                               AND d.waiting_reason <> 'Waiting for all delivery lines.'",
+                               AND d.waiting_reason <> 'Waiting for all delivery lines.' \
+                               AND (SELECT count(*) FROM finance_receivables_sales_delivery_parts p \
+                                    WHERE p.tenant_id=d.tenant_id AND p.company_id=d.company_id \
+                                      AND p.sales_delivery_id=d.id) = d.part_count",
                             &[&tenant, &s.company_id, &s.order_id],
                         )
                         .await?;
@@ -368,6 +371,10 @@ impl InvoiceOrders {
                      JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id \
                        AND c.deleted_at IS NULL AND c.status<>'archived' \
                      WHERE d.tenant_id=$1 AND d.status='delivered' AND d.document_id IS NULL \
+                       AND d.waiting_reason <> 'Waiting for all delivery lines.' \
+                       AND (SELECT count(*) FROM finance_receivables_sales_delivery_parts p \
+                            WHERE p.tenant_id=d.tenant_id AND p.company_id=d.company_id \
+                              AND p.sales_delivery_id=d.id) = d.part_count \
                      ORDER BY d.attempted_at NULLS FIRST, d.id LIMIT 100",
                     &[&scope.tenant()],
                 )
@@ -405,7 +412,23 @@ impl InvoiceOrders {
             )
             .await?
             .ok_or(Error::NotFound)?;
-            if old["document_id"].is_number() || old["status"] != "delivered" {
+            if old["document_id"].is_number()
+                || old["status"] != "delivered"
+                || old["waiting_reason"] == "Waiting for all delivery lines."
+            {
+                continue;
+            }
+            let part_count = old["part_count"].as_i64().ok_or(Error::Internal)?;
+            let arrived_parts: i64 = tx
+                .sql()
+                .query_one(
+                    "SELECT count(*) FROM finance_receivables_sales_delivery_parts \
+                     WHERE tenant_id=$1 AND company_id=$2 AND sales_delivery_id=$3",
+                    &[&scope.tenant(), &company, &id],
+                )
+                .await?
+                .get(0);
+            if arrived_parts != part_count {
                 continue;
             }
             if let Some(job) = old["job_id"].as_i64() {
