@@ -125,22 +125,34 @@ impl AdvancesTab {
         };
         let mut summary = ErrorSummary::new("payables-advance-errors");
         let mut has_summary = false;
+        let mut alerts = Vec::new();
         for (path, msgs) in &d.errors {
-            let (el, label) = match path.as_str() {
-                "vendor_id" => ("payables-advance-vendor", "Supplier"),
-                "payment_date" => ("payables-advance-date", "Payment date"),
-                "currency_code" => ("payables-advance-currency", "Currency"),
-                "exchange_rate" => ("payables-advance-rate", "Exchange rate"),
-                "amount" => ("payables-advance-amount", "Amount"),
-                "paid_from_account_id" => ("payables-advance-paid-from", "Paid from account"),
-                "prepayment_account_id" => ("payables-advance-account", "Supplier advance account"),
-                "reference" => ("payables-advance-reference", "Reference"),
-                "description" => ("payables-advance-description", "Description"),
-                _ => continue,
+            let mapped = match path.as_str() {
+                "vendor_id" => Some(("payables-advance-vendor", "Supplier")),
+                "payment_date" => Some(("payables-advance-date", "Payment date")),
+                "currency_code" => Some(("payables-advance-currency", "Currency")),
+                "exchange_rate" => Some(("payables-advance-rate", "Exchange rate")),
+                "amount" => Some(("payables-advance-amount", "Amount")),
+                "paid_from_account_id" => Some(("payables-advance-paid-from", "Paid from account")),
+                "prepayment_account_id" => {
+                    Some(("payables-advance-account", "Supplier advance account"))
+                }
+                "reference" => Some(("payables-advance-reference", "Reference")),
+                "description" => Some(("payables-advance-description", "Description")),
+                _ => None,
             };
-            for msg in msgs {
-                summary.push(el, error_sentence(label, msg));
-                has_summary = true;
+            match mapped {
+                Some((el, label)) => {
+                    for msg in msgs {
+                        summary.push(el, error_sentence(label, msg));
+                        has_summary = true;
+                    }
+                }
+                None => {
+                    for msg in msgs {
+                        alerts.push(f::alert_sentence(path, msg));
+                    }
+                }
             }
         }
         let mut body = if has_summary {
@@ -156,12 +168,12 @@ impl AdvancesTab {
                 body: Html::text(notice),
             })?);
         }
-        if let Some(base) = d.errors.get("base") {
+        if !alerts.is_empty() {
             body.push(&render(Alert {
                 id: "payables-advance-base-error",
                 kind: StatusKind::Error,
                 class: "mb-3",
-                body: Html::text(&base.join(" ")),
+                body: Html::text(&alerts.join(" ")),
             })?);
         }
 

@@ -154,6 +154,30 @@ impl ReadHandler for ReadOpenSummary {
 }
 
 impl WritePrepayment {
+    fn date_field(self) -> &'static str {
+        match self {
+            Self::Record => "deposit_date",
+            Self::Allocate => "allocation_date",
+            Self::Reverse | Self::ReverseAllocation => "reversal_date",
+        }
+    }
+
+    fn failure(self, e: R) -> bilibi_agent_api::Error {
+        let e = match e {
+            R::Ledger(bilibi_finance_ledger::LedgerError::Invalid(mut es)) => {
+                let date_field = self.date_field();
+                for err in &mut es {
+                    if err.field == "entry_date" {
+                        err.field = date_field;
+                    }
+                }
+                R::Ledger(bilibi_finance_ledger::LedgerError::Invalid(es))
+            }
+            other => other,
+        };
+        failure(e, "allocations")
+    }
+
     fn summary(self) -> &'static str {
         match self {
             Self::Record => {
@@ -277,7 +301,7 @@ impl WriteHandler for WritePrepayment {
             let review = self
                 .review(client, scope, input)
                 .await
-                .map_err(|e| failure(e, "allocations"))?;
+                .map_err(|e| self.failure(e))?;
             fence(
                 client,
                 &json!({"action": self.summary(), "input": input, "review": review}),
@@ -295,11 +319,11 @@ impl WriteHandler for WritePrepayment {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = req_id(input, "company_id").map_err(|e| failure(e, "allocations"))?;
+            let company = req_id(input, "company_id").map_err(|e| self.failure(e))?;
             let review = self
                 .review(tx.sql(), scope, input)
                 .await
-                .map_err(|e| failure(e, "allocations"))?;
+                .map_err(|e| self.failure(e))?;
             fence(
                 tx.sql(),
                 &json!({"action": self.summary(), "input": input, "review": review}),
@@ -311,37 +335,34 @@ impl WriteHandler for WritePrepayment {
                     let record = service
                         .record_prepayment_on(tx, scope, company, input)
                         .await
-                        .map_err(|e| failure(e, "allocations"))?;
+                        .map_err(|e| self.failure(e))?;
                     let path = format!("{}/{}", crate::web::DEPOSITS, record.id);
                     json!({"record": record, "path": path})
                 }
                 Self::Reverse => {
-                    let id =
-                        req_id(input, "prepayment_id").map_err(|e| failure(e, "allocations"))?;
+                    let id = req_id(input, "prepayment_id").map_err(|e| self.failure(e))?;
                     let record = service
                         .reverse_prepayment_on(tx, scope, company, id, input)
                         .await
-                        .map_err(|e| failure(e, "allocations"))?;
+                        .map_err(|e| self.failure(e))?;
                     let path = format!("{}/{}", crate::web::DEPOSITS, record.id);
                     json!({"record": record, "path": path})
                 }
                 Self::Allocate => {
-                    let id =
-                        req_id(input, "prepayment_id").map_err(|e| failure(e, "allocations"))?;
+                    let id = req_id(input, "prepayment_id").map_err(|e| self.failure(e))?;
                     let (allocation, prepayment) = service
                         .allocate_prepayment_on(tx, scope, company, id, input)
                         .await
-                        .map_err(|e| failure(e, "allocations"))?;
+                        .map_err(|e| self.failure(e))?;
                     let path = format!("{}/{}", crate::web::DEPOSITS, prepayment.id);
                     json!({"record": allocation, "prepayment": prepayment, "path": path})
                 }
                 Self::ReverseAllocation => {
-                    let id =
-                        req_id(input, "allocation_id").map_err(|e| failure(e, "allocations"))?;
+                    let id = req_id(input, "allocation_id").map_err(|e| self.failure(e))?;
                     let (allocation, prepayment) = service
                         .reverse_prepayment_allocation_on(tx, scope, company, id, input)
                         .await
-                        .map_err(|e| failure(e, "allocations"))?;
+                        .map_err(|e| self.failure(e))?;
                     let path = format!("{}/{}", crate::web::DEPOSITS, prepayment.id);
                     json!({"record": allocation, "prepayment": prepayment, "path": path})
                 }

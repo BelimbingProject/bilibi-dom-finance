@@ -92,7 +92,6 @@ impl AdvancesTab {
                     ("amount", "Amount"),
                     ("remaining", "Remaining"),
                     ("status", "Status"),
-                    ("actions", ""),
                 ],
                 &["amount", "remaining"],
             )?,
@@ -372,6 +371,12 @@ impl AdvancesTab {
             let mut row = FlexRow::new(p.id.to_string());
             row.dom_id = Some(format!("payables-advance-{}", p.id));
             row.label = Some(subject.clone());
+            row.actions = RecordActions::row(
+                &format!("payables-advance-row-actions-{}", p.id),
+                &subject,
+                row_actions,
+            )
+            .map_err(|_| Error::Internal)?;
             row = row
                 .slot(
                     "number",
@@ -395,16 +400,7 @@ impl AdvancesTab {
                 )
                 .slot("amount", render(Tabular { text: amount })?)
                 .slot("remaining", render(Tabular { text: remaining })?)
-                .slot("status", advance_status(&p.status)?)
-                .slot(
-                    "actions",
-                    RecordActions::row(
-                        &format!("payables-advance-row-actions-{}", p.id),
-                        &subject,
-                        row_actions,
-                    )
-                    .map_err(|_| Error::Internal)?,
-                );
+                .slot("status", advance_status(&p.status)?);
             rows.push(row);
         }
 
@@ -413,6 +409,7 @@ impl AdvancesTab {
                 .phone_columns(&["party", "remaining", "status"]);
         table.event = "advances_grid";
         table.caption = "Supplier advances";
+        table.actions = can_post;
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();

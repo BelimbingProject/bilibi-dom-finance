@@ -227,6 +227,7 @@ impl AdvancePage {
         .phone_columns(&["bills", "amount", "status"]);
         table.event = "allocations_grid";
         table.caption = "Allocations to bills";
+        table.actions = self.can_post && p.allocations.iter().any(|a| a.reversal.is_none());
         table.framed = false;
         table.zoom = self.allocations_cols.zoom;
         table.suggestions = self.allocations_cols.flex_suggestions();
@@ -303,6 +304,7 @@ impl AdvancePage {
         };
         let mut row = FlexRow::new(a.id.to_string());
         row.dom_id = Some(format!("payables-advance-allocation-{}", a.id));
+        row.actions = action_html;
         Ok(row
             .cell("number", Cell::text(format!("#{}", a.allocation_number)))
             .cell("date", Cell::text(dates::display_text(&a.allocation_date)))
@@ -313,8 +315,7 @@ impl AdvancePage {
                 "entry",
                 EntryLink::named(a.entry_id, &format!("Allocation #{}", a.allocation_number))?,
             )
-            .slot("status", status_html)
-            .slot("actions", action_html))
+            .slot("status", status_html))
     }
 
     fn header_actions(&self, p: &Prepayment, subject: &str) -> Result<Html> {

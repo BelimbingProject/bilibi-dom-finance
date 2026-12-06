@@ -82,7 +82,6 @@ impl AdvancePage {
                 ("fx", "Realized FX"),
                 ("entry", "Journal"),
                 ("status", "Status"),
-                ("actions", ""),
             ]
             .into_iter()
             .map(|(id, label)| {

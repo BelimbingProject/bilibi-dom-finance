@@ -460,43 +460,27 @@ impl DepositsTab {
         flash: &Flash,
     ) -> Result<Html> {
         let val = |k: &str| draft.values.get(k).map(String::as_str).unwrap_or("");
-        let labels = vec![
+        let labels: Vec<_> = [
+            ("customer_id", "Customer"),
+            ("deposit_date", "Deposit date"),
+            ("currency_code", "Currency"),
+            ("rate_type", "Rate type"),
+            ("exchange_rate", "Exchange rate"),
+            ("amount", "Amount"),
+            ("deposit_account_id", "Deposited to"),
+            ("prepayment_account_id", "Customer deposit account"),
+            ("reference", "Reference"),
+            ("description", "Description"),
+        ]
+        .into_iter()
+        .map(|(k, label)| {
             (
-                "customer_id".to_owned(),
-                "receivables-deposit-customer_id".to_owned(),
-                "Customer".to_owned(),
-            ),
-            (
-                "deposit_date".to_owned(),
-                "receivables-deposit-deposit_date".to_owned(),
-                "Deposit date".to_owned(),
-            ),
-            (
-                "currency_code".to_owned(),
-                "receivables-deposit-currency_code".to_owned(),
-                "Currency".to_owned(),
-            ),
-            (
-                "exchange_rate".to_owned(),
-                "receivables-deposit-exchange_rate".to_owned(),
-                "Exchange rate".to_owned(),
-            ),
-            (
-                "amount".to_owned(),
-                "receivables-deposit-amount".to_owned(),
-                "Amount".to_owned(),
-            ),
-            (
-                "deposit_account_id".to_owned(),
-                "receivables-deposit-deposit_account_id".to_owned(),
-                "Deposited to".to_owned(),
-            ),
-            (
-                "prepayment_account_id".to_owned(),
-                "receivables-deposit-prepayment_account_id".to_owned(),
-                "Customer deposit account".to_owned(),
-            ),
-        ];
+                k.to_owned(),
+                format!("receivables-deposit-{k}"),
+                label.to_owned(),
+            )
+        })
+        .collect();
         let mut fields = render(draft.errors.summary("deposit-errors", &labels))?;
         let customer_choices: Vec<Choice> = customers
             .iter()

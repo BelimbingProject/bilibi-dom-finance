@@ -50,59 +50,66 @@ impl AdvancePage {
                 };
                 let mut summary = ErrorSummary::new("payables-advance-alloc-errors");
                 let mut has_summary = false;
+                let mut alerts = Vec::new();
                 for (path, msgs) in errors {
-                    let (el, label): (String, String) = match path.as_str() {
-                        "base" => continue,
-                        "allocation_date" => (
+                    let mapped: Option<(String, String)> = match path.as_str() {
+                        "allocation_date" => Some((
                             "payables-advance-alloc-date".into(),
                             "Allocation date".into(),
-                        ),
-                        "allocations" => ("payables-advance-alloc-bills".into(), "Allocations".into()),
-                        "prepayment_id" => ("payables-advance-alloc-bills".into(), "Advance".into()),
-                        "reference" => (
+                        )),
+                        "allocations" => {
+                            Some(("payables-advance-alloc-bills".into(), "Allocations".into()))
+                        }
+                        "reference" => Some((
                             "payables-advance-alloc-reference".into(),
                             "Reference".into(),
-                        ),
-                        "description" => (
+                        )),
+                        "description" => Some((
                             "payables-advance-alloc-description".into(),
                             "Description".into(),
-                        ),
-                        other => {
-                            if let Some((idx_str, field)) =
-                                other.strip_prefix("allocations.").and_then(|r| r.split_once('.'))
-                            {
-                                if let Some(&doc_id) =
-                                    idx_str.parse::<usize>().ok().and_then(|i| doc_ids.get(i))
-                                {
-                                    let bill_short = self.bill_short_label(doc_id);
-                                    let label = if field == "amount" {
-                                        format!("Amount for {bill_short}")
-                                    } else {
-                                        bill_short
-                                    };
-                                    (format!("payables-advance-alloc-bill-{doc_id}"), label)
-                                } else {
-                                    ("payables-advance-alloc-bills".into(), "Allocations".into())
-                                }
-                            } else {
-                                ("payables-advance-alloc-bills".into(), "Allocations".into())
+                        )),
+                        other => other
+                            .strip_prefix("allocations.")
+                            .and_then(|r| r.split_once('.'))
+                            .and_then(|(idx_str, field)| {
+                                idx_str
+                                    .parse::<usize>()
+                                    .ok()
+                                    .and_then(|i| doc_ids.get(i))
+                                    .map(|&doc_id| {
+                                        let bill_short = self.bill_short_label(doc_id);
+                                        let label = if field == "amount" {
+                                            format!("Amount for {bill_short}")
+                                        } else {
+                                            bill_short
+                                        };
+                                        (format!("payables-advance-alloc-bill-{doc_id}"), label)
+                                    })
+                            }),
+                    };
+                    match mapped {
+                        Some((el, label)) => {
+                            for m in msgs {
+                                summary.push(el.as_str(), error_sentence(&label, m));
+                                has_summary = true;
                             }
                         }
-                    };
-                    for m in msgs {
-                        summary.push(el.as_str(), error_sentence(&label, m));
-                        has_summary = true;
+                        None => {
+                            for m in msgs {
+                                alerts.push(f::alert_sentence(path, m));
+                            }
+                        }
                     }
                 }
                 if has_summary {
                     body.push(&render(summary)?);
                 }
-                if let Some(base) = errors.get("base") {
+                if !alerts.is_empty() {
                     body.push(&render(Alert {
                         id: "payables-advance-alloc-base-error",
                         kind: StatusKind::Error,
                         class: "mb-3",
-                        body: Html::text(&base.join(" ")),
+                        body: Html::text(&alerts.join(" ")),
                     })?);
                 }
                 let rem_display = format!(
@@ -302,6 +309,35 @@ impl AdvancePage {
         notice: Option<&str>,
     ) -> Result<Html> {
         let mut body = Html::EMPTY;
+        let summary_id = format!("{modal_id}-errors");
+        let date_id = format!("{modal_id}-date");
+        let reason_id = format!("{modal_id}-reason");
+        let mut summary = ErrorSummary::new(&summary_id);
+        let mut has_summary = false;
+        let mut alerts = Vec::new();
+        for (path, msgs) in errors {
+            let mapped = match path.as_str() {
+                "reversal_date" => Some((date_id.as_str(), "Reversal date")),
+                "reason" => Some((reason_id.as_str(), "Reason")),
+                _ => None,
+            };
+            match mapped {
+                Some((el, label)) => {
+                    for m in msgs {
+                        summary.push(el, error_sentence(label, m));
+                        has_summary = true;
+                    }
+                }
+                None => {
+                    for m in msgs {
+                        alerts.push(f::alert_sentence(path, m));
+                    }
+                }
+            }
+        }
+        if has_summary {
+            body.push(&render(summary)?);
+        }
         if let Some(n) = notice {
             body.push(&render(Alert {
                 id: &format!("{modal_id}-notice"),
@@ -310,12 +346,12 @@ impl AdvancePage {
                 body: Html::text(n),
             })?);
         }
-        if let Some(base) = errors.get("base") {
+        if !alerts.is_empty() {
             body.push(&render(Alert {
                 id: &format!("{modal_id}-base"),
                 kind: StatusKind::Error,
                 class: "mb-3",
-                body: Html::text(&base.join(" ")),
+                body: Html::text(&alerts.join(" ")),
             })?);
         }
         let field_err = |k: &str, label: &str| -> Vec<String> {
