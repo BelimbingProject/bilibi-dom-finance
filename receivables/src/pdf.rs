@@ -167,17 +167,30 @@ impl Receivables {
                 .ok_or(ReceivableError::Pdf("currency_units"))?;
             let row = client
                 .query_one(
-                    "SELECT COALESCE((
-                       SELECT sum(a.cash_received) FROM finance_receivables_allocations a
-                       JOIN finance_receivables_payments p ON p.id=a.payment_id
-                         AND p.tenant_id=$1 AND p.company_id=$2
-                       WHERE a.tenant_id=$1 AND a.company_id=$2 AND a.document_id=$3
-                         AND p.payment_date<=$4::text::date AND NOT EXISTS (
-                           SELECT 1 FROM finance_receivables_payment_reversals r
-                           WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.payment_id=p.id
-                             AND r.reversal_date<=$4::text::date
-                         )
-                     ),0)::text,
+                    "SELECT (
+                       COALESCE((
+                         SELECT sum(a.cash_received) FROM finance_receivables_allocations a
+                         JOIN finance_receivables_payments p ON p.id=a.payment_id
+                           AND p.tenant_id=$1 AND p.company_id=$2
+                         WHERE a.tenant_id=$1 AND a.company_id=$2 AND a.document_id=$3
+                           AND p.payment_date<=$4::text::date AND NOT EXISTS (
+                             SELECT 1 FROM finance_receivables_payment_reversals r
+                             WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.payment_id=p.id
+                               AND r.reversal_date<=$4::text::date
+                           )
+                       ), 0)
+                       + COALESCE((
+                         SELECT sum(l.amount) FROM finance_receivables_prepayment_allocation_lines l
+                         JOIN finance_receivables_prepayment_allocations a ON a.id=l.allocation_id
+                           AND a.tenant_id=$1 AND a.company_id=$2
+                         WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.document_id=$3
+                           AND a.allocation_date<=$4::text::date AND NOT EXISTS (
+                             SELECT 1 FROM finance_receivables_prepayment_allocation_reversals r
+                             WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.allocation_id=a.id
+                               AND r.reversal_date<=$4::text::date
+                           )
+                       ), 0)
+                     )::text,
                      finance_receivables_residual(
                        $1,$2,$3,$4::text::date,9223372036854775807,9223372036854775807
                      )::text",

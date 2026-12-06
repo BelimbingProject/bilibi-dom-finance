@@ -56,6 +56,16 @@ impl Deposit {
                 "deposit-allocate-form".to_owned(),
                 "Deposit".to_owned(),
             ),
+            (
+                "realized_fx_gain_account_id".to_owned(),
+                "deposit-allocate-form".to_owned(),
+                "Realized FX gain account".to_owned(),
+            ),
+            (
+                "realized_fx_loss_account_id".to_owned(),
+                "deposit-allocate-form".to_owned(),
+                "Realized FX loss account".to_owned(),
+            ),
         ];
         for (idx, &doc_id) in draft.doc_ids.iter().enumerate() {
             let inv_ref = self
@@ -206,6 +216,11 @@ impl Deposit {
                 "receivables-reverse-reason".to_owned(),
                 "Reason".to_owned(),
             ),
+            (
+                "prepayment_id".to_owned(),
+                "deposit-reverse-form".to_owned(),
+                "Deposit".to_owned(),
+            ),
         ];
         let mut fields = render(errors.summary("deposit-reverse-errors", &labels))?;
         fields.push(&render(
@@ -281,6 +296,11 @@ impl Deposit {
                 "reason".to_owned(),
                 "receivables-alloc-rev-reason".to_owned(),
                 "Reason".to_owned(),
+            ),
+            (
+                "allocation_id".to_owned(),
+                "deposit-alloc-reverse-form".to_owned(),
+                "Allocation".to_owned(),
             ),
         ];
         let mut fields = render(errors.summary("alloc-reverse-errors", &labels))?;
