@@ -448,6 +448,10 @@ pub(crate) enum LineTarget {
     Journal,
 }
 
+/// Lines at which a transaction's own new rows are analyzed before it reads
+/// them again (see [`insert_lines`]).
+const BULK_LINES: usize = 1_000;
+
 /// Inserts every line of an entry or journal in one round trip and its
 /// dimension tags in one round trip, returning `(line_id, audit_json)` pairs
 /// and dimension `Change` records.
@@ -544,6 +548,19 @@ pub(crate) async fn insert_lines(
             dimensions::insert_journal_lines(client, tenant, company_id, &tagged).await?
         }
     };
+    if count >= BULK_LINES {
+        // Rows written in this transaction have no statistics yet, so
+        // PostgreSQL plans every later read of them as if there were one row
+        // (a nested loop over thousands of lines took minutes). Gathering
+        // them once keeps the rest of the transaction's reads indexed.
+        let tags = match target {
+            LineTarget::Entry => "finance_ledger_entry_line_dimensions",
+            LineTarget::Journal => "finance_ledger_journal_line_dimensions",
+        };
+        client
+            .execute(&format!("ANALYZE {table}, {tags}"), &[])
+            .await?;
+    }
     Ok((lines, dimension_changes))
 }
 

@@ -50,6 +50,7 @@ WALKTHROUGHS=(
   'dimensions|dimensions|'
   'dimension-reports|dimension-reports|'
   'opening-stages|opening-stages|'
+  'opening-capacity|opening-capacity|'
   'multi-currency-journals|multi-currency-journals|'
   'multi-currency-receivables|multi-currency-receivables|'
   'conversion|conversion|||slow'

@@ -47,7 +47,12 @@ pub(crate) async fn enforce(
     let values = store::list_values_by_ids(client, tenant, company_id, &value_ids)
         .await
         .map_err(persisted)?;
-    Ok(validate_tagged_lines_pure(&dimensions, &values, &rules, lines))
+    Ok(validate_tagged_lines_pure(
+        &dimensions,
+        &values,
+        &rules,
+        lines,
+    ))
 }
 
 pub(crate) async fn insert_entry_lines(
@@ -197,14 +202,17 @@ async fn load(
                         a.dimension_id, a.dimension_value_id AS value_id, \
                         d.code AS dimension_code, d.name AS dimension_name, \
                         v.code AS value_code, v.name AS value_name \
-                 FROM {assignments} a \
-                 JOIN {lines} l ON l.id = a.{line_column} AND l.company_id = a.company_id \
+                 FROM {lines} l \
+                 CROSS JOIN LATERAL ( \
+                     SELECT x.dimension_id, x.dimension_value_id FROM {assignments} x \
+                     WHERE x.{line_column} = l.id AND x.company_id = l.company_id \
+                       AND x.tenant_id = $1 OFFSET 0) a \
                  JOIN finance_ledger_dimensions d \
-                   ON d.id = a.dimension_id AND d.company_id = a.company_id \
+                   ON d.id = a.dimension_id AND d.company_id = l.company_id \
                  JOIN finance_ledger_dimension_values v \
                    ON v.id = a.dimension_value_id AND v.dimension_id = a.dimension_id \
-                  AND v.company_id = a.company_id \
-                 WHERE a.tenant_id = $1 AND l.{parent_column} = ANY($2) \
+                  AND v.company_id = l.company_id \
+                 WHERE l.tenant_id = $1 AND l.{parent_column} = ANY($2) \
                  ORDER BY l.{parent_column}, l.line_number, d.code"
             ),
             &[&tenant, &parent_ids],
