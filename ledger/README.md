@@ -306,7 +306,7 @@ After `source_id,account_code,debit,credit` the header may add one `dimension:<d
 
 ### Staged opening balances
 
-For more than 500 rows (up to 20 batches of 500, 10,000 rows) stage the source in batches, check it as a whole and submit it once. The same flow is on the Opening balances page's **Long trial balance** card and in four contracts, all needing `finance.ledger.journals.submit` (the read needs `finance.ledger.view`):
+For more than 500 rows (up to 20 batches of 500, 10,000 rows) stage the source in batches, check it as a whole and submit it once. Approving the 10,000-row journal posts every line and tag in seconds (`opening-capacity` walkthrough). The same flow is on the Opening balances page's **Long trial balance** card and in four contracts, all needing `finance.ledger.journals.submit` (the read needs `finance.ledger.view`):
 
 | Operation | What it does |
 |---|---|
