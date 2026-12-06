@@ -573,10 +573,6 @@ impl Ledger {
         contra_id: i64,
     ) -> Result<Contra> {
         authorize_on(client, scope, company_id, VIEW).await?;
-        let (ar, ap) = sides()?;
-        // Require view on subledgers as well so cross-module visibility holds.
-        let _ = ar.list_open_parties(client, scope, company_id).await?;
-        let _ = ap.list_open_parties(client, scope, company_id).await?;
         let row = client
             .query_opt(
                 &format!("{CONTRA_SELECT} WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.id=$3"),

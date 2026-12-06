@@ -31,7 +31,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         default_page_size: 25,
         filters: BTreeMap::from([(
             "status".into(),
-            Filter::one_of(&["all", "active", "reversed"], "all"),
+            Filter::one_of(&["all", "posted", "reversed"], "all"),
         )]),
         omit_defaults: true,
         ..ListSpec::default()
@@ -66,7 +66,6 @@ pub(super) struct Contras {
     can_post: bool,
     pub(super) company_name: String,
     dropped: Option<String>,
-    party_param: Option<String>,
 }
 
 impl Contras {
@@ -97,7 +96,6 @@ impl Contras {
             can_post: false,
             company_name: String::new(),
             dropped: query.get(bilibi_records::DROP_PARAM).cloned(),
-            party_param: query.get("party").cloned(),
         })
     }
 
@@ -288,12 +286,6 @@ impl Contras {
                 }
                 Err(refusal) => self.flash.error(refusal.message()),
             }
-            return Ok(());
-        }
-        if let Some(raw) = self.party_param.take() {
-            if let Some((kind, id)) = Self::parse_party_key(&raw) {
-                self.open_dialog(db, scope, Some((kind, id)), None).await?;
-            }
         }
         Ok(())
     }
@@ -334,7 +326,7 @@ impl Contras {
         for _ in 0..20 {
             let mut input = json!({"page_size": 100});
             if let Some(status) = self.list.filters.get("status").map(String::as_str) {
-                if matches!(status, "active" | "reversed") {
+                if matches!(status, "posted" | "reversed") {
                     input["status"] = json!(status);
                 }
             }
@@ -573,7 +565,7 @@ impl Contras {
                     status,
                     vec![
                         Choice::new("All statuses", "all"),
-                        Choice::new("Posted", "active"),
+                        Choice::new("Posted", "posted"),
                         Choice::new("Reversed", "reversed"),
                     ],
                 ),
@@ -639,7 +631,6 @@ impl LiveState<Scope, Error> for Contras {
                     self.list =
                         ListState::parse(query, SPEC.clone()).map_err(|_| Error::Invalid)?;
                     self.dropped = query.get(bilibi_records::DROP_PARAM).cloned();
-                    self.party_param = query.get("party").cloned();
                 }
                 LiveInput::Refresh => {}
                 LiveInput::Event(payload) => {

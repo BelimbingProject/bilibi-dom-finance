@@ -45,6 +45,7 @@ pub(super) struct Bill {
     settlements_cols: ListColumns,
     payments: Vec<Value>,
     can_contra: bool,
+    contra_party: Option<String>,
 }
 
 impl Bill {
@@ -116,6 +117,7 @@ impl Bill {
             )?,
             payments: Vec::new(),
             can_contra: false,
+            contra_party: None,
         })
     }
 
@@ -128,6 +130,7 @@ impl Bill {
         self.document = None;
         self.payments.clear();
         self.can_contra = false;
+        self.contra_party = None;
         (self.units, self.accounts) = self.pages.account_context(db, scope).await?;
         if historical {
             let mut input = self.balance_input.clone();
@@ -175,49 +178,80 @@ impl Bill {
             }
             if !historical && d.status == "posted" && d.document_type == "bill" {
                 if let Some(comp) = company(scope) {
-                    if let Ok(resp) = self
-                        .pages
-                        .contracts
-                        .read(
-                            db,
-                            scope,
-                            "finance.payables.payment.list",
-                            &json!({"company_id": comp, "party_key": d.party.key, "limit": 100}),
-                        )
-                        .await
-                    {
-                        self.payments = resp["result"]["records"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|p| {
-                                p["allocations"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .any(|a| a["document_id"].as_i64() == Some(d.id))
-                            })
-                            .cloned()
-                            .collect();
+                    let mut pay_input =
+                        json!({"company_id": comp, "party_key": d.party.key, "page_size": 100});
+                    loop {
+                        let Ok(resp) = self
+                            .pages
+                            .contracts
+                            .read(db, scope, "finance.payables.payment.list", &pay_input)
+                            .await
+                        else {
+                            break;
+                        };
+                        self.payments.extend(
+                            resp["result"]["records"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter(|p| {
+                                    p["allocations"]
+                                        .as_array()
+                                        .into_iter()
+                                        .flatten()
+                                        .any(|a| a["document_id"].as_i64() == Some(d.id))
+                                })
+                                .cloned(),
+                        );
+                        let Some(next) = resp["result"]["next_after_id"].as_i64() else {
+                            break;
+                        };
+                        pay_input["after_id"] = json!(next);
                     }
                     if d.outstanding.is_some_and(|m| m.is_positive()) {
-                        if let Some((kind, raw_id)) = d.party.key.split_once(':') {
-                            if let Ok(pid) = raw_id.parse::<i64>() {
-                                if let Ok(ctx_resp) = self
-                                    .pages
-                                    .contracts
-                                    .read(
-                                        db,
-                                        scope,
-                                        "finance.ledger.contra.context",
-                                        &json!({"company_id": comp, "party_kind": kind, "party_id": pid}),
-                                    )
-                                    .await
-                                {
-                                    let ctx = &ctx_resp["result"];
-                                    self.can_contra = ctx["can_post"].as_bool() == Some(true)
-                                        && !ctx["open_invoices"].as_array().is_none_or(Vec::is_empty)
-                                        && !ctx["open_bills"].as_array().is_none_or(Vec::is_empty);
+                        if let Some(vid) = d.vendor_id {
+                            if let Ok(v_resp) = self
+                                .pages
+                                .contracts
+                                .read(
+                                    db,
+                                    scope,
+                                    "finance.payables.vendor.get",
+                                    &json!({"company_id": comp, "vendor_id": vid}),
+                                )
+                                .await
+                            {
+                                if let Ok(vendor) = serde_json::from_value::<crate::Vendor>(
+                                    v_resp["result"].clone(),
+                                ) {
+                                    let party_ref = vendor.party.reference();
+                                    if let Ok(ctx_resp) = self
+                                        .pages
+                                        .contracts
+                                        .read(
+                                            db,
+                                            scope,
+                                            "finance.ledger.contra.context",
+                                            &json!({
+                                                "company_id": comp,
+                                                "party_kind": vendor.party.kind,
+                                                "party_id": vendor.party.id,
+                                            }),
+                                        )
+                                        .await
+                                    {
+                                        let ctx = &ctx_resp["result"];
+                                        self.can_contra = ctx["can_post"].as_bool() == Some(true)
+                                            && !ctx["open_invoices"]
+                                                .as_array()
+                                                .is_none_or(Vec::is_empty)
+                                            && !ctx["open_bills"]
+                                                .as_array()
+                                                .is_none_or(Vec::is_empty);
+                                        if self.can_contra {
+                                            self.contra_party = Some(party_ref);
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -259,14 +259,16 @@ impl Bill {
                     ));
                 }
                 if self.can_contra && d.outstanding.is_some_and(|m| m.is_positive()) {
-                    items.push(RecordAction::link(
-                        "Contra settlement",
-                        format!(
-                            "/finance/ledger/contras?{}={}",
-                            bilibi_records::DROP_PARAM,
-                            d.party.key
-                        ),
-                    ));
+                    if let Some(party_ref) = &self.contra_party {
+                        items.push(RecordAction::link(
+                            "Contra settlement",
+                            format!(
+                                "/finance/ledger/contras?{}={}",
+                                bilibi_records::DROP_PARAM,
+                                party_ref
+                            ),
+                        ));
+                    }
                 }
             }
             _ => {}
