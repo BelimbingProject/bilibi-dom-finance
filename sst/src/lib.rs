@@ -18,6 +18,7 @@
 //! read only through the `finance/receivables`, `finance/payables` and
 //! `finance/ledger` facades with the same scope, so a call that computes
 //! figures or lists tax codes also needs their view capabilities.
+mod agent_operations;
 mod contributions;
 mod due;
 pub use due::DuePeriod;
@@ -62,13 +63,18 @@ inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
     dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "finance/ledger", "finance/payables", "finance/receivables"],
     migrations: &[("finance-sst-001-sst", include_str!("../migrations/001-sst.sql"))],
-    services: &[Service { id: SERVICE, factory: |s| Ok(Arc::new(Sst {
-        ledger: s.get(bilibi_finance_ledger::SERVICE)?,
-        receivables: s.get(bilibi_finance_receivables::SERVICE)?,
-        payables: s.get(bilibi_finance_payables::SERVICE)?,
-    })) }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+    services: &[Service { id: SERVICE, factory: |s| {
+        let sst = Arc::new(Sst {
+            ledger: s.get(bilibi_finance_ledger::SERVICE)?,
+            receivables: s.get(bilibi_finance_receivables::SERVICE)?,
+            payables: s.get(bilibi_finance_payables::SERVICE)?,
+        });
+        agent_operations::bind(sst.clone())?;
+        Ok(sst)
+    } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
         sst: s.get(SERVICE)?,
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
+        contracts: s.get(bilibi_agent_api::page::SERVICE)?,
         display: s.get("base/datetime.display")?,
         locales: s.get("base/locale.locales")?,
         directory: s.get(bilibi_finance_ledger::PEOPLE)?,

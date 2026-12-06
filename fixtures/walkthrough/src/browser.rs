@@ -612,13 +612,14 @@ async fn prove_payroll_messages(
         services.get::<bilibi_finance_payroll::Payroll>(bilibi_finance_payroll::SERVICE)?;
     // Before the setup, the first account chosen waits on the page; the
     // second saves both together.
+    let token = crate::session_token(scope);
     let first =
         json!({"type":"save_account","field":"net_pay_account_id","id":"","value":id("2000")});
     let waiting = state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Event(&first),
         })
         .await?;
@@ -629,7 +630,7 @@ async fn prove_payroll_messages(
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Event(&second),
         })
         .await?;
@@ -641,7 +642,7 @@ async fn prove_payroll_messages(
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Event(&open),
         })
         .await?;
@@ -650,7 +651,7 @@ async fn prove_payroll_messages(
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Event(&invalid),
         })
         .await?;
@@ -662,7 +663,7 @@ async fn prove_payroll_messages(
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Event(&stale),
         })
         .await?;
@@ -672,7 +673,7 @@ async fn prove_payroll_messages(
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Event(&close),
         })
         .await?;

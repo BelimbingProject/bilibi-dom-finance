@@ -2,14 +2,15 @@
 //! account a valid e-invoice posts to, chosen in place from the company's
 //! chart with the searchable combobox and saved on its own. A posting
 //! refused for a missing account links here ("Choose accounts").
-use crate::{Einvoice, EinvoiceError, PostingAccount, PostingAccounts as Chosen};
-use bilibi_database::{Error, Result};
+use crate::{Einvoice, PostingAccount};
+use bilibi_agent_api::{page::Call, page::PageContracts, Error as ContractError};
+use bilibi_database::{Db, Error, Result};
 use bilibi_finance_ledger::{Account, AccountName};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     Choice, Combobox, CommitStates, CommitStatus, Fact, Facts, Html, InlineChoice, InlineField,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// The section's element, which "Choose accounts" links to.
 pub(crate) const ANCHOR: &str = "einvoice-posting";
@@ -45,9 +46,10 @@ impl PostingAccounts {
     /// One account chosen in place: saved, or refused beside its field.
     pub(super) async fn save(
         &mut self,
-        db: &mut bilibi_database::Db,
-        einvoice: &Einvoice,
+        db: &mut Db,
+        contracts: &PageContracts,
         scope: &Scope,
+        credential: &str,
         company: i64,
         value: &Value,
     ) -> Result<()> {
@@ -58,20 +60,53 @@ impl PostingAccounts {
         let status = if submitted.is_empty() {
             CommitStatus::refusal(account.label(), submitted, &["must be chosen"])
         } else {
-            match einvoice
-                .choose_posting_account(db, scope, company, account, submitted)
+            let call = Call {
+                scope,
+                credential,
+                service: super::control::SERVICE,
+                event: SAVE,
+                contract: "finance.einvoice.posting_account.choose",
+            };
+            match contracts
+                .submit(
+                    db,
+                    &call,
+                    json!({
+                        "company_id": company,
+                        "field": field,
+                        "code": submitted,
+                    }),
+                )
                 .await
             {
-                Ok(()) => CommitStatus::Saved,
-                Err(EinvoiceError::Invalid(errors)) => {
-                    let reasons: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
-                    CommitStatus::refusal(account.label(), submitted, &reasons)
+                Ok(_) => CommitStatus::Saved,
+                Err(ContractError::Backend(
+                    error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
+                )) => return Err(error),
+                Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                    CommitStatus::Error(DENIED.into())
                 }
-                Err(EinvoiceError::Unauthorized) => CommitStatus::Error(DENIED.into()),
-                Err(EinvoiceError::CompanyArchived) => {
-                    CommitStatus::Error("This company is archived and cannot be changed.".into())
+                Err(ContractError::Backend(Error::Conflict)) => CommitStatus::Error(
+                    "Nothing was changed. Reload the page and try again.".into(),
+                ),
+                Err(ContractError::Backend(error)) => return Err(error),
+                Err(ContractError::InvalidInput(fields)) => {
+                    if let Some(messages) = fields.get(field) {
+                        let refs: Vec<&str> = messages.iter().map(String::as_str).collect();
+                        CommitStatus::refusal(account.label(), submitted, &refs)
+                    } else if fields
+                        .get("base")
+                        .is_some_and(|msgs| msgs.iter().any(|m| m.contains("archived")))
+                    {
+                        CommitStatus::Error(
+                            "This company is archived and cannot be changed.".into(),
+                        )
+                    } else {
+                        CommitStatus::Error(
+                            "Nothing was changed. Reload the page and try again.".into(),
+                        )
+                    }
                 }
-                Err(EinvoiceError::Failed(error)) => return Err(error),
                 Err(_) => CommitStatus::Error(
                     "Nothing was changed. Reload the page and try again.".into(),
                 ),
@@ -82,7 +117,7 @@ impl PostingAccounts {
     }
 
     /// The accounts as facts, each a choice in place.
-    pub(super) fn facts(&self, chosen: &Chosen) -> Result<Html> {
+    pub(super) fn facts(&self, chosen: &crate::PostingAccounts) -> Result<Html> {
         let options: Vec<Choice> = self
             .accounts
             .iter()

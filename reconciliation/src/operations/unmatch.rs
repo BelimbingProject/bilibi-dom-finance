@@ -96,14 +96,39 @@ async fn prepare(
     company_id: i64,
     match_id: i64,
     reason: Option<&str>,
+    can_read: bool,
 ) -> crate::Result<()> {
     authorize_op(sql, scope, company_id, MANAGE_MATCHES).await?;
-    let found = matching::find(sql, scope.tenant(), company_id, match_id)
-        .await?
-        .ok_or(ReconciliationError::MatchNotFound)?;
-    matching::check_unmatch(sql, scope.tenant(), company_id, &found).await?;
     matching::unmatch_reason(reason).map_err(|error| ReconciliationError::Invalid(vec![error]))?;
-    Ok(())
+    let result = async {
+        let found = matching::find(sql, scope.tenant(), company_id, match_id)
+            .await?
+            .ok_or(ReconciliationError::MatchNotFound)?;
+        matching::check_unmatch(sql, scope.tenant(), company_id, &found).await?;
+        Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => Ok(()),
+        Err(ReconciliationError::MatchNotStanding | ReconciliationError::MatchFinalised)
+            if !can_read =>
+        {
+            Err(ReconciliationError::MatchNotFound)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn can_read_match(
+    sql: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+) -> bilibi_agent_api::Result<bool> {
+    match authorize_match_details(sql, scope, company_id).await {
+        Ok(()) => Ok(true),
+        Err(ReconciliationError::Unauthorized) => Ok(false),
+        Err(error) => Err(failure(error)),
+    }
 }
 
 impl WriteHandler for Unmatch {
@@ -127,7 +152,8 @@ impl WriteHandler for Unmatch {
                 .await
                 .map_err(failure)?;
             let sql = client.transaction().ok_or(Error::Internal)?;
-            prepare(sql, scope, company_id, match_id, reason(input))
+            let can_read = can_read_match(sql, scope, company_id).await?;
+            prepare(sql, scope, company_id, match_id, reason(input), can_read)
                 .await
                 .map_err(failure)?;
             let review =
@@ -153,14 +179,10 @@ impl WriteHandler for Unmatch {
             require_writable_op(tx.sql(), scope, company_id, true)
                 .await
                 .map_err(failure)?;
-            prepare(tx.sql(), scope, company_id, match_id, reason)
+            let can_read = can_read_match(tx.sql(), scope, company_id).await?;
+            prepare(tx.sql(), scope, company_id, match_id, reason, can_read)
                 .await
                 .map_err(failure)?;
-            let can_read = match authorize_match_details(tx.sql(), scope, company_id).await {
-                Ok(()) => true,
-                Err(ReconciliationError::Unauthorized) => false,
-                Err(error) => return Err(failure(error)),
-            };
             let review = json!({"company_id": company_id, "match_id": match_id, "reason": reason});
             fence(tx.sql(), &review, true).await?;
             let record = service
@@ -168,7 +190,19 @@ impl WriteHandler for Unmatch {
                 .await
                 .map_err(failure)?;
             let record = if can_read {
-                json!(record)
+                let (amount, functional_amount) = record.amounts();
+                json!({
+                    "id": record.id,
+                    "match_number": record.match_number,
+                    "status": record.status,
+                    "matched_at": record.matched_at.to_string(),
+                    "note": record.note,
+                    "statement_line_count": record.statement_line_ids.len(),
+                    "entry_numbers": record.entries.iter().map(|entry| entry.entry_number).collect::<Vec<_>>(),
+                    "opening_items": record.opening_items.iter().map(|item| &item.source_id).collect::<Vec<_>>(),
+                    "amount": amount.to_string(),
+                    "functional_amount": functional_amount.to_string(),
+                })
             } else {
                 json!({"id": record.id, "status": record.status})
             };

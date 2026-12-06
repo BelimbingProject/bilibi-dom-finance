@@ -237,19 +237,18 @@ impl Sst {
     /// `input` (`finance.sst.settings.manage`); returns the current version
     /// unchanged when `input` changes nothing. Refusals are `Invalid` with
     /// Bilimbi's field messages.
-    pub async fn register(
+    pub(crate) async fn prepare_register_on(
         &self,
-        db: &mut Db,
+        sql: &(impl GenericClient + Sync),
         s: &Scope,
         company: i64,
         input: &RegistrationInput,
-    ) -> Result<Registration> {
-        let c = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .write(c, s, company, MANAGE_SETTINGS, "finance.sst.register")
-            .await?;
+        can_read: bool,
+    ) -> Result<(Option<Registration>, serde_json::Value)> {
+        authorize(sql, s, company, MANAGE_SETTINGS).await?;
         let tenant = s.tenant();
-        let current = latest(tx.sql(), tenant, company).await?;
+        let current = latest(sql, tenant, company).await?;
+        let carried = current.as_ref().filter(|_| can_read);
         let mut errors = Vec::new();
         let number = |given: &Option<String>, carried: Option<&String>| match given {
             Some(text) => bilibi_ui::params::blank_to_none(Some(text)).map(|t| t.to_uppercase()),
@@ -257,22 +256,20 @@ impl Sst {
         };
         let sales_tax_number = number(
             &input.sales_tax_number,
-            current.as_ref().and_then(|r| r.sales_tax_number.as_ref()),
+            carried.and_then(|r| r.sales_tax_number.as_ref()),
         );
         let service_tax_number = number(
             &input.service_tax_number,
-            current.as_ref().and_then(|r| r.service_tax_number.as_ref()),
+            carried.and_then(|r| r.service_tax_number.as_ref()),
         );
         let period_months = input
             .period_months
-            .unwrap_or_else(|| current.as_ref().map_or(2, |r| i64::from(r.period_months)));
+            .unwrap_or_else(|| carried.map_or(2, |r| i64::from(r.period_months)));
         let period_start = input
             .period_start
-            .or_else(|| current.as_ref().map(|r| r.period_start));
+            .or_else(|| carried.map(|r| r.period_start));
         let service_tax_basis = input.service_tax_basis.clone().unwrap_or_else(|| {
-            current
-                .as_ref()
-                .map_or_else(|| "payment".into(), |r| r.service_tax_basis.clone())
+            carried.map_or_else(|| "payment".into(), |r| r.service_tax_basis.clone())
         });
         let reason = reason(input.reason.as_deref(), &mut errors);
         if period_start.is_none() {
@@ -310,14 +307,26 @@ impl Sst {
                 "or a service tax number is needed",
             ));
         }
-        if let (Some(latest), Some(start)) = (&current, period_start) {
-            let changed = i64::from(latest.period_months) != period_months
-                || latest.period_start != start
-                || latest.service_tax_basis != service_tax_basis;
-            if let Some(through) = reported_through(tx.sql(), tenant, company).await? {
-                if changed && start <= through {
-                    errors.push(FieldError::new("period_start", format!("must fall after {through}, the end of the last finalised return's period, to change the cycle or basis")));
+        if !can_read && !errors.is_empty() {
+            return Err(SstError::Invalid(errors));
+        }
+        if let Some(start) = period_start {
+            if can_read {
+                if let Some(latest) = &current {
+                    let changed = i64::from(latest.period_months) != period_months
+                        || latest.period_start != start
+                        || latest.service_tax_basis != service_tax_basis;
+                    if let Some(through) = reported_through(sql, tenant, company).await? {
+                        if changed && start <= through {
+                            errors.push(FieldError::new("period_start", format!("must fall after {through}, the end of the last finalised return's period, to change the cycle or basis")));
+                        }
+                    }
                 }
+            } else if reported_through(sql, tenant, company)
+                .await?
+                .is_some_and(|through| start <= through)
+            {
+                return Err(SstError::ReturnNotFound);
             }
         }
         if !errors.is_empty() {
@@ -331,22 +340,44 @@ impl Sst {
                 && r.period_start == period_start
                 && r.service_tax_basis == service_tax_basis
         }) {
-            return Ok(latest);
-        }
-        let mut value = store::identity(s, company);
-        value.as_object_mut().ok_or(Error::Invalid)?.extend(
-            json!({
+            let fields = json!({
                 "sales_tax_number": sales_tax_number,
                 "service_tax_number": service_tax_number,
                 "period_months": period_months,
                 "period_start": period_start.to_string(),
                 "service_tax_basis": service_tax_basis,
                 "reason": reason,
-            })
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-        );
+            });
+            return Ok((Some(latest), fields));
+        }
+        let fields = json!({
+            "sales_tax_number": sales_tax_number,
+            "service_tax_number": service_tax_number,
+            "period_months": period_months,
+            "period_start": period_start.to_string(),
+            "service_tax_basis": service_tax_basis,
+            "reason": reason,
+        });
+        Ok((None, fields))
+    }
+
+    pub(crate) async fn register_prepared_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        unchanged: Option<Registration>,
+        fields: serde_json::Value,
+    ) -> Result<Registration> {
+        if let Some(latest) = unchanged {
+            return Ok(latest);
+        }
+        let tenant = s.tenant();
+        let mut value = store::identity(s, company);
+        value
+            .as_object_mut()
+            .ok_or(Error::Invalid)?
+            .extend(fields.as_object().cloned().unwrap_or_default());
         let id = tx
             .mutate(move |sql| {
                 Box::pin(async move {
@@ -355,10 +386,32 @@ impl Sst {
                 })
             })
             .await?;
-        let registration = read(tx.sql(), "AND id=$3", &[&tenant, &company, &id])
+        Ok(read(tx.sql(), "AND id=$3", &[&tenant, &company, &id])
             .await?
             .pop()
-            .ok_or(Error::Invalid)?;
+            .ok_or(Error::Invalid)?)
+    }
+
+    pub async fn register(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        input: &RegistrationInput,
+    ) -> Result<Registration> {
+        let c = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(c, s, company, MANAGE_SETTINGS, "finance.sst.register")
+            .await?;
+        let (unchanged, fields) = self
+            .prepare_register_on(tx.sql(), s, company, input, true)
+            .await?;
+        if let Some(latest) = unchanged {
+            return Ok(latest);
+        }
+        let registration = self
+            .register_prepared_on(&mut tx, s, company, None, fields)
+            .await?;
         tx.commit().await?;
         Ok(registration)
     }

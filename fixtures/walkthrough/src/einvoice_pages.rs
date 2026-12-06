@@ -48,11 +48,12 @@ async fn update(
     scope: &Scope,
     input: LiveInput<'_>,
 ) -> Outcome<LiveBody> {
+    let token = crate::session_token(scope);
     Ok(state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input,
         })
         .await?)
@@ -67,6 +68,26 @@ async fn event(
 }
 fn has(body: &LiveBody, text: &str) {
     assert!(body.html.contains(text), "missing {text}");
+}
+
+fn assert_no_keys(value: &Value, forbidden: &[&str]) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                assert!(
+                    !forbidden.contains(&k.as_str()),
+                    "unexpected sensitive key {k} in {value}"
+                );
+                assert_no_keys(v, forbidden);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                assert_no_keys(item, forbidden);
+            }
+        }
+        _ => {}
+    }
 }
 
 async fn setting(
@@ -652,6 +673,52 @@ pub async fn run() -> Outcome<()> {
     println!(
         "NE6 reconciliation: actual failed posting, grant revocation, successful posting, closed-period reversal failure and successful retry passed"
     );
+    // Exercise #254 posting retry preview/commit redaction before leaving browser_retry unposted.
+    setting(
+        db,
+        services,
+        &manager,
+        target,
+        "finance.einvoice.posting.revenue_account",
+        Value::Null,
+    )
+    .await?;
+    let agent_retry = issue(db, &einvoice, &manager, "NE6-AGENT-RETRY", None, false).await?;
+    clear(db, &einvoice, &manager, agent_retry).await?;
+    setting(
+        db,
+        services,
+        &manager,
+        target,
+        "finance.einvoice.posting.revenue_account",
+        json!("4000"),
+    )
+    .await?;
+    let actor_keys = [
+        "changed_by_user_id",
+        "changed_by_impersonator_id",
+        "posted_by_user_id",
+        "posted_by_impersonator_id",
+    ];
+    let retry_preview = crate::preview_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.einvoice.posting.retry",
+        &json!({"company_id": COMPANY, "document_id": agent_retry}),
+    )
+    .await?;
+    assert_no_keys(&retry_preview, &actor_keys);
+    let retry_commit = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.einvoice.posting.retry",
+        &json!({"company_id": COMPANY, "document_id": agent_retry}),
+    )
+    .await?;
+    assert_eq!(retry_commit["result"]["record"]["unchanged"], false);
+    assert_no_keys(&retry_commit, &actor_keys);
     // Leave one actual failed posting and candidates for browser review.
     setting(
         db,
@@ -726,6 +793,114 @@ pub async fn run() -> Outcome<()> {
         settlement(einvoice.setup(db, &manager, COMPANY).await?).as_deref(),
         Some("1100")
     );
+    // Shared #254 E-invoice control WriteHandlers: verify agent output redacts internal actor IDs
+    // and consolidation/retry handlers validate inputs and hide unreadable/missing records cleanly.
+    let agent_choose = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.einvoice.posting_account.choose",
+        &json!({
+            "company_id": COMPANY,
+            "field": "settlement_account",
+            "code": "1100",
+        }),
+    )
+    .await?;
+    assert_eq!(agent_choose["result"]["record"]["code"], "1100");
+    assert_no_keys(&agent_choose, &actor_keys);
+    grants
+        .set_direct(
+            db,
+            &admin,
+            1,
+            bilibi_finance_einvoice::VIEW,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let no_view_post_retry = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.einvoice.posting.retry",
+        &json!({"company_id": COMPANY, "document_id": agent_retry}),
+    )
+    .await;
+    let no_view_rev_retry = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.einvoice.reversal.retry",
+        &json!({"company_id": COMPANY, "document_id": id}),
+    )
+    .await;
+    let no_view_consolidate = if window.until <= now && now < window.closes_at {
+        Some(
+            crate::commit_write_operation(
+                db,
+                services,
+                &manager,
+                "finance.einvoice.consolidation.issue",
+                &json!({
+                    "company_id": COMPANY,
+                    "month": month.strftime("%Y-%m").to_string(),
+                    "code_number": "NE6-NO-VIEW",
+                    "document_ids": [agent_retry],
+                }),
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+    grants
+        .set_direct(db, &admin, 1, bilibi_finance_einvoice::VIEW, None)
+        .await?;
+    for attempt in [
+        Some(no_view_post_retry),
+        Some(no_view_rev_retry),
+        no_view_consolidate,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert!(
+            matches!(
+                attempt
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
+                Some(bilibi_agent_api::Error::NotFound)
+            ),
+            "expected NotFound without einvoice.view, got {attempt:?}"
+        );
+    }
+    for (op, payload) in [
+        (
+            "finance.einvoice.posting.retry",
+            json!({"company_id": COMPANY, "document_id": 999_999}),
+        ),
+        (
+            "finance.einvoice.reversal.retry",
+            json!({"company_id": COMPANY, "document_id": 999_999}),
+        ),
+        (
+            "finance.einvoice.consolidation.issue",
+            json!({"company_id": COMPANY, "month": "2026-09", "code_number": "NE6-NONE", "document_ids": [999_999]}),
+        ),
+    ] {
+        let missing = crate::commit_write_operation(db, services, &manager, op, &payload).await;
+        assert!(
+            matches!(
+                missing
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
+                Some(bilibi_agent_api::Error::NotFound | bilibi_agent_api::Error::InvalidInput(_))
+            ),
+            "expected clean refusal for {op}, got {missing:?}"
+        );
+    }
     println!("NE6: a posting account is chosen in place; an unknown code and a withdrawn grant change nothing");
     println!("NE6: read-only controls withheld; setup refusal and stale manage grant passed");
     if std::env::args().any(|a| a == "--serve") {

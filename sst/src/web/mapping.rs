@@ -2,8 +2,8 @@
 //! and on a return that the missing choice keeps from finalising. Both pages
 //! draw the same searchable choice and save through the same facade call, so
 //! a person fixes the blocker where they meet it.
-use super::{format as f, render, Pages, DENIED};
-use crate::{MappingInput, Sst, SstError, TaxSource, TaxType, MANAGE_SETTINGS};
+use super::{format as f, render, Pages, Written, DENIED};
+use crate::{Sst, TaxSource, TaxType};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -88,6 +88,7 @@ pub(super) async fn save(
     db: &mut bilibi_database::Db,
     pages: &Pages,
     scope: &Scope,
+    credential: &str,
     v: &serde_json::Value,
     statuses: &mut CommitStates,
 ) -> Result<bool> {
@@ -108,35 +109,58 @@ pub(super) async fn save(
         );
         return Ok(false);
     }
-    if !pages.allowed(db, scope, MANAGE_SETTINGS).await? {
-        statuses.put(key, CommitStatus::Error(DENIED.into()));
-        return Ok(false);
+    let mut input = serde_json::json!({
+        "source": source,
+        "tax_code_id": tax_code_id,
+    });
+    if submitted != NOT_REPORTED {
+        input["box"] = serde_json::json!(submitted);
+    } else {
+        input["box"] = serde_json::Value::Null;
     }
-    let input = MappingInput {
-        source,
-        tax_code_id,
-        box_key: (submitted != NOT_REPORTED).then_some(submitted.clone()),
-        reason: None,
-    };
-    let result = match super::company(scope) {
-        Some(c) => pages.sst.map_tax_code(db, scope, c, &input).await,
-        None => Err(SstError::Unauthorized),
-    };
-    match result {
-        Ok(_) => {
+    match pages
+        .write(
+            db,
+            scope,
+            credential,
+            SAVE_EVENT,
+            "finance.sst.mapping.set",
+            input,
+        )
+        .await?
+    {
+        Written::Done(_) => {
             statuses.put(key, CommitStatus::Saved);
             Ok(true)
         }
-        Err(SstError::Invalid(errors)) => {
-            let reasons: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+        Written::Invalid { fields, rest } => {
+            if !fields.is_empty() {
+                let reasons: Vec<&str> = fields.iter().map(|e| e.message.as_str()).collect();
+                statuses.put(
+                    key,
+                    CommitStatus::refusal("Reports in", &submitted, &reasons),
+                );
+            } else {
+                statuses.put(
+                    key,
+                    CommitStatus::Error(super::written_message(&fields, &rest)),
+                );
+            }
+            Ok(false)
+        }
+        Written::Forbidden => {
+            statuses.put(key, CommitStatus::Error(DENIED.into()));
+            Ok(false)
+        }
+        Written::NotFound => {
             statuses.put(
                 key,
-                CommitStatus::refusal("Reports in", &submitted, &reasons),
+                CommitStatus::Error(f::refusal(&crate::SstError::TaxCodeNotFound)),
             );
             Ok(false)
         }
-        Err(e) => {
-            statuses.put(key, CommitStatus::Error(f::refusal(&e)));
+        Written::Refused(msg) => {
+            statuses.put(key, CommitStatus::Error(msg));
             Ok(false)
         }
     }

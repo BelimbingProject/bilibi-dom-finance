@@ -1,5 +1,6 @@
 //! Payroll recognition, mirroring Bilimbi `Bilimbi.Finance.Payroll`.
 //! Only this facade is public. People events feed a Finance-owned projection.
+mod agent_operations;
 mod configuration;
 mod contributions;
 mod evidence;
@@ -25,21 +26,39 @@ pub type Result<T> = std::result::Result<T, PayrollError>;
 
 inventory::submit! {
     Module {
-        id: MODULE, layer: Layer::Domains,
-        dependencies: &["base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/principal_directory", "base/settings", "base/tenancy", "base/ui", "core/company", "finance/ledger"],
-        migrations: &[("finance-payroll-001-payroll", include_str!("../migrations/001-payroll.sql")), ("finance-payroll-002-people-source", include_str!("../migrations/002-people-source.sql"))],
-        services: &[Service { id: SERVICE, factory: |services| Ok(Arc::new(Payroll {
-            ledger: services.get(bilibi_finance_ledger::SERVICE)?,
-            settings: services.get("base/settings.store")?,
-            events: services.get(bilibi_events::SERVICE)?,
-        })) }, Service { id: "finance/payroll.pages", factory: |services| {
-            Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-                payroll: services.get(SERVICE)?,
-                display: services.get("base/datetime.display")?,
-                locales: services.get("base/locale.locales")?,
-                directory: services.get(bilibi_finance_ledger::PEOPLE)?,
-            }))))
-        } }],
+        id: MODULE,
+        layer: Layer::Domains,
+        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/principal_directory", "base/settings", "base/tenancy", "base/ui", "core/company", "finance/ledger"],
+        migrations: &[
+            ("finance-payroll-001-payroll", include_str!("../migrations/001-payroll.sql")),
+            ("finance-payroll-002-people-source", include_str!("../migrations/002-people-source.sql")),
+        ],
+        services: &[
+            Service {
+                id: SERVICE,
+                factory: |services| {
+                    let payroll = Arc::new(Payroll {
+                        ledger: services.get(bilibi_finance_ledger::SERVICE)?,
+                        settings: services.get("base/settings.store")?,
+                        events: services.get(bilibi_events::SERVICE)?,
+                    });
+                    agent_operations::bind(Arc::clone(&payroll))?;
+                    Ok(payroll)
+                },
+            },
+            Service {
+                id: "finance/payroll.pages",
+                factory: |services| {
+                    Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+                        payroll: services.get(SERVICE)?,
+                        contracts: services.get(bilibi_agent_api::page::SERVICE)?,
+                        display: services.get("base/datetime.display")?,
+                        locales: services.get("base/locale.locales")?,
+                        directory: services.get(bilibi_finance_ledger::PEOPLE)?,
+                    }))))
+                },
+            },
+        ],
     }
 }
 

@@ -18,7 +18,7 @@ The sections below record the module’s detailed contracts, permissions and lim
 
 `/finance/payroll` (“Payroll and claims”) shows approved runs and claims copied from People events, together with their posting standing and reversal reasons. Without People it shows the existing absent-source notice and local postings. `/finance/payroll/setup` (“Payroll settings”) shows the company's posting accounts, component/category mappings and their two change histories. Both routes require `finance.payroll.view`; their menu item is “Payroll and claims” in the Payroll group under Finance. Setup is linked from Postings, not a second menu item.
 
-All lists use shared FlexTable/ListColumns on ListState, with independent column arrangement and row-height controls. Bilimbi enables no sort, filter or pager here, so these pages add none. Accounts are searchable choices, name first with the code muted, offering only active accounts of the required types; retained records still label inactive accounts, and a reader without Ledger view sees "Account unavailable". The two accounts owed to staff are chosen in place; before the setup the first waits on the page until the other is chosen, then both save together. "+ Mapping" opens a dialog for a new component or claim category that offers only the accounts its direction posts to (claim categories always save direction `claim`); its kind, code and direction are fixed once saved, and its accounts are changed in place on its row. Refusals show beside their field (a dialog keeps its draft); typing never writes. The change histories fold under History and name each person. Every write-shaped event reauthorizes before calling the facade.
+All lists use shared FlexTable/ListColumns on ListState, with independent column arrangement and row-height controls. Bilimbi enables no sort, filter or pager here, so these pages add none. Accounts are searchable choices, name first with the code muted, offering only active accounts of the required types; retained records still label inactive accounts, and a reader without Ledger view sees "Account unavailable". The two accounts owed to staff are chosen in place; before the setup the first waits on the page until the other is chosen, then both save together. "+ Mapping" opens a dialog for a new component or claim category that offers only the accounts its direction posts to (claim categories always save direction `claim`); its kind, code and direction are fixed once saved, and its accounts are changed in place on its row. Refusals show beside their field (a dialog keeps its draft); typing never writes. The change histories fold under History and name each person. Every write-shaped event executes through `PageContracts` (`finance/payroll.pages`, `Pending::None`), which reauthorizes inside the contract.
 
 Post, Retry posting and Reverse are icon buttons on their rows; every posting links its journal (and its reversal's). Reverse opens a confirmation shaped as the shared one (consequence first, Cancel beside the danger verb) with the reason and optional date as its body; its verb submits them, and confirming consumes the server-held posting ID, reason and validated date exactly once. Cancel, a stale confirmation or a revoked grant makes no change. Only a blank date selects the company's today. Source lists and posting controls appear while People declares all three source events. Before the first delivery the lists are empty. Unmounting People hides the source lists; existing postings and their corrections remain available.
 
@@ -49,6 +49,20 @@ Resolve `Payroll` at `finance/payroll.payroll`. Every company-scoped call takes 
 | `finance.payroll.postings.post` | `post_payroll_run`, `post_claim`, `post_claims`, `reverse_posting` |
 
 Writes open `Ledger::write`, recheck the owner's capability inside the audited transaction and hold the writable-company lock. Ledger independently authorizes its reads/posting/reversal. An archived company cannot change. Every affected Payroll row is a `Change`; settings and mapping histories commit atomically with their current values.
+
+## Shared operations
+
+The page service (`finance/payroll.pages`) executes every business write through `PageContracts` and declares `Pending::None`. Both the browser pages and AI Connect share these five write operations (`agent_operations.rs`):
+
+| Operation | Capability | Notes |
+| --- | --- | --- |
+| `finance.payroll.settings.set` | `finance.payroll.settings.manage` | Sets `net_pay_account_id` and `claims_payable_account_id` (requires `finance.ledger.view`) |
+| `finance.payroll.mapping.save` | `finance.payroll.settings.manage` | Upserts a component or claim-category mapping (requires `finance.ledger.view`) |
+| `finance.payroll.run.post` | `finance.payroll.postings.post` | Previews and posts a finalised run to the ledger |
+| `finance.payroll.claim.post` | `finance.payroll.postings.post` | Previews and posts an approved staff claim (also used per unposted claim by `post_all_claims`) |
+| `finance.payroll.posting.reverse` | `finance.payroll.postings.post` | Previews and reverses an owned payroll/claim posting |
+
+All five shared operation previews and results omit raw actor/impersonator user IDs and attempt actor IDs. When `finance.payroll.view` is absent, `settings.set` and `mapping.save` validate inputs without carrying forward or exposing prior configuration, `run.post` and `claim.post` withhold state-dependent refusals behind `SourceNotFound`, and `posting.reverse` withholds `AlreadyReversed` and state-dependent ledger refusals behind `PostingNotFound`.
 
 ## Posting accounts and mappings
 

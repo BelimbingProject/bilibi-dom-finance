@@ -24,7 +24,8 @@ pub(super) fn invalid(error: LedgerError) -> bilibi_agent_api::Error {
         | LedgerError::DimensionValueNotFound
         | LedgerError::DimensionRuleNotFound
         | LedgerError::FiscalYearNotFound
-        | LedgerError::PeriodNotFound => E::NotFound,
+        | LedgerError::PeriodNotFound
+        | LedgerError::ExceptionNotFound => E::NotFound,
         LedgerError::Failed(error) => error.into(),
         LedgerError::Invalid(errors) => {
             let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();

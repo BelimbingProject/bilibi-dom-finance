@@ -571,6 +571,28 @@ enum Write {
     Reject,
     Reverse,
 }
+pub(super) async fn preview_lock(
+    c: &dyn OperationClient,
+    s: &Scope,
+    company: i64,
+    capability: &str,
+) -> Result<()> {
+    authorize_on(c, s, company, capability).await?;
+    // Same connection and lock as the facade, no business writes. NOWAIT
+    // also prevents opposite-company plans from waiting on one another.
+    let row = c
+        .query_opt(
+            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT",
+            &[&s.tenant(), &company],
+        )
+        .await?
+        .ok_or(PayablesError::CompanyNotFound)?;
+    if row.get::<_, String>(0) == "archived" {
+        return Err(PayablesError::CompanyArchived);
+    }
+    Ok(())
+}
+
 impl Write {
     fn capability(self) -> &'static str {
         match self {
@@ -597,15 +619,9 @@ impl Write {
     async fn review(self, c: &dyn OperationClient, s: &Scope, v: &Value) -> Result<Value> {
         let p = owner()?;
         let company = id(v, "company_id")?;
-        authorize_on(c, s, company, self.capability()).await?;
+        preview_lock(c, s, company, self.capability()).await?;
         if matches!(self, Self::Replace) {
             authorize_on(c, s, company, APPROVE_DOCUMENTS).await?;
-        }
-        // Same connection and lock as the facade, no business writes. NOWAIT
-        // also prevents opposite-company plans from waiting on one another.
-        let row = c.query_opt("SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT",&[&s.tenant(),&company]).await?.ok_or(PayablesError::CompanyNotFound)?;
-        if row.get::<_, String>(0) == "archived" {
-            return Err(PayablesError::CompanyArchived);
         }
         let changes = match self {
             Self::VendorCreate | Self::VendorUpdate => {

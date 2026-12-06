@@ -1051,19 +1051,35 @@ impl Payables {
         company: i64,
         id: i64,
         approval: &MatchApproval,
+        can_read: bool,
     ) -> Result<serde_json::Value> {
-        preview_match_lock(c, s, company).await?;
-        let (d, held, reason) = held_for_approval(c, s, company, id, approval).await?;
-        let preview = self
+        crate::agent_operations::preview_lock(c, s, company, APPROVE_MATCH).await?;
+        let (d, held, reason) = match held_for_approval(c, s, company, id, approval).await {
+            Ok(found) => found,
+            Err(
+                PayablesError::NotHeld | PayablesError::AlreadyApproved | PayablesError::StaleHold,
+            ) if !can_read => return Err(PayablesError::DocumentNotFound),
+            Err(error) => return Err(error),
+        };
+        let preview = match self
             .ledger
             .preview_approval_on(c, s, company, &match_override(&d, &held, &reason))
-            .await?;
+            .await
+        {
+            Ok(preview) => preview,
+            Err(bilibi_finance_ledger::LedgerError::SamePerson) if !can_read => {
+                return Err(PayablesError::DocumentNotFound);
+            }
+            Err(error) => return Err(error.into()),
+        };
         Ok(json!({
             "document_id": id,
+            "document_number": d.document_number,
             "status": d.status,
             "held_event_id": held.id,
             "reason": reason,
-            "approval": preview,
+            "same_person": preview["approval_exception"]["same_person"],
+            "override": true,
         }))
     }
 
@@ -1207,6 +1223,8 @@ async fn held_for_approval(
     id: i64,
     approval: &MatchApproval,
 ) -> Result<(Document, MatchEvent, String)> {
+    let reason =
+        string(&approval.reason, "reason", 500, true)?.ok_or(PayablesError::InvalidOption)?;
     let d = store::document(c, s.tenant(), company, id)
         .await?
         .ok_or(PayablesError::DocumentNotFound)?;
@@ -1220,43 +1238,7 @@ async fn held_for_approval(
     if approval.held_event_id != held.id {
         return Err(PayablesError::StaleHold);
     }
-    let reason =
-        string(&approval.reason, "reason", 500, true)?.ok_or(PayablesError::InvalidOption)?;
     Ok((d, held, reason))
-}
-
-/// The company row, tried and never waited for. A live row another writer
-/// holds is a conflict; a missing row is not found.
-async fn preview_match_lock(
-    c: &dyn bilibi_agent_api::OperationClient,
-    s: &Scope,
-    company: i64,
-) -> Result<()> {
-    crate::agent_operations::authorize_on(c, s, company, APPROVE_MATCH).await?;
-    let Some(row) = c
-        .query_opt(
-            "SELECT status FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE SKIP LOCKED",
-            &[&s.tenant(), &company],
-        )
-        .await?
-    else {
-        let live = c
-            .query_opt(
-                "SELECT 1 FROM companies WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL",
-                &[&s.tenant(), &company],
-            )
-            .await?
-            .is_some();
-        return Err(if live {
-            PayablesError::Failed(Error::Conflict)
-        } else {
-            PayablesError::CompanyNotFound
-        });
-    };
-    if row.get::<_, String>(0) == "archived" {
-        return Err(PayablesError::CompanyArchived);
-    }
-    Ok(())
 }
 
 pub(super) fn approval(d: &Document) -> Approval {

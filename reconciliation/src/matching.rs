@@ -649,6 +649,20 @@ fn normalize(text: Option<&str>) -> String {
 /// statement lines and its ledger account's entries, both unmatched and
 /// summing to the same amount. Refusals in Bilimbi's order; the ledger is
 /// read on `client`, the caller's transaction.
+pub(crate) fn validate_selection(
+    line_ids: &[i64],
+    entry_ids: &[i64],
+) -> Result<(Vec<i64>, Vec<i64>)> {
+    let (line_ids, entry_ids) = (distinct(line_ids), distinct(entry_ids));
+    if line_ids.is_empty()
+        || entry_ids.is_empty()
+        || line_ids.iter().chain(&entry_ids).any(|id| *id < 1)
+    {
+        return Err(ReconciliationError::InvalidSelection);
+    }
+    Ok((line_ids, entry_ids))
+}
+
 pub(crate) async fn prepare(
     ledger: &Ledger,
     client: &(impl GenericClient + Sync),
@@ -658,13 +672,7 @@ pub(crate) async fn prepare(
     line_ids: &[i64],
     entry_ids: &[i64],
 ) -> Result<(Vec<StatementLine>, Vec<LedgerItem>)> {
-    let (line_ids, entry_ids) = (distinct(line_ids), distinct(entry_ids));
-    if line_ids.is_empty()
-        || entry_ids.is_empty()
-        || line_ids.iter().chain(&entry_ids).any(|id| *id < 1)
-    {
-        return Err(ReconciliationError::InvalidSelection);
-    }
+    let (line_ids, entry_ids) = validate_selection(line_ids, entry_ids)?;
     let tenant = scope.tenant();
     let mut lines = Vec::with_capacity(line_ids.len());
     for id in &line_ids {

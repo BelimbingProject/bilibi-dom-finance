@@ -10,7 +10,7 @@ use super::{
     mapping::{self, ItemChoice},
     nav_button, render, table, time, Pages, DENIED, INDEX,
 };
-use crate::{Mapping, Registration, RegistrationInput, SstError, TaxCodeMapping, MANAGE_SETTINGS};
+use crate::{Mapping, Registration, TaxCodeMapping, MANAGE_SETTINGS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::FieldError;
@@ -619,42 +619,60 @@ impl Setup {
         .render(self.can_manage, &self.statuses)
     }
 
-    async fn register(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<bool> {
+    async fn register(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<bool> {
         let d = &self.registration_form;
-        let text = |k: &str| Some(d.value(k).to_owned());
         let mut errors = Vec::new();
         let period_months = match d.value("period_months").trim() {
             "" => None,
-            v => v.parse().map(Some).unwrap_or_else(|_| {
+            v => v.parse::<i64>().map(Some).unwrap_or_else(|_| {
                 errors.push(FieldError::new("period_months", "is invalid"));
                 None
             }),
         };
         let period_start = match d.value("period_start").trim() {
             "" => None,
-            v => v.parse().map(Some).unwrap_or_else(|_| {
-                errors.push(FieldError::new("period_start", "is invalid"));
-                None
-            }),
+            v => v
+                .parse::<jiff::civil::Date>()
+                .map(Some)
+                .unwrap_or_else(|_| {
+                    errors.push(FieldError::new("period_start", "is invalid"));
+                    None
+                }),
         };
-        let input = RegistrationInput {
-            sales_tax_number: text("sales_tax_number"),
-            service_tax_number: text("service_tax_number"),
-            period_months,
-            period_start,
-            service_tax_basis: text("service_tax_basis"),
-            reason: text("reason"),
-        };
-        let result = if errors.is_empty() {
-            match company(scope) {
-                Some(c) => self.pages.sst.register(db, scope, c, &input).await,
-                None => Err(SstError::Unauthorized),
-            }
-        } else {
-            Err(SstError::Invalid(errors))
-        };
-        match result {
-            Ok(_) => {
+        if !errors.is_empty() {
+            self.registration_form.errors = errors;
+            return Ok(false);
+        }
+        let mut input = serde_json::json!({
+            "sales_tax_number": d.value("sales_tax_number"),
+            "service_tax_number": d.value("service_tax_number"),
+            "service_tax_basis": d.value("service_tax_basis"),
+            "reason": d.value("reason"),
+        });
+        if let Some(months) = period_months {
+            input["period_months"] = serde_json::json!(months);
+        }
+        if let Some(start) = period_start {
+            input["period_start"] = serde_json::json!(start.to_string());
+        }
+        match self
+            .pages
+            .write(
+                db,
+                scope,
+                credential,
+                "register",
+                "finance.sst.registration.set",
+                input,
+            )
+            .await?
+        {
+            super::Written::Done(_) => {
                 self.registering = false;
                 self.registration_alert = None;
                 self.reload(db, scope).await?;
@@ -678,7 +696,7 @@ impl Setup {
             }
             // A field's refusal shows beside it; anything else in the
             // dialog's own alert, which stays open.
-            Err(SstError::Invalid(errors)) => {
+            super::Written::Invalid { fields, rest } => {
                 let known = [
                     "sales_tax_number",
                     "service_tax_number",
@@ -687,17 +705,26 @@ impl Setup {
                     "service_tax_basis",
                     "reason",
                 ];
-                let other: Vec<String> = errors
+                let mut other: Vec<String> = fields
                     .iter()
                     .filter(|e| !known.contains(&e.field))
                     .map(|e| format!("{} {}", e.field.replace('_', " "), e.message))
                     .collect();
+                other.extend(rest);
                 self.registration_alert = (!other.is_empty()).then(|| other.join(" "));
-                self.registration_form.errors = errors;
+                self.registration_form.errors = fields;
                 Ok(false)
             }
-            Err(e) => {
-                self.registration_alert = Some(f::refusal(&e));
+            super::Written::Forbidden => {
+                self.registration_alert = Some(DENIED.into());
+                Ok(false)
+            }
+            super::Written::NotFound => {
+                self.registration_alert = Some(f::refusal(&crate::SstError::CompanyNotFound));
+                Ok(false)
+            }
+            super::Written::Refused(msg) => {
+                self.registration_alert = Some(msg);
                 Ok(false)
             }
         }
@@ -707,6 +734,7 @@ impl Setup {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         v: &serde_json::Value,
     ) -> Result<bool> {
         match v["type"].as_str().ok_or(Error::Invalid)? {
@@ -755,18 +783,14 @@ impl Setup {
                 Ok(false)
             }
             "register" => {
-                if !self.pages.allowed(db, scope, MANAGE_SETTINGS).await? {
-                    self.registration_alert = Some(DENIED.into());
-                    return Ok(false);
-                }
                 self.registration_form.values = form_fields(v, "registration");
                 self.registration_form.errors.clear();
                 self.registration_alert = None;
-                self.register(db, scope).await
+                self.register(db, scope, credential).await
             }
             mapping::SAVE_EVENT => {
                 self.can_manage = self.pages.allowed(db, scope, MANAGE_SETTINGS).await?;
-                mapping::save(db, &self.pages, scope, v, &mut self.statuses).await
+                mapping::save(db, &self.pages, scope, credential, v, &mut self.statuses).await
             }
             _ => Err(Error::Invalid),
         }
@@ -796,7 +820,7 @@ impl LiveState<Scope, Error> for Setup {
                     self.open_requested();
                     false
                 }
-                LiveInput::Event(v) => self.event(r.db, r.scope, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
             };
             if reload {
                 self.reload(r.db, r.scope).await?;

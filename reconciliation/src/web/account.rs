@@ -8,8 +8,8 @@ use super::{
     clear_flash, company, event_type, flash_map, format::told, fx, import, render, Pages, DENIED,
 };
 use crate::{
-    BankAccount, BankReconciliation, NewReconciliation, PageOptions, ReconciliationStatus,
-    Statement, IMPORT_STATEMENTS, MANAGE_BANK_ACCOUNTS, MANAGE_RECONCILIATIONS, STATEMENT_SOURCE,
+    BankAccount, BankReconciliation, PageOptions, ReconciliationStatus, Statement,
+    IMPORT_STATEMENTS, MANAGE_BANK_ACCOUNTS, MANAGE_RECONCILIATIONS, STATEMENT_SOURCE,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -750,45 +750,51 @@ impl Account {
                 self.draft =
                     params::form_values_checked(value, "reconciliation", params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?;
-                if !self
+                let mut input = serde_json::json!({
+                    "bank_account_id": self.id,
+                    "statement_balance": self
+                        .draft
+                        .get("statement_balance")
+                        .cloned()
+                        .unwrap_or_default(),
+                });
+                if let Some(end_date) = self.draft.get("end_date").filter(|s| !s.trim().is_empty())
+                {
+                    input["end_date"] = serde_json::json!(end_date);
+                }
+                match self
                     .pages
-                    .allowed(db, scope, MANAGE_RECONCILIATIONS)
+                    .write(
+                        db,
+                        scope,
+                        credential,
+                        "open_reconciliation",
+                        "finance.reconciliation.reconciliation.open",
+                        input,
+                    )
                     .await?
                 {
-                    self.reconcile_errors = vec![DENIED.into()];
-                    return Ok(None);
-                }
-                match told(
-                    self.pages
-                        .reconciliation
-                        .open_reconciliation(
-                            db,
-                            scope,
-                            company(scope)?,
-                            self.id,
-                            &NewReconciliation {
-                                end_date: self.draft.get("end_date").and_then(|s| s.parse().ok()),
-                                statement_balance: self
-                                    .draft
-                                    .get("statement_balance")
-                                    .cloned()
-                                    .unwrap_or_default(),
-                            },
-                        )
-                        .await,
-                )? {
-                    Ok(r) => {
+                    super::Written::Done(record) => {
+                        let id = record["id"].as_i64().unwrap_or_default();
+                        let number = record["reconciliation_number"].as_i64().unwrap_or_default();
                         self.reconciling = false;
                         self.flash = Some((
                             StatusKind::Success,
-                            format!("Reconciliation {} opened.", r.reconciliation_number),
+                            format!("Reconciliation {number} opened."),
                         ));
                         return Ok(Some(format!(
-                            "/finance/reconciliation/reconciliations/{}",
-                            r.id
+                            "/finance/reconciliation/reconciliations/{id}"
                         )));
                     }
-                    Err(e) => self.reconcile_errors = vec![e],
+                    super::Written::Invalid(fields) => {
+                        self.reconcile_errors = vec![super::written_errors(fields)];
+                    }
+                    super::Written::Missing => {
+                        self.reconcile_errors = vec!["The bank account no longer exists.".into()];
+                    }
+                    super::Written::Refused(msg) => {
+                        self.reconcile_errors = vec![msg];
+                    }
                 }
             }
             _ => return Err(Error::Invalid),

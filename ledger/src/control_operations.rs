@@ -164,6 +164,7 @@ async fn checked_review(
     exception_id: i64,
     note: Option<&str>,
 ) -> Result<(crate::ApprovalException, Option<String>)> {
+    let note = duties::validate_note(note).map_err(LedgerError::Invalid)?;
     let exception = duties::exception(client, scope.tenant(), company_id, exception_id)
         .await?
         .ok_or(LedgerError::ExceptionNotFound)?;
@@ -183,8 +184,49 @@ async fn checked_review(
     {
         return Err(LedgerError::ReviewerNotIndependent);
     }
-    let note = duties::validate_note(note).map_err(LedgerError::Invalid)?;
     Ok((exception, note))
+}
+
+fn bookkeeping_view(view: &crate::ControlledBookkeeping) -> Value {
+    json!({
+        "controlled": view.controlled,
+        "fiscal_years": view.fiscal_years,
+        "change": view.change.as_ref().map(|change| json!({
+            "change_number": change.change_number,
+            "controlled": change.controlled,
+            "reason": change.reason,
+            "changed_at": change.changed_at.to_string(),
+        })),
+    })
+}
+
+fn separation_summary(view: &crate::DutySeparation) -> Value {
+    json!({
+        "required": view.required,
+        "change": view.change.as_ref().map(|change| json!({
+            "change_number": change.change_number,
+            "required": change.required,
+            "reason": change.reason,
+            "changed_at": change.changed_at.to_string(),
+        })),
+    })
+}
+
+fn exception_summary(row: &crate::ApprovalException) -> Value {
+    json!({
+        "id": row.id,
+        "exception_number": row.exception_number,
+        "source": row.source,
+        "action": row.action,
+        "subject": row.subject,
+        "reason": row.reason,
+        "override": row.overrides,
+        "same_person": row.same_person,
+        "recorded_at": row.recorded_at.to_string(),
+        "reviewed": row.review.is_some(),
+        "review_note": row.review.as_ref().and_then(|review| review.note.as_deref()),
+        "reviewed_at": row.review.as_ref().map(|review| review.reviewed_at.to_string()),
+    })
 }
 
 async fn can_read(
@@ -352,6 +394,7 @@ impl Control {
         client: &dyn OperationClient,
         scope: &Scope,
         input: &Value,
+        can_read: bool,
     ) -> Result<Value> {
         let company = company_id(input)?;
         preview_lock(client, scope, company, self.capability()).await?;
@@ -361,12 +404,13 @@ impl Control {
                 let reason = bookkeeping::validate(controlled, reason(input))
                     .map_err(LedgerError::Invalid)?;
                 let current = bookkeeping::controlled(client, scope.tenant(), company).await?;
+                let before = controlled_view(client, scope.tenant(), company).await?;
                 Ok(json!({
                     "controlled": controlled,
                     "current": current,
                     "changes": current != controlled,
                     "reason": reason,
-                    "before": controlled_view(client, scope.tenant(), company).await?,
+                    "before": bookkeeping_view(&before),
                 }))
             }
             Self::Separation => {
@@ -379,7 +423,7 @@ impl Control {
                     "current": before.required,
                     "changes": before.required != required,
                     "reason": reason,
-                    "before": before,
+                    "before": separation_summary(&before),
                 }))
             }
             Self::Review => {
@@ -388,8 +432,16 @@ impl Control {
                         LedgerError::Invalid(vec![FieldError::new("exception_id", "is required")])
                     })?;
                 let (exception, note) =
-                    checked_review(client, scope, company, exception_id, note(input)).await?;
-                Ok(json!({"exception": exception, "note": note}))
+                    match checked_review(client, scope, company, exception_id, note(input)).await {
+                        Ok(found) => found,
+                        Err(LedgerError::AlreadyReviewed | LedgerError::ReviewerNotIndependent)
+                            if !can_read =>
+                        {
+                            return Err(LedgerError::ExceptionNotFound);
+                        }
+                        Err(error) => return Err(error),
+                    };
+                Ok(json!({"exception": exception_summary(&exception), "note": note}))
             }
         }
     }
@@ -406,9 +458,12 @@ impl WriteHandler for Control {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let review = self.review(client, scope, input).await.map_err(invalid)?;
             let company = company_id(input).map_err(invalid)?;
             let can_read = can_read(client, scope, company).await?;
+            let review = self
+                .review(client, scope, input, can_read)
+                .await
+                .map_err(invalid)?;
             fence(
                 client,
                 &json!({"action": self.capability(), "input": input, "review": review}),
@@ -442,9 +497,12 @@ impl WriteHandler for Control {
         Box::pin(async move {
             // Authorize before the fence, so a caller without the capability
             // is refused even when this step was not previewed.
-            let review = self.review(tx.sql(), scope, input).await.map_err(invalid)?;
             let company = company_id(input).map_err(invalid)?;
             let can_read = can_read(tx.sql(), scope, company).await?;
+            let review = self
+                .review(tx.sql(), scope, input, can_read)
+                .await
+                .map_err(invalid)?;
             fence(
                 tx.sql(),
                 &json!({"action": self.capability(), "input": input, "review": review}),
@@ -463,7 +521,7 @@ impl WriteHandler for Control {
                     .await
                     .map_err(invalid)?;
                     if can_read {
-                        json!(view)
+                        bookkeeping_view(&view)
                     } else {
                         json!({"company_id": company, "controlled": view.controlled})
                     }
@@ -479,7 +537,7 @@ impl WriteHandler for Control {
                     .await
                     .map_err(invalid)?;
                     if can_read {
-                        json!(view)
+                        separation_summary(&view)
                     } else {
                         json!({"company_id": company, "required": view.required})
                     }
@@ -494,7 +552,7 @@ impl WriteHandler for Control {
                                 "is required",
                             )]))
                         })?;
-                    let exception = Ledger::review_approval_exception_on(
+                    let exception = match Ledger::review_approval_exception_on(
                         tx,
                         scope,
                         company,
@@ -502,9 +560,17 @@ impl WriteHandler for Control {
                         note(input),
                     )
                     .await
-                    .map_err(invalid)?;
+                    {
+                        Ok(exception) => exception,
+                        Err(LedgerError::AlreadyReviewed | LedgerError::ReviewerNotIndependent)
+                            if !can_read =>
+                        {
+                            return Err(invalid(LedgerError::ExceptionNotFound));
+                        }
+                        Err(error) => return Err(invalid(error)),
+                    };
                     if can_read {
-                        json!(exception)
+                        exception_summary(&exception)
                     } else {
                         json!({"id": exception.id, "outcome": "reviewed"})
                     }

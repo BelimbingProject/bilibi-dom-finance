@@ -554,6 +554,83 @@ async fn main() -> Outcome<()> {
             "append-only refusal missing"
         );
     }
+    // Check `finance.ledger.approval_exception.review` hides AlreadyReviewed/ReviewerNotIndependent
+    // behind NotFound when `finance.ledger.view` is absent, and redacts reviewer IDs on success.
+    grants
+        .set_direct(
+            db,
+            &authority,
+            1,
+            REVIEW_EXCEPTIONS,
+            Some(bilibi_authz::grants::Direct::Allow(
+                bilibi_authz::Reach::All,
+            )),
+        )
+        .await?;
+    grants
+        .set_direct(
+            db,
+            &authority,
+            1,
+            bilibi_finance_ledger::VIEW,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let no_view_review = bilibi_finance_walkthrough_fixture::commit_write_operation(
+        db,
+        &services,
+        &manager,
+        "finance.ledger.approval_exception.review",
+        &json!({
+            "company_id": 1,
+            "exception_id": 1,
+            "note": "Should be hidden without view",
+        }),
+    )
+    .await;
+    grants
+        .set_direct(db, &authority, 1, REVIEW_EXCEPTIONS, None)
+        .await?;
+    grants
+        .set_direct(db, &authority, 1, bilibi_finance_ledger::VIEW, None)
+        .await?;
+    assert!(
+        matches!(
+            no_view_review
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
+            Some(bilibi_agent_api::Error::NotFound)
+        ),
+        "approval_exception.review without ledger.view must refuse NotFound, got {no_view_review:?}"
+    );
+    let open_exception = ledger
+        .list_approval_exceptions(db, &manager, 1, &ApprovalExceptionQuery::default())
+        .await?
+        .into_iter()
+        .find(|row| row.review.is_none())
+        .ok_or("expected an unreviewed exception for agent review redaction check")?;
+    let reviewed_json = bilibi_finance_walkthrough_fixture::commit_write_operation(
+        db,
+        &services,
+        &reviewer_scope,
+        "finance.ledger.approval_exception.review",
+        &json!({
+            "company_id": 1,
+            "exception_id": open_exception.id,
+            "note": "Checked by independent reviewer",
+        }),
+    )
+    .await?;
+    let rec_obj = &reviewed_json["result"]["record"];
+    assert_eq!(rec_obj["id"], open_exception.id);
+    assert_eq!(rec_obj["reviewed"], true);
+    for hidden in ["reviewed_by_user_id", "reviewed_by_impersonator_id"] {
+        assert!(
+            rec_obj.get(hidden).is_none(),
+            "approval_exception.review leaked {hidden}: {rec_obj}"
+        );
+    }
     println!("NT3 proof passed: controls link to record homes, archived write refuses, append-only approval reviews refuse direct edits");
     Ok(())
 }
@@ -625,7 +702,14 @@ async fn same_operation(
         return Err("a refused caller changed controlled bookkeeping".into());
     }
     let written = commit_control(db, &boundary, handler, manager, &off).await?;
-    if written["result"]["record"]["controlled"] != json!(false) {
+    if written["result"]["record"]["controlled"] != json!(false)
+        || written["result"]["record"]
+            .get("changed_by_user_id")
+            .is_some()
+        || written["result"]["record"]
+            .get("changed_by_impersonator_id")
+            .is_some()
+    {
         return Err(format!("agent turn off returned {written}").into());
     }
     let mid = ledger
@@ -637,10 +721,15 @@ async fn same_operation(
         .rev()
         .find(|row| !row.controlled && row.reason.as_deref() == Some(page_reason))
         .ok_or("page turn off missing from history")?;
+    let expected_user = manager.user();
+    let expected_impersonator = manager.impersonator().map(|operator| operator.user());
     if mid.len() != before.len() + 1
         || agent_off.controlled
         || agent_off.reason.as_deref() != Some("Agent API parity")
-        || agent_off.changed_by_user_id != page_off.changed_by_user_id
+        || page_off.changed_by_user_id != expected_user
+        || page_off.changed_by_impersonator_id != expected_impersonator
+        || agent_off.changed_by_user_id != expected_user
+        || agent_off.changed_by_impersonator_id != expected_impersonator
         || page_off.reason.as_ref().is_none_or(String::is_empty)
     {
         return Err("page and agent turn-off history differ".into());
@@ -663,7 +752,14 @@ async fn same_operation(
         return Err("agent turn off did not record the same override".into());
     }
     let restored = commit_control(db, &boundary, handler, manager, &on).await?;
-    if restored["result"]["record"]["controlled"] != json!(true) {
+    if restored["result"]["record"]["controlled"] != json!(true)
+        || restored["result"]["record"]
+            .get("changed_by_user_id")
+            .is_some()
+        || restored["result"]["record"]
+            .get("changed_by_impersonator_id")
+            .is_some()
+    {
         return Err(format!("agent turn on returned {restored}").into());
     }
     let end = ledger
@@ -679,7 +775,10 @@ async fn same_operation(
         || end[..before.len()] != before[..]
         || !agent_on.controlled
         || agent_on.reason.is_some()
-        || agent_on.changed_by_user_id != page_on.changed_by_user_id
+        || page_on.changed_by_user_id != expected_user
+        || page_on.changed_by_impersonator_id != expected_impersonator
+        || agent_on.changed_by_user_id != expected_user
+        || agent_on.changed_by_impersonator_id != expected_impersonator
         || !ledger
             .get_controlled_bookkeeping(db, manager, 1)
             .await?

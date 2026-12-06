@@ -145,6 +145,90 @@ impl Sst {
     /// code's current mapping alone when nothing changes. Refusals:
     /// `InvalidSource`, `TaxCodeNotFound`, and `Invalid` on `box` or
     /// `reason`. Also needs the source module's view capability.
+    pub(crate) async fn prepare_map_tax_code_on(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        s: &Scope,
+        company: i64,
+        input: &MappingInput,
+    ) -> Result<(Option<Mapping>, serde_json::Value)> {
+        authorize(sql, s, company, MANAGE_SETTINGS).await?;
+        let source: TaxSource = input.source.parse()?;
+        let box_key = bilibi_ui::params::blank_to_none(input.box_key.as_deref());
+        let mut errors = Vec::new();
+        if box_key.as_deref().is_some_and(|key| {
+            !form::mappable_boxes(source)
+                .iter()
+                .any(|b| b.form_box.key == key)
+        }) {
+            errors.push(FieldError::new(
+                "box",
+                format!("is not a box a {} tax code reports in", source.as_str()),
+            ));
+        }
+        let reason = reason(input.reason.as_deref(), &mut errors);
+        if !errors.is_empty() {
+            return Err(SstError::Invalid(errors));
+        }
+        let code = self
+            .source_codes_on(sql, s, company, source)
+            .await?
+            .into_iter()
+            .find(|c| c.id == input.tax_code_id)
+            .ok_or(SstError::TaxCodeNotFound)?;
+        let tenant = s.tenant();
+        let fields = json!({
+            "source": source.as_str(),
+            "tax_code_id": code.id,
+            "tax_code": code.code,
+            "box": box_key,
+            "reason": reason,
+        });
+        if let Some(current) = at(sql, tenant, company, i64::MAX)
+            .await?
+            .remove(&(source, code.id))
+            .filter(|m| m.box_key == box_key)
+        {
+            return Ok((Some(current), fields));
+        }
+        Ok((None, fields))
+    }
+
+    pub(crate) async fn map_tax_code_prepared_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        unchanged: Option<Mapping>,
+        fields: serde_json::Value,
+    ) -> Result<Mapping> {
+        if let Some(current) = unchanged {
+            return Ok(current);
+        }
+        let tenant = s.tenant();
+        let mut value = store::identity(s, company);
+        value
+            .as_object_mut()
+            .ok_or(Error::Invalid)?
+            .extend(fields.as_object().cloned().unwrap_or_default());
+        let id = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let (id, change) = store::insert(sql, Table::Mapping, value).await?;
+                    Ok((id, vec![change]))
+                })
+            })
+            .await?;
+        let sql = format!(
+            "SELECT {COLUMNS},{} FROM finance_sst_mappings WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+            store::stamp("recorded_at")
+        );
+        Ok(row(&tx
+            .sql()
+            .query_one(&sql, &[&tenant, &company, &id])
+            .await?)?)
+    }
+
     pub async fn map_tax_code(
         &self,
         db: &mut Db,
@@ -195,32 +279,16 @@ impl Sst {
         if !errors.is_empty() {
             return Err(SstError::Invalid(errors));
         }
-        let mut value = store::identity(s, company);
-        value.as_object_mut().ok_or(Error::Invalid)?.extend(
-            json!({
-                "source": source.as_str(),
-                "tax_code_id": code.id,
-                "tax_code": code.code,
-                "box": box_key,
-                "reason": reason,
-            })
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-        );
-        let id = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let (id, change) = store::insert(sql, Table::Mapping, value).await?;
-                    Ok((id, vec![change]))
-                })
-            })
+        let fields = json!({
+            "source": source.as_str(),
+            "tax_code_id": code.id,
+            "tax_code": code.code,
+            "box": box_key,
+            "reason": reason,
+        });
+        let mapping = self
+            .map_tax_code_prepared_on(&mut tx, s, company, None, fields)
             .await?;
-        let sql = format!(
-            "SELECT {COLUMNS},{} FROM finance_sst_mappings WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
-            store::stamp("recorded_at")
-        );
-        let mapping = row(&tx.sql().query_one(&sql, &[&tenant, &company, &id]).await?)?;
         tx.commit().await?;
         Ok(mapping)
     }
@@ -259,10 +327,21 @@ impl Sst {
         company: i64,
         source: TaxSource,
     ) -> Result<Vec<SourceCode>> {
+        let c = db.get().await.map_err(Error::from)?;
+        self.source_codes_on(&**c, s, company, source).await
+    }
+
+    async fn source_codes_on(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        s: &Scope,
+        company: i64,
+        source: TaxSource,
+    ) -> Result<Vec<SourceCode>> {
         Ok(match source {
             TaxSource::Receivables => self
                 .receivables
-                .list_tax_codes(db, s, company)
+                .list_tax_codes_on(client, s, company)
                 .await?
                 .into_iter()
                 .map(|c| SourceCode {
@@ -276,7 +355,7 @@ impl Sst {
                 .collect(),
             TaxSource::Payables => self
                 .payables
-                .list_tax_codes(db, s, company)
+                .list_tax_codes_on(client, s, company)
                 .await?
                 .into_iter()
                 .map(|c| SourceCode {

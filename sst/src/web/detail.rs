@@ -10,11 +10,11 @@
 //! dialog holds the adjustment it withdraws, never a value the browser sends.
 use super::{
     blockers, clear_flash, columns, company, dialog_actions, flash, format as f, mapping, render,
-    table, time, Pages, DENIED, INDEX,
+    table, time, written_message, Pages, Written, DENIED, INDEX,
 };
 use crate::{
-    AdjustmentInput, BoxKind, ReturnReport, ReturnStatus, Sst, SstError, TaxType, AMEND_RETURNS,
-    FINALISE_RETURNS, MANAGE_SETTINGS, PREPARE_RETURNS,
+    BoxKind, ReturnReport, ReturnStatus, Sst, SstError, TaxType, AMEND_RETURNS, FINALISE_RETURNS,
+    MANAGE_SETTINGS, PREPARE_RETURNS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -831,72 +831,115 @@ impl Return {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
-        capability: &str,
+        credential: &str,
         action: Action,
     ) -> Result<bool> {
-        if !self.pages.allowed(db, scope, capability).await? {
-            self.flash = Some((StatusKind::Error, DENIED.into()));
-            return Ok(false);
-        }
-        let Some(company) = company(scope) else {
-            self.flash = Some((StatusKind::Error, f::refusal(&SstError::Unauthorized)));
-            return Ok(true);
+        let (event, contract, input, not_found) = match action {
+            Action::Finalise => (
+                "finalise",
+                "finance.sst.return.finalise",
+                serde_json::json!({"return_id": self.id}),
+                SstError::ReturnNotFound,
+            ),
+            Action::Discard => (
+                "submit_reason",
+                "finance.sst.return.discard",
+                serde_json::json!({"return_id": self.id, "reason": self.reason}),
+                SstError::ReturnNotFound,
+            ),
+            Action::Withdraw(adjustment) => (
+                "submit_reason",
+                "finance.sst.adjustment.withdraw",
+                serde_json::json!({"adjustment_id": adjustment, "reason": self.reason}),
+                SstError::AdjustmentNotFound,
+            ),
         };
-        let sst = &self.pages.sst;
-        let reason = Some(self.reason.as_str());
-        let outcome = match action {
-            Action::Finalise => sst
-                .finalise_return(db, scope, company, self.id)
-                .await
-                .map(|r| {
-                    format!(
+        match self
+            .pages
+            .write(db, scope, credential, event, contract, input)
+            .await?
+        {
+            Written::Done(result) => {
+                let message = match action {
+                    Action::Finalise => format!(
                         "Return {} finalised as version {}; its figures are now fixed.",
-                        r.return_number,
-                        r.version.unwrap_or_default()
-                    )
-                }),
-            Action::Discard => sst
-                .discard_return(db, scope, company, self.id, reason)
-                .await
-                .map(|_| "The return was discarded; it stays on record.".to_owned()),
-            Action::Withdraw(adjustment) => sst
-                .withdraw_adjustment(db, scope, company, adjustment, reason)
-                .await
-                .map(|_| "The adjustment was withdrawn; it stays on record.".to_owned()),
-        };
-        match outcome {
-            Ok(message) => {
+                        result["record"]["return_number"]
+                            .as_i64()
+                            .unwrap_or_default(),
+                        result["record"]["version"].as_i64().unwrap_or_default()
+                    ),
+                    Action::Discard => "The return was discarded; it stays on record.".to_owned(),
+                    Action::Withdraw(_) => {
+                        "The adjustment was withdrawn; it stays on record.".to_owned()
+                    }
+                };
                 self.flash = Some((StatusKind::Success, message));
                 self.modal = None;
                 self.reason.clear();
+                Ok(true)
             }
-            Err(e) => self.flash = Some((StatusKind::Error, f::refusal(&e))),
+            Written::Forbidden => {
+                self.flash = Some((StatusKind::Error, DENIED.into()));
+                Ok(false)
+            }
+            Written::Invalid { fields, rest } => {
+                self.flash = Some((StatusKind::Error, written_message(&fields, &rest)));
+                Ok(true)
+            }
+            Written::NotFound => {
+                self.flash = Some((StatusKind::Error, f::refusal(&not_found)));
+                Ok(true)
+            }
+            Written::Refused(msg) => {
+                self.flash = Some((StatusKind::Error, msg));
+                Ok(true)
+            }
         }
-        Ok(true)
     }
 
-    async fn amend(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<bool> {
-        if !self.pages.allowed(db, scope, AMEND_RETURNS).await? {
-            self.flash = Some((StatusKind::Error, DENIED.into()));
-            return Ok(false);
-        }
-        let result = match company(scope) {
-            Some(c) => {
-                self.pages
-                    .sst
-                    .amend_return(db, scope, c, self.id, Some(&self.reason))
-                    .await
-            }
-            None => Err(SstError::Unauthorized),
-        };
-        match result {
-            Ok(amendment) => {
+    async fn amend(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<bool> {
+        match self
+            .pages
+            .write(
+                db,
+                scope,
+                credential,
+                "submit_reason",
+                "finance.sst.return.amend",
+                serde_json::json!({
+                    "return_id": self.id,
+                    "reason": self.reason,
+                }),
+            )
+            .await?
+        {
+            Written::Done(result) => {
+                let id = result["record"]["id"].as_i64().unwrap_or_default();
+                let number = result["record"]["return_number"]
+                    .as_i64()
+                    .unwrap_or_default();
                 self.redirect = Some((
-                    format!("{INDEX}/returns/{}", amendment.id),
-                    format!("Amendment opened as return {}.", amendment.return_number),
+                    format!("{INDEX}/returns/{id}"),
+                    format!("Amendment opened as return {number}."),
                 ));
             }
-            Err(e) => self.flash = Some((StatusKind::Error, f::refusal(&e))),
+            Written::Forbidden => {
+                self.flash = Some((StatusKind::Error, DENIED.into()));
+            }
+            Written::Invalid { fields, rest } => {
+                self.flash = Some((StatusKind::Error, written_message(&fields, &rest)));
+            }
+            Written::NotFound => {
+                self.flash = Some((StatusKind::Error, f::refusal(&SstError::ReturnNotFound)));
+            }
+            Written::Refused(msg) => {
+                self.flash = Some((StatusKind::Error, msg));
+            }
         }
         Ok(false)
     }
@@ -905,35 +948,40 @@ impl Return {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
     ) -> Result<bool> {
-        if !self.pages.allowed(db, scope, PREPARE_RETURNS).await? {
-            self.flash = Some((StatusKind::Error, DENIED.into()));
-            return Ok(false);
-        }
         let value = |k: &str| self.adjustment.get(k).cloned().unwrap_or_default();
-        let amount = |k: &str| Some(value(k)).filter(|v| !v.is_empty());
-        let input = AdjustmentInput {
-            box_key: value("box"),
-            taxable_amount: amount("taxable_amount"),
-            tax_amount: amount("tax_amount"),
-            description: Some(value("description")),
-            reference: Some(value("reference")),
-        };
-        let result = match company(scope) {
-            Some(c) => {
-                self.pages
-                    .sst
-                    .add_adjustment(db, scope, c, self.id, &input)
-                    .await
-            }
-            None => Err(SstError::Unauthorized),
-        };
-        match result {
-            Ok(a) => {
-                self.flash = Some((
-                    StatusKind::Success,
-                    format!("Adjustment {} added.", a.adjustment_number),
-                ));
+        let mut input = serde_json::json!({
+            "return_id": self.id,
+            "box": value("box"),
+            "description": value("description"),
+            "reference": value("reference"),
+        });
+        let taxable = value("taxable_amount");
+        if !taxable.is_empty() {
+            input["taxable_amount"] = serde_json::json!(taxable);
+        }
+        let tax = value("tax_amount");
+        if !tax.is_empty() {
+            input["tax_amount"] = serde_json::json!(tax);
+        }
+        match self
+            .pages
+            .write(
+                db,
+                scope,
+                credential,
+                "add_adjustment",
+                "finance.sst.adjustment.add",
+                input,
+            )
+            .await?
+        {
+            Written::Done(result) => {
+                let number = result["record"]["adjustment_number"]
+                    .as_i64()
+                    .unwrap_or_default();
+                self.flash = Some((StatusKind::Success, format!("Adjustment {number} added.")));
                 self.adjustment.clear();
                 self.adjustment_errors.clear();
                 self.adding = false;
@@ -941,18 +989,27 @@ impl Return {
                 Ok(true)
             }
             // A field's refusal shows beside it; the rest in the dialog's alert.
-            Err(SstError::Invalid(errors)) => {
-                let other: Vec<String> = errors
+            Written::Invalid { fields, rest } => {
+                let mut other: Vec<String> = fields
                     .iter()
                     .filter(|e| !ADJUSTMENT_FIELDS.contains(&e.field))
                     .map(|e| format!("{} {}", e.field.replace('_', " "), e.message))
                     .collect();
+                other.extend(rest);
                 self.adjustment_alert = (!other.is_empty()).then(|| other.join(" "));
-                self.adjustment_errors = errors;
+                self.adjustment_errors = fields;
                 Ok(false)
             }
-            Err(e) => {
-                self.adjustment_alert = Some(f::refusal(&e));
+            Written::Forbidden => {
+                self.adjustment_alert = Some(DENIED.into());
+                Ok(false)
+            }
+            Written::NotFound => {
+                self.adjustment_alert = Some(f::refusal(&SstError::ReturnNotFound));
+                Ok(true)
+            }
+            Written::Refused(msg) => {
+                self.adjustment_alert = Some(msg);
                 Ok(true)
             }
         }
@@ -962,6 +1019,7 @@ impl Return {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         v: &serde_json::Value,
     ) -> Result<bool> {
         match v["type"].as_str().ok_or(Error::Invalid)? {
@@ -985,13 +1043,12 @@ impl Return {
                 );
                 Ok(false)
             }
-            "finalise" => {
-                self.act(db, scope, FINALISE_RETURNS, Action::Finalise)
-                    .await
-            }
+            "finalise" => self.act(db, scope, credential, Action::Finalise).await,
             // A blocking tax code's item, chosen in its place on this page.
             mapping::SAVE_EVENT => {
-                let saved = mapping::save(db, &self.pages, scope, v, &mut self.statuses).await?;
+                let saved =
+                    mapping::save(db, &self.pages, scope, credential, v, &mut self.statuses)
+                        .await?;
                 if saved {
                     self.statuses = CommitStates::default();
                     self.flash = Some((
@@ -1033,13 +1090,10 @@ impl Return {
             "submit_reason" => {
                 self.reason = text(v, "reason", "reason");
                 match self.modal {
-                    Some(Modal::Discard) => {
-                        self.act(db, scope, PREPARE_RETURNS, Action::Discard).await
-                    }
-                    Some(Modal::Amend) => self.amend(db, scope).await,
+                    Some(Modal::Discard) => self.act(db, scope, credential, Action::Discard).await,
+                    Some(Modal::Amend) => self.amend(db, scope, credential).await,
                     Some(Modal::Withdraw(id)) => {
-                        self.act(db, scope, PREPARE_RETURNS, Action::Withdraw(id))
-                            .await
+                        self.act(db, scope, credential, Action::Withdraw(id)).await
                     }
                     None => Ok(false),
                 }
@@ -1064,7 +1118,7 @@ impl Return {
             }
             "add_adjustment" => {
                 self.adjustment = adjustment_values(v);
-                self.add_adjustment(db, scope).await
+                self.add_adjustment(db, scope, credential).await
             }
             _ => Err(Error::Invalid),
         }
@@ -1146,7 +1200,7 @@ impl LiveState<Scope, Error> for Return {
                             .as_ref()
                             .is_some_and(|r| r.tax_return.status != ReturnStatus::Discarded)
                 }
-                LiveInput::Event(v) => self.event(r.db, r.scope, v).await?,
+                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
             };
             if let Some((path, message)) = self.redirect.take() {
                 return Ok(LiveBody {

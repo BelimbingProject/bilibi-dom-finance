@@ -40,11 +40,12 @@ async fn event(
     scope: &Scope,
     value: Value,
 ) -> Outcome<String> {
+    let token = crate::session_token(scope);
     Ok(state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Event(&value),
         })
         .await?
@@ -55,15 +56,36 @@ async fn refresh(
     state: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
 ) -> Outcome<String> {
+    let token = crate::session_token(scope);
     Ok(state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Refresh,
         })
         .await?
         .html)
+}
+
+fn assert_no_keys(value: &Value, forbidden: &[&str]) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                assert!(
+                    !forbidden.contains(&k.as_str()),
+                    "unexpected sensitive key {k} in {value}"
+                );
+                assert_no_keys(v, forbidden);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                assert_no_keys(item, forbidden);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub async fn run(db: &mut Db, services: &Services, historical: i64) -> Outcome<()> {
@@ -391,6 +413,200 @@ pub async fn run(db: &mut Db, services: &Services, historical: i64) -> Outcome<(
     assert!(refresh(db, setup.as_mut(), &manager)
         .await?
         .contains("Boundary 500"));
+    // #254 shared Payroll WriteHandlers: verify redacted outputs (no raw actor IDs)
+    // in both preview and commit, and NotFound / redaction when payroll.view is absent.
+    let actor_keys = [
+        "changed_by_user_id",
+        "changed_by_impersonator_id",
+        "posted_by_user_id",
+        "posted_by_impersonator_id",
+        "reversed_by_user_id",
+        "reversed_by_impersonator_id",
+        "updated_by_user_id",
+        "updated_by_impersonator_id",
+    ];
+    let preview_settings = crate::preview_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.settings.set",
+        &json!({
+            "company_id": 1,
+            "net_pay_account_id": settings.net_pay_account_id,
+            "claims_payable_account_id": settings.claims_payable_account_id,
+            "reason": "Payroll preview redaction check",
+        }),
+    )
+    .await?;
+    assert_no_keys(&preview_settings, &actor_keys);
+    if let Some(unreversed) = payroll
+        .list_postings(db, &manager, 1)
+        .await?
+        .into_iter()
+        .find(|p| p.reversal.is_none())
+    {
+        let preview_rev = crate::preview_write_operation(
+            db,
+            services,
+            &manager,
+            "finance.payroll.posting.reverse",
+            &json!({
+                "company_id": 1,
+                "posting_id": unreversed.id,
+                "reason": "Preview ledger redaction check",
+            }),
+        )
+        .await?;
+        assert_no_keys(&preview_rev, &actor_keys);
+    }
+    let saved_settings = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.settings.set",
+        &json!({
+            "company_id": 1,
+            "net_pay_account_id": settings.net_pay_account_id,
+            "claims_payable_account_id": settings.claims_payable_account_id,
+            "reason": "Payroll agent parity check",
+        }),
+    )
+    .await?;
+    assert_no_keys(&saved_settings, &actor_keys);
+    assert_eq!(
+        saved_settings["result"]["settings"]["net_pay_account_id"],
+        settings.net_pay_account_id
+    );
+    let saved_mapping = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.mapping.save",
+        &json!({
+            "company_id": 1,
+            "kind": "component",
+            "code": "history-boundary",
+            "direction": "deduction",
+            "liability_account_id": settings.net_pay_account_id,
+            "reason": "Mapping agent parity check",
+        }),
+    )
+    .await?;
+    assert_no_keys(&saved_mapping, &actor_keys);
+    assert_eq!(
+        saved_mapping["result"]["mapping"]["code"],
+        "history-boundary"
+    );
+    grants
+        .set_direct(
+            db,
+            &admin,
+            1,
+            bilibi_finance_payroll::VIEW,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let no_view_reverse_preview = crate::preview_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.posting.reverse",
+        &json!({"company_id": 1, "posting_id": historical, "reason": "Missing view"}),
+    )
+    .await;
+    let no_view_reverse = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.posting.reverse",
+        &json!({"company_id": 1, "posting_id": historical, "reason": "Missing view"}),
+    )
+    .await;
+    let no_view_settings = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.settings.set",
+        &json!({
+            "company_id": 1,
+            "net_pay_account_id": settings.net_pay_account_id,
+            "claims_payable_account_id": settings.claims_payable_account_id,
+        }),
+    )
+    .await;
+    let no_view_mapping = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.mapping.save",
+        &json!({
+            "company_id": 1,
+            "kind": "component",
+            "code": "history-boundary",
+            "direction": "deduction",
+            "liability_account_id": settings.net_pay_account_id,
+        }),
+    )
+    .await;
+    grants
+        .set_direct(db, &admin, 1, bilibi_finance_payroll::VIEW, None)
+        .await?;
+    let no_view_reverse_preview = no_view_reverse_preview?;
+    assert_eq!(no_view_reverse_preview["valid"], json!(false));
+    assert_eq!(
+        no_view_reverse_preview["results"][0]["error"]["code"],
+        json!("not_found")
+    );
+    assert_no_keys(&no_view_reverse_preview, &actor_keys);
+    assert!(
+        matches!(
+            no_view_reverse
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
+            Some(bilibi_agent_api::Error::NotFound)
+        ),
+        "expected NotFound without payroll.view on already-reversed posting, got {no_view_reverse:?}"
+    );
+    let no_view_settings = no_view_settings?;
+    assert!(no_view_settings["result"]["settings"]
+        .get("net_pay_account_id")
+        .is_none());
+    assert!(no_view_settings["result"]["path"].is_null());
+    let no_view_mapping = no_view_mapping?;
+    assert!(no_view_mapping["result"]["mapping"].get("code").is_none());
+    assert!(no_view_mapping["result"]["path"].is_null());
+    for (op, payload, missing_source_allowed) in [
+        (
+            "finance.payroll.run.post",
+            json!({"company_id": 1, "run_id": 999_999}),
+            !payroll.people_available(),
+        ),
+        (
+            "finance.payroll.claim.post",
+            json!({"company_id": 1, "claim_id": 999_999}),
+            !payroll.people_available(),
+        ),
+        (
+            "finance.payroll.posting.reverse",
+            json!({"company_id": 1, "posting_id": 999_999, "reason": "Missing posting"}),
+            false,
+        ),
+    ] {
+        let missing = crate::commit_write_operation(db, services, &manager, op, &payload).await;
+        let err = missing
+            .as_ref()
+            .err()
+            .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>());
+        assert!(
+            if missing_source_allowed {
+                matches!(err, Some(bilibi_agent_api::Error::InvalidInput(_)))
+            } else {
+                matches!(err, Some(bilibi_agent_api::Error::NotFound))
+            },
+            "unexpected refusal for {op}: {missing:?}"
+        );
+    }
     println!(
         "Payroll UI contracts passed: People absent/no writes; accounts in place; + Mapping dialog with field refusals and only its direction's accounts; row accounts in place; independent columns; Ledger withheld; revoked settings and reversal grants; invalid date keeps the dialog; cancel/single commit; complete history past 500"
     );

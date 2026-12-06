@@ -619,6 +619,57 @@ pub async fn run(
             .await
             .map(|m| brief_match(&m)),
     );
+    // PR #253 review check: `finance.reconciliation.match.unmatch` refuses with NotFound
+    // when `finance.reconciliation.view` is withheld on a non-standing match, and
+    // redacts raw actor IDs from its returned record when it succeeds.
+    grants
+        .set_direct(
+            db,
+            &admin,
+            3,
+            "finance.reconciliation.matches.manage",
+            Some(bilibi_authz::grants::Direct::Allow(
+                bilibi_authz::Reach::All,
+            )),
+        )
+        .await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            3,
+            "finance.reconciliation.view",
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let no_view_unmatch = crate::commit_write_operation(
+        db,
+        services,
+        &staff,
+        "finance.reconciliation.match.unmatch",
+        &json!({
+            "company_id": COMPANY,
+            "match_id": pay_match.id,
+            "reason": "Missing view",
+        }),
+    )
+    .await;
+    grants
+        .set_direct(db, &admin, 3, "finance.reconciliation.matches.manage", None)
+        .await?;
+    grants
+        .set_direct(db, &admin, 3, "finance.reconciliation.view", None)
+        .await?;
+    assert!(
+        matches!(
+            no_view_unmatch
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
+            Some(bilibi_agent_api::Error::NotFound)
+        ),
+        "unmatch without reconciliation.view on already-unmatched match must refuse NotFound, got {no_view_unmatch:?}"
+    );
     show(
         "unmatch it again",
         reconciliation
@@ -633,6 +684,41 @@ pub async fn run(
             .await
             .map(|m| brief_match(&m)),
     );
+    let agent_rematched = reconciliation
+        .record_match(
+            db,
+            &manager,
+            COMPANY,
+            collections.id,
+            &pick(vec![pay], vec![payment.id]),
+        )
+        .await?;
+    let unmatched_json = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.reconciliation.match.unmatch",
+        &json!({
+            "company_id": COMPANY,
+            "match_id": agent_rematched.id,
+            "reason": "Agent operation redaction check",
+        }),
+    )
+    .await?;
+    let m_obj = &unmatched_json["result"]["record"];
+    assert_eq!(m_obj["status"], "unmatched");
+    for hidden in [
+        "matched_by_user_id",
+        "matched_by_impersonator_id",
+        "unmatched_by_user_id",
+        "unmatched_by_impersonator_id",
+    ] {
+        assert!(
+            m_obj.get(hidden).is_none(),
+            "match.unmatch leaked {hidden}: {m_obj}"
+        );
+    }
+    println!("match.unmatch redacts actor IDs and returns NotFound on refusal without reconciliation.view");
     show(
         "manager matches the payment again, as a new match",
         reconciliation

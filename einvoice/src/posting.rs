@@ -41,6 +41,7 @@ use crate::{
     authorize, Authority, DocumentView, Einvoice, EinvoiceError, PostingAccount, Reconciliation,
     Result, Side, SUBMIT, VIEW,
 };
+use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{
     Entry, EntryOwner, LedgerError, Money, NewEntry, NewLine, PostOptions, Reversal, POST_ENTRIES,
@@ -54,6 +55,28 @@ use tokio_postgres::error::SqlState;
 
 /// A status event keeps at most this much of a reason.
 const REASON_LENGTH: usize = 300;
+
+pub(crate) enum RetryOutcome {
+    Unchanged {
+        code_number: String,
+        status: String,
+        ledger_entry_id: Option<i64>,
+        reversal_entry_id: Option<i64>,
+    },
+    Applied {
+        code_number: String,
+        status: String,
+        entry_id: i64,
+        ledger_entry_id: Option<i64>,
+        reversal_entry_id: Option<i64>,
+    },
+}
+
+pub(crate) struct PreparedRetry {
+    pub(crate) code_number: String,
+    pub(crate) status: String,
+    pub(crate) ledger_preview: Value,
+}
 
 /// What a posting or reversal attempt came to.
 pub(crate) enum Settled {
@@ -168,14 +191,14 @@ impl Einvoice {
             return Ok(None);
         }
         let entry = match bridge {
-            Bridge::Post => {
-                self.post_entry(&mut tx, scope, company_id, &current)
-                    .await?
-            }
-            Bridge::Reverse => {
-                self.reverse_entry(&mut tx, scope, company_id, &current, on)
-                    .await?
-            }
+            Bridge::Post => self
+                .post_entry(&mut tx, scope, company_id, &current)
+                .await
+                .map_err(refused)?,
+            Bridge::Reverse => self
+                .reverse_entry(&mut tx, scope, company_id, &current, on)
+                .await
+                .map_err(refused)?,
         };
         let mut event = NewEvent::new(match bridge {
             Bridge::Post => "posted",
@@ -190,36 +213,43 @@ impl Einvoice {
         Ok(Some(entry))
     }
 
-    async fn post_entry(
+    async fn build_post_entry(
         &self,
-        tx: &mut MutationTransaction<'_>,
+        client: &dyn OperationClient,
         scope: &Scope,
         company_id: i64,
         current: &Recorded,
-    ) -> std::result::Result<Entry, Refused> {
+    ) -> Result<(NewEntry, PostOptions)> {
         let document = &current.document;
         if current.document_uuid().is_none() || !VALID_STATUSES.contains(&current.status()) {
-            return Err(Refused::Final("the document is not validated".into()));
+            return Err(EinvoiceError::LedgerFollowUpFailed(
+                "the document is not validated".into(),
+            ));
         }
         let book = self
             .ledger
-            .get_book_on(tx.sql(), scope, company_id)
+            .get_book_on(client, scope, company_id)
             .await
-            .map_err(ledger_refusal)?;
+            .map_err(from_ledger_error)?;
         let amounts =
             crate::currency::posting_amounts(document, &book.currency_code, book.minor_units.get())
-                .map_err(Refused::Final)?;
+                .map_err(EinvoiceError::LedgerFollowUpFailed)?;
         let authority = Self::authority();
         let rule = authority
             .posting_rule(&document.document_type)
             .ok_or_else(|| {
-                Refused::Final(format!(
+                EinvoiceError::LedgerFollowUpFailed(format!(
                     "document type {} has no posting rule",
                     document.document_type
                 ))
             })?;
         let accounts = self
-            .posting_accounts(tx, scope, company_id, [rule.counter, rule.net, rule.tax])
+            .posting_accounts(
+                client,
+                scope,
+                company_id,
+                [rule.counter, rule.net, rule.tax],
+            )
             .await?;
         let opposite = match rule.side {
             Side::Debit => Side::Credit,
@@ -240,7 +270,7 @@ impl Einvoice {
                 continue;
             }
             let money = Money::new(amount, book.minor_units)
-                .map_err(|error| Refused::Final(error.to_string()))?;
+                .map_err(|error| EinvoiceError::LedgerFollowUpFailed(error.to_string()))?;
             let line = match side {
                 Side::Debit => NewLine::debit(account, money),
                 Side::Credit => NewLine::credit(account, money),
@@ -251,33 +281,60 @@ impl Einvoice {
             });
         }
         if lines.len() < 2 {
-            return Err(Refused::Final("the document's amounts are zero".into()));
+            return Err(EinvoiceError::LedgerFollowUpFailed(
+                "the document's amounts are zero".into(),
+            ));
         }
         let entry_date = match &document.details.billing_period_end {
-            Some(end) if current.consolidated() => end
-                .parse::<Date>()
-                .map_err(|_| Refused::Final("the billing period's end is not a date".into()))?,
+            Some(end) if current.consolidated() => end.parse::<Date>().map_err(|_| {
+                EinvoiceError::LedgerFollowUpFailed("the billing period's end is not a date".into())
+            })?,
             _ => utc_date(document.issued_at),
         };
+        Ok((
+            NewEntry {
+                entry_date,
+                description: posting_description(current, amounts.converted),
+                reference: Some(reference(current)),
+                lines,
+            },
+            PostOptions {
+                owner: Some(owner(document.id)),
+                settlement_account_ids: Vec::new(),
+                allow_withdrawn_currencies: false,
+            },
+        ))
+    }
+
+    async fn post_entry(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        current: &Recorded,
+    ) -> Result<Entry> {
+        let (new_entry, options) = self
+            .build_post_entry(tx.sql(), scope, company_id, current)
+            .await?;
         self.ledger
-            .post_entry_in(
-                tx,
-                scope,
-                company_id,
-                &NewEntry {
-                    entry_date,
-                    description: posting_description(current, amounts.converted),
-                    reference: Some(reference(current)),
-                    lines,
-                },
-                &PostOptions {
-                    owner: Some(owner(document.id)),
-                    settlement_account_ids: Vec::new(),
-                    allow_withdrawn_currencies: false,
-                },
-            )
+            .post_entry_in(tx, scope, company_id, &new_entry, &options)
             .await
-            .map_err(ledger_refusal)
+            .map_err(from_ledger_error)
+    }
+
+    fn build_reverse_entry(current: &Recorded, on: Date) -> Result<(i64, EntryOwner, Reversal)> {
+        let entry_id = current.ledger_entry_id().ok_or_else(|| {
+            EinvoiceError::LedgerFollowUpFailed("the document has no entry".into())
+        })?;
+        Ok((
+            entry_id,
+            owner(current.document.id),
+            Reversal {
+                entry_date: on,
+                description: format!("Reversal of {}", description(current)),
+                reference: Some(reference(current)),
+            },
+        ))
     }
 
     async fn reverse_entry(
@@ -287,25 +344,12 @@ impl Einvoice {
         company_id: i64,
         current: &Recorded,
         on: Date,
-    ) -> std::result::Result<Entry, Refused> {
-        let entry_id = current
-            .ledger_entry_id()
-            .ok_or_else(|| Refused::Final("the document has no entry".into()))?;
+    ) -> Result<Entry> {
+        let (entry_id, entry_owner, reversal) = Self::build_reverse_entry(current, on)?;
         self.ledger
-            .reverse_owned_entry(
-                tx,
-                scope,
-                company_id,
-                entry_id,
-                &owner(current.document.id),
-                &Reversal {
-                    entry_date: on,
-                    description: format!("Reversal of {}", description(current)),
-                    reference: Some(reference(current)),
-                },
-            )
+            .reverse_owned_entry(tx, scope, company_id, entry_id, &entry_owner, &reversal)
             .await
-            .map_err(ledger_refusal)
+            .map_err(from_ledger_error)
     }
 
     /// The ledger accounts of the rule's three settings, by the company's
@@ -313,22 +357,21 @@ impl Einvoice {
     /// chart.
     async fn posting_accounts(
         &self,
-        tx: &MutationTransaction<'_>,
+        client: &dyn OperationClient,
         scope: &Scope,
         company_id: i64,
         needed: [PostingAccount; 3],
-    ) -> std::result::Result<[i64; 3], Refused> {
+    ) -> Result<[i64; 3]> {
         let keys: Vec<String> = needed
             .iter()
             .map(|account| format!("finance.einvoice.posting.{}", account.field()))
             .collect();
         let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-        let target = crate::clearance::company_target(company_id).map_err(refused)?;
+        let target = crate::clearance::company_target(company_id)?;
         let values = self
             .settings
-            .resolve_many(tx.sql(), scope, target, &key_refs)
-            .await
-            .map_err(database)?;
+            .resolve_many(client.sql_client().await?, scope, target, &key_refs)
+            .await?;
         let codes: Vec<Option<String>> = keys
             .iter()
             .map(|key| {
@@ -358,15 +401,15 @@ impl Einvoice {
             } else {
                 format!("{} and {last} accounts", rest.join(", "))
             };
-            return Err(Refused::Final(format!(
+            return Err(EinvoiceError::LedgerFollowUpFailed(format!(
                 "Choose the {names} in the e-invoice settings."
             )));
         }
         let chart = self
             .ledger
-            .list_accounts_on(tx.sql(), scope, company_id)
+            .list_accounts_on(client, scope, company_id)
             .await
-            .map_err(ledger_refusal)?;
+            .map_err(from_ledger_error)?;
         let mut ids = [0; 3];
         let mut unknown = Vec::new();
         let mut groups = Vec::new();
@@ -379,13 +422,13 @@ impl Einvoice {
             }
         }
         if !unknown.is_empty() {
-            return Err(Refused::Final(format!(
+            return Err(EinvoiceError::LedgerFollowUpFailed(format!(
                 "accounts not in the chart: {}",
                 unknown.join(", ")
             )));
         }
         if !groups.is_empty() {
-            return Err(Refused::Final(format!(
+            return Err(EinvoiceError::LedgerFollowUpFailed(format!(
                 "These are account groups, not accounts that take postings: {}",
                 groups.join(", ")
             )));
@@ -436,6 +479,203 @@ impl Einvoice {
             documents::reconciliation(&**client, &Self::authority(), scope.tenant(), company_id)
                 .await?,
         )
+    }
+
+    pub(crate) async fn prepare_retry_on(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        document_id: i64,
+        bridge: Bridge,
+        on: Date,
+        can_read: bool,
+    ) -> Result<Option<PreparedRetry>> {
+        authorize(sql, scope, company_id, SUBMIT).await?;
+        authorize(sql, scope, company_id, POST_ENTRIES).await?;
+        bilibi_company::require_writable(sql, scope, company_id, false)
+            .await
+            .map_err(crate::company_write)?;
+        if !can_read && bridge == Bridge::Post {
+            authorize(sql, scope, company_id, bilibi_finance_ledger::VIEW).await?;
+        }
+        let current = documents::fetch(sql, scope.tenant(), company_id, document_id)
+            .await?
+            .ok_or(EinvoiceError::DocumentNotFound)?;
+        let status = current.status();
+        let unchanged = current.recognised_by_source()
+            || match bridge {
+                Bridge::Post => current.ledger_entry_id().is_some(),
+                Bridge::Reverse => {
+                    current.ledger_entry_id().is_none() || current.reversal_entry_id().is_some()
+                }
+            };
+        if unchanged {
+            if !can_read {
+                return Err(EinvoiceError::DocumentNotFound);
+            }
+            return Ok(None);
+        }
+        match bridge {
+            Bridge::Post if !VALID_STATUSES.contains(&status) => {
+                return Err(if can_read {
+                    EinvoiceError::NotPostable
+                } else {
+                    EinvoiceError::DocumentNotFound
+                });
+            }
+            Bridge::Reverse if status != "cancelled" => {
+                return Err(if can_read {
+                    EinvoiceError::NotReversible
+                } else {
+                    EinvoiceError::DocumentNotFound
+                });
+            }
+            _ => {}
+        }
+        let ledger_preview = match bridge {
+            Bridge::Post => {
+                let (new_entry, options) = self
+                    .build_post_entry(sql, scope, company_id, &current)
+                    .await
+                    .map_err(|error| retry_refusal(error, can_read))?;
+                self.ledger
+                    .preview_post_entry_on(sql, scope, company_id, &new_entry, &options)
+                    .await
+                    .map_err(|error| retry_refusal(from_ledger_error(error), can_read))?
+            }
+            Bridge::Reverse => {
+                let (entry_id, entry_owner, reversal) = Self::build_reverse_entry(&current, on)
+                    .map_err(|error| retry_refusal(error, can_read))?;
+                self.ledger
+                    .preview_reverse_owned_entry_on(
+                        sql,
+                        scope,
+                        company_id,
+                        entry_id,
+                        &entry_owner,
+                        &reversal,
+                    )
+                    .await
+                    .map_err(|error| retry_refusal(from_ledger_error(error), can_read))?
+            }
+        };
+        Ok(Some(PreparedRetry {
+            code_number: current.document.code_number.clone(),
+            status: status.to_owned(),
+            ledger_preview,
+        }))
+    }
+
+    pub(crate) async fn retry_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        document_id: i64,
+        bridge: Bridge,
+        on: Date,
+        can_read: bool,
+    ) -> Result<RetryOutcome> {
+        authorize(tx.sql(), scope, company_id, SUBMIT).await?;
+        authorize(tx.sql(), scope, company_id, POST_ENTRIES).await?;
+        bilibi_company::require_writable(tx.sql(), scope, company_id, true)
+            .await
+            .map_err(crate::company_write)?;
+        if !can_read && bridge == Bridge::Post {
+            authorize(tx.sql(), scope, company_id, bilibi_finance_ledger::VIEW).await?;
+        }
+        let current = documents::fetch(tx.sql(), scope.tenant(), company_id, document_id)
+            .await?
+            .ok_or(EinvoiceError::DocumentNotFound)?;
+        let status = current.status().to_owned();
+        let unchanged = current.recognised_by_source()
+            || match bridge {
+                Bridge::Post => current.ledger_entry_id().is_some(),
+                Bridge::Reverse => {
+                    current.ledger_entry_id().is_none() || current.reversal_entry_id().is_some()
+                }
+            };
+        let document = &current.document;
+        let mut payload = Map::new();
+        payload.insert("document_id".into(), json!(document.id));
+        payload.insert("code_number".into(), json!(document.code_number));
+        payload.insert("environment".into(), json!(document.environment));
+        payload.insert(
+            "operation".into(),
+            json!(match bridge {
+                Bridge::Post => "posting",
+                Bridge::Reverse => "reversal",
+            }),
+        );
+        if unchanged {
+            if !can_read {
+                return Err(EinvoiceError::DocumentNotFound);
+            }
+            payload.insert("outcome".into(), json!("unchanged"));
+            crate::clearance::action(
+                tx,
+                "finance.einvoice.posting.retried",
+                Value::Object(payload),
+            )
+            .await?;
+            return Ok(RetryOutcome::Unchanged {
+                code_number: current.document.code_number.clone(),
+                status,
+                ledger_entry_id: current.ledger_entry_id(),
+                reversal_entry_id: current.reversal_entry_id(),
+            });
+        }
+        match bridge {
+            Bridge::Post if !VALID_STATUSES.contains(&status.as_str()) => {
+                return Err(if can_read {
+                    EinvoiceError::NotPostable
+                } else {
+                    EinvoiceError::DocumentNotFound
+                });
+            }
+            Bridge::Reverse if status != "cancelled" => {
+                return Err(if can_read {
+                    EinvoiceError::NotReversible
+                } else {
+                    EinvoiceError::DocumentNotFound
+                });
+            }
+            _ => {}
+        }
+        let entry = match bridge {
+            Bridge::Post => self.post_entry(tx, scope, company_id, &current).await,
+            Bridge::Reverse => {
+                self.reverse_entry(tx, scope, company_id, &current, on)
+                    .await
+            }
+        }
+        .map_err(|refusal| retry_refusal(refusal, can_read))?;
+        let mut event = NewEvent::new(match bridge {
+            Bridge::Post => "posted",
+            Bridge::Reverse => "posting_reversed",
+        });
+        event.ledger_entry_id = Some(entry.id);
+        event.reason = Some(format!("entry {}", entry.entry_number));
+        documents::record_event(tx, scope, company_id, document_id, event).await?;
+        payload.insert("outcome".into(), json!("succeeded"));
+        crate::clearance::action(
+            tx,
+            "finance.einvoice.posting.retried",
+            Value::Object(payload),
+        )
+        .await?;
+        let (ledger_entry_id, reversal_entry_id) = match bridge {
+            Bridge::Post => (Some(entry.id), current.reversal_entry_id()),
+            Bridge::Reverse => (current.ledger_entry_id(), Some(entry.id)),
+        };
+        Ok(RetryOutcome::Applied {
+            code_number: current.document.code_number.clone(),
+            status,
+            entry_id: entry.id,
+            ledger_entry_id,
+            reversal_entry_id,
+        })
     }
 
     /// Posts the ledger entry of a valid document whose posting failed or was
@@ -626,11 +866,24 @@ fn reference(current: &Recorded) -> String {
     )
 }
 
-/// A ledger refusal is final; a database failure that may pass is not.
-fn ledger_refusal(error: LedgerError) -> Refused {
+fn retry_refusal(error: EinvoiceError, can_read: bool) -> EinvoiceError {
     match error {
-        LedgerError::Failed(error) => database(error),
-        LedgerError::Invalid(errors) => Refused::Final(
+        EinvoiceError::Failed(_)
+        | EinvoiceError::Unauthorized
+        | EinvoiceError::CompanyNotFound
+        | EinvoiceError::CompanyArchived => error,
+        other if can_read => other,
+        _ => EinvoiceError::DocumentNotFound,
+    }
+}
+
+fn from_ledger_error(error: LedgerError) -> EinvoiceError {
+    match error {
+        LedgerError::Failed(error) => EinvoiceError::Failed(error),
+        LedgerError::Unauthorized => EinvoiceError::Unauthorized,
+        LedgerError::CompanyNotFound => EinvoiceError::CompanyNotFound,
+        LedgerError::CompanyArchived => EinvoiceError::CompanyArchived,
+        LedgerError::Invalid(errors) => EinvoiceError::LedgerFollowUpFailed(
             errors
                 .iter()
                 .map(|error| match error.line {
@@ -640,10 +893,10 @@ fn ledger_refusal(error: LedgerError) -> Refused {
                 .collect::<Vec<_>>()
                 .join("; "),
         ),
-        LedgerError::Unauthorized => Refused::Final("the actor may not post to the ledger".into()),
-        LedgerError::BookNotOpen => Refused::Final("the company's book is not open".into()),
-        LedgerError::CompanyArchived => Refused::Final("the company is archived".into()),
-        other => Refused::Final(other.to_string()),
+        LedgerError::BookNotOpen => {
+            EinvoiceError::LedgerFollowUpFailed("the company's book is not open".into())
+        }
+        other => EinvoiceError::LedgerFollowUpFailed(other.to_string()),
     }
 }
 
@@ -654,6 +907,7 @@ fn refused(error: EinvoiceError) -> Refused {
             Refused::Final("the actor may not post to the ledger".into())
         }
         EinvoiceError::CompanyArchived => Refused::Final("the company is archived".into()),
+        EinvoiceError::LedgerFollowUpFailed(message) => Refused::Final(message),
         other => Refused::Final(other.to_string()),
     }
 }

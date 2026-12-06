@@ -7,11 +7,13 @@
 //! module's `*_on` methods.
 mod bank_accounts;
 mod reconciliation_ops;
+mod reconciliation_writes;
 mod unmatch;
 
 use crate::{
-    currency, FieldError, Reconciliation, ReconciliationError, Result, MANAGE_BANK_ACCOUNTS,
-    MANAGE_MATCHES, MODULE, POST_STATEMENT_LINES, VIEW,
+    currency, FieldError, Reconciliation, ReconciliationError, Result, FINALISE_RECONCILIATIONS,
+    MANAGE_BANK_ACCOUNTS, MANAGE_MATCHES, MANAGE_RECONCILIATIONS, MODULE, POST_STATEMENT_LINES,
+    VIEW,
 };
 use bilibi_agent_api::{Channels, Definitions, Handler, Operation, OperationClient, DEFINITIONS};
 use bilibi_company::WriteError;
@@ -73,7 +75,12 @@ pub(super) fn failure(error: ReconciliationError) -> bilibi_agent_api::Error {
         | ReconciliationError::BankAccountNotFound
         | ReconciliationError::StatementNotFound
         | ReconciliationError::StatementLineNotFound
+        | ReconciliationError::MatchNotFound
         | ReconciliationError::ReconciliationNotFound => E::NotFound,
+        ReconciliationError::LinesNotInBooks(count) => E::InvalidInput(BTreeMap::from([(
+            "lines_not_in_books".into(),
+            vec![ReconciliationError::LinesNotInBooks(count).to_string()],
+        )])),
         ReconciliationError::Failed(e) => e.into(),
         ReconciliationError::Invalid(fields) => {
             let mut result = BTreeMap::new();
@@ -394,6 +401,18 @@ inventory::submit! { Contribution::new(
                 step_up: &[],
             },
             Operation {
+                key: "finance.reconciliation.match.create",
+                title: "Match statement lines with ledger entries",
+                summary: "Match unmatched statement lines and ledger entries of equal net amount in the bank account's currency.",
+                keywords: &["bank", "reconciliation", "match"],
+                capability: MANAGE_MATCHES,
+                input: reconciliation_writes::match_create_schema,
+                output,
+                handler: Handler::SafeWrite(&reconciliation_writes::CreateMatch),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            Operation {
                 key: "finance.reconciliation.match.unmatch",
                 title: "Unmatch a bank statement line",
                 summary: "Unmatch a standing match with a reason. A match a finalised reconciliation counted is kept.",
@@ -402,6 +421,42 @@ inventory::submit! { Contribution::new(
                 input: unmatch::schema,
                 output,
                 handler: Handler::SafeWrite(&unmatch::Unmatch),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            Operation {
+                key: "finance.reconciliation.reconciliation.open",
+                title: "Open a bank reconciliation",
+                summary: "Open a bank reconciliation as of a statement end date with its closing statement balance.",
+                keywords: &["bank", "reconciliation", "open"],
+                capability: MANAGE_RECONCILIATIONS,
+                input: reconciliation_writes::reconciliation_open_schema,
+                output,
+                handler: Handler::SafeWrite(&reconciliation_writes::OpenReconciliation),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            Operation {
+                key: "finance.reconciliation.reconciliation.finalise",
+                title: "Finalise a bank reconciliation",
+                summary: "Finalise an open bank reconciliation once its difference is zero, recording a reason if statement lines are not yet in the books.",
+                keywords: &["bank", "reconciliation", "finalise"],
+                capability: FINALISE_RECONCILIATIONS,
+                input: reconciliation_writes::reconciliation_finalise_schema,
+                output,
+                handler: Handler::SafeWrite(&reconciliation_writes::FinaliseReconciliation),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            Operation {
+                key: "finance.reconciliation.reconciliation.abandon",
+                title: "Abandon a bank reconciliation",
+                summary: "Abandon an open bank reconciliation with a required reason.",
+                keywords: &["bank", "reconciliation", "abandon"],
+                capability: MANAGE_RECONCILIATIONS,
+                input: reconciliation_writes::reconciliation_abandon_schema,
+                output,
+                handler: Handler::SafeWrite(&reconciliation_writes::AbandonReconciliation),
                 channels: Channels::Every,
                 step_up: &[],
             },

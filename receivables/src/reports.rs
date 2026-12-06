@@ -403,27 +403,51 @@ impl Receivables {
         options: &TaxOptions,
     ) -> Result<Vec<TaxTotal>> {
         let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company, VIEW).await?;
-        window(options.from, options.to, options.through_entry_number)?;
-        let rows=client.query("SELECT d.kind,COALESCE(i.issue_date<$3::text::date,false) prior,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,count(DISTINCT d.id),sum(l.functional_taxable_amount),sum(l.functional_tax_amount)
+        self.tax_totals_on(&**client, scope, company, options).await
+    }
+
+    /// Authorized period tax totals on the caller's snapshot or write transaction.
+    pub async fn tax_totals_on(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &Scope,
+        company: i64,
+        options: &TaxOptions,
+    ) -> Result<Vec<TaxTotal>> {
+        async fn run(
+            client: &(impl GenericClient + Sync),
+            scope: &Scope,
+            company: i64,
+            options: &TaxOptions,
+        ) -> Result<Vec<TaxTotal>> {
+            authorize(client, scope, company, VIEW).await?;
+            window(options.from, options.to, options.through_entry_number)?;
+            let rows=client.query("SELECT d.kind,COALESCE(i.issue_date<$3::text::date,false) prior,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,count(DISTINCT d.id),sum(l.functional_taxable_amount),sum(l.functional_tax_amount)
  FROM finance_receivables_document_tax_lines l JOIN finance_receivables_documents d ON d.id=l.document_id AND d.tenant_id=$1 AND d.company_id=$2
  LEFT JOIN finance_receivables_documents i ON i.id=d.credited_document_id AND i.tenant_id=$1 AND i.company_id=$2
  WHERE l.tenant_id=$1 AND l.company_id=$2 AND d.status='issued' AND ($3::text IS NULL OR d.issue_date>=$3::text::date) AND ($4::text IS NULL OR d.issue_date<=$4::text::date) AND d.ledger_entry_number<=$5
  GROUP BY d.kind,prior,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id ORDER BY l.tax_code,d.kind,prior,l.tax_rate,l.account_id", &[&scope.tenant(),&company,&options.from.map(|d|d.to_string()),&options.to.map(|d|d.to_string()),&options.through_entry_number.unwrap_or(i64::MAX)]).await.map_err(Error::from)?;
-        Ok(rows
-            .iter()
-            .map(|r| TaxTotal {
-                kind: r.get(0),
-                credits_prior_period: r.get(1),
-                tax_code_id: r.get(2),
-                tax_code: r.get(3),
-                tax_rate: r.get(4),
-                account_id: r.get(5),
-                document_count: r.get(6),
-                taxable_amount: r.get(7),
-                tax_amount: r.get(8),
-            })
-            .collect())
+            Ok(rows
+                .iter()
+                .map(|r| TaxTotal {
+                    kind: r.get(0),
+                    credits_prior_period: r.get(1),
+                    tax_code_id: r.get(2),
+                    tax_code: r.get(3),
+                    tax_rate: r.get(4),
+                    account_id: r.get(5),
+                    document_count: r.get(6),
+                    taxable_amount: r.get(7),
+                    tax_amount: r.get(8),
+                })
+                .collect())
+        }
+        if let Some(tx) = client.transaction() {
+            run(tx, scope, company, options).await
+        } else {
+            let c = client.sql_client().await?;
+            run(c, scope, company, options).await
+        }
     }
 
     pub async fn received_tax_totals(
@@ -434,19 +458,37 @@ impl Receivables {
         options: &ReceivedTaxOptions,
     ) -> Result<Vec<ReceivedTaxTotal>> {
         let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company, VIEW).await?;
-        window(
-            Some(options.from),
-            Some(options.to),
-            options.through_entry_number,
-        )?;
-        if !(1..=120).contains(&options.unpaid_months) {
-            return Err(ReceivableError::InvalidOption);
-        }
-        let pin = options.through_entry_number.unwrap_or(i64::MAX);
-        // Fetch individual shares: division and multiplication stay Decimal, not
-        // rounded PostgreSQL numeric or Money. UNION ALL preserves zero-net groups.
-        let sql="WITH docs AS (SELECT d.*,((issue_date+make_interval(months=>$6::integer))::date+1) due FROM finance_receivables_documents d WHERE tenant_id=$1 AND company_id=$2),
+        self.received_tax_totals_on(&**client, scope, company, options)
+            .await
+    }
+
+    /// Authorized payment-basis received tax totals on the caller's snapshot or write transaction.
+    pub async fn received_tax_totals_on(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &Scope,
+        company: i64,
+        options: &ReceivedTaxOptions,
+    ) -> Result<Vec<ReceivedTaxTotal>> {
+        async fn run(
+            client: &(impl GenericClient + Sync),
+            scope: &Scope,
+            company: i64,
+            options: &ReceivedTaxOptions,
+        ) -> Result<Vec<ReceivedTaxTotal>> {
+            authorize(client, scope, company, VIEW).await?;
+            window(
+                Some(options.from),
+                Some(options.to),
+                options.through_entry_number,
+            )?;
+            if !(1..=120).contains(&options.unpaid_months) {
+                return Err(ReceivableError::InvalidOption);
+            }
+            let pin = options.through_entry_number.unwrap_or(i64::MAX);
+            // Fetch individual shares: division and multiplication stay Decimal, not
+            // rounded PostgreSQL numeric or Money. UNION ALL preserves zero-net groups.
+            let sql="WITH docs AS (SELECT d.*,((issue_date+make_interval(months=>$6::integer))::date+1) due FROM finance_receivables_documents d WHERE tenant_id=$1 AND company_id=$2),
  shares AS (
  SELECT 'received'::text measure,d.id,a.cash_received amount,d.total FROM docs d JOIN finance_receivables_allocations a ON a.document_id=d.id AND a.tenant_id=$1 AND a.company_id=$2 JOIN finance_receivables_payments p ON p.id=a.payment_id AND p.tenant_id=$1 AND p.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND p.ledger_entry_number<=$5 AND p.payment_date<d.due AND p.payment_date BETWEEN $3::text::date AND $4::text::date
  UNION ALL
@@ -458,115 +500,122 @@ impl Receivables {
  UNION ALL
  SELECT 'credited_after_due',c.id,c.total,c.total FROM docs c JOIN docs d ON d.id=c.credited_document_id WHERE c.kind='credit_note' AND c.status='issued' AND c.ledger_entry_number<=$5 AND c.issue_date>=d.due AND c.issue_date BETWEEN $3::text::date AND $4::text::date)
  SELECT s.measure,s.id,s.amount,s.total,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,l.functional_taxable_amount,l.functional_tax_amount FROM shares s JOIN finance_receivables_document_tax_lines l ON l.document_id=s.id AND l.tenant_id=$1 AND l.company_id=$2";
-        let rows = client
-            .query(
-                sql,
-                &[
-                    &scope.tenant(),
-                    &company,
-                    &options.from.to_string(),
-                    &options.to.to_string(),
-                    &pin,
-                    &options.unpaid_months,
-                ],
-            )
-            .await
-            .map_err(Error::from)?;
-        let mut shares: Vec<TaxShare> = rows
-            .iter()
-            .map(|r| {
-                (
-                    r.get(0),
-                    r.get(1),
-                    r.get(2),
-                    r.get(3),
-                    r.get(4),
-                    r.get(5),
-                    r.get(6),
-                    r.get(7),
-                    r.get(8),
-                    r.get(9),
+            let rows = client
+                .query(
+                    sql,
+                    &[
+                        &scope.tenant(),
+                        &company,
+                        &options.from.to_string(),
+                        &options.to.to_string(),
+                        &pin,
+                        &options.unpaid_months,
+                    ],
                 )
-            })
-            .collect();
-        let due=client.query("SELECT id,((issue_date+make_interval(months=>$6::integer))::date)::text FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='invoice' AND status='issued' AND ledger_entry_number<=$5 AND ((issue_date+make_interval(months=>$6::integer))::date+1) BETWEEN $3::text::date AND $4::text::date",&[&scope.tenant(),&company,&options.from.to_string(),&options.to.to_string(),&pin,&options.unpaid_months]).await.map_err(Error::from)?;
-        let mut days: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
-        for r in due {
-            days.entry(r.get(1)).or_default().insert(r.get(0));
-        }
-        for (day, ids) in days {
-            // Source-backed opening credits carry no newly taxable receipt or
-            // inferred tax share. Their settlement stream changes aging only;
-            // retain the native receipt/note basis for current-period tax.
-            for d in balances(&**client, scope, company, &day, pin, None, 0).await? {
-                let id: i64 = d.get("id");
-                let amount: Decimal = d.get("outstanding");
-                if !ids.contains(&id) || amount <= Decimal::ZERO {
-                    continue;
-                }
-                for l in client.query("SELECT tax_code_id,tax_code,tax_rate,account_id,functional_taxable_amount,functional_tax_amount FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3",&[&scope.tenant(),&company,&id]).await.map_err(Error::from)? {
-                    shares.push(("unpaid".into(),id,amount,d.get("total"),l.get(0),l.get(1),l.get(2),l.get(3),l.get(4),l.get(5)));
+                .await
+                .map_err(Error::from)?;
+            let mut shares: Vec<TaxShare> = rows
+                .iter()
+                .map(|r| {
+                    (
+                        r.get(0),
+                        r.get(1),
+                        r.get(2),
+                        r.get(3),
+                        r.get(4),
+                        r.get(5),
+                        r.get(6),
+                        r.get(7),
+                        r.get(8),
+                        r.get(9),
+                    )
+                })
+                .collect();
+            let due=client.query("SELECT id,((issue_date+make_interval(months=>$6::integer))::date)::text FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='invoice' AND status='issued' AND ledger_entry_number<=$5 AND ((issue_date+make_interval(months=>$6::integer))::date+1) BETWEEN $3::text::date AND $4::text::date",&[&scope.tenant(),&company,&options.from.to_string(),&options.to.to_string(),&pin,&options.unpaid_months]).await.map_err(Error::from)?;
+            let mut days: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+            for r in due {
+                days.entry(r.get(1)).or_default().insert(r.get(0));
+            }
+            for (day, ids) in days {
+                // Source-backed opening credits carry no newly taxable receipt or
+                // inferred tax share. Their settlement stream changes aging only;
+                // retain the native receipt/note basis for current-period tax.
+                for d in balances(client, scope, company, &day, pin, None, 0).await? {
+                    let id: i64 = d.get("id");
+                    let amount: Decimal = d.get("outstanding");
+                    if !ids.contains(&id) || amount <= Decimal::ZERO {
+                        continue;
+                    }
+                    for l in client.query("SELECT tax_code_id,tax_code,tax_rate,account_id,functional_taxable_amount,functional_tax_amount FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3",&[&scope.tenant(),&company,&id]).await.map_err(Error::from)? {
+                        shares.push(("unpaid".into(),id,amount,d.get("total"),l.get(0),l.get(1),l.get(2),l.get(3),l.get(4),l.get(5)));
+                    }
                 }
             }
+            let mut groups = TaxGroups::new();
+            for (
+                measure,
+                id,
+                amount,
+                total,
+                tax_code_id,
+                tax_code,
+                tax_rate,
+                account_id,
+                taxable,
+                tax,
+            ) in shares
+            {
+                let (row, ids) = groups
+                    .entry((
+                        measure.clone(),
+                        tax_code_id,
+                        tax_code.clone(),
+                        tax_rate,
+                        account_id,
+                    ))
+                    .or_insert_with(|| {
+                        (
+                            ReceivedTaxTotal {
+                                measure,
+                                tax_code_id,
+                                tax_code,
+                                tax_rate,
+                                account_id,
+                                document_count: 0,
+                                taxable_amount: Decimal::ZERO,
+                                tax_amount: Decimal::ZERO,
+                            },
+                            BTreeSet::new(),
+                        )
+                    });
+                let factor = amount / total;
+                row.taxable_amount += taxable * factor;
+                row.tax_amount += tax * factor;
+                ids.insert(id);
+            }
+            let mut rows: Vec<_> = groups
+                .into_values()
+                .map(|(mut r, ids)| {
+                    r.document_count = ids.len() as i64;
+                    r
+                })
+                .collect();
+            rows.sort_by_key(|r| {
+                (
+                    r.tax_code.clone(),
+                    r.measure.clone(),
+                    r.tax_rate.to_string(),
+                    r.account_id,
+                )
+            });
+            Ok(rows)
         }
-        let mut groups = TaxGroups::new();
-        for (
-            measure,
-            id,
-            amount,
-            total,
-            tax_code_id,
-            tax_code,
-            tax_rate,
-            account_id,
-            taxable,
-            tax,
-        ) in shares
-        {
-            let (row, ids) = groups
-                .entry((
-                    measure.clone(),
-                    tax_code_id,
-                    tax_code.clone(),
-                    tax_rate,
-                    account_id,
-                ))
-                .or_insert_with(|| {
-                    (
-                        ReceivedTaxTotal {
-                            measure,
-                            tax_code_id,
-                            tax_code,
-                            tax_rate,
-                            account_id,
-                            document_count: 0,
-                            taxable_amount: Decimal::ZERO,
-                            tax_amount: Decimal::ZERO,
-                        },
-                        BTreeSet::new(),
-                    )
-                });
-            let factor = amount / total;
-            row.taxable_amount += taxable * factor;
-            row.tax_amount += tax * factor;
-            ids.insert(id);
+        if let Some(tx) = client.transaction() {
+            run(tx, scope, company, options).await
+        } else {
+            let c = client.sql_client().await?;
+            run(c, scope, company, options).await
         }
-        let mut rows: Vec<_> = groups
-            .into_values()
-            .map(|(mut r, ids)| {
-                r.document_count = ids.len() as i64;
-                r
-            })
-            .collect();
-        rows.sort_by_key(|r| {
-            (
-                r.tax_code.clone(),
-                r.measure.clone(),
-                r.tax_rate.to_string(),
-                r.account_id,
-            )
-        });
-        Ok(rows)
     }
 
     pub async fn tie_out_control_accounts(

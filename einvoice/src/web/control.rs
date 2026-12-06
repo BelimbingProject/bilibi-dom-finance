@@ -1,9 +1,10 @@
 //! Bilimbi Einvoice.Web.{ConsolidationLive,ReconciliationLive,SetupLive}
-//! at 4abfaf829321f8540581d833752a086b21b45ba9. The facade owns every read
-//! and mutation; page state retains exactly the candidates shown at load.
+//! at 4abfaf829321f8540581d833752a086b21b45ba9. Reads and connection testing
+//! use the facade while control writes run through `PageContracts`; page state
+//! retains exactly the candidates shown at load.
 use crate::{
-    Authority, Candidates, CertificateSetup, ConsolidationRequest, DocumentSummary, Einvoice,
-    EinvoiceError, LoginOutcome, Reconciliation, Setup, ISSUE, SETTINGS, SUBMIT,
+    Authority, Candidates, CertificateSetup, DocumentSummary, Einvoice, EinvoiceError,
+    LoginOutcome, Reconciliation, Setup, ISSUE, SETTINGS, SUBMIT,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -31,6 +32,7 @@ pub(crate) const SERVICE: &str = "finance/einvoice.control_pages";
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub einvoice: Arc<Einvoice>,
+    pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
 }
@@ -182,6 +184,7 @@ impl State {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         let event = value["type"].as_str().unwrap_or_default();
@@ -212,79 +215,111 @@ impl State {
             }
             ("consolidation", "issue") => {
                 self.code_number = issue_number(value);
-                let result = if !self.allowed(db, scope, ISSUE).await? {
-                    Err(EinvoiceError::Unauthorized)
+                if !self.allowed(db, scope, ISSUE).await? {
+                    self.flash =
+                        Some((StatusKind::Error, issue_error(&EinvoiceError::Unauthorized)));
+                    self.load(db, scope).await?;
                 } else if let Some(candidates) =
                     self.candidates.as_ref().filter(|c| !c.documents.is_empty())
                 {
-                    // Never use None (which would include documents arriving after load).
-                    self.pages
-                        .einvoice
-                        .issue_consolidated_document(
+                    let call = bilibi_agent_api::page::Call {
+                        scope,
+                        credential,
+                        service: SERVICE,
+                        event: "issue",
+                        contract: "finance.einvoice.consolidation.issue",
+                    };
+                    let doc_ids: Vec<i64> = candidates.documents.iter().map(|d| d.id).collect();
+                    match self
+                        .pages
+                        .contracts
+                        .submit(
                             db,
-                            scope,
-                            company,
-                            &ConsolidationRequest {
-                                month: self.month,
-                                code_number: Some(self.code_number.clone()),
-                                document_ids: Some(
-                                    candidates.documents.iter().map(|d| d.id).collect(),
-                                ),
-                            },
-                            Timestamp::now(),
+                            &call,
+                            serde_json::json!({
+                                "company_id": company,
+                                "month": self.month.strftime("%Y-%m").to_string(),
+                                "code_number": self.code_number,
+                                "document_ids": doc_ids,
+                            }),
                         )
                         .await
+                    {
+                        Ok(answer) => {
+                            let record = &answer["result"]["record"];
+                            let doc_id = record["id"].as_i64().ok_or(Error::Internal)?;
+                            let code_number = record["code_number"].as_str().unwrap_or("");
+                            self.flash = Some((
+                                StatusKind::Success,
+                                format!("Consolidated document {code_number} issued."),
+                            ));
+                            self.redirect = Some(format!("/finance/einvoice/documents/{doc_id}"));
+                        }
+                        Err(error) => {
+                            self.flash = Some((StatusKind::Error, issue_contract_error(error)?));
+                            self.load(db, scope).await?;
+                        }
+                    }
                 } else {
-                    Err(EinvoiceError::NothingToConsolidate)
-                };
-                match result {
-                    Ok(view) => {
-                        self.flash = Some((
-                            StatusKind::Success,
-                            format!(
-                                "Consolidated document {} issued.",
-                                view.document.code_number
-                            ),
-                        ));
-                        self.redirect =
-                            Some(format!("/finance/einvoice/documents/{}", view.document.id));
-                    }
-                    Err(error) => {
-                        self.flash = Some((StatusKind::Error, issue_error(&error)));
-                        self.load(db, scope).await?;
-                    }
+                    self.flash = Some((
+                        StatusKind::Error,
+                        issue_error(&EinvoiceError::NothingToConsolidate),
+                    ));
+                    self.load(db, scope).await?;
                 }
             }
             ("reconciliation", "retry_posting" | "retry_reversal") => {
                 let id = params::positive_id(value["id"].as_str()).unwrap_or(0);
                 let posting = event == "retry_posting";
-                let result = if !self.allowed(db, scope, SUBMIT).await?
+                if !self.allowed(db, scope, SUBMIT).await?
                     || !self.allowed(db, scope, POST_ENTRIES).await?
                 {
-                    Err(EinvoiceError::Unauthorized)
-                } else if posting {
-                    self.pages
-                        .einvoice
-                        .retry_posting(db, scope, company, id)
-                        .await
+                    self.flash =
+                        Some((StatusKind::Error, retry_error(&EinvoiceError::Unauthorized)));
+                } else if id == 0 {
+                    self.flash = Some((
+                        StatusKind::Error,
+                        retry_error(&EinvoiceError::DocumentNotFound),
+                    ));
                 } else {
-                    self.pages
-                        .einvoice
-                        .retry_reversal(db, scope, company, id)
-                        .await
-                };
-                self.flash = Some(match result {
-                    Ok(_) => (
-                        StatusKind::Success,
-                        if posting {
-                            "The entry was posted."
+                    let call = bilibi_agent_api::page::Call {
+                        scope,
+                        credential,
+                        service: SERVICE,
+                        event,
+                        contract: if posting {
+                            "finance.einvoice.posting.retry"
                         } else {
-                            "The entry was reversed."
-                        }
-                        .into(),
-                    ),
-                    Err(error) => (StatusKind::Error, retry_error(&error)),
-                });
+                            "finance.einvoice.reversal.retry"
+                        },
+                    };
+                    self.flash = Some(
+                        match self
+                            .pages
+                            .contracts
+                            .submit(
+                                db,
+                                &call,
+                                serde_json::json!({
+                                    "company_id": company,
+                                    "document_id": id,
+                                }),
+                            )
+                            .await
+                        {
+                            Ok(_) => (
+                                StatusKind::Success,
+                                if posting {
+                                    "The entry was posted."
+                                } else {
+                                    "The entry was reversed."
+                                }
+                                .into(),
+                            ),
+                            Err(error) => (StatusKind::Error, retry_contract_error(error)?),
+                        },
+                    );
+                }
                 self.load(db, scope).await?;
             }
             ("setup", super::posting_accounts::SAVE) => {
@@ -292,7 +327,7 @@ impl State {
                 // beside, so the page itself says it.
                 if self.allowed(db, scope, SETTINGS).await? {
                     self.posting
-                        .save(db, &self.pages.einvoice, scope, company, value)
+                        .save(db, &self.pages.contracts, scope, credential, company, value)
                         .await?;
                 } else {
                     self.flash = Some((
@@ -928,7 +963,7 @@ fn issue_number(value: &Value) -> String {
         .to_owned()
 }
 
-fn issue_error(error: &EinvoiceError) -> String {
+pub(crate) fn issue_error(error: &EinvoiceError) -> String {
     match error {
         EinvoiceError::PeriodNotEnded => {
             "The month has not ended yet; its consolidated document is issued after it ends.".into()
@@ -979,7 +1014,7 @@ fn issue_error(error: &EinvoiceError) -> String {
     }
 }
 
-fn retry_error(error: &EinvoiceError) -> String {
+pub(crate) fn retry_error(error: &EinvoiceError) -> String {
     match error {
         EinvoiceError::LedgerFollowUpFailed(reason) => format!("It failed again: {reason}."),
         EinvoiceError::Unauthorized => "You do not have permission to post to the ledger.".into(),
@@ -988,6 +1023,59 @@ fn retry_error(error: &EinvoiceError) -> String {
         EinvoiceError::CompanyArchived => "The company is archived.".into(),
         EinvoiceError::DocumentNotFound => "The document no longer exists.".into(),
         _ => "Nothing was changed. Reload the page and try again.".into(),
+    }
+}
+
+fn issue_contract_error(error: bilibi_agent_api::Error) -> Result<String> {
+    use bilibi_agent_api::Error as E;
+    match error {
+        E::Backend(e @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal)) => {
+            Err(e)
+        }
+        E::Forbidden | E::Backend(Error::Forbidden) => {
+            Ok(issue_error(&EinvoiceError::Unauthorized))
+        }
+        E::Backend(Error::Conflict) => {
+            Ok("Nothing was changed. Reload the page and try again.".into())
+        }
+        E::Backend(e) => Err(e),
+        E::InvalidInput(fields) => {
+            if let Some(base) = fields.get("base").and_then(|v| v.first()) {
+                return Ok(base.clone());
+            }
+            let errors: Vec<crate::FieldError> = fields
+                .into_iter()
+                .flat_map(|(field, msgs)| {
+                    msgs.into_iter()
+                        .map(move |msg| crate::FieldError::new(field.clone(), msg))
+                })
+                .collect();
+            Ok(issue_error(&EinvoiceError::Invalid(errors)))
+        }
+        _ => Ok(issue_error(&EinvoiceError::InvalidOption)),
+    }
+}
+
+fn retry_contract_error(error: bilibi_agent_api::Error) -> Result<String> {
+    use bilibi_agent_api::Error as E;
+    match error {
+        E::Backend(e @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal)) => {
+            Err(e)
+        }
+        E::Forbidden | E::Backend(Error::Forbidden) => {
+            Ok(retry_error(&EinvoiceError::Unauthorized))
+        }
+        E::NotFound => Ok(retry_error(&EinvoiceError::DocumentNotFound)),
+        E::Backend(Error::Conflict) => {
+            Ok("Nothing was changed. Reload the page and try again.".into())
+        }
+        E::Backend(e) => Err(e),
+        E::InvalidInput(fields) => Ok(fields
+            .get("base")
+            .and_then(|v| v.first())
+            .cloned()
+            .unwrap_or_else(|| retry_error(&EinvoiceError::InvalidOption))),
+        _ => Ok(retry_error(&EinvoiceError::InvalidOption)),
     }
 }
 
@@ -1254,7 +1342,10 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(value) => self.event(request.db, request.scope, value).await?,
+                LiveInput::Event(value) => {
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?
+                }
                 LiveInput::Params(query) => {
                     let next = month(query.get("month").map(String::as_str));
                     if next != self.month {

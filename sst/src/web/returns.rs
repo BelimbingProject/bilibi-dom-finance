@@ -462,43 +462,97 @@ impl Returns {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         tax_type: &str,
         period_start: &str,
         from_dialog: bool,
     ) -> Result<LiveBody> {
-        if !self.pages.allowed(db, scope, PREPARE_RETURNS).await? {
-            self.flash = Some((StatusKind::Error, DENIED.into()));
-            return self.live(db, false, scope).await;
-        }
-        let opened = async {
-            let company = company(scope).ok_or(SstError::Unauthorized)?;
-            let tax_type: TaxType = tax_type.parse()?;
-            let period_start: Date = period_start
-                .trim()
-                .parse()
-                .map_err(|_| SstError::NotATaxablePeriod)?;
-            self.pages
-                .sst
-                .open_return(db, scope, company, tax_type, period_start)
-                .await
-        }
-        .await;
-        match opened {
-            Ok(r) => Ok(LiveBody {
-                redirect: Some(format!("{INDEX}/returns/{}", r.id)),
-                flash: Some((
-                    StatusKind::Success,
-                    format!("Return {} opened.", r.return_number),
-                )),
-                ..LiveBody::default()
-            }),
-            Err(e) if from_dialog => {
-                // The refusal shows inside the dialog, which stays open.
-                self.dialog_error = Some(f::refusal(&e));
+        let tax_type: TaxType = match tax_type.parse() {
+            Ok(t) => t,
+            Err(e) => {
+                if !self.pages.allowed(db, scope, PREPARE_RETURNS).await? {
+                    self.flash = Some((StatusKind::Error, DENIED.into()));
+                    return self.live(db, false, scope).await;
+                }
+                let msg = f::refusal(&e);
+                if from_dialog {
+                    self.dialog_error = Some(msg);
+                } else {
+                    self.flash = Some((StatusKind::Error, msg));
+                }
+                return self.live(db, true, scope).await;
+            }
+        };
+        let period_start: Date = match period_start.trim().parse() {
+            Ok(d) => d,
+            Err(_) => {
+                if !self.pages.allowed(db, scope, PREPARE_RETURNS).await? {
+                    self.flash = Some((StatusKind::Error, DENIED.into()));
+                    return self.live(db, false, scope).await;
+                }
+                let msg = f::refusal(&crate::SstError::NotATaxablePeriod);
+                if from_dialog {
+                    self.dialog_error = Some(msg);
+                } else {
+                    self.flash = Some((StatusKind::Error, msg));
+                }
+                return self.live(db, true, scope).await;
+            }
+        };
+        match self
+            .pages
+            .write(
+                db,
+                scope,
+                credential,
+                "prepare",
+                "finance.sst.return.prepare",
+                serde_json::json!({
+                    "tax_type": tax_type.as_str(),
+                    "period_start": period_start.to_string(),
+                }),
+            )
+            .await?
+        {
+            super::Written::Done(result) => {
+                let id = result["record"]["id"].as_i64().unwrap_or_default();
+                let number = result["record"]["return_number"]
+                    .as_i64()
+                    .unwrap_or_default();
+                Ok(LiveBody {
+                    redirect: Some(format!("{INDEX}/returns/{id}")),
+                    flash: Some((StatusKind::Success, format!("Return {number} opened."))),
+                    ..LiveBody::default()
+                })
+            }
+            super::Written::Forbidden => {
+                self.flash = Some((StatusKind::Error, DENIED.into()));
+                self.live(db, false, scope).await
+            }
+            super::Written::Invalid { fields, rest } => {
+                let msg = super::written_message(&fields, &rest);
+                if from_dialog {
+                    self.dialog_error = Some(msg);
+                } else {
+                    self.flash = Some((StatusKind::Error, msg));
+                }
                 self.live(db, true, scope).await
             }
-            Err(e) => {
-                self.flash = Some((StatusKind::Error, f::refusal(&e)));
+            super::Written::NotFound => {
+                let msg = f::refusal(&crate::SstError::CompanyNotFound);
+                if from_dialog {
+                    self.dialog_error = Some(msg);
+                } else {
+                    self.flash = Some((StatusKind::Error, msg));
+                }
+                self.live(db, true, scope).await
+            }
+            super::Written::Refused(msg) => {
+                if from_dialog {
+                    self.dialog_error = Some(msg);
+                } else {
+                    self.flash = Some((StatusKind::Error, msg));
+                }
                 self.live(db, true, scope).await
             }
         }
@@ -584,8 +638,15 @@ impl LiveState<Scope, Error> for Returns {
                         }
                     };
                     self.dialog_error = None;
-                    self.prepare(r.db, r.scope, &tax_type, &period_start, from_dialog)
-                        .await
+                    self.prepare(
+                        r.db,
+                        r.scope,
+                        r.credential,
+                        &tax_type,
+                        &period_start,
+                        from_dialog,
+                    )
+                    .await
                 }
                 _ => Err(Error::Invalid),
             }

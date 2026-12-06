@@ -6,8 +6,8 @@ use crate::{
     clearance::company_target, fiscal::ledger_error, Einvoice, EinvoiceError, FieldError,
     PostingAccount, Result, SETTINGS,
 };
-use bilibi_database::Db;
-use bilibi_database::Error;
+use bilibi_agent_api::OperationClient;
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::Account;
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -54,6 +54,56 @@ impl Einvoice {
         Ok(chart.into_iter().filter(Account::postable).collect())
     }
 
+    pub(crate) async fn validate_posting_account(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company_id: i64,
+        account: PostingAccount,
+        code: &str,
+    ) -> Result<String> {
+        let code = code.trim();
+        let chart = self
+            .ledger
+            .list_accounts_for_on(client, scope, company_id, SETTINGS)
+            .await
+            .map_err(ledger_error)?;
+        if !chart
+            .iter()
+            .any(|entry| entry.postable() && entry.code == code)
+        {
+            return Err(EinvoiceError::Invalid(vec![FieldError::new(
+                account.field(),
+                "must be an active account of the chart that takes postings",
+            )]));
+        }
+        Ok(code.to_owned())
+    }
+
+    /// Chooses the ledger account `account` posts to inside the caller's transaction.
+    pub(crate) async fn choose_posting_account_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        account: PostingAccount,
+        code: &str,
+    ) -> Result<String> {
+        let code = self
+            .validate_posting_account(tx.sql(), scope, company_id, account, code)
+            .await?;
+        self.settings
+            .put(
+                tx,
+                scope,
+                company_target(company_id)?,
+                &format!("finance.einvoice.posting.{}", account.field()),
+                json!(code),
+            )
+            .await?;
+        Ok(code)
+    }
+
     /// Chooses the ledger account `account` posts to
     /// (`finance.einvoice.settings.manage`): `code` is the code of an active
     /// account of the company's chart that takes postings. The audit action
@@ -77,29 +127,7 @@ impl Einvoice {
                 "finance.einvoice.posting_account.choose",
             )
             .await?;
-        let code = code.trim();
-        let chart = self
-            .ledger
-            .list_accounts_for_on(tx.sql(), scope, company_id, SETTINGS)
-            .await
-            .map_err(ledger_error)?;
-        if !chart
-            .iter()
-            .any(|entry| entry.postable() && entry.code == code)
-        {
-            return Err(EinvoiceError::Invalid(vec![FieldError::new(
-                account.field(),
-                "must be an active account of the chart that takes postings",
-            )]));
-        }
-        self.settings
-            .put(
-                &mut tx,
-                scope,
-                company_target(company_id)?,
-                &format!("finance.einvoice.posting.{}", account.field()),
-                json!(code),
-            )
+        self.choose_posting_account_on(&mut tx, scope, company_id, account, code)
             .await?;
         tx.commit().await?;
         Ok(())

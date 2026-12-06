@@ -35,6 +35,9 @@ fn failure(error: AttachmentError) -> bilibi_agent_api::Error {
     use bilibi_agent_api::Error as E;
     match error {
         AttachmentError::Unauthorized => E::Forbidden,
+        AttachmentError::AttachmentNotFound
+        | AttachmentError::CompanyNotFound
+        | AttachmentError::NotFound => E::NotFound,
         AttachmentError::Failed(error) => error.into(),
         AttachmentError::Invalid(errors) => {
             let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -228,8 +231,13 @@ impl WriteHandler for RetentionSet {
                 .await
                 .map_err(failure)?;
             let sql = sql(client)?;
+            let can_read = match crate::operations::authorize(sql, scope, company, VIEW).await {
+                Ok(()) => true,
+                Err(AttachmentError::Unauthorized) => false,
+                Err(error) => return Err(failure(error)),
+            };
             service
-                .prepare_retention(sql, scope, company, years, reason_of(input))
+                .prepare_retention(sql, scope, company, years, reason_of(input), can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({"company_id": company, "years": years, "reason": reason_of(input)});
@@ -250,11 +258,20 @@ impl WriteHandler for RetentionSet {
             let reason = reason_of(input);
             // Recheck before the fence, so a caller without the capability
             // is refused even when this step was not previewed.
-            service
-                .prepare_retention(tx.sql(), scope, company, years, reason)
+            crate::operations::authorize(tx.sql(), scope, company, MANAGE_RETENTION)
                 .await
                 .map_err(failure)?;
             crate::operations::lock_writable(tx, scope, company)
+                .await
+                .map_err(failure)?;
+            let can_read = match crate::operations::authorize(tx.sql(), scope, company, VIEW).await
+            {
+                Ok(()) => true,
+                Err(AttachmentError::Unauthorized) => false,
+                Err(error) => return Err(failure(error)),
+            };
+            service
+                .prepare_retention(tx.sql(), scope, company, years, reason, can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({"company_id": company, "years": years, "reason": reason});
@@ -263,6 +280,19 @@ impl WriteHandler for RetentionSet {
                 .set_retention_on(tx, scope, company, years, reason)
                 .await
                 .map_err(failure)?;
+            let record = if can_read {
+                json!({
+                    "years": record.years,
+                    "change": record.change.as_ref().map(|change| json!({
+                        "change_number": change.change_number,
+                        "years": change.years,
+                        "reason": change.reason,
+                        "changed_at": change.changed_at.to_string(),
+                    })),
+                })
+            } else {
+                json!({"years": record.years})
+            };
             Ok(json!({"record": record}).into())
         })
     }
@@ -306,31 +336,40 @@ impl WriteHandler for Remove {
             let company = company_id(input).map_err(failure)?;
             let attachment = attachment_id(input).map_err(failure)?;
             let reason = reason_of(input);
-            service
-                .prepare_remove(tx.sql(), scope, company, attachment, reason)
+            crate::operations::authorize(tx.sql(), scope, company, DELETE)
                 .await
                 .map_err(failure)?;
             crate::operations::lock_writable(tx, scope, company)
                 .await
                 .map_err(failure)?;
+            service
+                .prepare_remove(tx.sql(), scope, company, attachment, reason)
+                .await
+                .map_err(failure)?;
             let review =
                 json!({"company_id": company, "attachment_id": attachment, "reason": reason});
-            let can_read = match crate::operations::authorize(tx.sql(), scope, company, VIEW).await
-            {
-                Ok(()) => true,
-                Err(AttachmentError::Unauthorized) => false,
-                Err(error) => return Err(failure(error)),
-            };
             fence(tx.sql(), &review, true).await?;
             let record = service
                 .remove_on(tx, scope, company, attachment, reason)
                 .await
                 .map_err(failure)?;
-            let record = if can_read {
-                json!(record)
-            } else {
-                json!({"id": record.id, "status": record.status})
-            };
+            let record = json!({
+                "id": record.id,
+                "attachment_number": record.attachment_number,
+                "source": record.source,
+                "source_label": record.source_label,
+                "document_id": record.document_id,
+                "document_label": record.document_label,
+                "document_date": record.document_date.to_string(),
+                "file_name": record.file_name,
+                "content_type": record.content_type,
+                "byte_size": record.byte_size,
+                "sha256": record.sha256,
+                "retain_until": record.retain_until.to_string(),
+                "captured_at": record.captured_at.to_string(),
+                "status": record.status,
+                "on_hold": record.on_hold,
+            });
             Ok(json!({"record": record}).into())
         })
     }
@@ -366,7 +405,7 @@ fn list_schema() -> Value {
         "required": ["company_id", "source", "document_id"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
-            "source": {"type": "string", "maxLength": 100, "description": "The source record kind, for example finance/payables/bill."},
+            "source": {"type": "string", "maxLength": 100, "description": "The source record kind, for example finance/payables/document."},
             "document_id": {"type": "integer", "minimum": 1, "description": "The ID of the record the files are attached to."}
         }
     })

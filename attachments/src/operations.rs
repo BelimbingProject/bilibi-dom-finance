@@ -271,7 +271,7 @@ impl Attachments {
     ) -> Result<Retention> {
         authorize(tx.sql(), scope, company_id, MANAGE_RETENTION).await?;
         lock_writable(tx, scope, company_id).await?;
-        self.prepare_retention(tx.sql(), scope, company_id, years, reason)
+        self.prepare_retention(tx.sql(), scope, company_id, years, reason, true)
             .await?;
         let tenant = scope.tenant();
         let reason = reason.trim().to_owned();
@@ -315,20 +315,28 @@ impl Attachments {
         company_id: i64,
         years: i32,
         reason: &str,
+        can_read: bool,
     ) -> Result<()> {
         authorize(client, scope, company_id, MANAGE_RETENTION).await?;
-        // Bilimbi asks whether the years lengthen retention before it reads
-        // the changeset's errors, which it lists by field (reason, years).
-        let current = self.retention_years(client, scope, company_id).await?;
-        if years <= current {
-            return Err(AttachmentError::RetentionNotLengthened);
-        }
         let mut errors = reason_errors(reason);
         if years > 100 {
             errors.push(FieldError::new(
                 "years",
                 "must be less than or equal to 100",
             ));
+        }
+        if !can_read && !errors.is_empty() {
+            return Err(AttachmentError::Invalid(errors));
+        }
+        // Bilimbi asks whether the years lengthen retention before it reads
+        // the changeset's errors, which it lists by field (reason, years).
+        let current = self.retention_years(client, scope, company_id).await?;
+        if years <= current {
+            return Err(if can_read {
+                AttachmentError::RetentionNotLengthened
+            } else {
+                AttachmentError::NotFound
+            });
         }
         if !errors.is_empty() {
             return Err(AttachmentError::Invalid(errors));
@@ -703,7 +711,8 @@ impl Attachments {
     }
 
     /// Removes a standing attachment of a record that is not final
-    /// (`finance.attachments.delete`): an event with its `reason`; the bytes
+    /// (`finance.attachments.delete`, `finance.attachments.view`, and the
+    /// source's view capabilities): an event with its `reason`; the bytes
     /// stay retained and readable from the attachment's history. A final
     /// record's attachment is `DocumentFinal`.
     pub async fn remove(
@@ -787,6 +796,11 @@ impl Attachments {
         reason: &str,
     ) -> Result<()> {
         authorize(client, scope, company_id, DELETE).await?;
+        match authorize(client, scope, company_id, VIEW).await {
+            Ok(()) => {}
+            Err(AttachmentError::Unauthorized) => return Err(AttachmentError::AttachmentNotFound),
+            Err(error) => return Err(error),
+        }
         self.changeable_attachment(
             SourceClient::Transaction(client),
             scope,

@@ -11,7 +11,7 @@
 //! that re-asks its capability.
 use super::{clear_flash, company, event_type, flash_map, format::told, fx, render, Follow, Pages};
 use crate::{
-    BankAccount, BankReconciliation, Figures, ItemKind, ReconciliationError, ReconciliationStatus,
+    BankAccount, BankReconciliation, Figures, ItemKind, ReconciliationStatus,
     FINALISE_RECONCILIATIONS, MANAGE_MATCHES, MANAGE_RECONCILIATIONS, POST_STATEMENT_LINES,
 };
 use askama::Template;
@@ -291,7 +291,6 @@ impl Detail {
         credential: &str,
         v: &serde_json::Value,
     ) -> Result<bool> {
-        let r = self.pages.reconciliation.clone();
         match event_type(v)? {
             "clear-flash" => {
                 clear_flash(&mut self.flash, v);
@@ -328,34 +327,64 @@ impl Detail {
                 if let Some(reason) = v["finalise[reason]"].as_str() {
                     self.finalise_reason = reason.into();
                 }
-                if !self.may(db, scope, &[FINALISE_RECONCILIATIONS]).await? {
-                    return Ok(false);
+                let mut input = serde_json::json!({"reconciliation_id": self.id});
+                if self.finalising {
+                    input["reason"] = serde_json::json!(self.finalise_reason);
                 }
-                let reason = self.finalising.then_some(self.finalise_reason.as_str());
-                match r
-                    .finalise_reconciliation(db, scope, company(scope)?, self.id, reason)
-                    .await
+                match self
+                    .pages
+                    .write(
+                        db,
+                        scope,
+                        credential,
+                        "finalise",
+                        "finance.reconciliation.reconciliation.finalise",
+                        input,
+                    )
+                    .await?
                 {
-                    // Lines are missing from the books and no reason came with
-                    // the request: ask for it, in the dialog.
-                    Err(e @ ReconciliationError::LinesNotInBooks(_)) => {
-                        self.finalise_refusal = self.finalising.then(|| e.to_string());
-                        self.finalising = true;
+                    super::Written::Done(record) => {
+                        let number = record["reconciliation_number"].as_i64().unwrap_or_default();
+                        self.finalising = false;
+                        self.flash = Some((
+                            StatusKind::Success,
+                            format!(
+                                "Reconciliation {number} finalised; its figures are now fixed."
+                            ),
+                        ));
                     }
-                    result => match told(result)? {
-                        Ok(done) => {
-                            self.finalising = false;
-                            self.flash = Some((
-                                StatusKind::Success,
-                                format!(
-                                    "Reconciliation {} finalised; its figures are now fixed.",
-                                    done.reconciliation_number
-                                ),
-                            ));
+                    super::Written::Invalid(fields) => {
+                        let lines_not_in_books = fields
+                            .iter()
+                            .find(|f| f.field == "lines_not_in_books")
+                            .map(|f| f.message.clone());
+                        if let Some(msg) = lines_not_in_books {
+                            self.finalise_refusal = self.finalising.then_some(msg);
+                            self.finalising = true;
+                        } else {
+                            let msg = super::written_errors(fields);
+                            if self.finalising {
+                                self.finalise_refusal = Some(msg);
+                            } else {
+                                self.flash = Some((StatusKind::Error, msg));
+                            }
                         }
-                        Err(e) if self.finalising => self.finalise_refusal = Some(e),
-                        Err(e) => self.flash = Some((StatusKind::Error, e)),
-                    },
+                    }
+                    super::Written::Missing => {
+                        let msg = "The reconciliation no longer exists.".to_owned();
+                        if self.finalising {
+                            self.finalise_refusal = Some(msg);
+                        } else {
+                            self.flash = Some((StatusKind::Error, msg));
+                        }
+                    }
+                    super::Written::Refused(msg) => {
+                        if self.finalising {
+                            self.finalise_refusal = Some(msg);
+                        } else {
+                            self.flash = Some((StatusKind::Error, msg));
+                        }
+                    }
                 }
                 Ok(true)
             }
@@ -555,20 +584,39 @@ impl Detail {
             }
             "abandon" => {
                 self.reason = v["abandon[reason]"].as_str().unwrap_or_default().into();
-                if !self.may(db, scope, &[MANAGE_RECONCILIATIONS]).await? {
-                    return Ok(false);
-                }
-                let result = r
-                    .abandon_reconciliation(db, scope, company(scope)?, self.id, Some(&self.reason))
-                    .await;
-                match told(result)? {
-                    Ok(_) => {
+                match self
+                    .pages
+                    .write(
+                        db,
+                        scope,
+                        credential,
+                        "abandon",
+                        "finance.reconciliation.reconciliation.abandon",
+                        serde_json::json!({
+                            "reconciliation_id": self.id,
+                            "reason": self.reason,
+                        }),
+                    )
+                    .await?
+                {
+                    super::Written::Done(_) => {
                         self.flash =
                             Some((StatusKind::Info, "The reconciliation was abandoned.".into()));
                         self.abandoning = false;
                         Ok(true)
                     }
-                    Err(e) => {
+                    super::Written::Invalid(fields) => {
+                        self.flash = Some((StatusKind::Error, super::written_errors(fields)));
+                        Ok(false)
+                    }
+                    super::Written::Missing => {
+                        self.flash = Some((
+                            StatusKind::Error,
+                            "The reconciliation no longer exists.".into(),
+                        ));
+                        Ok(false)
+                    }
+                    super::Written::Refused(e) => {
                         self.flash = Some((StatusKind::Error, e));
                         Ok(false)
                     }

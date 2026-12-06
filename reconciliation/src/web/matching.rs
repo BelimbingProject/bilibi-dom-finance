@@ -385,22 +385,43 @@ impl Matching {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
+        event: &str,
         new: NewMatch,
     ) -> Result<()> {
-        let result = self
+        let mut input = serde_json::json!({
+            "bank_account_id": self.id,
+            "statement_line_ids": new.statement_line_ids,
+            "entry_ids": new.entry_ids,
+        });
+        if let Some(note) = new.note {
+            input["note"] = serde_json::json!(note);
+        }
+        match self
             .pages
-            .reconciliation
-            .record_match(db, scope, company(scope)?, self.id, &new)
-            .await;
-        match told(result)? {
-            Ok(m) => {
-                let lines = m.statement_line_ids.len();
-                let entries = m.entries.len();
+            .write(
+                db,
+                scope,
+                credential,
+                event,
+                "finance.reconciliation.match.create",
+                input,
+            )
+            .await?
+        {
+            super::Written::Done(record) => {
+                let number = record["match_number"].as_i64().unwrap_or_default();
+                let lines = record["statement_line_count"].as_u64().unwrap_or_else(|| {
+                    record["statement_line_ids"].as_array().map_or(0, Vec::len) as u64
+                }) as usize;
+                let entries = record["entry_count"]
+                    .as_u64()
+                    .unwrap_or_else(|| record["entries"].as_array().map_or(0, Vec::len) as u64)
+                    as usize;
                 self.flash = Some((
                     StatusKind::Success,
                     format!(
-                        "Match {} made: {lines} statement {} with {entries} {}.",
-                        m.match_number,
+                        "Match {number} made: {lines} statement {} with {entries} {}.",
                         plural(lines, "line", "lines"),
                         plural(entries, "entry", "entries")
                     ),
@@ -409,7 +430,18 @@ impl Matching {
                 self.selected_entries.clear();
                 self.note.clear();
             }
-            Err(e) => self.flash = Some((StatusKind::Error, e)),
+            super::Written::Invalid(fields) => {
+                self.flash = Some((StatusKind::Error, super::written_errors(fields)));
+            }
+            super::Written::Missing => {
+                self.flash = Some((
+                    StatusKind::Error,
+                    "The bank account no longer exists.".into(),
+                ));
+            }
+            super::Written::Refused(e) => {
+                self.flash = Some((StatusKind::Error, e));
+            }
         }
         self.load(db, scope).await
     }
@@ -479,14 +511,12 @@ impl Matching {
                 self.note = text(v, "note");
             }
             "match" => {
-                if self.may_match(db, scope).await? {
-                    let new = NewMatch {
-                        statement_line_ids: ids(v, "lines[]").into_iter().collect(),
-                        entry_ids: ids(v, "entries[]").into_iter().collect(),
-                        note: Some(text(v, "note")),
-                    };
-                    self.record(db, scope, new).await?;
-                }
+                let new = NewMatch {
+                    statement_line_ids: ids(v, "lines[]").into_iter().collect(),
+                    entry_ids: ids(v, "entries[]").into_iter().collect(),
+                    note: Some(text(v, "note")),
+                };
+                self.record(db, scope, credential, "match", new).await?;
             }
             "accept" => {
                 if self.may_match(db, scope).await? {
@@ -509,7 +539,7 @@ impl Matching {
                                 entry_ids: vec![entry],
                                 note: Some("Suggested match".into()),
                             };
-                            self.record(db, scope, new).await?;
+                            self.record(db, scope, credential, "accept", new).await?;
                         }
                     }
                 }

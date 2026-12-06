@@ -916,6 +916,84 @@ impl Sst {
     /// (`finance.sst.returns.sst-prepare`). Refusals: `NotRegistered`,
     /// `NotRegisteredForTax`, `NotATaxablePeriod`, `ReturnOpen`,
     /// `ReturnFinalised` (amend it instead) and `PeriodOverlaps`.
+    pub(crate) async fn prepare_open_return_on(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        s: &Scope,
+        company: i64,
+        tax_type: TaxType,
+        period_start: Date,
+        can_read: bool,
+    ) -> Result<(Registration, Period)> {
+        let tenant = s.tenant();
+        let registration = registrations::governing(sql, tenant, company, period_start)
+            .await?
+            .ok_or(if can_read {
+                SstError::NotRegistered
+            } else {
+                SstError::ReturnNotFound
+            })?;
+        if registration.number(tax_type).is_none() {
+            return Err(if can_read {
+                SstError::NotRegisteredForTax
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        let (start, end) = registration
+            .cycle()
+            .period(period_start)
+            .ok_or(if can_read {
+                SstError::NotATaxablePeriod
+            } else {
+                SstError::ReturnNotFound
+            })?;
+        let period = Period {
+            tax_type,
+            period_start: start,
+            period_end: end,
+        };
+        let returns = period_returns(sql, tenant, company, &period).await?;
+        if returns.iter().any(|r| r.status == ReturnStatus::Open) {
+            return Err(if can_read {
+                SstError::ReturnOpen
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        if returns.iter().any(|r| r.status == ReturnStatus::Finalised) {
+            return Err(if can_read {
+                SstError::ReturnFinalised
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        if overlapping(sql, tenant, company, &period).await? {
+            return Err(if can_read {
+                SstError::PeriodOverlaps
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        Ok((registration, period))
+    }
+
+    pub(crate) async fn open_return_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        registration: &Registration,
+        period: &Period,
+    ) -> Result<TaxReturn> {
+        let id =
+            insert_return(tx, s, company, registration, period, None, None, Vec::new()).await?;
+        let opened = fetch(tx.sql(), s.tenant(), company, id)
+            .await?
+            .ok_or(Error::Invalid)?;
+        Ok(opened.tax_return)
+    }
+
     pub async fn open_return(
         &self,
         db: &mut Db,
@@ -928,48 +1006,14 @@ impl Sst {
         let mut tx = self
             .write(c, s, company, PREPARE_RETURNS, "finance.sst.open-return")
             .await?;
-        let tenant = s.tenant();
-        let registration = registrations::governing(tx.sql(), tenant, company, period_start)
-            .await?
-            .ok_or(SstError::NotRegistered)?;
-        if registration.number(tax_type).is_none() {
-            return Err(SstError::NotRegisteredForTax);
-        }
-        let (start, end) = registration
-            .cycle()
-            .period(period_start)
-            .ok_or(SstError::NotATaxablePeriod)?;
-        let period = Period {
-            tax_type,
-            period_start: start,
-            period_end: end,
-        };
-        let returns = period_returns(tx.sql(), tenant, company, &period).await?;
-        if returns.iter().any(|r| r.status == ReturnStatus::Open) {
-            return Err(SstError::ReturnOpen);
-        }
-        if returns.iter().any(|r| r.status == ReturnStatus::Finalised) {
-            return Err(SstError::ReturnFinalised);
-        }
-        if overlapping(tx.sql(), tenant, company, &period).await? {
-            return Err(SstError::PeriodOverlaps);
-        }
-        let id = insert_return(
-            &mut tx,
-            s,
-            company,
-            &registration,
-            &period,
-            None,
-            None,
-            Vec::new(),
-        )
-        .await?;
-        let opened = fetch(tx.sql(), tenant, company, id)
-            .await?
-            .ok_or(Error::Invalid)?;
+        let (registration, period) = self
+            .prepare_open_return_on(tx.sql(), s, company, tax_type, period_start, true)
+            .await?;
+        let tax_return = self
+            .open_return_on(&mut tx, s, company, &registration, &period)
+            .await?;
         tx.commit().await?;
-        Ok(opened.tax_return)
+        Ok(tax_return)
     }
 
     /// Opens an amendment of a finalised return (`finance.sst.returns.sst-amend`):
@@ -978,37 +1022,62 @@ impl Sst {
     /// finalised return is amended, and only while no other return of the
     /// period is open (`ReturnNotFinalised`, `ReturnSuperseded`,
     /// `ReturnOpen`); a missing reason is `Invalid`.
-    pub async fn amend_return(
+    pub(crate) async fn prepare_amend_return_on(
         &self,
-        db: &mut Db,
+        sql: &(impl GenericClient + Sync),
         s: &Scope,
         company: i64,
         id: i64,
         reason: Option<&str>,
-    ) -> Result<TaxReturn> {
-        let c = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .write(c, s, company, AMEND_RETURNS, "finance.sst.amend-return")
-            .await?;
+        can_read: bool,
+    ) -> Result<(TaxReturn, Registration, Period, String, Vec<Value>)> {
+        let mut errors = Vec::new();
+        let valid_reason = crate::reason(reason, &mut errors);
+        if valid_reason.is_none() {
+            errors.push(FieldError::new(
+                "reason",
+                "is needed to amend a finalised return",
+            ));
+        }
+        if !errors.is_empty() {
+            return Err(SstError::Invalid(errors));
+        }
+        let valid_reason = valid_reason.expect("validated reason");
         let tenant = s.tenant();
-        let amended = load(tx.sql(), s, company, id).await?;
+        let amended = load(sql, s, company, id).await?;
         if amended.status() != ReturnStatus::Finalised {
-            return Err(SstError::ReturnNotFinalised);
+            return Err(if can_read {
+                SstError::ReturnNotFinalised
+            } else {
+                SstError::ReturnNotFound
+            });
         }
         if amended.tax_return.superseded_by_return_id.is_some() {
-            return Err(SstError::ReturnSuperseded);
+            return Err(if can_read {
+                SstError::ReturnSuperseded
+            } else {
+                SstError::ReturnNotFound
+            });
         }
         let period = amended.period();
-        if period_returns(tx.sql(), tenant, company, &period)
+        if period_returns(sql, tenant, company, &period)
             .await?
             .iter()
             .any(|r| r.status == ReturnStatus::Open)
         {
-            return Err(SstError::ReturnOpen);
+            return Err(if can_read {
+                SstError::ReturnOpen
+            } else {
+                SstError::ReturnNotFound
+            });
         }
-        let registration = registrations::governing(tx.sql(), tenant, company, period.period_start)
+        let registration = registrations::governing(sql, tenant, company, period.period_start)
             .await?
-            .ok_or(SstError::NotRegistered)?;
+            .ok_or(if can_read {
+                SstError::NotRegistered
+            } else {
+                SstError::ReturnNotFound
+            })?;
         let copies = amended
             .standing(i64::MAX)
             .into_iter()
@@ -1024,54 +1093,148 @@ impl Sst {
                 })
             })
             .collect();
+        Ok((
+            amended.tax_return,
+            registration,
+            period,
+            valid_reason,
+            copies,
+        ))
+    }
+
+    pub(crate) async fn amend_return_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        amends_id: i64,
+        registration: &Registration,
+        period: &Period,
+        reason: String,
+        copies: Vec<Value>,
+    ) -> Result<TaxReturn> {
         let id = insert_return(
-            &mut tx,
+            tx,
             s,
             company,
-            &registration,
-            &period,
-            Some(amended.tax_return.id),
-            reason,
+            registration,
+            period,
+            Some(amends_id),
+            Some(&reason),
             copies,
         )
         .await?;
-        let opened = fetch(tx.sql(), tenant, company, id)
+        let opened = fetch(tx.sql(), s.tenant(), company, id)
             .await?
             .ok_or(Error::Invalid)?;
-        tx.commit().await?;
         Ok(opened.tax_return)
+    }
+
+    pub async fn amend_return(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        id: i64,
+        reason: Option<&str>,
+    ) -> Result<TaxReturn> {
+        let c = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(c, s, company, AMEND_RETURNS, "finance.sst.amend-return")
+            .await?;
+        let (amended, registration, period, valid_reason, copies) = self
+            .prepare_amend_return_on(tx.sql(), s, company, id, reason, true)
+            .await?;
+        let opened = self
+            .amend_return_on(
+                &mut tx,
+                s,
+                company,
+                amended.id,
+                &registration,
+                &period,
+                valid_reason,
+                copies,
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(opened)
     }
 
     /// Adds an adjustment to an open return (`finance.sst.returns.sst-prepare`):
     /// it adds to its box, and a deduction box (item 13) deducts from the
     /// tax payable. Refusals: `ReturnNotFound`, `ReturnFinalised`,
     /// `ReturnDiscarded`, and `Invalid` with Bilimbi's field messages.
-    pub async fn add_adjustment(
+    pub(crate) async fn prepare_add_adjustment_on(
         &self,
-        db: &mut Db,
+        sql: &tokio_postgres::Transaction<'_>,
         s: &Scope,
         company: i64,
         return_id: i64,
         input: &AdjustmentInput,
-    ) -> Result<Adjustment> {
-        let c = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .write(c, s, company, PREPARE_RETURNS, "finance.sst.add-adjustment")
-            .await?;
-        let tenant = s.tenant();
-        let loaded = load(tx.sql(), s, company, return_id).await?;
+        can_read: bool,
+    ) -> Result<Value> {
         let key = input.box_key.trim();
+        let description = bilibi_ui::params::blank_to_none(input.description.as_deref());
+        let reference = bilibi_ui::params::blank_to_none(input.reference.as_deref());
+        let preloaded_book = if !can_read {
+            let mut errors = Vec::new();
+            if !TaxType::ALL
+                .iter()
+                .any(|t| form::boxes(*t).iter().any(|b| b.adjustable && b.key == key))
+            {
+                errors.push(FieldError::new(
+                    "box",
+                    "is not a box of this return a preparer adjusts",
+                ));
+            }
+            if description.is_none() {
+                errors.push(FieldError::new("description", "can't be blank"));
+            }
+            length("description", description.as_deref(), 500, &mut errors);
+            length("reference", reference.as_deref(), 100, &mut errors);
+            let book = self.ledger.get_book_on(sql, s, company).await?;
+            let minor_units = u32::from(book.minor_units.get());
+            for (field, raw) in [
+                ("taxable_amount", input.taxable_amount.as_deref()),
+                ("tax_amount", input.tax_amount.as_deref()),
+            ] {
+                if bilibi_ui::params::blank_to_none(raw).is_some() {
+                    let _ = adjustment_amount(field, raw, true, minor_units, &mut errors);
+                }
+            }
+            if !errors.is_empty() {
+                return Err(SstError::Invalid(errors));
+            }
+            Some(book)
+        } else {
+            None
+        };
+        let loaded = load(sql, s, company, return_id).await?;
+        match loaded.open() {
+            Ok(()) => {}
+            Err(SstError::ReturnFinalised | SstError::ReturnDiscarded) if !can_read => {
+                return Err(SstError::ReturnNotFound);
+            }
+            Err(error) => return Err(error),
+        }
         let found = form::boxes(loaded.tax_return.tax_type)
             .iter()
             .find(|b| b.adjustable && b.key == key);
-        loaded.open()?;
         let Some(found) = found else {
-            return Err(SstError::Invalid(vec![FieldError::new(
-                "box",
-                "is not a box of this return a preparer adjusts",
-            )]));
+            return Err(if can_read {
+                SstError::Invalid(vec![FieldError::new(
+                    "box",
+                    "is not a box of this return a preparer adjusts",
+                )])
+            } else {
+                SstError::ReturnNotFound
+            });
         };
-        let book = self.ledger.get_book_on(tx.sql(), s, company).await?;
+        let book = match preloaded_book {
+            Some(book) => book,
+            None => self.ledger.get_book_on(sql, s, company).await?,
+        };
         let minor_units = u32::from(book.minor_units.get());
         let mut errors = Vec::new();
         let taxable = adjustment_amount(
@@ -1096,26 +1259,139 @@ impl Sst {
                 ));
             }
         }
-        let description = bilibi_ui::params::blank_to_none(input.description.as_deref());
-        let reference = bilibi_ui::params::blank_to_none(input.reference.as_deref());
         if description.is_none() {
             errors.push(FieldError::new("description", "can't be blank"));
         }
         length("description", description.as_deref(), 500, &mut errors);
         length("reference", reference.as_deref(), 100, &mut errors);
         if !errors.is_empty() {
+            return Err(if can_read {
+                SstError::Invalid(errors)
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        Ok(json!({
+            "return_id": return_id,
+            "action": "added",
+            "box": found.key,
+            "taxable_amount": taxable,
+            "tax_amount": tax,
+            "description": description,
+            "reference": reference,
+        }))
+    }
+
+    pub(crate) async fn add_adjustment_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        fields: Value,
+    ) -> Result<Adjustment> {
+        let tenant = s.tenant();
+        let value = store::row(store::identity(s, company), fields);
+        let id = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let (id, change) = store::insert(sql, Table::Adjustment, value).await?;
+                    Ok((id, vec![change]))
+                })
+            })
+            .await?;
+        Ok(fetch_adjustment(tx.sql(), tenant, company, id)
+            .await?
+            .ok_or(Error::Invalid)?)
+    }
+
+    pub async fn add_adjustment(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        return_id: i64,
+        input: &AdjustmentInput,
+    ) -> Result<Adjustment> {
+        let c = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(c, s, company, PREPARE_RETURNS, "finance.sst.add-adjustment")
+            .await?;
+        let fields = self
+            .prepare_add_adjustment_on(tx.sql(), s, company, return_id, input, true)
+            .await?;
+        let adjustment = self.add_adjustment_on(&mut tx, s, company, fields).await?;
+        tx.commit().await?;
+        Ok(adjustment)
+    }
+
+    /// Withdraws a standing adjustment of an open return with a `reason`, as
+    /// an appended row (`finance.sst.returns.sst-prepare`). Refusals:
+    /// `AdjustmentNotFound`, `AdjustmentWithdrawn`, `ReturnFinalised`,
+    /// `ReturnDiscarded`, and `Invalid` on `description` (the reason).
+    pub(crate) async fn prepare_withdraw_adjustment_on(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        s: &Scope,
+        company: i64,
+        adjustment_id: i64,
+        reason: Option<&str>,
+        can_read: bool,
+    ) -> Result<(Adjustment, String)> {
+        let description = bilibi_ui::params::blank_to_none(reason);
+        let mut errors = Vec::new();
+        if description.is_none() {
+            errors.push(FieldError::new("description", "can't be blank"));
+        }
+        length("description", description.as_deref(), 500, &mut errors);
+        if !errors.is_empty() {
             return Err(SstError::Invalid(errors));
         }
+        let description = description.expect("validated reason");
+        let tenant = s.tenant();
+        let adjustment = match adjustment_id {
+            id if id > 0 => fetch_adjustment(sql, tenant, company, id).await?,
+            _ => None,
+        }
+        .filter(|a| a.action == "added")
+        .ok_or(SstError::AdjustmentNotFound)?;
+        let loaded = load(sql, s, company, adjustment.return_id).await?;
+        if loaded
+            .adjustments
+            .iter()
+            .any(|a| a.withdraws_adjustment_id == Some(adjustment.id))
+        {
+            return Err(if can_read {
+                SstError::AdjustmentWithdrawn
+            } else {
+                SstError::AdjustmentNotFound
+            });
+        }
+        match loaded.open() {
+            Ok(()) => {}
+            Err(SstError::ReturnFinalised | SstError::ReturnDiscarded) if !can_read => {
+                return Err(SstError::AdjustmentNotFound);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok((adjustment, description))
+    }
+
+    pub(crate) async fn withdraw_adjustment_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        adjustment: &Adjustment,
+        description: String,
+    ) -> Result<Adjustment> {
+        let tenant = s.tenant();
         let value = store::row(
             store::identity(s, company),
             json!({
-                "return_id": return_id,
-                "action": "added",
-                "box": found.key,
-                "taxable_amount": taxable,
-                "tax_amount": tax,
+                "return_id": adjustment.return_id,
+                "action": "withdrawn",
+                "withdraws_adjustment_id": adjustment.id,
                 "description": description,
-                "reference": reference,
             }),
         );
         let id = tx
@@ -1126,17 +1402,11 @@ impl Sst {
                 })
             })
             .await?;
-        let adjustment = fetch_adjustment(tx.sql(), tenant, company, id)
+        Ok(fetch_adjustment(tx.sql(), tenant, company, id)
             .await?
-            .ok_or(Error::Invalid)?;
-        tx.commit().await?;
-        Ok(adjustment)
+            .ok_or(Error::Invalid)?)
     }
 
-    /// Withdraws a standing adjustment of an open return with a `reason`, as
-    /// an appended row (`finance.sst.returns.sst-prepare`). Refusals:
-    /// `AdjustmentNotFound`, `AdjustmentWithdrawn`, `ReturnFinalised`,
-    /// `ReturnDiscarded`, and `Invalid` on `description` (the reason).
     pub async fn withdraw_adjustment(
         &self,
         db: &mut Db,
@@ -1155,51 +1425,12 @@ impl Sst {
                 "finance.sst.withdraw-adjustment",
             )
             .await?;
-        let tenant = s.tenant();
-        let adjustment = match adjustment_id {
-            id if id > 0 => fetch_adjustment(tx.sql(), tenant, company, id).await?,
-            _ => None,
-        }
-        .filter(|a| a.action == "added")
-        .ok_or(SstError::AdjustmentNotFound)?;
-        let loaded = load(tx.sql(), s, company, adjustment.return_id).await?;
-        if loaded
-            .adjustments
-            .iter()
-            .any(|a| a.withdraws_adjustment_id == Some(adjustment.id))
-        {
-            return Err(SstError::AdjustmentWithdrawn);
-        }
-        loaded.open()?;
-        let description = bilibi_ui::params::blank_to_none(reason);
-        let mut errors = Vec::new();
-        if description.is_none() {
-            errors.push(FieldError::new("description", "can't be blank"));
-        }
-        length("description", description.as_deref(), 500, &mut errors);
-        if !errors.is_empty() {
-            return Err(SstError::Invalid(errors));
-        }
-        let value = store::row(
-            store::identity(s, company),
-            json!({
-                "return_id": adjustment.return_id,
-                "action": "withdrawn",
-                "withdraws_adjustment_id": adjustment.id,
-                "description": description,
-            }),
-        );
-        let id = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let (id, change) = store::insert(sql, Table::Adjustment, value).await?;
-                    Ok((id, vec![change]))
-                })
-            })
+        let (adjustment, description) = self
+            .prepare_withdraw_adjustment_on(tx.sql(), s, company, adjustment_id, reason, true)
             .await?;
-        let withdrawal = fetch_adjustment(tx.sql(), tenant, company, id)
-            .await?
-            .ok_or(Error::Invalid)?;
+        let withdrawal = self
+            .withdraw_adjustment_on(&mut tx, s, company, &adjustment, description)
+            .await?;
         tx.commit().await?;
         Ok(withdrawal)
     }
@@ -1212,6 +1443,174 @@ impl Sst {
     /// they were read at, every box, every source row and the ledger
     /// reconciliation, difference included. Needs the receivables, payables
     /// and ledger view capabilities.
+    pub(crate) async fn prepare_finalise_return_on(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        s: &Scope,
+        company: i64,
+        id: i64,
+        can_read: bool,
+    ) -> Result<(Loaded, Figures)> {
+        if !can_read {
+            authorize(sql, s, company, bilibi_finance_ledger::VIEW).await?;
+            authorize(sql, s, company, bilibi_finance_receivables::VIEW).await?;
+            authorize(sql, s, company, bilibi_finance_payables::VIEW).await?;
+            self.ledger.get_book_on(sql, s, company).await?;
+        }
+        let tenant = s.tenant();
+        let loaded = load(sql, s, company, id).await?;
+        match loaded.open() {
+            Ok(()) => {}
+            Err(SstError::ReturnFinalised | SstError::ReturnDiscarded) if !can_read => {
+                return Err(SstError::ReturnNotFound);
+            }
+            Err(error) => return Err(error),
+        }
+        if !loaded.period_ended() {
+            return Err(if can_read {
+                SstError::PeriodNotEnded
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        let registration =
+            registrations::get(sql, tenant, company, loaded.tax_return.registration_id)
+                .await?
+                .ok_or(Error::Invalid)?;
+        let standing = loaded.standing(i64::MAX);
+        let figures = self
+            .compute_on(
+                sql,
+                s,
+                company,
+                &loaded.period(),
+                &registration,
+                &standing,
+                Pins::default(),
+            )
+            .await?;
+        if !figures.unmapped.is_empty() {
+            return Err(if can_read {
+                SstError::UnmappedTaxCodes(figures.unmapped)
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        if !figures.rate_mismatches.is_empty() {
+            return Err(if can_read {
+                SstError::RateMismatch(figures.rate_mismatches)
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        Ok((loaded, figures))
+    }
+
+    pub(crate) async fn finalise_return_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        id: i64,
+        figures: &Figures,
+    ) -> Result<TaxReturn> {
+        let tenant = s.tenant();
+        let through_adjustment_number: i64 = tx
+            .sql()
+            .query_one(
+                "SELECT COALESCE(max(adjustment_number),0) FROM finance_sst_return_adjustments WHERE tenant_id=$1 AND company_id=$2",
+                &[&tenant, &company],
+            )
+            .await?
+            .get(0);
+        let owned = || {
+            store::row(
+                json!({"tenant_id": tenant, "company_id": company}),
+                json!({"return_id": id}),
+            )
+        };
+        let event = store::row(
+            store::identity(s, company),
+            json!({
+                "return_id": id,
+                "action": "finalised",
+                "through_entry_number": figures.through_entry_number,
+                "through_mapping_number": figures.through_mapping_number,
+                "through_adjustment_number": through_adjustment_number,
+                "currency_code": figures.currency_code,
+                "minor_units": figures.minor_units,
+                "tax_payable": figures.tax_payable,
+            }),
+        );
+        let mut rows: Vec<(Table, Value)> = vec![(Table::ReturnEvent, event)];
+        rows.extend(figures.boxes.iter().enumerate().map(|(n, b)| {
+            (
+                Table::ReturnBox,
+                store::row(
+                    owned(),
+                    json!({"line_number": n + 1, "box": b.key, "taxable_amount": b.taxable_amount, "tax_amount": b.tax_amount}),
+                ),
+            )
+        }));
+        rows.extend(figures.sources.iter().map(|r| {
+            (
+                Table::ReturnSource,
+                store::row(
+                    owned(),
+                    json!({
+                        "line_number": r.line_number,
+                        "source": r.source.as_str(),
+                        "document_kind": r.document_kind,
+                        "measure": r.measure,
+                        "prior_period": r.prior_period,
+                        "tax_code_id": r.tax_code_id,
+                        "tax_code": r.tax_code,
+                        "rate": r.rate,
+                        "account_id": r.account_id,
+                        "box": r.box_key,
+                        "mapping_number": r.mapping_number,
+                        "document_count": r.document_count,
+                        "taxable_amount": r.taxable_amount,
+                        "tax_amount": r.tax_amount,
+                    }),
+                ),
+            )
+        }));
+        rows.extend(figures.accounts.iter().map(|a| {
+            (
+                Table::ReturnAccount,
+                store::row(
+                    owned(),
+                    json!({
+                        "line_number": a.line_number,
+                        "account_id": a.account_id,
+                        "account_code": a.account_code,
+                        "account_name": a.account_name,
+                        "ledger_debits": a.ledger_debits,
+                        "ledger_credits": a.ledger_credits,
+                        "document_debits": a.document_debits,
+                        "document_credits": a.document_credits,
+                        "difference": a.difference,
+                    }),
+                ),
+            )
+        }));
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let mut changes = Vec::with_capacity(rows.len());
+                for (table, value) in rows {
+                    changes.push(store::insert(sql, table, value).await?.1);
+                }
+                Ok(((), changes))
+            })
+        })
+        .await?;
+        let finalised = fetch(tx.sql(), tenant, company, id)
+            .await?
+            .ok_or(Error::Invalid)?;
+        Ok(finalised.tax_return)
+    }
+
     pub async fn finalise_return(
         &self,
         db: &mut Db,
@@ -1276,101 +1675,11 @@ impl Sst {
             {
                 continue;
             }
-            let through_adjustment_number: i64 = tx
-                .sql()
-                .query_one(
-                    "SELECT COALESCE(max(adjustment_number),0) FROM finance_sst_return_adjustments WHERE tenant_id=$1 AND company_id=$2",
-                    &[&tenant, &company],
-                )
-                .await?
-                .get(0);
-            let owned = || {
-                store::row(
-                    json!({"tenant_id": tenant, "company_id": company}),
-                    json!({"return_id": id}),
-                )
-            };
-            let event = store::row(
-                store::identity(s, company),
-                json!({
-                    "return_id": id,
-                    "action": "finalised",
-                    "through_entry_number": figures.through_entry_number,
-                    "through_mapping_number": figures.through_mapping_number,
-                    "through_adjustment_number": through_adjustment_number,
-                    "currency_code": figures.currency_code,
-                    "minor_units": figures.minor_units,
-                    "tax_payable": figures.tax_payable,
-                }),
-            );
-            let mut rows: Vec<(Table, Value)> = vec![(Table::ReturnEvent, event)];
-            rows.extend(figures.boxes.iter().enumerate().map(|(n, b)| {
-                (
-                    Table::ReturnBox,
-                    store::row(
-                        owned(),
-                        json!({"line_number": n + 1, "box": b.key, "taxable_amount": b.taxable_amount, "tax_amount": b.tax_amount}),
-                    ),
-                )
-            }));
-            rows.extend(figures.sources.iter().map(|r| {
-                (
-                    Table::ReturnSource,
-                    store::row(
-                        owned(),
-                        json!({
-                            "line_number": r.line_number,
-                            "source": r.source.as_str(),
-                            "document_kind": r.document_kind,
-                            "measure": r.measure,
-                            "prior_period": r.prior_period,
-                            "tax_code_id": r.tax_code_id,
-                            "tax_code": r.tax_code,
-                            "rate": r.rate,
-                            "account_id": r.account_id,
-                            "box": r.box_key,
-                            "mapping_number": r.mapping_number,
-                            "document_count": r.document_count,
-                            "taxable_amount": r.taxable_amount,
-                            "tax_amount": r.tax_amount,
-                        }),
-                    ),
-                )
-            }));
-            rows.extend(figures.accounts.iter().map(|a| {
-                (
-                    Table::ReturnAccount,
-                    store::row(
-                        owned(),
-                        json!({
-                            "line_number": a.line_number,
-                            "account_id": a.account_id,
-                            "account_code": a.account_code,
-                            "account_name": a.account_name,
-                            "ledger_debits": a.ledger_debits,
-                            "ledger_credits": a.ledger_credits,
-                            "document_debits": a.document_debits,
-                            "document_credits": a.document_credits,
-                            "difference": a.difference,
-                        }),
-                    ),
-                )
-            }));
-            tx.mutate(move |sql| {
-                Box::pin(async move {
-                    let mut changes = Vec::with_capacity(rows.len());
-                    for (table, value) in rows {
-                        changes.push(store::insert(sql, table, value).await?.1);
-                    }
-                    Ok(((), changes))
-                })
-            })
-            .await?;
-            let finalised = fetch(tx.sql(), tenant, company, id)
-                .await?
-                .ok_or(Error::Invalid)?;
+            let tax_return = self
+                .finalise_return_on(&mut tx, s, company, id, &figures)
+                .await?;
             tx.commit().await?;
-            return Ok(finalised.tax_return);
+            return Ok(tax_return);
         }
         Err(SstError::Failed(Error::Conflict))
     }
@@ -1379,6 +1688,59 @@ impl Sst {
     /// it stays on record, numbered, with its adjustments, and the period can
     /// be prepared again. Refusals: `ReturnNotFound`, `ReturnFinalised`,
     /// `ReturnDiscarded`, and `Invalid` on `reason`.
+    pub(crate) async fn prepare_discard_return_on(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        s: &Scope,
+        company: i64,
+        id: i64,
+        reason: Option<&str>,
+        can_read: bool,
+    ) -> Result<String> {
+        let mut errors = Vec::new();
+        let reason = crate::reason(reason, &mut errors);
+        if reason.is_none() {
+            errors.push(FieldError::new("reason", "is needed to discard a return"));
+        }
+        if !errors.is_empty() {
+            return Err(SstError::Invalid(errors));
+        }
+        let reason = reason.expect("validated reason");
+        match load(sql, s, company, id).await?.open() {
+            Ok(()) => {}
+            Err(SstError::ReturnFinalised | SstError::ReturnDiscarded) if !can_read => {
+                return Err(SstError::ReturnNotFound);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(reason)
+    }
+
+    pub(crate) async fn discard_return_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        id: i64,
+        reason: String,
+    ) -> Result<TaxReturn> {
+        let event = store::row(
+            store::identity(s, company),
+            json!({"return_id": id, "action": "discarded", "reason": reason}),
+        );
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                let (_, change) = store::insert(sql, Table::ReturnEvent, event).await?;
+                Ok(((), vec![change]))
+            })
+        })
+        .await?;
+        let discarded = fetch(tx.sql(), s.tenant(), company, id)
+            .await?
+            .ok_or(Error::Invalid)?;
+        Ok(discarded.tax_return)
+    }
+
     pub async fn discard_return(
         &self,
         db: &mut Db,
@@ -1391,32 +1753,14 @@ impl Sst {
         let mut tx = self
             .write(c, s, company, PREPARE_RETURNS, "finance.sst.discard-return")
             .await?;
-        let tenant = s.tenant();
-        load(tx.sql(), s, company, id).await?.open()?;
-        let mut errors = Vec::new();
-        let reason = crate::reason(reason, &mut errors);
-        if reason.is_none() {
-            errors.push(FieldError::new("reason", "is needed to discard a return"));
-        }
-        if !errors.is_empty() {
-            return Err(SstError::Invalid(errors));
-        }
-        let event = store::row(
-            store::identity(s, company),
-            json!({"return_id": id, "action": "discarded", "reason": reason}),
-        );
-        tx.mutate(move |sql| {
-            Box::pin(async move {
-                let (_, change) = store::insert(sql, Table::ReturnEvent, event).await?;
-                Ok(((), vec![change]))
-            })
-        })
-        .await?;
-        let discarded = fetch(tx.sql(), tenant, company, id)
-            .await?
-            .ok_or(Error::Invalid)?;
+        let valid_reason = self
+            .prepare_discard_return_on(tx.sql(), s, company, id, reason, true)
+            .await?;
+        let discarded = self
+            .discard_return_on(&mut tx, s, company, id, valid_reason)
+            .await?;
         tx.commit().await?;
-        Ok(discarded.tax_return)
+        Ok(discarded)
     }
 
     /// One return's report for an export: authorized, and refused when it

@@ -1,9 +1,11 @@
 //! Bilimbi Payroll.Web.{PostingsLive,SetupLive} at 4abfaf829321f8540581d833752a086b21b45ba9.
 //! Runs and claims come from Finance-owned copies of People events.
-use crate::{
-    MappingChange, Payroll, PayrollError, Reversal, SettingsChange, MANAGE_SETTINGS, POST_POSTINGS,
-};
+use crate::{Payroll, PayrollError, Reversal, MANAGE_SETTINGS, POST_POSTINGS};
 use askama::Template;
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    Error as ContractError,
+};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
 use bilibi_finance_ledger::{
@@ -35,9 +37,36 @@ mod setup;
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub payroll: Arc<Payroll>,
+    pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+}
+
+pub(super) enum Written {
+    Done(Value),
+    Invalid {
+        fields: Vec<FieldError>,
+        rest: Vec<String>,
+    },
+    Forbidden,
+    NotFound,
+    Refused(String),
+}
+
+fn known_field(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "net_pay_account_id" => "net_pay_account_id",
+        "claims_payable_account_id" => "claims_payable_account_id",
+        "reason" => "reason",
+        "kind" => "kind",
+        "code" => "code",
+        "direction" => "direction",
+        "expense_account_id" => "expense_account_id",
+        "liability_account_id" => "liability_account_id",
+        "entry_date" => "entry_date",
+        _ => return None,
+    })
 }
 
 impl Pages {
@@ -50,6 +79,59 @@ impl Pages {
     ) -> Result<People> {
         let client = db.get().await?;
         Ok(People::read(&self.directory, &**client, scope, ids).await)
+    }
+
+    pub(super) async fn write(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        input: Value,
+    ) -> Result<Written> {
+        let call = Call {
+            scope,
+            credential,
+            service: "finance/payroll.pages",
+            event,
+            contract,
+        };
+        match self.contracts.submit(db, &call, input).await {
+            Ok(value) => Ok(Written::Done(value["result"].clone())),
+            Err(ContractError::InvalidInput(map)) => {
+                let mut fields = Vec::new();
+                let mut rest = Vec::new();
+                for (key, messages) in map {
+                    if let Some(static_key) = known_field(&key) {
+                        for message in messages {
+                            fields.push(FieldError::new(static_key, message));
+                        }
+                    } else if key == "base" {
+                        rest.extend(messages);
+                    } else {
+                        let label = key.replace('_', " ");
+                        for message in messages {
+                            rest.push(format!("{label} {message}"));
+                        }
+                    }
+                }
+                Ok(Written::Invalid { fields, rest })
+            }
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                Ok(Written::Forbidden)
+            }
+            Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
+                Ok(Written::NotFound)
+            }
+            Err(ContractError::Backend(
+                error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+            )) => Err(error),
+            Err(ContractError::Backend(Error::Internal)) => Err(Error::Internal),
+            Err(_) => Ok(Written::Refused(
+                "Nothing was changed. Reload the page and try again.".into(),
+            )),
+        }
     }
 }
 
@@ -256,10 +338,52 @@ impl State {
         }
     }
 
+    fn written_refusal(&mut self, form: &'static str, written: Written, not_found: &str) {
+        let dialog_fields: &[&str] = match form {
+            "mapping" => &[
+                "kind",
+                "code",
+                "direction",
+                "expense_account_id",
+                "liability_account_id",
+            ],
+            "reversal" => &["reason", "entry_date"],
+            _ => &[],
+        };
+        let message = match written {
+            Written::Done(_) => None,
+            Written::Invalid { fields, rest } => {
+                self.errors = fields;
+                self.error_form = form;
+                let mut combined = self
+                    .errors
+                    .iter()
+                    .filter(|e| !dialog_fields.contains(&e.field))
+                    .map(|e| format!("{} {}", e.field.replace('_', " "), e.message))
+                    .collect::<Vec<_>>();
+                combined.extend(rest);
+                if combined.is_empty() {
+                    None
+                } else {
+                    Some(combined.join("; "))
+                }
+            }
+            Written::Forbidden => Some(DENIED.into()),
+            Written::NotFound => Some(not_found.into()),
+            Written::Refused(msg) => Some(msg),
+        };
+        if dialog_fields.is_empty() {
+            self.flash = message.map(|m| (StatusKind::Error, m));
+        } else {
+            self.dialog_alert = message;
+        }
+    }
+
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         value: &Value,
     ) -> Result<()> {
         let event = value["type"].as_str().unwrap_or_default();
@@ -313,25 +437,24 @@ impl State {
         if (settings_event && !self.setup) || (posting_event && self.setup) {
             return Ok(());
         }
-        if (settings_event && !self.allowed(db, scope, MANAGE_SETTINGS).await?)
-            || (posting_event && !self.allowed(db, scope, POST_POSTINGS).await?)
+        if matches!(event, "new_mapping" | "reverse")
+            && ((settings_event && !self.allowed(db, scope, MANAGE_SETTINGS).await?)
+                || (posting_event && !self.allowed(db, scope, POST_POSTINGS).await?))
         {
-            match event {
-                "save_account" | "save_mapping_account" => {
-                    self.statuses
-                        .put(inline_key(value), CommitStatus::Error(DENIED.into()));
-                }
-                "save_mapping" => self.dialog_alert = Some(DENIED.into()),
-                "confirm_reversal" => self.dialog_alert = Some(DENIED.into()),
-                _ => self.refusal("", PayrollError::Unauthorized),
-            }
+            self.refusal("", PayrollError::Unauthorized);
             return Ok(());
         }
         let payroll = self.pages.payroll.clone();
         let company = company(scope)?;
         match event {
-            "save_account" => self.save_account(db, scope, company, value).await?,
-            "save_mapping_account" => self.save_mapping_account(db, scope, company, value).await?,
+            "save_account" => {
+                self.save_account(db, scope, credential, company, value)
+                    .await?
+            }
+            "save_mapping_account" => {
+                self.save_mapping_account(db, scope, credential, company, value)
+                    .await?
+            }
             "new_mapping" => {
                 self.adding = true;
                 self.mapping = default_mapping();
@@ -361,43 +484,56 @@ impl State {
                 if event == "save_mapping" {
                     self.errors.clear();
                     self.dialog_alert = None;
-                    let result = match (
+                    let written = match (
                         account_id(&self.mapping, "expense_account_id", false),
                         account_id(&self.mapping, "liability_account_id", false),
                     ) {
                         (Ok(expense), Ok(liability)) => {
-                            payroll
-                                .put_mapping(
+                            let mut input = serde_json::json!({
+                                "company_id": company,
+                                "kind": get(&self.mapping, "kind"),
+                                "code": get(&self.mapping, "code"),
+                                "direction": get(&self.mapping, "direction"),
+                            });
+                            if let Some(id) = expense {
+                                input["expense_account_id"] = serde_json::json!(id);
+                            }
+                            if let Some(id) = liability {
+                                input["liability_account_id"] = serde_json::json!(id);
+                            }
+                            self.pages
+                                .write(
                                     db,
                                     scope,
-                                    company,
-                                    &MappingChange {
-                                        kind: get(&self.mapping, "kind").into(),
-                                        code: get(&self.mapping, "code").into(),
-                                        direction: get(&self.mapping, "direction").into(),
-                                        expense_account_id: expense,
-                                        liability_account_id: liability,
-                                        reason: None,
-                                    },
+                                    credential,
+                                    "save_mapping",
+                                    "finance.payroll.mapping.save",
+                                    input,
                                 )
-                                .await
+                                .await?
                         }
-                        (Err(e), _) | (_, Err(e)) => Err(e),
+                        (Err(e), _) | (_, Err(e)) => {
+                            self.refusal("mapping", e);
+                            return Ok(());
+                        }
                     };
-                    match result {
-                        Ok(m) => {
+                    match written {
+                        Written::Done(result) => {
+                            let code = result["mapping"]["code"].as_str().unwrap_or_default();
+                            let direction =
+                                result["mapping"]["direction"].as_str().unwrap_or_default();
                             self.flash = Some((
                                 StatusKind::Success,
-                                format!(
-                                    "Mapping {} ({}) saved.",
-                                    m.code,
-                                    direction_name(&m.direction)
-                                ),
+                                format!("Mapping {code} ({}) saved.", direction_name(direction)),
                             ));
                             self.mapping = default_mapping();
                             self.adding = false;
                         }
-                        Err(e) => self.refusal("mapping", e),
+                        other => self.written_refusal(
+                            "mapping",
+                            other,
+                            "This mapping is no longer here.",
+                        ),
                     }
                 }
             }
@@ -431,23 +567,49 @@ impl State {
                     };
                     // The dialog is the confirmation: it names the reason the
                     // reversal is recorded with.
-                    let result = match reversal(&self.reversal) {
-                        Ok(r) => payroll.reverse_posting(db, scope, company, id, &r).await,
-                        Err(e) => Err(e),
+                    let written = match reversal(&self.reversal) {
+                        Ok(r) => {
+                            let mut input = serde_json::json!({
+                                "company_id": company,
+                                "posting_id": id,
+                                "reason": r.reason,
+                            });
+                            if let Some(date) = r.entry_date {
+                                input["entry_date"] = serde_json::json!(date.to_string());
+                            }
+                            self.pages
+                                .write(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "confirm_reversal",
+                                    "finance.payroll.posting.reverse",
+                                    input,
+                                )
+                                .await?
+                        }
+                        Err(e) => {
+                            self.refusal("reversal", e);
+                            return Ok(());
+                        }
                     };
-                    match result {
-                        Ok(p) => {
+                    match written {
+                        Written::Done(result) => {
+                            let number = result["posting"]["reversal"]["entry_number"]
+                                .as_i64()
+                                .unwrap_or_default();
                             self.reversing = None;
                             self.reversal.clear();
                             self.flash = Some((
                                 StatusKind::Success,
-                                format!(
-                                    "Reversed as journal {}.",
-                                    p.reversal.expect("committed reversal").entry_number
-                                ),
+                                format!("Reversed as journal {number}."),
                             ));
                         }
-                        Err(e) => self.refusal("reversal", e),
+                        other => self.written_refusal(
+                            "reversal",
+                            other,
+                            &PayrollError::PostingNotFound.to_string(),
+                        ),
                     }
                 }
             }
@@ -462,46 +624,94 @@ impl State {
                                 .filter(|c| c["posting"].is_null())
                                 .filter_map(|c| c["id"].as_i64())
                                 .collect::<Vec<_>>();
-                            match payroll.post_claims(db, scope, company, &ids).await {
-                                Ok(outcomes) => {
-                                    let posted = outcomes.iter().filter(|(_, r)| r.is_ok()).count();
-                                    let failed = outcomes.len() - posted;
-                                    self.flash = Some((
-                                        if failed == 0 {
-                                            StatusKind::Success
-                                        } else {
-                                            StatusKind::Error
-                                        },
-                                        format!("{posted} claims posted, {failed} failed."),
-                                    ));
-                                }
-                                Err(e) => self.refusal("", e),
+                            if ids.is_empty() && !self.allowed(db, scope, POST_POSTINGS).await? {
+                                self.refusal("", PayrollError::Unauthorized);
+                                return Ok(());
                             }
+                            let mut posted = 0usize;
+                            let mut failed = 0usize;
+                            for claim_id in ids {
+                                match self
+                                    .pages
+                                    .write(
+                                        db,
+                                        scope,
+                                        credential,
+                                        "post_all_claims",
+                                        "finance.payroll.claim.post",
+                                        serde_json::json!({
+                                            "company_id": company,
+                                            "claim_id": claim_id,
+                                        }),
+                                    )
+                                    .await?
+                                {
+                                    Written::Done(_) => posted += 1,
+                                    Written::Forbidden => {
+                                        self.refusal("", PayrollError::Unauthorized);
+                                        return Ok(());
+                                    }
+                                    _ => failed += 1,
+                                }
+                            }
+                            self.flash = Some((
+                                if failed == 0 {
+                                    StatusKind::Success
+                                } else {
+                                    StatusKind::Error
+                                },
+                                format!("{posted} claims posted, {failed} failed."),
+                            ));
                         }
                         Err(e) => self.refusal("", e),
                     }
                 } else {
-                    let result = if event == "post_run" {
-                        payroll.post_payroll_run(db, scope, company, id).await
+                    if id <= 0 {
+                        if !self.allowed(db, scope, POST_POSTINGS).await? {
+                            self.refusal("", PayrollError::Unauthorized);
+                            return Ok(());
+                        }
+                        self.refusal(
+                            "",
+                            if !payroll.people_available() {
+                                PayrollError::PeopleUnavailable
+                            } else {
+                                PayrollError::SourceNotFound
+                            },
+                        );
+                        return Ok(());
+                    }
+                    let (contract, id_field, noun) = if event == "post_run" {
+                        ("finance.payroll.run.post", "run_id", "Payroll run")
                     } else {
-                        payroll.post_claim(db, scope, company, id).await
+                        ("finance.payroll.claim.post", "claim_id", "Claim")
                     };
-                    match result {
-                        Ok(p) => {
+                    let written = self
+                        .pages
+                        .write(
+                            db,
+                            scope,
+                            credential,
+                            event,
+                            contract,
+                            serde_json::json!({"company_id": company, id_field: id}),
+                        )
+                        .await?;
+                    match written {
+                        Written::Done(result) => {
+                            let number = result["posting"]["entry_number"]
+                                .as_i64()
+                                .unwrap_or_default();
                             self.flash = Some((
                                 StatusKind::Success,
-                                format!(
-                                    "{} posted as journal {}.",
-                                    if event == "post_run" {
-                                        "Payroll run"
-                                    } else {
-                                        "Claim"
-                                    },
-                                    p.entry_number
-                                ),
-                            ))
+                                format!("{noun} posted as journal {number}."),
+                            ));
                         }
-                        Err(e) => self.refusal("", e),
+                        other => self.written_refusal(
+                            "",
+                            other,
+                            &PayrollError::SourceNotFound.to_string(),
+                        ),
                     }
                 }
             }
@@ -910,7 +1120,8 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(value) = request.input {
-                self.event(request.db, request.scope, value).await?;
+                self.event(request.db, request.scope, request.credential, value)
+                    .await?;
             }
             // Bilimbi Payroll has no URL-driven controls; no inherited page or
             // page_size parameters are published from the shared ListState.
