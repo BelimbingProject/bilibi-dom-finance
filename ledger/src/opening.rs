@@ -249,6 +249,12 @@ pub(crate) async fn map_rows<'a>(
                 row[1]
             ))
         })?;
+        if account.is_group {
+            return Err(row_error(format!(
+                "account code {:?} is an account group and takes no postings",
+                row[1]
+            )));
+        }
         let amount = |column: usize| -> Result<Money> {
             if row[column].trim().is_empty() {
                 return Ok(Money::ZERO);

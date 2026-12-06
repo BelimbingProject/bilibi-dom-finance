@@ -62,3 +62,28 @@ BEGIN
   RETURN NULL;
 END
 $$;
+
+CREATE OR REPLACE FUNCTION finance_ledger_reset_balance_cache() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_TABLE_NAME IN ('finance_ledger_entries', 'finance_ledger_entry_lines') THEN
+    PERFORM set_config('finance.last_balanced_entry_id', '', true);
+  ELSE
+    PERFORM set_config('finance.last_balanced_journal_id', '', true);
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER finance_ledger_entries_reset_balance_cache
+  BEFORE INSERT ON finance_ledger_entries
+  FOR EACH STATEMENT EXECUTE FUNCTION finance_ledger_reset_balance_cache();
+CREATE TRIGGER finance_ledger_entry_lines_reset_balance_cache
+  BEFORE INSERT ON finance_ledger_entry_lines
+  FOR EACH STATEMENT EXECUTE FUNCTION finance_ledger_reset_balance_cache();
+CREATE TRIGGER finance_ledger_journals_reset_balance_cache
+  BEFORE INSERT ON finance_ledger_journals
+  FOR EACH STATEMENT EXECUTE FUNCTION finance_ledger_reset_balance_cache();
+CREATE TRIGGER finance_ledger_journal_lines_reset_balance_cache
+  BEFORE INSERT ON finance_ledger_journal_lines
+  FOR EACH STATEMENT EXECUTE FUNCTION finance_ledger_reset_balance_cache();

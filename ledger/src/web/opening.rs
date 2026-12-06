@@ -520,6 +520,7 @@ impl Opening {
             }
             "preview_opening" => {
                 self.review = None;
+                self.batches.reviewing = None;
                 self.refusal = Refusal::default();
                 self.row_errors.clear();
                 let Some((units, currency, accounts)) = self.units_and_accounts(db, scope).await?
