@@ -24,7 +24,7 @@ mod validation;
 
 pub(crate) use assignments::{
     enforce as enforce_line_dimensions, for_entries as entry_line_dimensions,
-    for_journals as journal_line_dimensions, insert_entry_line, insert_journal_line, tags_of,
+    for_journals as journal_line_dimensions, insert_entry_lines, insert_journal_lines, tags_of,
     TaggedLine,
 };
 pub use evaluator::{

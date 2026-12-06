@@ -135,13 +135,13 @@ async fn journal_company(
         .ok_or(Error::NotFound)?
         .get(0))
 }
-fn approval_facts(journal: Journal, book: Book, company: i64) -> ApprovalSubject {
+fn approval_facts(journal: journals::JournalHeader, book: Book, company: i64) -> ApprovalSubject {
     let mut preparers = ApprovalIdentities::default();
     preparers.accounts.insert(journal.submitted_by_user_id);
     if let Some(id) = journal.submitted_by_impersonator_id {
         preparers.accounts.insert(id);
     }
-    let amount: rust_decimal::Decimal = journal.lines.iter().map(|l| l.debit.amount()).sum();
+    let amount = journal.total_debit;
     ApprovalSubject {
         company,
         revision: format!("journal:{}", journal.id),
@@ -181,14 +181,14 @@ impl SubjectAdapter for Owner {
     ) -> OwnerFuture<'a, Subject> {
         Box::pin(async move {
             let company:i64=sql.query_opt("SELECT company_id FROM finance_ledger_journals WHERE tenant_id=$1 AND id=$2 FOR UPDATE",&[&scope.tenant(),&id]).await?.ok_or(Error::NotFound)?.get(0);
-            let journal = journals::find(sql, scope.tenant(), company, id)
+            let status = journals::status(sql, scope.tenant(), company, id)
                 .await?
                 .ok_or(Error::NotFound)?;
             Ok(Subject {
                 id,
                 tenant: scope.tenant(),
-                status: journal.status.as_str().to_owned(),
-                version: i64::from(journal.status != JournalStatus::Submitted),
+                status: status.as_str().to_owned(),
+                version: i64::from(status != JournalStatus::Submitted),
                 facts: json!({"company":company}),
             })
         })
@@ -217,10 +217,10 @@ impl SubjectAdapter for Owner {
                         _ => Error::Invalid,
                     })?;
             }
-            let journal = journals::find(sql, scope.tenant(), company, id)
+            let status = journals::status(sql, scope.tenant(), company, id)
                 .await?
                 .ok_or(Error::NotFound)?;
-            let status = journal.status.as_str().to_owned();
+            let status = status.as_str().to_owned();
             Ok(Subject {
                 id,
                 tenant: scope.tenant(),
@@ -306,7 +306,7 @@ impl ApprovalAdapter for Owner {
         Box::pin(async move {
             let company = subject.facts["company"].as_i64().ok_or(Error::Invalid)?;
             self.authorize_company(sql, scope, company, access).await?;
-            let journal = journals::find(sql, scope.tenant(), company, subject.id)
+            let journal = journals::header(sql, scope.tenant(), company, subject.id)
                 .await?
                 .ok_or(Error::NotFound)?;
             if matches!(
@@ -371,7 +371,7 @@ impl ApprovalAdapter for Owner {
     ) -> OwnerFuture<'a, ApprovalSubject> {
         Box::pin(async move {
             let company = subject.facts["company"].as_i64().ok_or(Error::Invalid)?;
-            let journal = journals::find(sql, scope.tenant(), company, subject.id)
+            let journal = journals::header(sql, scope.tenant(), company, subject.id)
                 .await?
                 .ok_or(Error::NotFound)?;
             if journal.status != JournalStatus::Submitted {
@@ -537,7 +537,7 @@ pub(crate) async fn decide(
     reason: &str,
 ) -> Result<Journal> {
     join(tx, scope, company, APPROVE_JOURNALS).await?;
-    submitted_journal(tx.sql(), scope.tenant(), company, journal).await?;
+    journals::require_submitted(tx.sql(), scope.tenant(), company, journal).await?;
     let item = preview(tx.sql(), scope, company, journal).await?;
     single_step(&item)?;
     if approve && item.approval_reason_required && reason.trim().is_empty() {
@@ -571,7 +571,7 @@ pub(crate) async fn recall(
     reason: Option<&str>,
 ) -> Result<()> {
     join(tx, scope, company, SUBMIT_JOURNALS).await?;
-    withdrawable_journal(tx.sql(), scope, company, journal).await?;
+    journals::require_withdrawable(tx.sql(), scope, company, journal).await?;
     let id = request_id(tx.sql(), scope, company, journal).await?;
     let request = engine()?
         .approval_history_on(tx.sql(), scope, id, 0, 1)

@@ -106,6 +106,7 @@ impl Opening {
     }
 
     pub(super) fn batch_read(&mut self, value: &Value) {
+        let previous = self.batches.reference.trim().to_owned();
         for (name, target) in [
             ("reference", &mut self.batches.reference),
             ("date", &mut self.batches.date),
@@ -119,6 +120,9 @@ impl Opening {
                     text.chars().take(100).collect()
                 };
             }
+        }
+        if self.batches.reference.trim() != previous {
+            self.batches.part.clear();
         }
         self.batches.refusal = Refusal::default();
     }
@@ -250,8 +254,9 @@ impl Opening {
             .await?
         {
             Ok(_) => {
-                if self.batches.reference == reference {
+                if self.batches.reference.trim() == reference {
                     self.batches.reference.clear();
+                    self.batches.part.clear();
                 }
                 self.flash.success(format!(
                     "{reference} is discarded. Its batches stay on record; stage the balances again under a new name."

@@ -1,6 +1,6 @@
 //! Persist and load line-level analytical dimension assignments, and check a
 //! batch of posting lines against the catalog.
-use super::{store, validate_line_dimensions_pure, LineDimensionTag};
+use super::{evaluator::validate_tagged_lines_pure, store, LineDimensionTag};
 use crate::{AccountType, FieldError, LedgerError, LineDimensionAssignment};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Error, Result};
@@ -47,99 +47,95 @@ pub(crate) async fn enforce(
     let values = store::list_values_by_ids(client, tenant, company_id, &value_ids)
         .await
         .map_err(persisted)?;
-    let mut errors = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if let Err(found) = validate_line_dimensions_pure(
-            &dimensions,
-            &values,
-            &rules,
-            line.account_code,
-            line.account_type,
-            line.tags,
-        ) {
-            errors.extend(found.into_iter().map(|error| error.on_line(index + 1)));
-        }
-    }
-    Ok(errors)
+    Ok(validate_tagged_lines_pure(&dimensions, &values, &rules, lines))
 }
 
-pub(crate) async fn insert_entry_line(
+pub(crate) async fn insert_entry_lines(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
-    entry_line_id: i64,
-    tags: &[LineDimensionTag],
+    lines: &[(i64, &[LineDimensionTag])],
 ) -> Result<Vec<Change>> {
-    insert(
+    insert_batch(
         client,
         tenant,
         company_id,
         "finance_ledger_entry_line_dimensions",
         "entry_line_id",
         "finance.ledger.entry_line_dimension",
-        entry_line_id,
-        tags,
+        lines,
     )
     .await
 }
 
-pub(crate) async fn insert_journal_line(
+pub(crate) async fn insert_journal_lines(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
-    journal_line_id: i64,
-    tags: &[LineDimensionTag],
+    lines: &[(i64, &[LineDimensionTag])],
 ) -> Result<Vec<Change>> {
-    insert(
+    insert_batch(
         client,
         tenant,
         company_id,
         "finance_ledger_journal_line_dimensions",
         "journal_line_id",
         "finance.ledger.journal_line_dimension",
-        journal_line_id,
-        tags,
+        lines,
     )
     .await
 }
 
-async fn insert(
+async fn insert_batch(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
     table: &str,
     line_column: &str,
     kind: &str,
-    line_id: i64,
-    tags: &[LineDimensionTag],
+    lines: &[(i64, &[LineDimensionTag])],
 ) -> Result<Vec<Change>> {
-    let mut changes = Vec::new();
-    for tag in tags {
-        let row = client
-            .query_one(
-                &format!(
-                    "INSERT INTO {table}(tenant_id,company_id,{line_column},dimension_id,dimension_value_id) \
-                     VALUES($1,$2,$3,$4,$5) RETURNING id"
-                ),
-                &[
-                    &tenant,
-                    &company_id,
-                    &line_id,
-                    &tag.dimension_id,
-                    &tag.value_id,
-                ],
-            )
-            .await
-            .map_err(Error::from)?;
+    let total: usize = lines.iter().map(|(_, tags)| tags.len()).sum();
+    if total == 0 {
+        return Ok(Vec::new());
+    }
+    let mut line_ids = Vec::with_capacity(total);
+    let mut dimension_ids = Vec::with_capacity(total);
+    let mut value_ids = Vec::with_capacity(total);
+    for &(line_id, tags) in lines {
+        for tag in tags {
+            line_ids.push(line_id);
+            dimension_ids.push(tag.dimension_id);
+            value_ids.push(tag.value_id);
+        }
+    }
+    let rows = client
+        .query(
+            &format!(
+                "INSERT INTO {table}(tenant_id,company_id,{line_column},dimension_id,dimension_value_id) \
+                 SELECT $1,$2,t.line_id,t.dimension_id,t.dimension_value_id \
+                 FROM UNNEST($3::bigint[],$4::bigint[],$5::bigint[]) \
+                   AS t(line_id,dimension_id,dimension_value_id) \
+                 RETURNING id,{line_column},dimension_id,dimension_value_id"
+            ),
+            &[&tenant, &company_id, &line_ids, &dimension_ids, &value_ids],
+        )
+        .await
+        .map_err(Error::from)?;
+    let mut changes = Vec::with_capacity(rows.len());
+    for row in rows {
         let id: i64 = row.get(0);
+        let line_id: i64 = row.get(1);
+        let dimension_id: i64 = row.get(2);
+        let value_id: i64 = row.get(3);
         changes.push(Change {
             kind: kind.into(),
             id,
             old: Value::Null,
             new: json!({
                 line_column: line_id,
-                "dimension_id": tag.dimension_id,
-                "dimension_value_id": tag.value_id,
+                "dimension_id": dimension_id,
+                "dimension_value_id": value_id,
             }),
         });
     }
