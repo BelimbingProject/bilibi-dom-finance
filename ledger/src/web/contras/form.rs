@@ -239,6 +239,8 @@ impl Contras {
             })
             .collect();
 
+        let mut party_errors = errors("party_kind");
+        party_errors.extend(errors("party_id"));
         body.push(&render(
             Combobox::new("ledger-contra-party", "contra[party]")
                 .label("Party *")
@@ -246,6 +248,7 @@ impl Contras {
                 .placeholder("Choose a party")
                 .options(party_choices)
                 .value(&draft.party)
+                .errors(party_errors)
                 .attrs(Attrs {
                     required: true,
                     ..Attrs::default()

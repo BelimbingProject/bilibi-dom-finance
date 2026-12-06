@@ -910,6 +910,7 @@ fn field_label(path: &str) -> String {
         "counterpart_role" => "Counterpart role".into(),
         "inventory_account_id" => "Inventory account".into(),
         "counterpart_account_id" => "Counterpart account".into(),
+        "party_kind" | "party_id" => "Party".into(),
         other => {
             let text = other.replace('_', " ");
             let mut chars = text.chars();
