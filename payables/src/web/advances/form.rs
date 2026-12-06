@@ -361,15 +361,20 @@ impl AdvancesTab {
             if let Some(rate) = values.get("exchange_rate") {
                 d.exchange_rate = rate.clone();
             }
+            let currency_changed = !d.currency_code.eq_ignore_ascii_case(&prev_curr);
             let is_foreign = !d.currency_code.is_empty()
                 && !book_code.is_empty()
                 && !d.currency_code.eq_ignore_ascii_case(&book_code);
             if !is_foreign {
                 d.exchange_rate.clear();
                 d.rate_hint = None;
-            } else if d.currency_code != prev_curr
+            } else if currency_changed
                 || (d.payment_date != prev_date && d.exchange_rate.trim().is_empty())
             {
+                if currency_changed {
+                    d.exchange_rate.clear();
+                    d.rate_hint = None;
+                }
                 lookup_pair = Some((d.currency_code.clone(), d.payment_date.clone()));
             }
         }

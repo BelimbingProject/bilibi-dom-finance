@@ -143,9 +143,11 @@ impl Payments {
             BuiltinColumn::new("reference", "Reference"),
             BuiltinColumn::new("status", "Status"),
         ];
+        let list = ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?;
+        let deposits_tab = list.filters.get("tab").map(String::as_str) == Some("deposits");
         Ok(Self {
             pages,
-            list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            list,
             columns: ListColumns::mount("receivables-receipts-table", columns)
                 .map_err(|_| Error::Internal)?,
             all: vec![],
@@ -162,10 +164,14 @@ impl Payments {
             cut: false,
             can_record: false,
             draft: None,
-            receive: params::positive_id(query.get("receive").map(String::as_str)),
-            receive_from: params::positive_id(query.get("customer").map(String::as_str)),
-            seen: MoneySeen::read(query),
-            open_seen: true,
+            receive: (!deposits_tab)
+                .then(|| params::positive_id(query.get("receive").map(String::as_str)))
+                .flatten(),
+            receive_from: (!deposits_tab)
+                .then(|| params::positive_id(query.get("customer").map(String::as_str)))
+                .flatten(),
+            seen: (!deposits_tab).then(|| MoneySeen::read(query)).flatten(),
+            open_seen: !deposits_tab,
             flash: Flash::default(),
             framed,
         })
@@ -187,6 +193,12 @@ impl Payments {
         scope: &Scope,
     ) -> Result<()> {
         self.load(db, scope).await?;
+        if self.deposits_tab() {
+            self.receive = None;
+            self.receive_from = None;
+            self.open_seen = false;
+            return Ok(());
+        }
         if let Some(invoice) = self.receive.take() {
             self.start_receipt(db, scope, Some(invoice)).await?;
         } else if let Some(customer) = self.receive_from.take() {
