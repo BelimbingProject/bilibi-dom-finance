@@ -1,6 +1,6 @@
-//! The Suppliers list (one row per supplier, its terms, accounts, tax and
-//! status editable in place), with the page's header, search, pagination and
-//! company drop zone.
+//! The Suppliers list (one row per supplier, its terms, accounts, tax, bank
+//! and national ID details, and status editable in place), with the page's
+//! header, search, pagination and company drop zone.
 use super::Vendors;
 use crate::party_sync::LinkedParty;
 use crate::web::{company, render};

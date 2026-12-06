@@ -1,11 +1,14 @@
-//! Payables settings: the account bills are owed on, the matching tolerances and
-//! the company's tax codes, each edited in place as Receivables settings are
+//! Payables settings: the account bills are owed on, matching tolerances,
+//! realized FX gain/loss accounts, paying-company bank account details and the
+//! company's tax codes, each edited in place as Receivables settings are
 //! (`receivables/src/web/settings.rs`): an account or a tolerance saves when
-//! it is changed, a tax code's name, rate and account edit in its row and its
-//! Active is a toggle, and a new tax code opens a dialog. Every change calls
-//! `finance.payables.settings.put` or `.tax_code.create` / `.update`, the
-//! contracts the agent doors call; the account's change history is folded
-//! under the settings.
+//! it is changed, paying bank account details edit in their row or open a
+//! dialog for a new ledger account (`setup/bank_accounts.rs`), a tax code's
+//! name, rate and account edit in its row and its Active is a toggle, and a
+//! new tax code opens a dialog. Every change calls
+//! `finance.payables.settings.put`, `.bank_account.put`, or `.tax_code.create`
+//! / `.update`, the contracts the agent doors call; the account's change
+//! history is folded under the settings.
 mod bank_accounts;
 
 use super::{company, format as f, render, Pages, Written};
