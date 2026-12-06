@@ -405,14 +405,33 @@ pub(crate) async fn prepare_submit(
     opening::prepare_shaped(client, scope, company, &source, &shape).await
 }
 
+fn check_reason(reason: Option<&str>) -> Result<Option<String>> {
+    let reason = reason
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(str::to_owned);
+    if reason
+        .as_ref()
+        .is_some_and(|r| r.chars().count() > 500 || r.contains('\0'))
+    {
+        return Err(refused(
+            "reason",
+            "must contain 1 to 500 characters without null characters",
+        ));
+    }
+    Ok(reason)
+}
+
 /// The checks of discarding a staged source.
 pub(crate) async fn prepare_discard(
     client: &dyn OperationClient,
     scope: &Scope,
     company: i64,
     reference: &str,
+    reason: Option<&str>,
 ) -> Result<Value> {
     let reference = check_reference(reference)?;
+    let reason = check_reason(reason)?;
     let stage = one(client, scope, company, reference)
         .await?
         .ok_or_else(|| refused("source_reference", "has no staged batches"))?;
@@ -423,7 +442,7 @@ pub(crate) async fn prepare_discard(
             "is already submitted as an opening journal; withdraw or reject that journal instead",
         )),
         OpeningStageState::Staging => Ok(json!({"source_reference":reference,
-            "parts":stage.parts,"rows":stage.rows,"posts":false})),
+            "reason":reason,"parts":stage.parts,"rows":stage.rows,"posts":false})),
     }
 }
 
@@ -589,20 +608,8 @@ impl Ledger {
     ) -> Result<()> {
         crate::join(tx, scope, company, SUBMIT_JOURNALS).await?;
         let reference = check_reference(source_reference)?.to_owned();
-        let reason = reason
-            .map(str::trim)
-            .filter(|r| !r.is_empty())
-            .map(str::to_owned);
-        if reason
-            .as_ref()
-            .is_some_and(|r| r.chars().count() > 500 || r.contains('\0'))
-        {
-            return Err(refused(
-                "reason",
-                "must contain 1 to 500 characters without null characters",
-            ));
-        }
-        prepare_discard(tx.sql(), scope, company, &reference).await?;
+        let reason = check_reason(reason)?;
+        prepare_discard(tx.sql(), scope, company, &reference, reason.as_deref()).await?;
         let tenant = scope.tenant();
         let actor = scope.user();
         let impersonator = scope.impersonator().map(|o| o.user());

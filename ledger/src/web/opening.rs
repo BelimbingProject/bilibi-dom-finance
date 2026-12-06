@@ -595,7 +595,9 @@ impl Opening {
                             }
                         }
                         Err(Failure::Refused(refusal)) => {
-                            if let Some((units, _, accounts)) =
+                            if staged.is_some() {
+                                self.flash.error(staged::plain(&refusal));
+                            } else if let Some((units, _, accounts)) =
                                 self.units_and_accounts(db, scope).await?
                             {
                                 self.refused(refusal, &accounts, units);

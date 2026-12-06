@@ -555,7 +555,7 @@ struct ThreeUp {
 
 /// A refusal's messages as sentences, without the field names the page's
 /// other forms put in front of them (this card has no field for them).
-fn plain(refusal: &Refusal) -> String {
+pub(super) fn plain(refusal: &Refusal) -> String {
     let mut messages: Vec<String> = refusal.fields.values().flatten().cloned().collect();
     messages.dedup();
     if messages.is_empty() {

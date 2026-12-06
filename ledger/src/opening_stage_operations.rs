@@ -27,6 +27,15 @@ fn text<'a>(input: &'a Value, field: &'static str) -> Result<&'a str> {
         .as_str()
         .ok_or_else(|| LedgerError::Invalid(vec![FieldError::new(field, "can't be blank")]))
 }
+fn optional_text<'a>(input: &'a Value, field: &'static str) -> Result<Option<&'a str>> {
+    match input.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| LedgerError::Invalid(vec![FieldError::new(field, "must be text")])),
+    }
+}
 fn batch(input: &Value) -> Result<OpeningStageBatch> {
     let bad = |field: &'static str, message: &'static str| {
         LedgerError::Invalid(vec![FieldError::new(field, message)])
@@ -90,8 +99,14 @@ impl Write {
                     .review
             }
             Self::Discard => {
-                stages::prepare_discard(client, scope, company, text(input, "source_reference")?)
-                    .await?
+                stages::prepare_discard(
+                    client,
+                    scope,
+                    company,
+                    text(input, "source_reference")?,
+                    optional_text(input, "reason")?,
+                )
+                .await?
             }
         };
         Ok(json!({"action": self.consequence(), "company_id": company, "changes": changes}))
@@ -157,16 +172,12 @@ impl WriteHandler for Write {
                 .await
                 .map_err(invalid)?),
                 Self::Discard => {
-                    Ledger::discard_opening_stage_on(
-                        tx,
-                        scope,
-                        company,
-                        text(input, "source_reference").map_err(invalid)?,
-                        input["reason"].as_str(),
-                    )
-                    .await
-                    .map_err(invalid)?;
-                    json!({"source_reference":input["source_reference"],"discarded":true})
+                    let reference = text(input, "source_reference").map_err(invalid)?.trim();
+                    let reason = optional_text(input, "reason").map_err(invalid)?;
+                    Ledger::discard_opening_stage_on(tx, scope, company, reference, reason)
+                        .await
+                        .map_err(invalid)?;
+                    json!({"source_reference":reference,"discarded":true})
                 }
             };
             Ok(json!({"record":record,"path":null}).into())

@@ -160,14 +160,14 @@ impl Shape {
 
 /// The dimension columns of a header: each names an analytical dimension by
 /// its code. `None` when the header is not an opening header.
-pub(crate) fn header_dimensions(header: &[String]) -> Option<Vec<&str>> {
+pub(crate) fn header_dimensions(header: &[String]) -> Option<Vec<String>> {
     if header.len() < 4 || header[..4].iter().map(String::as_str).ne(BASE_HEADER) {
         return None;
     }
-    let mut codes: Vec<&str> = Vec::new();
+    let mut codes: Vec<String> = Vec::new();
     for cell in &header[4..] {
-        let code = cell.strip_prefix(DIMENSION_PREFIX)?;
-        if code.trim().is_empty() || codes.contains(&code) {
+        let code = cell.strip_prefix(DIMENSION_PREFIX)?.trim().to_lowercase();
+        if code.is_empty() || codes.contains(&code) {
             return None;
         }
         codes.push(code);
@@ -207,21 +207,16 @@ pub(crate) async fn map_rows<'a>(
     let codes = header_dimensions(header).ok_or_else(|| refused("csv", HEADER_RULE))?;
     let mut columns = Vec::new();
     for code in &codes {
-        let dimension = crate::dimensions::find_dimension_by_code(
-            client,
-            tenant,
-            company,
-            &code.trim().to_lowercase(),
-        )
-        .await?
-        .ok_or_else(|| {
-            refused(
-                "csv",
-                format!(
-                    "the header names the dimension {code:?}, which this company does not have"
-                ),
-            )
-        })?;
+        let dimension = crate::dimensions::find_dimension_by_code(client, tenant, company, code)
+            .await?
+            .ok_or_else(|| {
+                refused(
+                    "csv",
+                    format!(
+                        "the header names the dimension {code:?}, which this company does not have"
+                    ),
+                )
+            })?;
         let values = crate::dimensions::list_values(client, tenant, company, dimension.id, false)
             .await?
             .into_iter()
@@ -269,12 +264,24 @@ pub(crate) async fn map_rows<'a>(
             if text.is_empty() {
                 continue;
             }
+            if !allow_inactive && !column.dimension.is_active {
+                return Err(row_error(format!(
+                    "dimension {:?} is inactive",
+                    column.dimension.code
+                )));
+            }
             let value = column.values.get(&text.to_lowercase()).ok_or_else(|| {
                 row_error(format!(
                     "{text:?} is not a value of the dimension {:?}",
                     column.dimension.code
                 ))
             })?;
+            if !allow_inactive && !value.is_active {
+                return Err(row_error(format!(
+                    "{text:?} is an inactive value of the dimension {:?}",
+                    column.dimension.code
+                )));
+            }
             tags.push(crate::LineDimensionTag {
                 dimension_id: column.dimension.id,
                 value_id: value.id,
@@ -418,6 +425,20 @@ pub(crate) async fn prepare_shaped(
         replaced_number = journal.replaces_journal_number;
         Some(journal)
     } else {
+        if shape.batch_starts.is_empty()
+            && client
+                .query_opt(
+                    "SELECT 1 FROM finance_ledger_opening_stages WHERE tenant_id=$1 AND company_id=$2 AND source_reference=$3 LIMIT 1",
+                    &[&tenant, &company, &reference],
+                )
+                .await?
+                .is_some()
+        {
+            return Err(refused(
+                "source_reference",
+                "is already used by staged batches; use a new source reference",
+            ));
+        }
         // A new source reference must never silently double a live opening. A
         // rejected or withdrawn opening is dead, and a correction is its own
         // opening; a waiting one is corrected by naming it in `replaces_journal_id`.
