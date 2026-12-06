@@ -71,6 +71,7 @@ mod bookkeeping;
 mod books;
 pub mod columns;
 mod configuration;
+mod contra;
 mod contributions;
 mod control_operations;
 mod conversion;
@@ -106,6 +107,12 @@ mod totals;
 mod web;
 
 pub use bank_links::{money_first, BankLinks, BankLinksDefinition, BankLinksFuture, BANK_LINKS};
+pub use contra::{
+    Contra, ContraContext, ContraFuture, ContraOpenItem, ContraParty, ContraPayablesDefinition,
+    ContraPayablesSide, ContraQuery, ContraReceivablesDefinition, ContraReceivablesSide,
+    ContraReversal, ContraSideDocument, ContraSideParty, NewContra, RecordContraReversal,
+    RecordContraSide, ReverseContra, CONTRA_PAYABLES, CONTRA_RECEIVABLES,
+};
 pub use contributions::{
     APPROVE_JOURNALS, CAPABILITIES, LOCK_PERIODS, MANAGE_ACCOUNTS, MANAGE_CONTROLLED_BOOKKEEPING,
     MANAGE_DIMENSIONS, MANAGE_DUTY_SEPARATION, MANAGE_EXCHANGE_RATES, MANAGE_PERIODS,
@@ -186,20 +193,25 @@ inventory::submit! {
             ("finance-ledger-020-opening-stages", include_str!("../migrations/020-opening-stages.sql")),
             ("finance-ledger-021-batch-balance-triggers", include_str!("../migrations/021-batch-balance-triggers.sql")),
             ("finance-ledger-022-inventory-accounting", include_str!("../migrations/022-inventory-accounting.sql")),
+            ("finance-ledger-020-contra-settlements", include_str!("../migrations/020-contra-settlements.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
             bank_links::bind()?;
             fiscal::bind()?;
+            contra::bind()?;
             saved_templates::bind(services.get("base/settings.store")?)?;
             currency::bind(
                 services.get("core/currency.currencies")?,
                 services.get("base/settings.store")?,
             )?;
-            Ok(Arc::new(Ledger {
-            mutations: services.get("base/database.mutations")?,
-            postings: services.get(bilibi_database::NOTIFICATIONS)?,
-        })) } }, Service { id: inventory_accounting::SWEEP_SERVICE, factory: |services| {
+            let ledger = Arc::new(Ledger {
+                mutations: services.get("base/database.mutations")?,
+                postings: services.get(bilibi_database::NOTIFICATIONS)?,
+            });
+            contra::operations::bind(ledger.clone())?;
+            Ok(ledger)
+        } }, Service { id: inventory_accounting::SWEEP_SERVICE, factory: |services| {
             Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(
                 inventory_accounting::InventoryPostingSweep {
                     ledger: services.get(SERVICE)?,
@@ -213,6 +225,7 @@ inventory::submit! {
                 locales: services.get("base/locale.locales")?,
                 parties: services.get("base/tenancy.parties")?,
                 directory: services.get(people::DIRECTORY)?,
+                records: services.get(bilibi_records::SERVICE)?,
             }))))
         } }],
     }
@@ -4359,6 +4372,10 @@ async fn authorize(
         .await
         .map(|_| ())
         .map_err(refusal)
+}
+
+pub(crate) fn invalid(field: &'static str, message: impl Into<String>) -> LedgerError {
+    LedgerError::Invalid(vec![FieldError::new(field, message)])
 }
 
 fn refusal(error: Error) -> LedgerError {

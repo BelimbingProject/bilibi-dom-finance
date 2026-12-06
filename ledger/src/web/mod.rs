@@ -7,6 +7,8 @@ mod account;
 mod accounts;
 mod book;
 mod books;
+mod contra;
+mod contras;
 mod dimensions;
 mod entry;
 mod exchange_rates;
@@ -61,7 +63,24 @@ pub(crate) struct Pages {
     pub locales: Arc<Locales>,
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    pub records: Arc<bilibi_records::Records>,
 }
+
+pub(crate) const CONTRA_TARGET: &str = "ledger.contra";
+
+bilibi_records::drop_target!(
+    "finance/ledger",
+    bilibi_records::DropTarget {
+        id: CONTRA_TARGET,
+        service: PAGES,
+        contract: "finance.ledger.contra.post",
+        capability: crate::POST_ENTRIES,
+        path: "/finance/ledger/contras",
+        label: "Contra settlement",
+        accepts: &["company", "person"],
+        max: 1,
+    }
+);
 
 impl Pages {
     /// The names of the people a page mentions (`crate::People`).
@@ -171,6 +190,16 @@ route!(
     "/finance/ledger/inventory/batches/{id}",
     "inventory_batch"
 );
+route!(
+    "finance/ledger.contras",
+    "/finance/ledger/contras",
+    "contras"
+);
+route!(
+    "finance/ledger.contra",
+    "/finance/ledger/contras/{id}",
+    "contra"
+);
 
 macro_rules! menu {
     ($id:literal, $label:literal, $path:literal, $order:literal) => {
@@ -228,6 +257,12 @@ menu!(
     "Trial balance",
     "/finance/ledger/trial-balance",
     10
+);
+menu!(
+    "finance.ledger.contras",
+    "Contra settlements",
+    "/finance/ledger/contras",
+    11
 );
 menu!(
     "finance.ledger.books",
@@ -315,6 +350,10 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("create_dimension_value", "finance.ledger.dimension.value.create"),
         ("save_dimension_value_field", "finance.ledger.dimension.value.update"),
         ("toggle_dimension_value", "finance.ledger.dimension.value.update"),
+        ("preview_contra", "finance.ledger.contra.post"),
+        ("post_contra", "finance.ledger.contra.post"),
+        ("preview_reverse_contra", "finance.ledger.contra.reverse"),
+        ("reverse_contra", "finance.ledger.contra.reverse"),
         ("create_dimension_rule", "finance.ledger.dimension.rule.create"),
         ("update_dimension_rule", "finance.ledger.dimension.rule.update"),
         ("delete_dimension_rule", "finance.ledger.dimension.rule.delete"),
@@ -1334,6 +1373,8 @@ impl Pages {
                 id_param(r.path)?,
                 r.query,
             )?),
+            "contras" => Box::new(contras::Contras::new(pages, r.query)?),
+            "contra" => Box::new(contra::ContraPage::new(pages, id_param(r.path)?, r.query)),
             _ => return Err(Error::NotFound),
         })
     }

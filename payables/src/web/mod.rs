@@ -65,7 +65,8 @@ bilibi_records::drop_target!(
     }
 );
 const INDEX: &str = "/finance/payables/bills";
-const PAYMENTS: &str = "/finance/payables/payments";
+pub(crate) const PAYMENTS: &str = "/finance/payables/payments";
+pub(crate) const PAYABLE_CONTRA_URL_PREFIX: &str = "/finance/ledger/contras";
 pub(crate) const ADVANCES: &str = "/finance/payables/advances";
 const NEW_PAYMENT: &str = "/finance/payables/payments/new";
 const AGED: &str = "/finance/payables/aged";

@@ -213,6 +213,18 @@ impl Document {
                     format!("{here}?{}=write_off", bilibi_finance_ledger::RECORD_DO),
                 ));
             }
+            if owed && self.can_contra {
+                if let Some(cust) = &self.customer {
+                    items.push(RecordAction::link(
+                        "Contra settlement",
+                        format!(
+                            "/finance/ledger/contras?{}={}",
+                            bilibi_records::DROP_PARAM,
+                            cust.party.reference()
+                        ),
+                    ));
+                }
+            }
         }
         if let Some(start) = d.fiscal.start.as_ref().filter(|_| !historical) {
             items.push(RecordAction::link("Submit e-invoice", start.clone()));

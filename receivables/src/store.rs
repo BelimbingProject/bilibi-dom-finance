@@ -191,6 +191,7 @@ pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
                         "lines",
                         "tax_lines",
                         "write_offs",
+                        "contra_settlements",
                         "events",
                         "allocations",
                         "parties",

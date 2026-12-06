@@ -2,6 +2,7 @@
 //! not to a subsequent refreshed document or a value supplied by the browser.
 //! The page is drawn in `bill/view.rs`; an address with `?do=void` or
 //! `?do=approve_exception` (its local icon buttons) opens that dialog.
+mod settlements;
 mod view;
 
 use super::{company, format as f, render, Pages, Written};
@@ -41,6 +42,9 @@ pub(super) struct Bill {
     lines: ListColumns,
     matches: ListColumns,
     events: ListColumns,
+    settlements_cols: ListColumns,
+    payments: Vec<Value>,
+    can_contra: bool,
 }
 
 impl Bill {
@@ -100,6 +104,18 @@ impl Bill {
                 ],
                 &[],
             )?,
+            settlements_cols: columns(
+                "payables-bill-settlements-table",
+                &[
+                    ("document", "Document"),
+                    ("date", "Date"),
+                    ("amount", "Amount"),
+                    ("status", "Status"),
+                ],
+                &["amount"],
+            )?,
+            payments: Vec::new(),
+            can_contra: false,
         })
     }
 
@@ -110,6 +126,8 @@ impl Bill {
     ) -> Result<()> {
         let historical = !self.balance_input["as_of"].is_null();
         self.document = None;
+        self.payments.clear();
+        self.can_contra = false;
         (self.units, self.accounts) = self.pages.account_context(db, scope).await?;
         if historical {
             let mut input = self.balance_input.clone();
@@ -154,6 +172,57 @@ impl Bill {
             self.events.load(&d.match_events, |e| e.id.to_string());
             if let Some(e) = f::last_match(d) {
                 self.matches.load(&e.lines, |l| l.line_number.to_string());
+            }
+            if !historical && d.status == "posted" && d.document_type == "bill" {
+                if let Some(comp) = company(scope) {
+                    if let Ok(resp) = self
+                        .pages
+                        .contracts
+                        .read(
+                            db,
+                            scope,
+                            "finance.payables.payment.list",
+                            &json!({"company_id": comp, "party_key": d.party.key, "limit": 100}),
+                        )
+                        .await
+                    {
+                        self.payments = resp["result"]["records"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|p| {
+                                p["allocations"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .any(|a| a["document_id"].as_i64() == Some(d.id))
+                            })
+                            .cloned()
+                            .collect();
+                    }
+                    if d.outstanding.is_some_and(|m| m.is_positive()) {
+                        if let Some((kind, raw_id)) = d.party.key.split_once(':') {
+                            if let Ok(pid) = raw_id.parse::<i64>() {
+                                if let Ok(ctx_resp) = self
+                                    .pages
+                                    .contracts
+                                    .read(
+                                        db,
+                                        scope,
+                                        "finance.ledger.contra.context",
+                                        &json!({"company_id": comp, "party_kind": kind, "party_id": pid}),
+                                    )
+                                    .await
+                                {
+                                    let ctx = &ctx_resp["result"];
+                                    self.can_contra = ctx["can_post"].as_bool() == Some(true)
+                                        && !ctx["open_invoices"].as_array().is_none_or(Vec::is_empty)
+                                        && !ctx["open_bills"].as_array().is_none_or(Vec::is_empty);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -206,7 +275,12 @@ impl Bill {
         if self.balance_pins.is_object()
             && !matches!(
                 event,
-                "clear-flash" | "lines_grid" | "matches_grid" | "events_grid" | "credit_grid"
+                "clear-flash"
+                    | "lines_grid"
+                    | "matches_grid"
+                    | "events_grid"
+                    | "credit_grid"
+                    | "bill_settlements_grid"
             )
         {
             return Err(Error::Invalid);
@@ -230,10 +304,11 @@ impl Bill {
                 }
                 return Ok(false);
             }
-            "lines_grid" | "matches_grid" | "events_grid" => {
+            "lines_grid" | "matches_grid" | "events_grid" | "bill_settlements_grid" => {
                 let columns = match event {
                     "lines_grid" => &mut self.lines,
                     "matches_grid" => &mut self.matches,
+                    "bill_settlements_grid" => &mut self.settlements_cols,
                     _ => &mut self.events,
                 };
                 columns.handle(

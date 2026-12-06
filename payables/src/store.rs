@@ -34,6 +34,8 @@ pub(crate) enum Table {
     PrepaymentAllocations,
     PrepaymentAllocationLines,
     PrepaymentAllocationReversals,
+    ContraSettlements,
+    ContraReversals,
 }
 impl Table {
     pub(crate) fn name(self) -> &'static str {
@@ -57,6 +59,8 @@ impl Table {
             Self::PrepaymentAllocationReversals => {
                 "finance_payables_prepayment_allocation_reversals"
             }
+            Self::ContraSettlements => "finance_payables_contra_settlements",
+            Self::ContraReversals => "finance_payables_contra_reversals",
             Self::Settings => "finance_payables_settings",
             Self::TaxCodes => "finance_payables_tax_codes",
             Self::SettingsChanges => "finance_payables_settings_changes",
@@ -102,6 +106,8 @@ impl Table {
             Self::PrepaymentAllocationReversals => {
                 "finance.payables.prepayment_allocation_reversal"
             }
+            Self::ContraSettlements => "finance.payables.contra_settlement",
+            Self::ContraReversals => "finance.payables.contra_reversal",
         }
     }
 }
@@ -326,12 +332,47 @@ pub(crate) async fn document_record(
         functional_outstanding,
         match_status: None,
         match_events: match_events(c, tenant, company, id, true).await?,
+        contra_settlements: contra_settlements(c, tenant, company, id).await?,
     })
     .map(|mut d| {
         d.match_status = matching::status(&d);
         d
     }))
 }
+async fn contra_settlements(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    document: i64,
+) -> DbResult<Vec<crate::ContraSettlement>> {
+    let mut list = Vec::new();
+    for r in c
+        .query(
+            "SELECT jsonb_build_object(\
+                'id',cs.id,'contra_id',cs.contra_id,'contra_number',cs.contra_number,\
+                'contra_reference',cs.contra_reference,'contra_date',cs.contra_date::text,\
+                'document_id',cs.document_id,'vendor_id',cs.vendor_id,\
+                'currency_code',cs.currency_code,'currency_minor_units',cs.currency_minor_units,\
+                'book_currency_code',cs.book_currency_code,\
+                'amount',cs.amount::text,'functional_settled_amount',cs.functional_settled_amount::text,\
+                'entry_id',cs.entry_id,'entry_number',cs.entry_number,\
+                'reversed',cr.id IS NOT NULL,'reversal_date',cr.reversal_date::text,\
+                'reversal_reason',cr.reason,'reversal_entry_id',cr.entry_id,\
+                'reversal_entry_number',cr.entry_number\
+             ) FROM finance_payables_contra_settlements cs \
+             LEFT JOIN finance_payables_contra_reversals cr \
+               ON cr.contra_settlement_id=cs.id AND cr.tenant_id=$1 AND cr.company_id=$2 \
+             WHERE cs.tenant_id=$1 AND cs.company_id=$2 AND cs.document_id=$3 \
+             ORDER BY cs.contra_date, cs.id",
+            &[&tenant, &company, &document],
+        )
+        .await?
+    {
+        list.push(serde_json::from_value(r.get(0)).map_err(|_| Error::Invalid)?);
+    }
+    Ok(list)
+}
+
 /// Current balance uses the same temporal calculation as reports and writes.
 /// A document's match events oldest first, with their lines in line order
 /// and each line's exceptions in recording order.

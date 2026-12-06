@@ -1412,6 +1412,8 @@ pub async fn run(
                         | "prepayment_allocation"
                         | "prepayment_allocation_line"
                         | "prepayment_allocation_reversal"
+                        | "contra_settlement"
+                        | "contra_reversal"
                 ),
             "empty evidence {dataset}"
         );

@@ -60,6 +60,7 @@ pub(super) struct Document {
     can_manage: bool,
     can_issue: bool,
     can_receive: bool,
+    can_contra: bool,
     /// The reference of the invoice a credit note credits.
     credited: Option<String>,
     /// The dialog an address asked for (`?do=`), opened once the record loads.
@@ -108,6 +109,7 @@ impl Document {
             can_manage: false,
             can_issue: false,
             can_receive: false,
+            can_contra: false,
             credited: None,
             requested: RecordActions::requested(query),
             statuses: CommitStates::default(),
@@ -279,6 +281,7 @@ impl Document {
             self.can_issue = self.pages.allowed(db, scope, ISSUE).await?;
             self.can_receive = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         }
+        self.can_contra = false;
         let Some(d) = &self.record else { return Ok(()) };
         if !historical {
             self.credit_actions
@@ -305,6 +308,24 @@ impl Document {
             .await
             .ok()
             .and_then(|v| serde_json::from_value(v).ok());
+        if issued && !historical {
+            if let Some(cust) = &self.customer {
+                if let Ok(ctx) = self
+                    .pages
+                    .read(
+                        db,
+                        scope,
+                        "finance.ledger.contra.context",
+                        json!({"party_kind": cust.party.kind, "party_id": cust.party.id}),
+                    )
+                    .await
+                {
+                    self.can_contra = ctx["can_post"].as_bool() == Some(true)
+                        && !ctx["open_invoices"].as_array().is_none_or(Vec::is_empty)
+                        && !ctx["open_bills"].as_array().is_none_or(Vec::is_empty);
+                }
+            }
+        }
         let series: Vec<Series> = self
             .pages
             .read_all(

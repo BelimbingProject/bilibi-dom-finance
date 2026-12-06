@@ -197,7 +197,18 @@ impl Receivables {
                 None => Value::Null,
             };
         }
+        let contra_settlements: Vec<Value> = client
+            .query(
+                "SELECT jsonb_build_object('id',cs.id,'contra_id',cs.contra_id,'contra_number',cs.contra_number,'contra_reference',cs.contra_reference,'contra_date',cs.contra_date::text,'document_id',cs.document_id,'customer_id',cs.customer_id,'currency_code',cs.currency_code,'currency_minor_units',cs.currency_minor_units,'functional_currency_code',cs.functional_currency_code,'amount',cs.amount::text,'functional_settled_amount',cs.functional_settled_amount::text,'ledger_entry_id',cs.ledger_entry_id,'ledger_entry_number',cs.ledger_entry_number,'reversed',cr.id IS NOT NULL,'reversal_date',cr.reversal_date::text,'reversal_reason',cr.reason,'reversal_entry_id',cr.ledger_entry_id,'reversal_entry_number',cr.ledger_entry_number) FROM finance_receivables_contra_settlements cs LEFT JOIN finance_receivables_contra_reversals cr ON cr.contra_settlement_id=cs.id AND cr.tenant_id=$1 AND cr.company_id=$2 AND cr.reversal_date<=$4::text::date AND cr.ledger_entry_number<=$5 WHERE cs.tenant_id=$1 AND cs.company_id=$2 AND cs.document_id=$3 AND cs.contra_date<=$4::text::date AND cs.ledger_entry_number<=$5 ORDER BY cs.contra_date, cs.id",
+                &[&s.tenant(), &company, &document, &day_text, &entry],
+            )
+            .await
+            .map_err(Error::from)?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
         record["settlements"] = json!(events);
+        record["contra_settlements"] = json!(contra_settlements);
         record["outstanding"] = json!(amount);
         record["functional_outstanding"] = json!(func_amount);
         record["receipts"] = json!(receipts);

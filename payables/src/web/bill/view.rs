@@ -133,6 +133,9 @@ impl Bill {
         if let Some(events) = self.events_card(d, &display, &people)? {
             document.push(&events);
         }
+        if let Some(settlements) = self.settlements_card(d, units, book_units)? {
+            document.push(&settlements);
+        }
         document.push(
             &self
                 .credit_actions
@@ -253,6 +256,16 @@ impl Bill {
                     items.push(RecordAction::link(
                         "Record debit note",
                         format!("{INDEX}?debit_note={}", d.id),
+                    ));
+                }
+                if self.can_contra && d.outstanding.is_some_and(|m| m.is_positive()) {
+                    items.push(RecordAction::link(
+                        "Contra settlement",
+                        format!(
+                            "/finance/ledger/contras?{}={}",
+                            bilibi_records::DROP_PARAM,
+                            d.party.key
+                        ),
                     ));
                 }
             }

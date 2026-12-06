@@ -190,6 +190,15 @@ impl Receivables {
                                AND r.reversal_date<=$4::text::date
                            )
                        ), 0)
+                       + COALESCE((
+                         SELECT sum(cs.amount) FROM finance_receivables_contra_settlements cs
+                         WHERE cs.tenant_id=$1 AND cs.company_id=$2 AND cs.document_id=$3
+                           AND cs.contra_date<=$4::text::date AND NOT EXISTS (
+                             SELECT 1 FROM finance_receivables_contra_reversals cr
+                             WHERE cr.tenant_id=$1 AND cr.company_id=$2 AND cr.contra_settlement_id=cs.id
+                               AND cr.reversal_date<=$4::text::date
+                           )
+                       ), 0)
                      )::text,
                      finance_receivables_residual(
                        $1,$2,$3,$4::text::date,9223372036854775807,9223372036854775807
