@@ -12,6 +12,7 @@
 mod grid;
 mod paste;
 mod sections;
+mod staged;
 mod steps;
 
 use super::{
@@ -30,6 +31,7 @@ use bilibi_ui::{
 use grid::Draft;
 use paste::Paste;
 use serde_json::{json, Value};
+use staged::Batches;
 use std::collections::{BTreeMap, HashMap};
 
 pub(super) const PATH: &str = "/finance/ledger/opening-balances";
@@ -83,6 +85,10 @@ pub(in crate::web) struct Opening {
     grid: ListColumns,
     steps: ListColumns,
     reviewed: ListColumns,
+    /// The review's columns when rows carry dimension values.
+    reviewed_split: ListColumns,
+    staged_columns: ListColumns,
+    batches: Batches,
 }
 
 impl Opening {
@@ -126,6 +132,27 @@ impl Opening {
                     BuiltinColumn::new("credit", "Credit").right(),
                 ],
             )?,
+            reviewed_split: columns(
+                "opening-review-rows-split",
+                vec![
+                    BuiltinColumn::new("account", "Account"),
+                    BuiltinColumn::new("dimensions", "Dimensions"),
+                    BuiltinColumn::new("debit", "Debit").right(),
+                    BuiltinColumn::new("credit", "Credit").right(),
+                ],
+            )?,
+            staged_columns: columns(
+                "opening-staged-sources",
+                vec![
+                    BuiltinColumn::new("source", "Source"),
+                    BuiltinColumn::new("batches", "Batches").right(),
+                    BuiltinColumn::new("rows", "Rows").right(),
+                    BuiltinColumn::new("status", "Status"),
+                    BuiltinColumn::new("detail", "What it needs"),
+                    BuiltinColumn::new("actions", ""),
+                ],
+            )?,
+            batches: Batches::default(),
         })
     }
 
@@ -247,6 +274,8 @@ impl Opening {
                                 can_submit,
                                 &display,
                             )?);
+                            self.load_sources(db, scope).await?;
+                            body.push(&self.staged_card(stage, can_submit, &display)?);
                             if let Some(review) = &self.review {
                                 body.push(&self.review_modal(review, units, &display)?);
                             }
@@ -491,6 +520,7 @@ impl Opening {
             }
             "preview_opening" => {
                 self.review = None;
+                self.batches.reviewing = None;
                 self.refusal = Refusal::default();
                 self.row_errors.clear();
                 let Some((units, currency, accounts)) = self.units_and_accounts(db, scope).await?
@@ -515,12 +545,37 @@ impl Opening {
                     Err(other) => self.flash.error(other.text("The opening balances")),
                 }
             }
+            "batch_change" => self.batch_read(value),
+            "stage_opening" => {
+                self.batch_read(value);
+                if let Some((_, currency, _)) = self.units_and_accounts(db, scope).await? {
+                    self.stage_batch(db, scope, credential, &currency).await?;
+                }
+            }
+            "review_staged" => {
+                let reference = value["reference"].as_str().unwrap_or("").to_owned();
+                self.review_staged(db, scope, credential, &reference)
+                    .await?;
+            }
+            "review_discard" => {
+                let reference = value["reference"].as_str().unwrap_or("").to_owned();
+                self.review_discard(db, scope, credential, &reference)
+                    .await?;
+            }
+            "discard_staged" => self.discard_staged(db, scope, credential).await?,
+            "cancel_discard" => self.cancel_discard(),
             "submit_opening" => {
                 if let Some(review) = self.review.take() {
                     let recorded = !review.facts["existing_journal"].is_null();
+                    let staged = self.batches.reviewing.take();
+                    let contract = if staged.is_some() {
+                        staged::SUBMIT
+                    } else {
+                        CONTRACT
+                    };
                     match self
                         .pages
-                        .commit(db, scope, credential, "submit_opening", CONTRACT, review)
+                        .commit(db, scope, credential, "submit_opening", contract, review)
                         .await?
                     {
                         Ok(done) => {
@@ -536,10 +591,14 @@ impl Opening {
                                 format!("{journal} is submitted. It waits for another person to approve it.")
                             });
                             self.correct = None;
-                            self.draft = Draft::default();
+                            if staged.is_none() {
+                                self.draft = Draft::default();
+                            }
                         }
                         Err(Failure::Refused(refusal)) => {
-                            if let Some((units, _, accounts)) =
+                            if staged.is_some() {
+                                self.flash.error(staged::plain(&refusal));
+                            } else if let Some((units, _, accounts)) =
                                 self.units_and_accounts(db, scope).await?
                             {
                                 self.refused(refusal, &accounts, units);
@@ -549,11 +608,20 @@ impl Opening {
                     }
                 }
             }
-            "cancel_opening" => self.review = None,
+            "cancel_opening" => {
+                self.review = None;
+                self.batches.reviewing = None;
+            }
             "grid" => {
                 let posted = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?;
-                for columns in [&mut self.grid, &mut self.steps, &mut self.reviewed] {
+                for columns in [
+                    &mut self.grid,
+                    &mut self.steps,
+                    &mut self.reviewed,
+                    &mut self.reviewed_split,
+                    &mut self.staged_columns,
+                ] {
                     if let ColumnsOutcome::Sort(_) = columns.handle(&posted) {}
                 }
             }

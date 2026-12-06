@@ -442,6 +442,128 @@ pub(crate) struct Inserted {
     pub dimension_changes: Vec<Change>,
 }
 
+/// Whether [`insert_lines`] writes entry lines or journal lines.
+pub(crate) enum LineTarget {
+    Entry,
+    Journal,
+}
+
+/// Lines at which a transaction's own new rows are analyzed before it reads
+/// them again (see [`insert_lines`]).
+const BULK_LINES: usize = 1_000;
+
+/// Inserts every line of an entry or journal in one round trip and its
+/// dimension tags in one round trip, returning `(line_id, audit_json)` pairs
+/// and dimension `Change` records.
+pub(crate) async fn insert_lines(
+    client: &(impl GenericClient + Sync),
+    target: LineTarget,
+    tenant: i64,
+    company_id: i64,
+    parent_id: i64,
+    valid_lines: &[ValidLine],
+) -> Result<(Vec<(i64, Value)>, Vec<Change>)> {
+    if valid_lines.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let (table, parent_column) = match target {
+        LineTarget::Entry => ("finance_ledger_entry_lines", "entry_id"),
+        LineTarget::Journal => ("finance_ledger_journal_lines", "journal_id"),
+    };
+    let count = valid_lines.len();
+    let mut line_numbers = Vec::with_capacity(count);
+    let mut account_ids = Vec::with_capacity(count);
+    let mut debits = Vec::with_capacity(count);
+    let mut credits = Vec::with_capacity(count);
+    let mut txn_currencies = Vec::with_capacity(count);
+    let mut exchange_rates = Vec::with_capacity(count);
+    let mut txn_debits = Vec::with_capacity(count);
+    let mut txn_credits = Vec::with_capacity(count);
+    let mut descriptions = Vec::with_capacity(count);
+    for (index, line) in valid_lines.iter().enumerate() {
+        line_numbers.push(i32::try_from(index + 1).unwrap_or(i32::MAX));
+        account_ids.push(line.account_id);
+        debits.push(line.debit.amount());
+        credits.push(line.credit.amount());
+        txn_currencies.push(line.transaction_currency_code.clone());
+        exchange_rates.push(line.exchange_rate);
+        txn_debits.push(line.transaction_debit.amount());
+        txn_credits.push(line.transaction_credit.amount());
+        descriptions.push(line.description.clone());
+    }
+    let rows = client
+        .query(
+            &format!(
+                "INSERT INTO {table}(tenant_id,company_id,{parent_column},line_number,account_id,\
+                 debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit,description) \
+                 SELECT $1,$2,$3,t.line_number,t.account_id,t.debit,t.credit,\
+                        t.txn_currency,t.exchange_rate,t.txn_debit,t.txn_credit,t.description \
+                 FROM UNNEST($4::int4[],$5::bigint[],$6::numeric[],$7::numeric[],$8::text[],$9::numeric[],$10::numeric[],$11::numeric[],$12::text[]) \
+                   AS t(line_number,account_id,debit,credit,txn_currency,exchange_rate,txn_debit,txn_credit,description) \
+                 ORDER BY t.line_number \
+                 RETURNING id, line_number"
+            ),
+            &[
+                &tenant,
+                &company_id,
+                &parent_id,
+                &line_numbers,
+                &account_ids,
+                &debits,
+                &credits,
+                &txn_currencies,
+                &exchange_rates,
+                &txn_debits,
+                &txn_credits,
+                &descriptions,
+            ],
+        )
+        .await?;
+    let mut lines = Vec::with_capacity(rows.len());
+    let mut tagged = Vec::with_capacity(rows.len());
+    for row in rows {
+        let line_id: i64 = row.get(0);
+        let number: i32 = row.get(1);
+        let at = usize::try_from(number - 1).map_err(|_| bilibi_database::Error::Internal)?;
+        let line = &valid_lines[at];
+        tagged.push((line_id, line.dimensions.as_slice()));
+        lines.push((
+            line_id,
+            json!({
+                parent_column: parent_id, "line_number": number, "account_id": line.account_id,
+                "debit": line.debit.amount().to_string(), "credit": line.credit.amount().to_string(),
+                "transaction_currency_code": line.transaction_currency_code,
+                "exchange_rate": line.exchange_rate.normalize().to_string(),
+                "transaction_debit": line.transaction_debit.amount().to_string(),
+                "transaction_credit": line.transaction_credit.amount().to_string(),
+                "description": line.description,
+            }),
+        ));
+    }
+    let dimension_changes = match target {
+        LineTarget::Entry => {
+            dimensions::insert_entry_lines(client, tenant, company_id, &tagged).await?
+        }
+        LineTarget::Journal => {
+            dimensions::insert_journal_lines(client, tenant, company_id, &tagged).await?
+        }
+    };
+    if count >= BULK_LINES {
+        // Rows written in this transaction have no statistics yet, so
+        // PostgreSQL plans every later read of them as if there were one row
+        // (a nested loop over thousands of lines took minutes). Gathering
+        // them once keeps the rest of the transaction's reads indexed.
+        let tags = match target {
+            LineTarget::Entry => "finance_ledger_entry_line_dimensions",
+            LineTarget::Journal => "finance_ledger_journal_line_dimensions",
+        };
+        client
+            .execute(&format!("ANALYZE {table}, {tags}"), &[])
+            .await?;
+    }
+    Ok((lines, dimension_changes))
+}
+
 /// Inserts the entry and its lines; the database numbers and stamps the entry,
 /// so what comes back is what PostgreSQL stored.
 pub(crate) async fn insert(
@@ -480,49 +602,15 @@ pub(crate) async fn insert(
         )
         .await?;
     let entry_id: i64 = row.get(0);
-    let mut lines = Vec::new();
-    let mut dimension_changes = Vec::new();
-    for (index, line) in entry.lines.iter().enumerate() {
-        let number = i32::try_from(index + 1).unwrap_or(i32::MAX);
-        let row = client
-            .query_one(
-                "INSERT INTO finance_ledger_entry_lines(tenant_id,company_id,entry_id,line_number,account_id,\
-                 debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit,description) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",
-                &[
-                    &tenant,
-                    &company_id,
-                    &entry_id,
-                    &number,
-                    &line.account_id,
-                    &line.debit.amount(),
-                    &line.credit.amount(),
-                    &line.transaction_currency_code,
-                    &line.exchange_rate,
-                    &line.transaction_debit.amount(),
-                    &line.transaction_credit.amount(),
-                    &line.description,
-                ],
-            )
-            .await?;
-        let line_id: i64 = row.get(0);
-        dimension_changes.extend(
-            dimensions::insert_entry_line(client, tenant, company_id, line_id, &line.dimensions)
-                .await?,
-        );
-        lines.push((
-            line_id,
-            json!({
-                "entry_id": entry_id, "line_number": number, "account_id": line.account_id,
-                "debit": line.debit.amount().to_string(), "credit": line.credit.amount().to_string(),
-                "transaction_currency_code": line.transaction_currency_code,
-                "exchange_rate": line.exchange_rate.normalize().to_string(),
-                "transaction_debit": line.transaction_debit.amount().to_string(),
-                "transaction_credit": line.transaction_credit.amount().to_string(),
-                "description": line.description,
-            }),
-        ));
-    }
+    let (lines, dimension_changes) = insert_lines(
+        client,
+        LineTarget::Entry,
+        tenant,
+        company_id,
+        entry_id,
+        &entry.lines,
+    )
+    .await?;
     let stored = find(client, tenant, company_id, entry_id)
         .await?
         .ok_or(bilibi_database::Error::Internal)?;

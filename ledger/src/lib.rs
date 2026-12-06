@@ -93,6 +93,8 @@ mod line_currency;
 mod money;
 mod opening;
 mod opening_csv;
+mod opening_stage_operations;
+mod opening_stages;
 mod periods;
 use periods::{closing_lines, duties_reopen, Reopen};
 mod postings;
@@ -136,6 +138,7 @@ pub use fiscal::{
 };
 pub use money::{MinorUnits, Money, MoneyError};
 pub use opening::{OpeningBalances, OpeningImport, OpeningProgress};
+pub use opening_stages::{OpeningStage, OpeningStageBatch, OpeningStageState};
 pub use saved_templates::NewChartTemplate;
 pub use totals::{ForeignAccountPosition, ForeignAccountPositions};
 
@@ -178,6 +181,8 @@ inventory::submit! {
             ("finance-ledger-017-line-transaction-currency", include_str!("../migrations/017-line-transaction-currency.sql")),
             ("finance-ledger-018-analytical-dimensions", include_str!("../migrations/018-analytical-dimensions.sql")),
             ("finance-ledger-019-line-dimensions", include_str!("../migrations/019-line-dimensions.sql")),
+            ("finance-ledger-020-opening-stages", include_str!("../migrations/020-opening-stages.sql")),
+            ("finance-ledger-021-batch-balance-triggers", include_str!("../migrations/021-batch-balance-triggers.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
@@ -2855,7 +2860,7 @@ impl Ledger {
         scope: &Scope,
         company_id: i64,
         journal_id: i64,
-    ) -> Result<Journal> {
+    ) -> Result<()> {
         join(tx, scope, company_id, APPROVE_JOURNALS).await?;
         let tenant = scope.tenant();
         let book = books::find(tx.sql(), tenant, company_id)
@@ -2908,10 +2913,7 @@ impl Ledger {
             })
         })
         .await?;
-        let journal = journals::find(tx.sql(), tenant, company_id, journal_id)
-            .await?
-            .ok_or(Error::Internal)?;
-        Ok(journal)
+        Ok(())
     }
 
     /// Rejects a submitted journal with a `reason`
@@ -2959,10 +2961,10 @@ impl Ledger {
         company_id: i64,
         journal_id: i64,
         reason: &str,
-    ) -> Result<Journal> {
+    ) -> Result<()> {
         join(tx, scope, company_id, APPROVE_JOURNALS).await?;
         let tenant = scope.tenant();
-        submitted_journal(tx.sql(), tenant, company_id, journal_id).await?;
+        journals::require_submitted(tx.sql(), tenant, company_id, journal_id).await?;
         let reason = journals::validate_reason(reason).map_err(LedgerError::Invalid)?;
         let actor = people(scope);
         tx.mutate(move |sql| {
@@ -2982,10 +2984,7 @@ impl Ledger {
             })
         })
         .await?;
-        let journal = journals::find(tx.sql(), tenant, company_id, journal_id)
-            .await?
-            .ok_or(Error::Internal)?;
-        Ok(journal)
+        Ok(())
     }
 
     /// Takes back a submitted journal its submitter no longer wants approved
@@ -3027,7 +3026,7 @@ impl Ledger {
     ) -> Result<Journal> {
         join(tx, scope, company_id, SUBMIT_JOURNALS).await?;
         let tenant = scope.tenant();
-        withdrawable_journal(tx.sql(), scope, company_id, journal_id).await?;
+        journals::require_withdrawable(tx.sql(), scope, company_id, journal_id).await?;
         let reason = journals::validate_withdrawal_reason(reason).map_err(LedgerError::Invalid)?;
         Self::record_withdrawal(tx, scope, company_id, journal_id, reason).await?;
         let journal = journals::find(tx.sql(), tenant, company_id, journal_id)
@@ -3116,7 +3115,7 @@ impl Ledger {
     ) -> Result<Journal> {
         join(tx, scope, company_id, SUBMIT_JOURNALS).await?;
         let tenant = scope.tenant();
-        withdrawable_journal(tx.sql(), scope, company_id, journal_id).await?;
+        journals::require_withdrawable(tx.sql(), scope, company_id, journal_id).await?;
         opening::refuse_manual_replacement(tx.sql(), scope, company_id, journal_id).await?;
         let reason = journals::validate_withdrawal_reason(reason).map_err(LedgerError::Invalid)?;
         // The replacement is checked and kept first, so a refusal of it

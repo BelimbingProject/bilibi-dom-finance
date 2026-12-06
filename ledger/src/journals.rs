@@ -8,11 +8,14 @@
 //! journal decision and entry (see `012-workflow-approvals.sql`). The facade authorizes and holds the company lock;
 //! these run inside it.
 use crate::{
-    dimensions, entries::ValidEntry, EntryLine, FieldError, Journal, JournalDecision, JournalQuery,
-    JournalStatus, LedgerError, Money, NewEntry, NewLine,
+    dimensions,
+    entries::{insert_lines, LineTarget, ValidEntry},
+    EntryLine, FieldError, Journal, JournalDecision, JournalQuery, JournalStatus, LedgerError,
+    Money, NewEntry, NewLine,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Result};
+use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -66,62 +69,32 @@ pub(crate) async fn insert(
         )
         .await?;
     let journal_id: i64 = row.get(0);
-    let mut changes = Vec::new();
-    for (index, line) in valid.lines.iter().enumerate() {
-        let number = i32::try_from(index + 1).unwrap_or(i32::MAX);
-        let row = client
-            .query_one(
-                "INSERT INTO finance_ledger_journal_lines(tenant_id,company_id,journal_id,line_number,account_id,\
-                 debit,credit,transaction_currency_code,exchange_rate,transaction_debit,transaction_credit,description) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",
-                &[
-                    &tenant,
-                    &company_id,
-                    &journal_id,
-                    &number,
-                    &line.account_id,
-                    &line.debit.amount(),
-                    &line.credit.amount(),
-                    &line.transaction_currency_code,
-                    &line.exchange_rate,
-                    &line.transaction_debit.amount(),
-                    &line.transaction_credit.amount(),
-                    &line.description,
-                ],
-            )
-            .await?;
-        let line_id: i64 = row.get(0);
-        changes.extend(
-            dimensions::insert_journal_line(client, tenant, company_id, line_id, &line.dimensions)
-                .await?,
-        );
-        changes.push(Change {
-            kind: "finance.ledger.journal_line".into(),
-            id: line_id,
-            old: Value::Null,
-            new: json!({
-                "journal_id": journal_id, "line_number": number, "account_id": line.account_id,
-                "debit": line.debit.amount().to_string(), "credit": line.credit.amount().to_string(),
-                "transaction_currency_code": line.transaction_currency_code,
-                "exchange_rate": line.exchange_rate.normalize().to_string(),
-                "transaction_debit": line.transaction_debit.amount().to_string(),
-                "transaction_credit": line.transaction_credit.amount().to_string(),
-                "description": line.description,
-            }),
-        });
-    }
+    let (line_changes, dimension_changes) = insert_lines(
+        client,
+        LineTarget::Journal,
+        tenant,
+        company_id,
+        journal_id,
+        &valid.lines,
+    )
+    .await?;
+    let mut changes = Vec::with_capacity(1 + line_changes.len() + dimension_changes.len());
     let journal = find(client, tenant, company_id, journal_id)
         .await?
         .ok_or(bilibi_database::Error::Internal)?;
-    changes.insert(
-        0,
-        Change {
-            kind: "finance.ledger.journal".into(),
-            id: journal_id,
-            old: Value::Null,
-            new: to_json(&journal),
-        },
-    );
+    changes.push(Change {
+        kind: "finance.ledger.journal".into(),
+        id: journal_id,
+        old: Value::Null,
+        new: to_json(&journal),
+    });
+    changes.extend(line_changes.into_iter().map(|(id, new)| Change {
+        kind: "finance.ledger.journal_line".into(),
+        id,
+        old: Value::Null,
+        new,
+    }));
+    changes.extend(dimension_changes);
     Ok((journal, changes))
 }
 
@@ -243,6 +216,114 @@ pub(crate) fn entry(journal: &Journal) -> NewEntry {
             })
             .collect(),
     }
+}
+
+/// Lightweight journal metadata and total debit for approval inspection.
+pub(crate) struct JournalHeader {
+    pub id: i64,
+    pub journal_number: i64,
+    pub description: String,
+    pub submitted_by_user_id: i64,
+    pub submitted_by_impersonator_id: Option<i64>,
+    pub status: JournalStatus,
+    pub total_debit: Decimal,
+}
+
+/// One journal's current status without hydrating its lines.
+pub(crate) async fn status(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+    journal_id: i64,
+) -> Result<Option<JournalStatus>> {
+    let row = client
+        .query_opt(
+            "SELECT COALESCE(e.event, 'submitted') \
+             FROM finance_ledger_journals j \
+             LEFT JOIN finance_ledger_journal_events e \
+               ON e.journal_id = j.id AND e.company_id = j.company_id \
+             WHERE j.tenant_id=$1 AND j.company_id=$2 AND j.id=$3",
+            &[&tenant, &company_id, &journal_id],
+        )
+        .await?;
+    row.map(|r| {
+        let event: String = r.get(0);
+        JournalStatus::parse(&event).ok_or(bilibi_database::Error::Internal)
+    })
+    .transpose()
+}
+
+/// One journal's header and total debit without hydrating its lines.
+pub(crate) async fn header(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+    journal_id: i64,
+) -> Result<Option<JournalHeader>> {
+    let row = client
+        .query_opt(
+            "SELECT j.id, j.journal_number, j.description, \
+                    j.submitted_by_user_id, j.submitted_by_impersonator_id, \
+                    COALESCE(e.event, 'submitted') AS status, \
+                    COALESCE((SELECT sum(debit) FROM finance_ledger_journal_lines l \
+                              WHERE l.tenant_id = j.tenant_id AND l.company_id = j.company_id \
+                                AND l.journal_id = j.id), 0::numeric) AS total_debit \
+             FROM finance_ledger_journals j \
+             LEFT JOIN finance_ledger_journal_events e \
+               ON e.journal_id = j.id AND e.company_id = j.company_id \
+             WHERE j.tenant_id=$1 AND j.company_id=$2 AND j.id=$3",
+            &[&tenant, &company_id, &journal_id],
+        )
+        .await?;
+    row.map(|r| {
+        let event: String = r.get("status");
+        let status = JournalStatus::parse(&event).ok_or(bilibi_database::Error::Internal)?;
+        Ok(JournalHeader {
+            id: r.get("id"),
+            journal_number: r.get("journal_number"),
+            description: r.get("description"),
+            submitted_by_user_id: r.get("submitted_by_user_id"),
+            submitted_by_impersonator_id: r.get("submitted_by_impersonator_id"),
+            status,
+            total_debit: r.get("total_debit"),
+        })
+    })
+    .transpose()
+}
+
+/// Verifies that the journal exists and is still submitted, without loading its lines.
+pub(crate) async fn require_submitted(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+    journal_id: i64,
+) -> crate::Result<()> {
+    let current = status(client, tenant, company_id, journal_id)
+        .await?
+        .ok_or(LedgerError::JournalNotFound)?;
+    if current != JournalStatus::Submitted {
+        return Err(LedgerError::JournalDecided);
+    }
+    Ok(())
+}
+
+/// Verifies that the journal is still submitted by `scope`'s user, without loading its lines.
+pub(crate) async fn require_withdrawable(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+    journal_id: i64,
+) -> crate::Result<()> {
+    let found = header(client, scope.tenant(), company_id, journal_id)
+        .await?
+        .ok_or(LedgerError::JournalNotFound)?;
+    if found.status != JournalStatus::Submitted {
+        return Err(LedgerError::JournalDecided);
+    }
+    if found.submitted_by_user_id != scope.user() {
+        return Err(LedgerError::NotSubmitter);
+    }
+    Ok(())
 }
 
 /// One journal of the company with its lines and decision.

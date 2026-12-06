@@ -24,7 +24,7 @@ mod validation;
 
 pub(crate) use assignments::{
     enforce as enforce_line_dimensions, for_entries as entry_line_dimensions,
-    for_journals as journal_line_dimensions, insert_entry_line, insert_journal_line, tags_of,
+    for_journals as journal_line_dimensions, insert_entry_lines, insert_journal_lines, tags_of,
     TaggedLine,
 };
 pub use evaluator::{
@@ -43,7 +43,8 @@ pub use slice::{
     ViewSummary, MAX_SLICE_VALUES, NO_VALUE,
 };
 pub(crate) use store::{
-    find_dimension, find_rule, find_value, list_dimensions, list_rules, list_values,
+    find_dimension, find_dimension_by_code, find_rule, find_value, list_dimensions, list_rules,
+    list_values,
 };
 pub use types::{
     Dimension, DimensionChange, DimensionRequirement, DimensionRule, DimensionRuleChange,
