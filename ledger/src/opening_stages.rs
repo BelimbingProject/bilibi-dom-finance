@@ -125,8 +125,15 @@ pub(crate) async fn list(
         }
         let state_of = |reference: &str| {
             if let Some(d) = discards.iter().find(|d| d.get::<_, String>(0) == reference) {
-                (OpeningStageState::Discarded, None, d.get::<_, Option<String>>(1))
-            } else if let Some(s) = submitted.iter().find(|s| s.get::<_, String>(0) == reference) {
+                (
+                    OpeningStageState::Discarded,
+                    None,
+                    d.get::<_, Option<String>>(1),
+                )
+            } else if let Some(s) = submitted
+                .iter()
+                .find(|s| s.get::<_, String>(0) == reference)
+            {
                 (OpeningStageState::Submitted, Some(s.get::<_, i64>(1)), None)
             } else {
                 (OpeningStageState::Staging, None, None)
@@ -194,9 +201,8 @@ pub(crate) async fn prepare_stage(
     if batch.csv.contains('\0') {
         return Err(refused("csv", "must not contain null characters"));
     }
-    let rows = opening_csv::parse(batch.csv.as_bytes(), ",").map_err(|error| {
-        opening::csv_refusal(error, MAX_BATCH_BYTES)
-    })?;
+    let rows = opening_csv::parse(batch.csv.as_bytes(), ",")
+        .map_err(|error| opening::csv_refusal(error, MAX_BATCH_BYTES))?;
     if rows
         .first()
         .and_then(|header| opening::header_dimensions(header))
@@ -411,10 +417,7 @@ pub(crate) async fn prepare_discard(
         .await?
         .ok_or_else(|| refused("source_reference", "has no staged batches"))?;
     match stage.state {
-        OpeningStageState::Discarded => Err(refused(
-            "source_reference",
-            "was already discarded",
-        )),
+        OpeningStageState::Discarded => Err(refused("source_reference", "was already discarded")),
         OpeningStageState::Submitted => Err(refused(
             "source_reference",
             "is already submitted as an opening journal; withdraw or reject that journal instead",
@@ -586,8 +589,14 @@ impl Ledger {
     ) -> Result<()> {
         crate::join(tx, scope, company, SUBMIT_JOURNALS).await?;
         let reference = check_reference(source_reference)?.to_owned();
-        let reason = reason.map(str::trim).filter(|r| !r.is_empty()).map(str::to_owned);
-        if reason.as_ref().is_some_and(|r| r.chars().count() > 500 || r.contains('\0')) {
+        let reason = reason
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned);
+        if reason
+            .as_ref()
+            .is_some_and(|r| r.chars().count() > 500 || r.contains('\0'))
+        {
             return Err(refused(
                 "reason",
                 "must contain 1 to 500 characters without null characters",

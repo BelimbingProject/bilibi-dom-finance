@@ -207,14 +207,21 @@ pub(crate) async fn map_rows<'a>(
     let codes = header_dimensions(header).ok_or_else(|| refused("csv", HEADER_RULE))?;
     let mut columns = Vec::new();
     for code in &codes {
-        let dimension = crate::dimensions::find_dimension_by_code(client, tenant, company, &code.trim().to_lowercase())
-            .await?
-            .ok_or_else(|| {
-                refused(
-                    "csv",
-                    format!("the header names the dimension {code:?}, which this company does not have"),
-                )
-            })?;
+        let dimension = crate::dimensions::find_dimension_by_code(
+            client,
+            tenant,
+            company,
+            &code.trim().to_lowercase(),
+        )
+        .await?
+        .ok_or_else(|| {
+            refused(
+                "csv",
+                format!(
+                    "the header names the dimension {code:?}, which this company does not have"
+                ),
+            )
+        })?;
         let values = crate::dimensions::list_values(client, tenant, company, dimension.id, false)
             .await?
             .into_iter()
@@ -360,7 +367,11 @@ pub(crate) async fn prepare_shaped(
         &[&tenant, &company, &reference]).await?;
     let rows = crate::opening_csv::parse_within(source.csv.as_bytes(), ",", shape.max_bytes)
         .map_err(|error| csv_refusal(error, shape.max_bytes))?;
-    if rows.first().and_then(|header| header_dimensions(header)).is_none() {
+    if rows
+        .first()
+        .and_then(|header| header_dimensions(header))
+        .is_none()
+    {
         return Err(refused("csv", HEADER_RULE));
     }
     if !(3..=shape.max_rows + 1).contains(&rows.len()) {
@@ -382,10 +393,8 @@ pub(crate) async fn prepare_shaped(
         existing_row.is_some(),
     )
     .await?;
-    let (lines, mapped): (Vec<NewLine>, Vec<Value>) = mapped_rows
-        .into_iter()
-        .map(|m| (m.line, m.review))
-        .unzip();
+    let (lines, mapped): (Vec<NewLine>, Vec<Value>) =
+        mapped_rows.into_iter().map(|m| (m.line, m.review)).unzip();
     let entry = NewEntry {
         entry_date: source.conversion_date,
         description: "Opening balances — accounting system conversion".into(),
@@ -444,7 +453,10 @@ pub(crate) async fn prepare_shaped(
                     .into_iter()
                     .map(|error| {
                         if let Some(line) = error.line {
-                            FieldError::new("csv", format!("{}: {}", shape.place(line + 1), error.message))
+                            FieldError::new(
+                                "csv",
+                                format!("{}: {}", shape.place(line + 1), error.message),
+                            )
                         } else if error.field == "lines" {
                             FieldError::new("csv", error.message)
                         } else if error.field == "entry_date" {
@@ -460,9 +472,17 @@ pub(crate) async fn prepare_shaped(
     };
     let debit: Money = entry.lines.iter().map(|l| l.debit).sum();
     let credit: Money = entry.lines.iter().map(|l| l.credit).sum();
-    let tagged = entry.lines.iter().filter(|l| !l.dimensions.is_empty()).count();
+    let tagged = entry
+        .lines
+        .iter()
+        .filter(|l| !l.dimensions.is_empty())
+        .count();
     let row_count = mapped.len();
-    let listed = if shape.batch_starts.is_empty() { usize::MAX } else { REVIEW_ROWS };
+    let listed = if shape.batch_starts.is_empty() {
+        usize::MAX
+    } else {
+        REVIEW_ROWS
+    };
     let shown: Vec<Value> = mapped.into_iter().take(listed).collect();
     let mut review = json!({"conversion_date":source.conversion_date.to_string(),
         "currency_code":book.currency_code,"minor_units":book.minor_units,"source_reference":reference,"rows":shown,

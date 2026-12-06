@@ -30,8 +30,8 @@ use bilibi_ui::{
 };
 use grid::Draft;
 use paste::Paste;
-use staged::Batches;
 use serde_json::{json, Value};
+use staged::Batches;
 use std::collections::{BTreeMap, HashMap};
 
 pub(super) const PATH: &str = "/finance/ledger/opening-balances";
@@ -553,11 +553,13 @@ impl Opening {
             }
             "review_staged" => {
                 let reference = value["reference"].as_str().unwrap_or("").to_owned();
-                self.review_staged(db, scope, credential, &reference).await?;
+                self.review_staged(db, scope, credential, &reference)
+                    .await?;
             }
             "review_discard" => {
                 let reference = value["reference"].as_str().unwrap_or("").to_owned();
-                self.review_discard(db, scope, credential, &reference).await?;
+                self.review_discard(db, scope, credential, &reference)
+                    .await?;
             }
             "discard_staged" => self.discard_staged(db, scope, credential).await?,
             "cancel_discard" => self.cancel_discard(),
@@ -565,7 +567,11 @@ impl Opening {
                 if let Some(review) = self.review.take() {
                     let recorded = !review.facts["existing_journal"].is_null();
                     let staged = self.batches.reviewing.take();
-                    let contract = if staged.is_some() { staged::SUBMIT } else { CONTRACT };
+                    let contract = if staged.is_some() {
+                        staged::SUBMIT
+                    } else {
+                        CONTRACT
+                    };
                     match self
                         .pages
                         .commit(db, scope, credential, "submit_opening", contract, review)

@@ -59,9 +59,7 @@ impl Batches {
         self.sources
             .iter()
             .find(|s| s.source_reference == self.reference.trim() && s.state == "staging")
-            .map_or(1, |s| {
-                (1..=20).find(|n| !s.parts.contains(n)).unwrap_or(20)
-            })
+            .map_or(1, |s| (1..=20).find(|n| !s.parts.contains(n)).unwrap_or(20))
     }
 
     fn staging(&self) -> Option<&Source> {
@@ -79,7 +77,9 @@ impl Opening {
         scope: &Scope,
     ) -> Result<()> {
         self.batches.sources = match self.pages.read(db, scope, STAGES, json!({})).await? {
-            Read::Found(value) => serde_json::from_value(value["stages"].clone()).unwrap_or_default(),
+            Read::Found(value) => {
+                serde_json::from_value(value["stages"].clone()).unwrap_or_default()
+            }
             _ => Vec::new(),
         };
         Ok(())
@@ -87,7 +87,11 @@ impl Opening {
 
     pub(super) fn batch_input(&self) -> Value {
         let b = &self.batches;
-        let part = b.part.trim().parse::<i64>().unwrap_or_else(|_| i64::from(b.next_part()));
+        let part = b
+            .part
+            .trim()
+            .parse::<i64>()
+            .unwrap_or_else(|_| i64::from(b.next_part()));
         let mut input = json!({
             "source_reference": b.reference.trim(),
             "part": part,
@@ -128,7 +132,8 @@ impl Opening {
         currency: &str,
     ) -> Result<()> {
         if self.batches.csv.len() > MAX_BYTES {
-            self.flash.error("The pasted rows are larger than 128 KiB. Paste fewer rows in each batch.");
+            self.flash
+                .error("The pasted rows are larger than 128 KiB. Paste fewer rows in each batch.");
             return Ok(());
         }
         let mut input = self.batch_input();
@@ -149,7 +154,10 @@ impl Opening {
                 ));
                 self.batches.csv.clear();
                 self.batches.part.clear();
-                self.batches.date = done["record"]["conversion_date"].as_str().unwrap_or("").to_owned();
+                self.batches.date = done["record"]["conversion_date"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
             }
             Err(Failure::Refused(refusal)) => self.batches.refusal = refusal,
             Err(other) => self.flash.error(other.text("The batch")),
@@ -169,7 +177,14 @@ impl Opening {
         self.batches.reviewing = None;
         match self
             .pages
-            .review(db, scope, credential, "review_staged", SUBMIT, json!({"source_reference": reference}))
+            .review(
+                db,
+                scope,
+                credential,
+                "review_staged",
+                SUBMIT,
+                json!({"source_reference": reference}),
+            )
             .await?
         {
             Ok(review) => {
@@ -196,7 +211,14 @@ impl Opening {
     ) -> Result<()> {
         match self
             .pages
-            .review(db, scope, credential, "review_discard", DISCARD, json!({"source_reference": reference}))
+            .review(
+                db,
+                scope,
+                credential,
+                "review_discard",
+                DISCARD,
+                json!({"source_reference": reference}),
+            )
             .await?
         {
             Ok(review) => {
@@ -283,9 +305,15 @@ impl Opening {
     fn batch_form(&self) -> Result<Html> {
         let b = &self.batches;
         let errors = |name: &str| -> Vec<String> {
-            b.refusal.field(name).iter().map(|m| error_text(name, m)).collect()
+            b.refusal
+                .field(name)
+                .iter()
+                .map(|m| error_text(name, m))
+                .collect()
         };
-        let messages = b.refusal.alert(&["source_reference", "part", "conversion_date", "csv"]);
+        let messages = b
+            .refusal
+            .alert(&["source_reference", "part", "conversion_date", "csv"]);
         let mut body = Html::EMPTY;
         if !messages.is_empty() {
             body.push(&render(Alert {
@@ -300,7 +328,11 @@ impl Opening {
             (true, Some(source)) => source.conversion_date.clone(),
             (true, None) => self.draft.date.clone(),
         };
-        let part = if b.part.is_empty() { b.next_part().to_string() } else { b.part.clone() };
+        let part = if b.part.is_empty() {
+            b.next_part().to_string()
+        } else {
+            b.part.clone()
+        };
         let mut fields = render(
             Field::in_form(FORM, "reference")
                 .id("opening-batch-reference")
@@ -370,7 +402,9 @@ impl Opening {
             body: Html::text("Stage this batch"),
             ..Button::default()
         })?;
-        html.push(&render(Spaced { body: dialog_actions(buttons)? })?);
+        html.push(&render(Spaced {
+            body: dialog_actions(buttons)?,
+        })?);
         Ok(html)
     }
 
@@ -378,10 +412,26 @@ impl Opening {
         let mut rows = Vec::new();
         for source in &self.batches.sources {
             let (kind, status, detail) = match (source.state.as_str(), source.complete) {
-                ("submitted", _) => (BadgeKind::Success, "Submitted", "Submitted as an opening journal.".to_owned()),
-                ("discarded", _) => (BadgeKind::Neutral, "Discarded", "Discarded; its batches stay on record.".to_owned()),
-                (_, true) => (BadgeKind::Warning, "Staged", "Review it, then submit it for approval.".to_owned()),
-                _ => (BadgeKind::Danger, "Missing batches", "Stage every batch from 1 to the last.".to_owned()),
+                ("submitted", _) => (
+                    BadgeKind::Success,
+                    "Submitted",
+                    "Submitted as an opening journal.".to_owned(),
+                ),
+                ("discarded", _) => (
+                    BadgeKind::Neutral,
+                    "Discarded",
+                    "Discarded; its batches stay on record.".to_owned(),
+                ),
+                (_, true) => (
+                    BadgeKind::Warning,
+                    "Staged",
+                    "Review it, then submit it for approval.".to_owned(),
+                ),
+                _ => (
+                    BadgeKind::Danger,
+                    "Missing batches",
+                    "Stage every batch from 1 to the last.".to_owned(),
+                ),
             };
             let batches = source.parts.len().to_string();
             let mut actions = Html::EMPTY;
@@ -436,7 +486,11 @@ impl Opening {
         }
         let keys: Vec<String> = rows.iter().map(|r| r.key.clone()).collect();
         self.staged_columns.load(&keys, Clone::clone);
-        let mut table = FlexTable::new("opening-staged-sources", self.staged_columns.flex_columns(), rows);
+        let mut table = FlexTable::new(
+            "opening-staged-sources",
+            self.staged_columns.flex_columns(),
+            rows,
+        );
         table.caption = "Staged trial balances";
         table.class = "mt-4";
         table.zoom = self.staged_columns.zoom;
@@ -468,7 +522,9 @@ impl Opening {
             body: Html::text("Discard"),
             ..Button::default()
         })?);
-        body.push(&render(Spaced { body: dialog_actions(buttons)? })?);
+        body.push(&render(Spaced {
+            body: dialog_actions(buttons)?,
+        })?);
         render(Modal {
             id: "opening-discard-modal",
             title: "Discard this trial balance?",

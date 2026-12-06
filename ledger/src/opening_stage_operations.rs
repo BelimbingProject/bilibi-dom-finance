@@ -23,9 +23,9 @@ fn company(input: &Value) -> Result<i64> {
         .ok_or(LedgerError::InvalidOption)
 }
 fn text<'a>(input: &'a Value, field: &'static str) -> Result<&'a str> {
-    input[field].as_str().ok_or_else(|| {
-        LedgerError::Invalid(vec![FieldError::new(field, "can't be blank")])
-    })
+    input[field]
+        .as_str()
+        .ok_or_else(|| LedgerError::Invalid(vec![FieldError::new(field, "can't be blank")]))
 }
 fn batch(input: &Value) -> Result<OpeningStageBatch> {
     let bad = |field: &'static str, message: &'static str| {
@@ -140,11 +140,14 @@ impl WriteHandler for Write {
             )
             .await?;
             let record = match self {
-                Self::Stage => json!(
-                    Ledger::stage_opening_balances_on(tx, scope, company, &batch(input).map_err(invalid)?)
-                        .await
-                        .map_err(invalid)?
-                ),
+                Self::Stage => json!(Ledger::stage_opening_balances_on(
+                    tx,
+                    scope,
+                    company,
+                    &batch(input).map_err(invalid)?
+                )
+                .await
+                .map_err(invalid)?),
                 Self::Submit => json!(Ledger::submit_staged_opening_balances_on(
                     tx,
                     scope,
@@ -189,7 +192,9 @@ impl ReadHandler for Stages {
             authorize_on(client, scope, company, VIEW)
                 .await
                 .map_err(invalid)?;
-            let mut found = stages::list(client, scope, company).await.map_err(invalid)?;
+            let mut found = stages::list(client, scope, company)
+                .await
+                .map_err(invalid)?;
             if let Some(reference) = input["source_reference"].as_str() {
                 found.retain(|stage| stage.source_reference == reference.trim());
             }
@@ -214,7 +219,13 @@ fn output() -> Value {
 }
 fn stage_schema() -> Value {
     schema(
-        &["source_reference", "part", "conversion_date", "currency_code", "csv"],
+        &[
+            "source_reference",
+            "part",
+            "conversion_date",
+            "currency_code",
+            "csv",
+        ],
         json!({
             "source_reference": reference(),
             "part": {"type":"integer","minimum":1,"maximum":20,"description":"This batch's number. Batches combine in this order and none may be missing; re-sending a number with identical rows changes nothing."},
@@ -226,7 +237,10 @@ fn stage_schema() -> Value {
     )
 }
 fn submit_schema() -> Value {
-    schema(&["source_reference"], json!({"source_reference": reference()}))
+    schema(
+        &["source_reference"],
+        json!({"source_reference": reference()}),
+    )
 }
 fn discard_schema() -> Value {
     schema(

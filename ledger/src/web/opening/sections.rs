@@ -337,9 +337,17 @@ impl Opening {
                     .cell("credit", Cell::text(money(&row["credit"]))),
             );
         }
-        let columns = if split { &self.reviewed_split } else { &self.reviewed };
+        let columns = if split {
+            &self.reviewed_split
+        } else {
+            &self.reviewed
+        };
         let mut table = FlexTable::new(
-            if split { "opening-review-rows-split" } else { "opening-review-rows" },
+            if split {
+                "opening-review-rows-split"
+            } else {
+                "opening-review-rows"
+            },
             columns.flex_columns(),
             rows,
         );
