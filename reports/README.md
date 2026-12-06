@@ -119,7 +119,7 @@ Only dimensions tagged on the ledger's own lines are read; item, customer, worke
 
 ## Performance
 
-Each totals window is one aggregate query in the ledger: PostgreSQL sums the lines per account and returns one row per account. No report loads lines into memory; the drill-down pages entries 100 at a time (1 to 500). A report returns at most four columns. The balance sheet also reads one financial-year-to-date window per covered column for its earnings split, at the same entry cutoff; the overview reads four windows.
+Each totals window is one aggregate query in the ledger: PostgreSQL sums the lines per account (or per account and dimension value on a breakdown) and returns one row per group. No report loads lines into memory; the drill-down pages entries 100 at a time (1 to 500). A report reads one to four periods or dates (a dimension breakdown adds one column per value and one for No value). The balance sheet also reads one financial-year-to-date window per covered column for its earnings split, at the same entry cutoff; the overview reads four windows.
 
 ## Proof
 

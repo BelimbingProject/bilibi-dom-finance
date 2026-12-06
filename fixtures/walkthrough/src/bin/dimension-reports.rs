@@ -754,6 +754,17 @@ async fn main() -> Outcome<()> {
         Some(4)
     );
     let admin = sign_in(db, &services, 1, 4).await?;
+    let viewer = sign_in(db, &services, 1, 2).await?;
+    let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            2,
+            bilibi_finance_reports::VIEW,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
     for denied in [export.clone(), {
         let mut tb_denied = trial_export.clone();
         tb_denied.insert("breakdown".into(), "cost_center".into());
@@ -761,10 +772,33 @@ async fn main() -> Outcome<()> {
     }] {
         assert!(
             matches!(
-                serve(db, &downloads, &admin, denied).await,
+                serve(db, &downloads, &viewer, denied).await,
                 Err(Error::Forbidden)
             ),
             "unauthorized dimensional export must be forbidden"
+        );
+    }
+    grants
+        .set_direct(db, &admin, 2, bilibi_finance_reports::VIEW, None)
+        .await?;
+    for invalid_req in [
+        {
+            let mut bad = export.clone();
+            bad.insert("breakdown".into(), "nope".into());
+            bad
+        },
+        {
+            let mut bad = trial_export.clone();
+            bad.insert("breakdown".into(), "nope".into());
+            bad
+        },
+    ] {
+        assert!(
+            matches!(
+                serve(db, &downloads, &manager, invalid_req).await,
+                Err(Error::Invalid)
+            ),
+            "unknown dimension breakdown export must be invalid"
         );
     }
     // A printed copy, when this machine has a browser to print with.
