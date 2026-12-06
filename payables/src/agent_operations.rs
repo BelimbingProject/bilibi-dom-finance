@@ -242,9 +242,9 @@ async fn bank_account_input(
     v: &Value,
 ) -> Result<PaymentBankAccountInput> {
     let ledger_account_id = id(v, "ledger_account_id")?;
-    let previous = owner()?
-        .get_payment_bank_account_on(c, s, company, ledger_account_id)
-        .await?;
+    let previous =
+        crate::bank_accounts::find_by_ledger_account(c, s.tenant(), company, ledger_account_id)
+            .await?;
     Ok(PaymentBankAccountInput {
         ledger_account_id,
         bank_account_number: optional_text_setting(

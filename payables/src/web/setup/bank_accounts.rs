@@ -7,9 +7,9 @@ use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{AccountName, AccountType};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    error_sentence, params, BuiltinColumn, Button, ButtonVariant, Card, Combobox, CommitStatus,
-    ErrorSummary, Field, FlexRow, FlexTable, Form, Html, InlineEdit, InlineField, ListColumns,
-    Modal, ModalWidth, SectionHeading, StatusKind, TableEmpty,
+    error_sentence, params, BuiltinColumn, Button, ButtonVariant, Card, Choice, Combobox,
+    CommitStatus, ErrorSummary, Field, FlexRow, FlexTable, Form, Html, InlineEdit, InlineField,
+    ListColumns, Modal, ModalWidth, SectionHeading, StatusKind, TableEmpty,
 };
 use serde_json::{json, Value};
 
@@ -165,6 +165,18 @@ impl Setup {
                 body: Html::text(notice),
             })?);
         }
+        let options: Vec<Choice> = self
+            .accounts
+            .iter()
+            .filter(|a| {
+                matches!(a.account_type, AccountType::Asset | AccountType::Liability)
+                    && !self
+                        .bank_accounts
+                        .iter()
+                        .any(|b| b.ledger_account_id == a.id)
+            })
+            .map(|a| Choice::new(&a.name, a.id.to_string()).detail(&a.code))
+            .collect();
         body.push(&render(
             Combobox::new(
                 "payables-bank-ledger-account",
@@ -174,7 +186,7 @@ impl Setup {
             .aria_label("Ledger account")
             .value(d.ledger_account.clone())
             .placeholder("Choose a bank or cash account")
-            .options(self.account_choices(&[AccountType::Asset, AccountType::Liability]))
+            .options(options)
             .errors(errors("ledger_account_id", "Ledger account"))
             .attrs(bilibi_ui::Attrs {
                 required: true,
@@ -322,19 +334,13 @@ impl Setup {
         if let Ok(id) = d.ledger_account.trim().parse::<i64>() {
             input["ledger_account_id"] = json!(id);
         }
-        for (key, clear, text) in [
-            (
-                "bank_account_number",
-                "clear_bank_account_number",
-                &d.bank_account_number,
-            ),
-            ("bank_code", "clear_bank_code", &d.bank_code),
-            ("payer_id", "clear_payer_id", &d.payer_id),
+        for (key, text) in [
+            ("bank_account_number", &d.bank_account_number),
+            ("bank_code", &d.bank_code),
+            ("payer_id", &d.payer_id),
         ] {
             let t = text.trim();
-            if t.is_empty() {
-                input[clear] = json!(true);
-            } else {
+            if !t.is_empty() {
                 input[key] = json!(t);
             }
         }
