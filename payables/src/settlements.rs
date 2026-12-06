@@ -85,7 +85,9 @@ pub(crate) async fn lowest(
     since: Date,
 ) -> Result<Money> {
     let row = c.query_opt("SELECT min(finance_payables_residual($1,$2,$3,balance_day,9223372036854775807,9223372036854775807)) FROM (SELECT $4::text::date AS balance_day UNION SELECT effective_date FROM finance_payables_settlements WHERE tenant_id=$1 AND company_id=$2 AND (credit_document_id=$3 OR target_document_id=$3) AND effective_date>$4::text::date UNION SELECT document_date FROM finance_payables_documents WHERE tenant_id=$1 AND company_id=$2 AND corrects_document_id=$3 AND status='posted' AND document_date>$4::text::date
- UNION SELECT p.payment_date FROM finance_payables_payments p JOIN finance_payables_payment_allocations a ON a.payment_id=COALESCE(p.reverses_payment_id,p.id) AND a.tenant_id=$1 AND a.company_id=$2 WHERE p.tenant_id=$1 AND p.company_id=$2 AND a.document_id=$3 AND p.payment_date>$4::text::date) dates", &[&tenant,&company,&document,&since.to_string()]).await?.ok_or(Error::Internal)?;
+ UNION SELECT p.payment_date FROM finance_payables_payments p JOIN finance_payables_payment_allocations a ON a.payment_id=COALESCE(p.reverses_payment_id,p.id) AND a.tenant_id=$1 AND a.company_id=$2 WHERE p.tenant_id=$1 AND p.company_id=$2 AND a.document_id=$3 AND p.payment_date>$4::text::date
+ UNION SELECT pa.allocation_date FROM finance_payables_prepayment_allocations pa JOIN finance_payables_prepayment_allocation_lines pal ON pal.allocation_id=pa.id AND pal.tenant_id=$1 AND pal.company_id=$2 WHERE pa.tenant_id=$1 AND pa.company_id=$2 AND pal.document_id=$3 AND pa.allocation_date>$4::text::date
+ UNION SELECT par.reversal_date FROM finance_payables_prepayment_allocation_reversals par JOIN finance_payables_prepayment_allocation_lines pal ON pal.allocation_id=par.allocation_id AND pal.tenant_id=$1 AND pal.company_id=$2 WHERE par.tenant_id=$1 AND par.company_id=$2 AND pal.document_id=$3 AND par.reversal_date>$4::text::date) dates", &[&tenant,&company,&document,&since.to_string()]).await?.ok_or(Error::Internal)?;
     let amount: rust_decimal::Decimal = row.get(0);
     Ok(Money::parse(
         &amount.to_string(),

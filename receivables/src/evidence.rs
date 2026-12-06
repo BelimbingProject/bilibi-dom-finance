@@ -422,6 +422,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "cash_discount_account_id",
             "realized_fx_gain_account_id",
             "realized_fx_loss_account_id",
+            "customer_deposit_account_id",
         ],
     ),
     (
@@ -473,6 +474,114 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "functional_tax_amount",
         ],
     ),
+    (
+        "prepayment",
+        "finance_receivables_prepayments",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "customer_id",
+            "prepayment_number",
+            "prepayment_reference",
+            "deposit_date",
+            "currency_code",
+            "currency_minor_units",
+            "functional_currency_code",
+            "exchange_rate",
+            "rate_type",
+            "amount",
+            "functional_amount",
+            "deposit_account_id",
+            "prepayment_account_id",
+            "reference",
+            "description",
+            "ledger_entry_id",
+            "ledger_entry_number",
+            "recorded_by_user_id",
+            "recorded_by_impersonator_id",
+            "recorded_at",
+        ],
+    ),
+    (
+        "prepayment_reversal",
+        "finance_receivables_prepayment_reversals",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "prepayment_id",
+            "reversal_date",
+            "reason",
+            "ledger_entry_id",
+            "ledger_entry_number",
+            "reversed_by_user_id",
+            "reversed_by_impersonator_id",
+            "reversed_at",
+        ],
+    ),
+    (
+        "prepayment_allocation",
+        "finance_receivables_prepayment_allocations",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "prepayment_id",
+            "allocation_number",
+            "allocation_date",
+            "currency_code",
+            "currency_minor_units",
+            "functional_currency_code",
+            "amount",
+            "functional_deposit_amount",
+            "functional_settled_amount",
+            "realized_fx_gain_loss",
+            "reference",
+            "description",
+            "ledger_entry_id",
+            "ledger_entry_number",
+            "recorded_by_user_id",
+            "recorded_by_impersonator_id",
+            "recorded_at",
+        ],
+    ),
+    (
+        "prepayment_allocation_line",
+        "finance_receivables_prepayment_allocation_lines",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "allocation_id",
+            "line_number",
+            "document_id",
+            "currency_code",
+            "deposit_exchange_rate",
+            "invoice_exchange_rate",
+            "amount",
+            "functional_deposit_amount",
+            "functional_settled_amount",
+            "realized_fx_gain_loss",
+        ],
+    ),
+    (
+        "prepayment_allocation_reversal",
+        "finance_receivables_prepayment_allocation_reversals",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "allocation_id",
+            "reversal_date",
+            "reason",
+            "ledger_entry_id",
+            "ledger_entry_number",
+            "reversed_by_user_id",
+            "reversed_by_impersonator_id",
+            "reversed_at",
+        ],
+    ),
 ];
 
 /// Positional rows in precisely the order of `fields`; `next` is the last ID
@@ -500,6 +609,7 @@ fn column(field: &str) -> String {
             | "discount_total"
             | "rate"
             | "exchange_rate"
+            | "deposit_exchange_rate"
             | "invoice_exchange_rate"
             | "tax_rate"
             | "tax_amount"
@@ -513,6 +623,7 @@ fn column(field: &str) -> String {
             | "functional_tax_total"
             | "functional_total"
             | "functional_settled_amount"
+            | "functional_deposit_amount"
             | "functional_amount"
             | "functional_discount_total"
             | "functional_cash_received"

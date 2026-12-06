@@ -107,6 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 price_tolerance: None,
                 realized_fx_gain_account_id: None,
                 realized_fx_loss_account_id: None,
+                supplier_advance_account_id: None,
             },
             reason: None,
         },

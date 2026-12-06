@@ -29,6 +29,11 @@ pub(crate) enum Table {
     PaymentBatchItems,
     PaymentBatchConfirmations,
     BankAccounts,
+    Prepayments,
+    PrepaymentReversals,
+    PrepaymentAllocations,
+    PrepaymentAllocationLines,
+    PrepaymentAllocationReversals,
 }
 impl Table {
     pub(crate) fn name(self) -> &'static str {
@@ -45,6 +50,13 @@ impl Table {
             Self::PaymentBatchItems => "finance_payables_payment_batch_items",
             Self::PaymentBatchConfirmations => "finance_payables_payment_batch_confirmations",
             Self::BankAccounts => "finance_payables_bank_accounts",
+            Self::Prepayments => "finance_payables_prepayments",
+            Self::PrepaymentReversals => "finance_payables_prepayment_reversals",
+            Self::PrepaymentAllocations => "finance_payables_prepayment_allocations",
+            Self::PrepaymentAllocationLines => "finance_payables_prepayment_allocation_lines",
+            Self::PrepaymentAllocationReversals => {
+                "finance_payables_prepayment_allocation_reversals"
+            }
             Self::Settings => "finance_payables_settings",
             Self::TaxCodes => "finance_payables_tax_codes",
             Self::SettingsChanges => "finance_payables_settings_changes",
@@ -58,7 +70,7 @@ impl Table {
             Self::RequestEvents => "finance_payables_payment_request_events",
         }
     }
-    fn kind(self) -> &'static str {
+    pub(crate) fn kind(self) -> &'static str {
         match self {
             Self::OpeningBatch => "finance.payables.opening_batch",
             Self::OpeningItem => "finance.payables.opening_item",
@@ -83,6 +95,13 @@ impl Table {
             Self::PaymentBatchItems => "finance.payables.payment_batch_item",
             Self::PaymentBatchConfirmations => "finance.payables.payment_batch_confirmation",
             Self::BankAccounts => "finance.payables.bank_account",
+            Self::Prepayments => "finance.payables.prepayment",
+            Self::PrepaymentReversals => "finance.payables.prepayment_reversal",
+            Self::PrepaymentAllocations => "finance.payables.prepayment_allocation",
+            Self::PrepaymentAllocationLines => "finance.payables.prepayment_allocation_line",
+            Self::PrepaymentAllocationReversals => {
+                "finance.payables.prepayment_allocation_reversal"
+            }
         }
     }
 }
@@ -135,7 +154,7 @@ pub(crate) async fn settings(
     tenant: i64,
     company: i64,
 ) -> DbResult<Option<(i64, Settings)>> {
-    let r=c.query_opt("SELECT id,payable_account_id,quantity_tolerance_kind,quantity_tolerance,price_tolerance_kind,price_tolerance,realized_fx_gain_account_id,realized_fx_loss_account_id FROM finance_payables_settings WHERE tenant_id=$1 AND company_id=$2",&[&tenant,&company]).await?;
+    let r=c.query_opt("SELECT id,payable_account_id,quantity_tolerance_kind,quantity_tolerance,price_tolerance_kind,price_tolerance,realized_fx_gain_account_id,realized_fx_loss_account_id,supplier_advance_account_id FROM finance_payables_settings WHERE tenant_id=$1 AND company_id=$2",&[&tenant,&company]).await?;
     Ok(r.map(|r| {
         (
             r.get(0),
@@ -145,6 +164,7 @@ pub(crate) async fn settings(
                 price_tolerance: tolerance(&r, 4, 5),
                 realized_fx_gain_account_id: r.get(6),
                 realized_fx_loss_account_id: r.get(7),
+                supplier_advance_account_id: r.get(8),
             },
         )
     }))
@@ -164,7 +184,8 @@ pub(crate) fn settings_json(s: &Settings) -> Value {
         "quantity_tolerance_kind":s.quantity_tolerance.as_ref().map(|t|t.kind),"quantity_tolerance":s.quantity_tolerance.as_ref().map(|t|t.value),
         "price_tolerance_kind":s.price_tolerance.as_ref().map(|t|t.kind),"price_tolerance":s.price_tolerance.as_ref().map(|t|t.value),
         "realized_fx_gain_account_id":s.realized_fx_gain_account_id,
-        "realized_fx_loss_account_id":s.realized_fx_loss_account_id})
+        "realized_fx_loss_account_id":s.realized_fx_loss_account_id,
+        "supplier_advance_account_id":s.supplier_advance_account_id})
 }
 pub(crate) async fn taxes(
     c: &dyn OperationClient,

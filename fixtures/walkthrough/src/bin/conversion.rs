@@ -200,6 +200,7 @@ async fn setup(db: &mut Db, services: &Services, company: i64) -> Outcome<Value>
                 price_tolerance: None,
                 realized_fx_gain_account_id: None,
                 realized_fx_loss_account_id: None,
+                supplier_advance_account_id: None,
             },
             reason: Some("Conversion setup".into()),
         },

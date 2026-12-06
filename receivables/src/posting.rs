@@ -629,7 +629,7 @@ impl Receivables {
     }
 }
 
-pub(super) fn owner(kind: &str, id: i64) -> EntryOwner {
+pub(crate) fn owner(kind: &str, id: i64) -> EntryOwner {
     EntryOwner {
         module: MODULE.into(),
         record: format!("{kind}:{id}"),
@@ -645,7 +645,7 @@ pub(crate) fn group(rows: impl IntoIterator<Item = (i64, Money)>) -> BTreeMap<i6
     totals
 }
 
-pub(super) fn posting_account(
+pub(crate) fn posting_account(
     chart: &[Account],
     id: i64,
     kind: AccountType,
@@ -667,7 +667,7 @@ pub(super) fn posting_account(
     Ok(())
 }
 
-pub(super) fn required_date(data: &mut Value, field: &str) -> Result<Date> {
+pub(crate) fn required_date(data: &mut Value, field: &str) -> Result<Date> {
     v::date(data, field)?;
     data[field]
         .as_str()
@@ -676,7 +676,7 @@ pub(super) fn required_date(data: &mut Value, field: &str) -> Result<Date> {
         .map_err(|_| invalid(field, "is invalid"))
 }
 
-pub(super) fn input_money(data: &mut Value, units: MinorUnits) -> Result<Money> {
+pub(crate) fn input_money(data: &mut Value, units: MinorUnits) -> Result<Money> {
     let decimal = v::decimal(
         data,
         "amount",

@@ -4,8 +4,9 @@
 mod batches;
 
 use super::{
+    advances::{AdvanceOutcome, AdvancesTab},
     batch_form::{BatchForm, Outcome},
-    company, format as f, render, Pages, NEW_PAYMENT, PAYMENTS,
+    company, format as f, render, Pages, ADVANCES, NEW_PAYMENT, PAYMENTS,
 };
 use crate::{
     Payment, PaymentBatchLink, PaymentBatchSummary, PaymentRequest, PaymentRequestPageQuery,
@@ -36,7 +37,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         filters: [
             (
                 "tab".into(),
-                Filter::one_of(&["", "requests", "batches"], ""),
+                Filter::one_of(&["", "requests", "batches", "advances"], ""),
             ),
             (
                 "status".into(),
@@ -50,6 +51,11 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
                         "exported",
                         "confirmed",
                         "cancelled",
+                        "open",
+                        "partially_allocated",
+                        "unallocated",
+                        "allocated",
+                        "reversed",
                     ],
                     "",
                 ),
@@ -82,7 +88,10 @@ pub(super) struct Payments {
     framed: bool,
     selection: Selection,
     batch_form: BatchForm,
+    advances: AdvancesTab,
     open_new_batch_on_load: bool,
+    open_new_advance_on_load: bool,
+    redirect_message: Option<String>,
 }
 
 impl Payments {
@@ -152,7 +161,10 @@ impl Payments {
                 ..Selection::default()
             },
             batch_form: BatchForm::default(),
+            advances: AdvancesTab::new()?,
             open_new_batch_on_load: query.get("new_batch").is_some_and(|v| v == "1"),
+            open_new_advance_on_load: query.get("new_advance").is_some_and(|v| v == "1"),
+            redirect_message: None,
         };
         state.normalize_tab_status();
         Ok(state)
@@ -160,6 +172,10 @@ impl Payments {
 
     fn batches_tab(&self) -> bool {
         self.list.filters.get("tab").map(String::as_str) == Some("batches")
+    }
+
+    fn advances_tab(&self) -> bool {
+        self.list.filters.get("tab").map(String::as_str) == Some("advances")
     }
 
     fn normalize_tab_status(&mut self) {
@@ -173,6 +189,11 @@ impl Payments {
             matches!(
                 status,
                 "" | "draft" | "exported" | "confirmed" | "cancelled"
+            )
+        } else if self.advances_tab() {
+            matches!(
+                status,
+                "" | "open" | "partially_allocated" | "unallocated" | "allocated" | "reversed"
             )
         } else {
             matches!(status, "" | "submitted" | "posted" | "rejected")
@@ -190,6 +211,10 @@ impl Payments {
         if self.open_new_batch_on_load {
             self.open_new_batch_on_load = false;
             self.batch_form.open_fresh(&self.pages, db, scope).await?;
+        }
+        if self.open_new_advance_on_load {
+            self.open_new_advance_on_load = false;
+            self.advances.open_new(&self.pages, db, scope).await?;
         }
         Ok(())
     }
@@ -224,6 +249,12 @@ impl Payments {
             .unwrap_or_default();
 
         let status = params::blank_to_none(self.list.filters.get("status").map(String::as_str));
+        if self.advances_tab() {
+            self.advances
+                .reload(&self.pages, db, scope, &self.list.search, status.as_deref())
+                .await?;
+            return Ok(());
+        }
         if self.batches_tab() {
             let mut input = json!({
                 "company_id": company,
@@ -310,6 +341,7 @@ impl Payments {
 
     pub(super) fn body(&self) -> Result<String> {
         let batches_tab = self.batches_tab();
+        let advances_tab = self.advances_tab();
         let actions = if batches_tab {
             if self.can_batch {
                 render(CreateButton {
@@ -317,6 +349,18 @@ impl Payments {
                     event: "open_batch_form",
                     button_type: "button",
                     id: "payables-payment-batches-new",
+                    ..CreateButton::default()
+                })?
+            } else {
+                Html::EMPTY
+            }
+        } else if advances_tab {
+            if self.can_batch {
+                render(CreateButton {
+                    noun: "Supplier advance",
+                    event: "open_advance_form",
+                    button_type: "button",
+                    id: "payables-advances-new",
                     ..CreateButton::default()
                 })?
             } else {
@@ -334,7 +378,7 @@ impl Payments {
         };
 
         let mut content = Html::EMPTY;
-        let mut req_tab = Tab::patch(PAYMENTS, "Payment requests", !batches_tab);
+        let mut req_tab = Tab::patch(PAYMENTS, "Payment requests", !batches_tab && !advances_tab);
         req_tab.id = "payables-tab-requests";
         let mut bat_tab = Tab::patch(
             "/finance/payables/payments?tab=batches",
@@ -342,24 +386,46 @@ impl Payments {
             batches_tab,
         );
         bat_tab.id = "payables-tab-batches";
+        let mut adv_tab = Tab::patch(
+            "/finance/payables/payments?tab=advances",
+            "Supplier advances",
+            advances_tab,
+        );
+        adv_tab.id = "payables-tab-advances";
         content.push(&render(Tabs {
             id: "payables-payments-tabs",
             label: "Payment views",
             class: "mb-2",
-            tabs: vec![req_tab, bat_tab],
+            tabs: vec![req_tab, bat_tab, adv_tab],
         })?);
 
         if batches_tab {
             self.render_batches(&mut content)?;
+        } else if advances_tab {
+            let status = self
+                .list
+                .filters
+                .get("status")
+                .map(String::as_str)
+                .unwrap_or("");
+            self.advances.render(
+                &mut content,
+                self.can_batch,
+                &self.list.search,
+                status,
+                self.framed,
+            )?;
         } else {
             self.render_requests(&mut content)?;
         }
 
+        let mut modal = self.batch_form.render_modal()?;
+        modal.push(&self.advances.render_modal()?);
         View {
             title_actions: Html::EMPTY,
             actions,
             content,
-            modal: self.batch_form.render_modal()?,
+            modal,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -633,10 +699,29 @@ impl Payments {
                     Outcome::Stay => Ok((false, None)),
                     Outcome::Created(id) => {
                         self.selection.clear();
+                        self.redirect_message = Some("Payment batch created.".to_owned());
                         Ok((
                             true,
                             Some(format!("/finance/payables/payment-batches/{id}")),
                         ))
+                    }
+                }
+            }
+            "open_advance_form"
+            | "close_advance_form"
+            | "advance_form_edit"
+            | "save_advance"
+            | "advances_grid"
+            | "advances_summary_grid" => {
+                match self
+                    .advances
+                    .event(&self.pages, db, scope, credential, event, v)
+                    .await?
+                {
+                    AdvanceOutcome::Stay => Ok((false, None)),
+                    AdvanceOutcome::Created(id) => {
+                        self.redirect_message = Some("Supplier advance recorded.".to_owned());
+                        Ok((true, Some(format!("{ADVANCES}/{id}"))))
                     }
                 }
             }
@@ -674,6 +759,8 @@ impl LiveState<Scope, Error> for Payments {
                 LiveInput::Refresh => true,
                 LiveInput::Params(values) => {
                     self.open_new_batch_on_load = values.get("new_batch").is_some_and(|v| v == "1");
+                    self.open_new_advance_on_load =
+                        values.get("new_advance").is_some_and(|v| v == "1");
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                     self.normalize_tab_status();
@@ -681,6 +768,7 @@ impl LiveState<Scope, Error> for Payments {
                     true
                 }
                 LiveInput::Event(v) => {
+                    self.redirect_message = None;
                     let (rel, redir) = self.handle_event(r.db, r.scope, r.credential, v).await?;
                     redirect = redir;
                     rel
@@ -690,9 +778,14 @@ impl LiveState<Scope, Error> for Payments {
                 self.reload(r.db, r.scope).await?;
             }
             self.open_requested(r.db, r.scope).await?;
-            let flash = redirect
-                .as_ref()
-                .map(|_| (StatusKind::Success, "Payment batch created.".to_owned()));
+            let flash = redirect.as_ref().map(|_| {
+                (
+                    StatusKind::Success,
+                    self.redirect_message
+                        .take()
+                        .unwrap_or_else(|| "Saved.".to_owned()),
+                )
+            });
             Ok(LiveBody {
                 html: self.body()?,
                 query: self.list.to_params(),

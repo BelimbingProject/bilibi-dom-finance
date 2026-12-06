@@ -22,6 +22,7 @@ pub(crate) const SETUPS: Table = Table {
         "cash_discount_account_id",
         "realized_fx_gain_account_id",
         "realized_fx_loss_account_id",
+        "customer_deposit_account_id",
         "invoice_layout",
     ],
     timestamps: true,
@@ -149,6 +150,7 @@ pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
                     if [
                         "rate",
                         "exchange_rate",
+                        "deposit_exchange_rate",
                         "invoice_exchange_rate",
                         "quantity",
                         "unit_price",
@@ -170,8 +172,13 @@ pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
                         "functional_tax_total",
                         "functional_total",
                         "functional_settled_amount",
+                        "functional_deposit_amount",
                         "functional_outstanding",
                         "functional_amount",
+                        "remaining_amount",
+                        "functional_remaining_amount",
+                        "original_amount",
+                        "total_functional_remaining",
                         "functional_discount_total",
                         "functional_cash_received",
                         "functional_discount_amount",
@@ -185,6 +192,7 @@ pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
                         "write_offs",
                         "events",
                         "allocations",
+                        "parties",
                     ]
                     .contains(&key.as_str())
                     {

@@ -12,6 +12,7 @@ use tokio_postgres::GenericClient;
 
 struct DocumentSource;
 struct PaymentSource;
+struct PrepaymentSource;
 
 inventory::submit! {
     Contribution::new(SOURCES, "finance/receivables/document",
@@ -23,6 +24,11 @@ inventory::submit! {
         Provenance { module: MODULE, source: file!(), line: line!() },
         &SourceDefinition { source: &PaymentSource })
 }
+inventory::submit! {
+    Contribution::new(SOURCES, crate::prepayments::PREPAYMENT_SOURCE,
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &SourceDefinition { source: &PrepaymentSource })
+}
 
 fn refusal(error: Error) -> SourceRefusal {
     match error {
@@ -32,12 +38,19 @@ fn refusal(error: Error) -> SourceRefusal {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Kind {
+    Document,
+    Payment,
+    Prepayment,
+}
+
 async fn read(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     company_id: i64,
     id: i64,
-    payment: bool,
+    kind: Kind,
 ) -> Result<SourceDocument, SourceRefusal> {
     bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
         .await
@@ -45,10 +58,16 @@ async fn read(
     // SourceDocument requires a Date unlike Bilimbi's nullable date. For an
     // undated draft (or discarded undated document), use the stable inserted_at
     // UTC date, never today's date. Issuing refreshes retention to issue_date.
-    let sql = if payment {
-        "SELECT 'Payment ' || payment_number::text, to_char(payment_date,'YYYY-MM-DD'), true FROM finance_receivables_payments WHERE tenant_id=$1 AND company_id=$2 AND id=$3"
-    } else {
-        "SELECT CASE kind WHEN 'invoice' THEN 'Invoice' WHEN 'opening_credit' THEN 'Customer credit' ELSE 'Credit note' END || ' ' || COALESCE(document_number::text,'(draft ' || id::text || ')'), to_char(COALESCE(issue_date,inserted_at::date),'YYYY-MM-DD'), status <> 'draft' FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3"
+    let sql = match kind {
+        Kind::Payment => {
+            "SELECT 'Payment ' || payment_number::text, to_char(payment_date,'YYYY-MM-DD'), true FROM finance_receivables_payments WHERE tenant_id=$1 AND company_id=$2 AND id=$3"
+        }
+        Kind::Prepayment => {
+            "SELECT 'Deposit ' || prepayment_reference, to_char(deposit_date,'YYYY-MM-DD'), true FROM finance_receivables_prepayments WHERE tenant_id=$1 AND company_id=$2 AND id=$3"
+        }
+        Kind::Document => {
+            "SELECT CASE kind WHEN 'invoice' THEN 'Invoice' WHEN 'opening_credit' THEN 'Customer credit' ELSE 'Credit note' END || ' ' || COALESCE(document_number::text,'(draft ' || id::text || ')'), to_char(COALESCE(issue_date,inserted_at::date),'YYYY-MM-DD'), status <> 'draft' FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND id=$3"
+        }
     };
     let row = client
         .query_opt(sql, &[&scope.tenant(), &company_id, &id])
@@ -81,8 +100,14 @@ impl Source for DocumentSource {
         document_id: i64,
     ) -> SourceFuture<'a> {
         Box::pin(async move {
-            on_source_client!(client, |c| read(c, scope, company_id, document_id, false)
-                .await)
+            on_source_client!(client, |c| read(
+                c,
+                scope,
+                company_id,
+                document_id,
+                Kind::Document
+            )
+            .await)
         })
     }
     fn href(&self, id: i64) -> Option<String> {
@@ -105,11 +130,47 @@ impl Source for PaymentSource {
         document_id: i64,
     ) -> SourceFuture<'a> {
         Box::pin(async move {
-            on_source_client!(client, |c| read(c, scope, company_id, document_id, true)
-                .await)
+            on_source_client!(client, |c| read(
+                c,
+                scope,
+                company_id,
+                document_id,
+                Kind::Payment
+            )
+            .await)
         })
     }
     fn href(&self, id: i64) -> Option<String> {
         Some(format!("/finance/receivables/receipts/{id}"))
+    }
+}
+
+impl Source for PrepaymentSource {
+    fn label(&self) -> &'static str {
+        "Customer deposit"
+    }
+    fn view_capabilities(&self) -> &'static [&'static str] {
+        &[VIEW]
+    }
+    fn document<'a>(
+        &'a self,
+        client: SourceClient<'a>,
+        scope: &'a Scope,
+        company_id: i64,
+        document_id: i64,
+    ) -> SourceFuture<'a> {
+        Box::pin(async move {
+            on_source_client!(client, |c| read(
+                c,
+                scope,
+                company_id,
+                document_id,
+                Kind::Prepayment
+            )
+            .await)
+        })
+    }
+    fn href(&self, id: i64) -> Option<String> {
+        Some(format!("/finance/receivables/deposits/{id}"))
     }
 }

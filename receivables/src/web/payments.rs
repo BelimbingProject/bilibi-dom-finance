@@ -4,10 +4,11 @@
 //! issued invoices of one customer, so the dialog lists that customer's open
 //! invoices and asks how much of the receipt goes to each.
 use super::{
+    deposits::DepositsTab,
     format::{self as f, Errors},
     fx, render, Account, Flash, Pages, Written, DENIED, RECEIPTS,
 };
-use crate::{CashDiscountTerm, Customer, Document, Payment, Series, POST_PAYMENTS};
+use crate::{CashDiscountTerm, Customer, Document, Payment, Series, Setup, POST_PAYMENTS};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{MoneySeen, RecordAction, RecordActions};
 use bilibi_tenancy::Scope;
@@ -15,7 +16,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BadgeKind, BuiltinColumn, Cell, Choice, ColumnsOutcome, CreateButton, EmptyState,
     Filter, FilterToolbar, FlexRow, FlexTable, Header, Html, ListColumns, ListSpec, ListState,
-    PageCounts, PageVariant, Pagination, RecordLink, SortDir, StatusKind, TableEmpty,
+    PageCounts, PageVariant, Pagination, RecordLink, SortDir, StatusKind, Tab, TableEmpty, Tabs,
     ToolbarControl,
 };
 use serde_json::json;
@@ -40,8 +41,23 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
         page_sizes: SIZES.to_vec(),
         filters: [
             (
+                "tab".into(),
+                Filter::one_of(&["", "receipts", "deposits"], ""),
+            ),
+            (
                 "status".into(),
-                Filter::one_of(&["", "posted", "reversed"], ""),
+                Filter::one_of(
+                    &[
+                        "",
+                        "posted",
+                        "reversed",
+                        "unallocated",
+                        "open",
+                        "partially_allocated",
+                        "allocated",
+                    ],
+                    "",
+                ),
             ),
             ("customer".into(), Filter::string("")),
         ]
@@ -92,6 +108,8 @@ pub(super) struct Payments {
     fx_catalog: fx::FxCatalog,
     control: Option<i64>,
     discount_account: Option<i64>,
+    setup: Option<Setup>,
+    deposits: DepositsTab,
     figures: f::Figures,
     cut: bool,
     can_record: bool,
@@ -138,6 +156,8 @@ impl Payments {
             fx_catalog: fx::FxCatalog::default(),
             control: None,
             discount_account: None,
+            setup: None,
+            deposits: DepositsTab::new()?,
             figures: f::Figures::default(),
             cut: false,
             can_record: false,
@@ -366,12 +386,12 @@ impl Payments {
             .read(db, scope, "finance.receivables.setup.get", json!({}))
             .await
             .ok();
-        self.control = setup
+        self.setup = setup
             .as_ref()
-            .and_then(|v| v["setup"]["receivable_account_id"].as_i64());
-        self.discount_account = setup
-            .as_ref()
-            .and_then(|v| v["setup"]["cash_discount_account_id"].as_i64());
+            .and_then(|v| serde_json::from_value(v["setup"].clone()).ok());
+        self.control = self.setup.as_ref().map(|s| s.receivable_account_id);
+        self.discount_account = self.setup.as_ref().and_then(|s| s.cash_discount_account_id);
+        self.deposits.load(db, &self.pages, scope).await?;
         self.figures = self.pages.figures(db, scope).await;
         self.can_record = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         Ok(())
@@ -432,8 +452,73 @@ impl Payments {
         )
     }
 
+    fn deposits_tab(&self) -> bool {
+        self.list.filters.get("tab").map(String::as_str) == Some("deposits")
+    }
+
     fn body(&mut self) -> Result<String> {
         let framed = self.framed;
+        let deposits_tab = self.deposits_tab();
+        let mut r_tab = Tab::patch(RECEIPTS, "Receipts", !deposits_tab);
+        r_tab.id = "receivables-tab-receipts";
+        let mut d_tab = Tab::patch(
+            "/finance/receivables/receipts?tab=deposits",
+            "Customer deposits",
+            deposits_tab,
+        );
+        d_tab.id = "receivables-tab-deposits";
+        let tabs_html = render(Tabs {
+            id: "receivables-receipts-tabs",
+            label: "Receipt views",
+            class: "mb-2",
+            tabs: vec![r_tab, d_tab],
+        })?;
+        if deposits_tab {
+            let actions = if self.can_record {
+                render(CreateButton {
+                    noun: "Deposit",
+                    id: "receivables-deposits-add",
+                    event: "show_deposit",
+                    ..CreateButton::default()
+                })?
+            } else {
+                Html::EMPTY
+            };
+            let mut body = render(Header {
+                title: Html::text("Receipts"),
+                title_actions: bilibi_ui::Html::EMPTY,
+                actions,
+                ..Header::default()
+            })?;
+            body.push(&tabs_html);
+            body.push(&self.deposits.filter_and_render(
+                &self.list,
+                &self.customers,
+                &self.accounts,
+                &self.figures,
+                self.can_record,
+                framed,
+            )?);
+            let modal = match &self.deposits.draft {
+                Some(draft) => Some(self.deposits.dialog(
+                    draft,
+                    &self.customers,
+                    &self.accounts,
+                    self.control,
+                    &self.fx_catalog,
+                    &self.figures,
+                    &self.flash,
+                )?),
+                None => None,
+            };
+            return f::frame(
+                "receivables-receipts",
+                PageVariant::List,
+                &self.flash,
+                body,
+                modal,
+            );
+        }
         let (shown, total) = self.shown();
         self.columns.load(&shown, |p| p.id.to_string());
         let actions = if self.can_record {
@@ -452,7 +537,8 @@ impl Payments {
                 .iter()
                 .map(|c| Choice::new(&c.name, c.id.to_string())),
         );
-        let mut content = render(FilterToolbar {
+        let mut content = tabs_html;
+        content.push(&render(FilterToolbar {
             event: "filter",
             ..FilterToolbar::new(
                 "receivables-receipts-filters",
@@ -486,7 +572,7 @@ impl Payments {
                     ),
                 ],
             )
-        })?;
+        })?);
         let mut rows = Vec::new();
         for p in &shown {
             let mut row = FlexRow::new(p.id.to_string());
@@ -659,10 +745,16 @@ impl Payments {
         let mut redirect = None;
         match v["type"].as_str().ok_or(Error::Invalid)? {
             "clear-flash" => self.flash.dismiss(v),
-            "filter" => self.list.apply_filters(
-                &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
-                    .map_err(bilibi_database::Error::refused)?,
-            ),
+            "filter" => {
+                let current_tab = self.list.filters.get("tab").cloned().unwrap_or_default();
+                self.list.apply_filters(
+                    &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?,
+                );
+                if !current_tab.is_empty() {
+                    self.list.filters.insert("tab".into(), current_tab);
+                }
+            }
             "page" => self.list.put_page(v["page"].as_str()),
             "grid" => {
                 if let ColumnsOutcome::Sort(column) = self.columns.handle(
@@ -670,6 +762,60 @@ impl Payments {
                         .map_err(bilibi_database::Error::refused)?,
                 ) {
                     self.list.next_sort(&column);
+                }
+            }
+            "deposits_grid" => {
+                if let ColumnsOutcome::Sort(column) = self.deposits.columns.handle(
+                    &params::string_values_checked(v, params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?,
+                ) {
+                    self.list.next_sort(&column);
+                }
+            }
+            "deposit_summary_grid" => {
+                self.deposits.summary_columns.handle(
+                    &params::string_values_checked(v, params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?,
+                );
+            }
+            "show_deposit" => {
+                self.deposits
+                    .start_deposit(
+                        db,
+                        &self.pages,
+                        scope,
+                        self.can_record,
+                        &mut self.fx_catalog,
+                        &self.figures,
+                        self.setup.as_ref(),
+                        &self.accounts,
+                        self.control,
+                        None,
+                        &mut self.flash,
+                    )
+                    .await?;
+            }
+            "cancel_deposit" => self.deposits.draft = None,
+            "deposit_change" => {
+                self.deposits
+                    .handle_change(db, &self.pages, scope, &self.fx_catalog, &self.figures, v)
+                    .await?;
+            }
+            "save_deposit" => {
+                if let Some(target) = self
+                    .deposits
+                    .handle_save(
+                        db,
+                        &self.pages,
+                        scope,
+                        credential,
+                        &self.figures,
+                        &mut self.flash,
+                    )
+                    .await?
+                {
+                    redirect = Some(target);
+                    self.load(db, scope).await?;
                 }
             }
             "show_record" => self.start_receipt(db, scope, None).await?,

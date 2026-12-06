@@ -46,6 +46,12 @@ pub use payments::{
     Allocation, AllocationInput, NewPayment, Payment, PaymentDecision, PaymentQuery,
     PaymentRequest, PaymentRequestPage, PaymentRequestPageQuery, PaymentRequestQuery,
 };
+mod prepayments;
+pub use prepayments::{
+    NewPrepayment, NewPrepaymentAllocation, OpenPrepaymentPartySummary, OpenPrepaymentSummary,
+    Prepayment, PrepaymentAllocation, PrepaymentAllocationInput, PrepaymentAllocationLine,
+    PrepaymentAllocationReversal, PrepaymentQuery, PrepaymentReversal,
+};
 mod settlement_evidence;
 pub use settlement_evidence::{
     PaymentAllocationAccount, PaymentAllocationBasis, PaymentSettlementEvidence,
@@ -86,6 +92,7 @@ pub const MODULE: &str = "finance/payables";
 pub const SERVICE: &str = "finance/payables.payables";
 pub const PAYMENT_SOURCE: &str = "finance/payables/payment";
 pub const DOCUMENT_SOURCE: &str = "finance/payables/document";
+pub const PREPAYMENT_SOURCE: &str = prepayments::PREPAYMENT_SOURCE;
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
@@ -106,6 +113,7 @@ inventory::submit! { Module {
             ("finance-payables-013-multi-currency", include_str!("../migrations/013-multi-currency.sql")),
             ("finance-payables-014-line-dimensions", include_str!("../migrations/014-line-dimensions.sql")),
             ("finance-payables-015-payment-bank-details", include_str!("../migrations/015-payment-bank-details.sql")),
+            ("finance-payables-016-prepayments", include_str!("../migrations/016-prepayments.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
@@ -117,7 +125,7 @@ inventory::submit! { Module {
         formats: PaymentFileRegistry::from_catalog(&catalog)?,
         order_source: orders::available(&*s.get::<bilibi_events::Events>(bilibi_events::SERVICE)?),
         events: s.get::<bilibi_events::Events>(bilibi_events::SERVICE)?,
-    }); opening_operations::bind(payables.clone())?; agent_operations::bind(payables.clone())?; batch_operations::bind(payables.clone())?; Ok(payables) } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+    }); opening_operations::bind(payables.clone())?; agent_operations::bind(payables.clone())?; batch_operations::bind(payables.clone())?; prepayments::operations::bind(payables.clone())?; Ok(payables) } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
         records: s.get(bilibi_records::SERVICE)?,
         parties: s.get("base/tenancy.parties")?,
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
@@ -165,6 +173,10 @@ pub enum PayablesError {
     PaymentRequestDecided,
     #[error("Not found")]
     PaymentNotFound,
+    #[error("Not found")]
+    PrepaymentNotFound,
+    #[error("Not found")]
+    PrepaymentAllocationNotFound,
     #[error("The payment is already reversed")]
     AlreadyReversed,
     #[error("A reversal cannot be reversed")]
@@ -239,6 +251,8 @@ pub struct Settings {
     pub realized_fx_gain_account_id: Option<i64>,
     #[serde(default)]
     pub realized_fx_loss_account_id: Option<i64>,
+    #[serde(default)]
+    pub supplier_advance_account_id: Option<i64>,
 }
 #[derive(Clone, Debug)]
 pub struct SettingsInput {

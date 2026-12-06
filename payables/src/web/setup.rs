@@ -410,6 +410,34 @@ impl Setup {
                 )?,
             ));
         }
+        let advance_account = s.and_then(|s| s.supplier_advance_account_id);
+        let mut advance_inline = self
+            .inline(
+                "supplier-advance-account",
+                "supplier_advance_account_id",
+                "Supplier advance account",
+                advance_account.map(|id| id.to_string()).unwrap_or_default(),
+                "settings",
+            )
+            .allow_empty();
+        advance_inline = if s.is_some() {
+            advance_inline
+                .hint("Default asset account debited when recording supplier prepayment advances.")
+        } else {
+            advance_inline
+                .readonly()
+                .hint("Choose the payable account first.")
+        };
+        items.push(fact_html(
+            "Supplier advance account",
+            self.account_editor(
+                "supplier-advance-account",
+                advance_inline,
+                "Supplier advance account",
+                advance_account,
+                &[AccountType::Asset],
+            )?,
+        ));
         let mut heading = render(SectionHeading {
             id: "payables-settings-heading",
             title: "Payable account and matching",
@@ -463,6 +491,21 @@ impl Setup {
                     .as_i64()
                     .map_or_else(|| "—".to_owned(), |a| self.account_label(a))
             };
+            let old_p = c["old_payable_account_id"].as_i64();
+            let new_p = c["new_payable_account_id"].as_i64();
+            let old_adv = c["old_supplier_advance_account_id"].as_i64();
+            let new_adv = c["new_supplier_advance_account_id"].as_i64();
+            let (from_text, to_text) = if old_p == new_p && old_adv != new_adv {
+                (
+                    format!("Advance: {}", account("old_supplier_advance_account_id")),
+                    format!("Advance: {}", account("new_supplier_advance_account_id")),
+                )
+            } else {
+                (
+                    account("old_payable_account_id"),
+                    account("new_payable_account_id"),
+                )
+            };
             rows.push(
                 row.slot(
                     "when",
@@ -472,8 +515,8 @@ impl Setup {
                         c["changed_at"].as_str().unwrap_or(""),
                     )?,
                 )
-                .cell("from", Cell::text(account("old_payable_account_id")))
-                .cell("to", Cell::text(account("new_payable_account_id")))
+                .cell("from", Cell::text(from_text))
+                .cell("to", Cell::text(to_text))
                 .cell("reason", Cell::text(c["reason"].as_str().unwrap_or("—")))
                 .cell("by", Cell::text(who(&people, c))),
             );
@@ -726,6 +769,9 @@ impl Setup {
             "price_tolerance" => ("price-tolerance", "Price tolerance"),
             "realized_fx_gain_account_id" => ("fx-gain-account", "Realized FX gain account"),
             "realized_fx_loss_account_id" => ("fx-loss-account", "Realized FX loss account"),
+            "supplier_advance_account_id" => {
+                ("supplier-advance-account", "Supplier advance account")
+            }
             _ => return Err(Error::Invalid),
         };
         let submitted = v["value"].as_str().ok_or(Error::Invalid)?.trim().to_owned();
@@ -754,12 +800,14 @@ impl Setup {
                 input["payable_account_id"] = json!(id);
                 self.account_label(id)
             }
-            "realized_fx_gain_account_id" | "realized_fx_loss_account_id" => {
+            "realized_fx_gain_account_id"
+            | "realized_fx_loss_account_id"
+            | "supplier_advance_account_id" => {
                 if submitted.is_empty() {
-                    let clear = if field == "realized_fx_gain_account_id" {
-                        "clear_realized_fx_gain_account"
-                    } else {
-                        "clear_realized_fx_loss_account"
+                    let clear = match field {
+                        "realized_fx_gain_account_id" => "clear_realized_fx_gain_account",
+                        "realized_fx_loss_account_id" => "clear_realized_fx_loss_account",
+                        _ => "clear_supplier_advance_account",
                     };
                     input[clear] = json!(true);
                     "Not set".into()

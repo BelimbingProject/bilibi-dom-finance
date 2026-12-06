@@ -148,6 +148,14 @@ impl Payables {
                 &[AccountType::Income, AccountType::Expense],
             )?;
         }
+        if let Some(id) = input.settings.supplier_advance_account_id {
+            account(
+                &accounts,
+                id,
+                "supplier_advance_account_id",
+                &[AccountType::Asset],
+            )?;
+        }
         tolerance(&input.settings.quantity_tolerance, "quantity_tolerance")?;
         tolerance(&input.settings.price_tolerance, "price_tolerance")?;
         let reason = optional(&input.reason, "reason", 500)?;
@@ -175,7 +183,7 @@ impl Payables {
             let mut changes=Vec::new();
             if let Some((id,_))=&previous {
                 let before=store::raw(sql,Table::Settings,tenant,company,*id).await?;
-                sql.execute("UPDATE finance_payables_settings SET payable_account_id=$4,quantity_tolerance_kind=$5,quantity_tolerance=$6,price_tolerance_kind=$7,price_tolerance=$8,realized_fx_gain_account_id=$9,realized_fx_loss_account_id=$10,updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,id,&next.payable_account_id,&next.quantity_tolerance.as_ref().map(|t|match t.kind {ToleranceKind::Percent=>"percent",ToleranceKind::Amount=>"amount"}),&next.quantity_tolerance.as_ref().map(|t|t.value),&next.price_tolerance.as_ref().map(|t|match t.kind {ToleranceKind::Percent=>"percent",ToleranceKind::Amount=>"amount"}),&next.price_tolerance.as_ref().map(|t|t.value),&next.realized_fx_gain_account_id,&next.realized_fx_loss_account_id]).await?;
+                sql.execute("UPDATE finance_payables_settings SET payable_account_id=$4,quantity_tolerance_kind=$5,quantity_tolerance=$6,price_tolerance_kind=$7,price_tolerance=$8,realized_fx_gain_account_id=$9,realized_fx_loss_account_id=$10,supplier_advance_account_id=$11,updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,id,&next.payable_account_id,&next.quantity_tolerance.as_ref().map(|t|match t.kind {ToleranceKind::Percent=>"percent",ToleranceKind::Amount=>"amount"}),&next.quantity_tolerance.as_ref().map(|t|t.value),&next.price_tolerance.as_ref().map(|t|match t.kind {ToleranceKind::Percent=>"percent",ToleranceKind::Amount=>"amount"}),&next.price_tolerance.as_ref().map(|t|t.value),&next.realized_fx_gain_account_id,&next.realized_fx_loss_account_id,&next.supplier_advance_account_id]).await?;
                 let after=store::raw(sql,Table::Settings,tenant,company,*id).await?;
                 changes.push(store::update_change(Table::Settings,*id,before,after));
             } else {
@@ -184,7 +192,7 @@ impl Payables {
             }
             let mut history=json!({"tenant_id":tenant,"company_id":company,"reason":reason,"changed_by_user_id":actor,"changed_by_impersonator_id":imp});
             let old=previous.as_ref().map(|(_,p)|store::settings_json(p)).unwrap_or(Value::Null);
-            for key in ["payable_account_id","quantity_tolerance_kind","quantity_tolerance","price_tolerance_kind","price_tolerance","realized_fx_gain_account_id","realized_fx_loss_account_id"] {
+            for key in ["payable_account_id","quantity_tolerance_kind","quantity_tolerance","price_tolerance_kind","price_tolerance","realized_fx_gain_account_id","realized_fx_loss_account_id","supplier_advance_account_id"] {
                 history[format!("old_{key}")]=old[key].clone();history[format!("new_{key}")]=values[key].clone();
             }
             changes.push(store::insert(sql,Table::SettingsChanges,history).await?.1);

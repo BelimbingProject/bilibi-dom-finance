@@ -252,6 +252,9 @@ impl Settings {
             Some(setup) if key == "realized_fx_loss_account_id" => {
                 setup.realized_fx_loss_account_id
             }
+            Some(setup) if key == "customer_deposit_account_id" => {
+                setup.customer_deposit_account_id
+            }
             Some(setup) => Some(setup.income_account_id),
             None => self.pending.get(key).copied(),
         }
@@ -521,6 +524,12 @@ impl Settings {
                     "Realized FX loss account",
                     "expense",
                     "Optional expense or income account debited when a foreign-currency settlement realizes an exchange loss.",
+                )?,
+                self.default_fact(
+                    "customer_deposit_account_id",
+                    "Customer deposit account",
+                    "liability",
+                    "Optional liability account credited when recording customer prepayment deposits.",
                 )?,
             ],
         })?);
@@ -802,6 +811,7 @@ impl Settings {
                         "cash_discount_account_id" => "Cash discount account",
                         "realized_fx_gain_account_id" => "Realized FX gain account",
                         "realized_fx_loss_account_id" => "Realized FX loss account",
+                        "customer_deposit_account_id" => "Customer deposit account",
                         _ => "Receivable account",
                     }),
                 )
@@ -859,6 +869,7 @@ impl Settings {
             Some("cash_discount_account_id") => "cash_discount_account_id",
             Some("realized_fx_gain_account_id") => "realized_fx_gain_account_id",
             Some("realized_fx_loss_account_id") => "realized_fx_loss_account_id",
+            Some("customer_deposit_account_id") => "customer_deposit_account_id",
             _ => return Err(Error::Invalid),
         };
         let label = match key {
@@ -866,6 +877,7 @@ impl Settings {
             "cash_discount_account_id" => "Cash discount account",
             "realized_fx_gain_account_id" => "Realized FX gain account",
             "realized_fx_loss_account_id" => "Realized FX loss account",
+            "customer_deposit_account_id" => "Customer deposit account",
             _ => "Default income account",
         };
         let submitted = v["value"].as_str().ok_or(Error::Invalid)?.trim().to_owned();
@@ -922,6 +934,9 @@ impl Settings {
         }
         if let Some(fx_loss) = self.pending.get("realized_fx_loss_account_id").copied() {
             payload["realized_fx_loss_account_id"] = json!(fx_loss);
+        }
+        if let Some(dep) = self.pending.get("customer_deposit_account_id").copied() {
+            payload["customer_deposit_account_id"] = json!(dep);
         }
         let written = self
             .pages

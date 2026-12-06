@@ -41,7 +41,9 @@ pub(super) fn failure(error: ReceivableError, children: &str) -> bilibi_agent_ap
         | ReceivableError::CashDiscountTermNotFound
         | ReceivableError::CustomerNotFound
         | ReceivableError::DocumentNotFound
-        | ReceivableError::PaymentNotFound => return E::NotFound,
+        | ReceivableError::PaymentNotFound
+        | ReceivableError::PrepaymentNotFound
+        | ReceivableError::PrepaymentAllocationNotFound => return E::NotFound,
         ReceivableError::Failed(error) | ReceivableError::Ledger(LedgerError::Failed(error)) => {
             return error.into();
         }
@@ -309,8 +311,14 @@ pub(super) fn decimal_text(value: &mut Value) {
                         | "functional_tax_total"
                         | "functional_total"
                         | "functional_settled_amount"
+                        | "functional_deposit_amount"
                         | "functional_outstanding"
                         | "functional_amount"
+                        | "remaining_amount"
+                        | "functional_remaining_amount"
+                        | "original_amount"
+                        | "total_functional_remaining"
+                        | "deposit_exchange_rate"
                         | "functional_discount_total"
                         | "functional_cash_received"
                         | "functional_discount_amount"

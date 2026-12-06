@@ -1,5 +1,7 @@
 //! Bilimbi Finance.Payables.Web at 4abfaf829321f8540581d833752a086b21b45ba9.
 //! Pages only compose shared components and call the authorized facade.
+mod advance;
+mod advances;
 mod aged;
 mod batch_form;
 mod bill;
@@ -64,6 +66,7 @@ bilibi_records::drop_target!(
 );
 const INDEX: &str = "/finance/payables/bills";
 const PAYMENTS: &str = "/finance/payables/payments";
+pub(crate) const ADVANCES: &str = "/finance/payables/advances";
 const NEW_PAYMENT: &str = "/finance/payables/payments/new";
 const AGED: &str = "/finance/payables/aged";
 const SETUP: &str = "/finance/payables/setup";
@@ -177,6 +180,12 @@ route!(
     "finance/payables.payment",
     "/finance/payables/payments/{id}",
     "payment",
+    VIEW
+);
+route!(
+    "finance/payables.advance",
+    "/finance/payables/advances/{id}",
+    "advance",
     VIEW
 );
 route!(
@@ -312,6 +321,7 @@ impl Page<Scope, Error> for Pages {
             "payments" => Some("Payments"),
             "payment_new" => Some("Request a payment"),
             "payment" => Some("Payment"),
+            "advance" => Some("Supplier advance"),
             "payment_batch" => Some("Payment batch"),
             "aged" => Some("Payables aging"),
             "setup" => Some("Payables settings"),
@@ -354,6 +364,12 @@ impl Page<Scope, Error> for Pages {
                 }
                 "payment" => {
                     let mut state = payment::Request::new(self.clone(), r.path, r.query)?;
+                    state.reload(r.db, scope).await?;
+                    state.open_requested(r.db, scope).await?;
+                    (state.body(r.db, scope).await?, state.title())
+                }
+                "advance" => {
+                    let mut state = advance::AdvancePage::new(self.clone(), r.path, r.query)?;
                     state.reload(r.db, scope).await?;
                     state.open_requested(r.db, scope).await?;
                     (state.body(r.db, scope).await?, state.title())
@@ -405,6 +421,7 @@ impl Page<Scope, Error> for Pages {
                 }
                 "payment_new" => Box::new(payment_form::PaymentForm::new(self.clone(), r.query)?),
                 "payment" => Box::new(payment::Request::new(self.clone(), r.path, r.query)?),
+                "advance" => Box::new(advance::AdvancePage::new(self.clone(), r.path, r.query)?),
                 "payment_batch" => Box::new(payment_batch::BatchPage::new(
                     self.clone(),
                     r.path,
@@ -456,6 +473,10 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("approve_payment", "finance.payables.payment.approve"),
         ("reject_payment", "finance.payables.payment.reject"),
         ("reverse_payment", "finance.payables.payment.reverse"),
+        ("save_advance", "finance.payables.prepayment.record"),
+        ("save_advance_allocation", "finance.payables.prepayment.allocate"),
+        ("reverse_advance", "finance.payables.prepayment.reverse"),
+        ("reverse_advance_allocation", "finance.payables.prepayment.allocation.reverse"),
         ("create_payment_batch", "finance.payables.payment_batch.create"),
         ("export_payment_batch", "finance.payables.payment_batch.export"),
         ("confirm_payment_batch", "finance.payables.payment_batch.confirm"),

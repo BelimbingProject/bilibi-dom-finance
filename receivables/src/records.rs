@@ -16,6 +16,8 @@ pub struct Setup {
     pub realized_fx_gain_account_id: Option<i64>,
     #[serde(default)]
     pub realized_fx_loss_account_id: Option<i64>,
+    #[serde(default)]
+    pub customer_deposit_account_id: Option<i64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupChange {
