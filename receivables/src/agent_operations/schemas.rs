@@ -48,6 +48,7 @@ pub(super) fn configure() -> Value {
             "realized_fx_gain_account_id": identifier(),
             "realized_fx_loss_account_id": identifier(),
             "customer_deposit_account_id": identifier(),
+            "auto_issue_delivery_invoices": boolean(),
             "invoice_layout": object(&[], json!({
                 "company_name": string(200),
                 "registration_number": string(100),

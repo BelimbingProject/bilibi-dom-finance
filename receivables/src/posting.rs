@@ -120,7 +120,11 @@ impl Receivables {
         let tenant = scope.tenant();
         if client
             .query_opt(
-                "SELECT 1 FROM finance_receivables_sales_orders WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 AND status='cancelled'",
+                "SELECT 1 FROM finance_receivables_sales_orders WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 AND status='cancelled' \
+                 UNION ALL \
+                 SELECT 1 FROM finance_receivables_sales_deliveries sd \
+                 JOIN finance_receivables_sales_orders o ON o.tenant_id=sd.tenant_id AND o.company_id=sd.company_id AND o.order_id=sd.order_id \
+                 WHERE sd.tenant_id=$1 AND sd.company_id=$2 AND sd.document_id=$3 AND o.status='cancelled'",
                 &[&tenant, &company, &id],
             )
             .await?

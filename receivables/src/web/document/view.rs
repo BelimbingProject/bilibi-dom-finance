@@ -307,6 +307,7 @@ impl Document {
         if d.kind == "invoice"
             && self.draft()
             && d.sales_order.is_none()
+            && d.sales_delivery.is_none()
             && self.fx_catalog.listed()
         {
             let mut field = f::inline(
@@ -437,6 +438,12 @@ impl Document {
         if let Some(order) = &d.sales_order {
             items.push(f::fact("Sales order", &order.order_number));
             if order.status == "cancelled" {
+                items.push(f::fact("Order status", "Cancelled — review this invoice."));
+            }
+        } else if let Some(delivery) = &d.sales_delivery {
+            items.push(f::fact("Sales order", &delivery.order_number));
+            items.push(f::fact("Delivery order", &delivery.delivery_number));
+            if delivery.order_status.as_deref() == Some("cancelled") {
                 items.push(f::fact("Order status", "Cancelled — review this invoice."));
             }
         }

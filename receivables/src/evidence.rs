@@ -61,6 +61,42 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "sales_delivery",
+        "finance_receivables_sales_deliveries",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "delivery_id",
+            "delivery_number",
+            "revision",
+            "order_id",
+            "order_number",
+            "order_revision",
+            "status",
+            "part_count",
+            "facts",
+            "issue_date",
+            "document_id",
+            "job_id",
+            "waiting_reason",
+            "attempted_at",
+        ],
+    ),
+    (
+        "sales_delivery_part",
+        "finance_receivables_sales_delivery_parts",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "sales_delivery_id",
+            "part_index",
+            "event_key",
+            "payload",
+        ],
+    ),
+    (
         "settlement",
         "finance_receivables_settlements",
         &[
@@ -423,6 +459,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "realized_fx_gain_account_id",
             "realized_fx_loss_account_id",
             "customer_deposit_account_id",
+            "auto_issue_delivery_invoices",
         ],
     ),
     (
@@ -693,6 +730,8 @@ impl Receivables {
             .map(|field| {
                 if dataset == "customer" && matches!(*field, "code" | "name") {
                     "NULL::text".into()
+                } else if dataset == "sales_delivery" && *field == "attempted_at" {
+                    format!("to_char(timezone('UTC',r.attempted_at),'{ISO}')")
                 } else {
                     column(field)
                 }

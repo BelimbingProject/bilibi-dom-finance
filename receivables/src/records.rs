@@ -18,6 +18,8 @@ pub struct Setup {
     pub realized_fx_loss_account_id: Option<i64>,
     #[serde(default)]
     pub customer_deposit_account_id: Option<i64>,
+    #[serde(default)]
+    pub auto_issue_delivery_invoices: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupChange {
@@ -99,6 +101,8 @@ pub struct TaxLine {
 pub struct Document {
     #[serde(default)]
     pub sales_order: Option<crate::SalesOrder>,
+    #[serde(default)]
+    pub sales_delivery: Option<crate::SalesDelivery>,
     #[serde(default)]
     pub settlements: Vec<serde_json::Value>,
     #[serde(default)]
@@ -182,6 +186,8 @@ pub struct Document {
 pub(crate) struct DocumentPageRow {
     #[serde(default)]
     pub sales_order: Option<crate::SalesOrder>,
+    #[serde(default)]
+    pub sales_delivery: Option<crate::SalesDelivery>,
     pub opening: bool,
     pub id: i64,
     pub kind: String,

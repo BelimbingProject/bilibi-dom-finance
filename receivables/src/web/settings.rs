@@ -12,6 +12,7 @@
 //! configured needs both accounts in one `setup.configure`, so the first
 //! choice is kept on the page (never persisted) until the second arrives.
 mod cash_discounts;
+mod delivery_invoicing;
 mod dialogs;
 
 use self::dialogs::Dialog;
@@ -795,6 +796,7 @@ impl Settings {
                 .cash_discounts
                 .section(&self.accounts, self.can_manage, &self.statuses)?,
         );
+        body.push(&delivery_invoicing::section(&self.setup, self.can_manage)?);
 
         let modal = self
             .switch_dialog()?
@@ -1213,6 +1215,19 @@ impl Settings {
                 );
             }
             "configure" => self.save_default(db, scope, credential, v).await?,
+            "toggle_auto_issue" => {
+                delivery_invoicing::toggle(
+                    db,
+                    &self.pages,
+                    scope,
+                    credential,
+                    self.can_manage,
+                    &self.setup,
+                    &mut self.flash,
+                    v,
+                )
+                .await?;
+            }
             "confirm_receivable" => self.confirm_receivable(db, scope, credential).await?,
             "cancel_receivable" => self.switching = None,
             "show_series" | "show_tax" => {

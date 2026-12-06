@@ -1359,7 +1359,7 @@ pub async fn run(
         "boundaries: due-today bucket zero; tax entry pins; competing settlements/reversals serialize; received-tax fractions stay unrounded"
     );
     let datasets = Receivables::evidence_datasets();
-    assert_eq!(datasets.len(), 27);
+    assert_eq!(datasets.len(), 29);
     for dataset in datasets {
         let mut after = None;
         let mut count = 0;
@@ -1404,6 +1404,8 @@ pub async fn run(
                         | "opening_item"
                         | "sales_order"
                         | "sales_order_part"
+                        | "sales_delivery"
+                        | "sales_delivery_part"
                         | "settlement"
                         | "prepayment"
                         | "prepayment_reversal"
