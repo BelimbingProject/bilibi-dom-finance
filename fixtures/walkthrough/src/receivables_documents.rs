@@ -1404,6 +1404,8 @@ pub async fn run(
                         | "opening_item"
                         | "sales_order"
                         | "sales_order_part"
+                        | "sales_delivery"
+                        | "sales_delivery_part"
                         | "settlement"
                         | "prepayment"
                         | "prepayment_reversal"

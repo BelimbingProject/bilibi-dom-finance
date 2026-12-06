@@ -23,6 +23,7 @@ pub(crate) const SETUPS: Table = Table {
         "realized_fx_gain_account_id",
         "realized_fx_loss_account_id",
         "customer_deposit_account_id",
+        "auto_issue_delivery_invoices",
         "invoice_layout",
     ],
     timestamps: true,

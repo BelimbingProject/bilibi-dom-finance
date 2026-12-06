@@ -88,6 +88,10 @@ impl Receivables {
                 layout_value[key] = value.clone();
             }
         }
+        if old.is_none() && data["auto_issue_delivery_invoices"].is_null() {
+            data["auto_issue_delivery_invoices"] = json!(false);
+        }
+        v::flag(&mut data, "auto_issue_delivery_invoices")?;
         let layout: crate::InvoiceLayout = serde_json::from_value(layout_value)
             .map_err(|_| invalid("invoice_layout", "is invalid"))?;
         for (field, text, limit) in [
@@ -218,7 +222,9 @@ impl Receivables {
             tx.mutate(move |sql| Box::pin(async move {
                 let mut changes = Vec::new();
                 let new = store::save(sql, SETUPS, tenant, company, old.clone(), data, &mut changes).await?;
-                for field in fields.into_iter().filter(|field| *field != "invoice_layout") {
+                for field in fields.into_iter().filter(|field| {
+                    !matches!(*field, "invoice_layout" | "auto_issue_delivery_invoices")
+                }) {
                     store::save(sql, HISTORY, tenant, company, None, json!({"field": field, "old_value": old.as_ref().map(|o| &o[field]), "new_value": new[field], "changed_by_user_id": actor, "changed_by_impersonator_id": impersonator}), &mut changes).await?;
                 }
                 Ok((new, changes))

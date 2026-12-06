@@ -222,7 +222,13 @@ pub(super) fn render(
             document
                 .sales_order
                 .as_ref()
-                .map(|order| order.order_number.as_str()),
+                .map(|order| order.order_number.as_str())
+                .or_else(|| {
+                    document
+                        .sales_delivery
+                        .as_ref()
+                        .map(|delivery| delivery.order_number.as_str())
+                }),
         ),
         ("letterhead", Some(letterhead.lines)),
         ("terms", Some(letterhead.terms)),

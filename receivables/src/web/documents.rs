@@ -32,15 +32,15 @@ use std::{
 };
 
 const SIZES: [u64; 3] = [25, 50, 100];
-static ORDER_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+static DELIVERY_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
-        param_prefix: "order_".into(),
+        param_prefix: "delivery_".into(),
         page_sizes: vec![25],
         omit_defaults: true,
         ..ListSpec::default()
     }
     .shared()
-    .expect("order invoice list")
+    .expect("delivery invoice list")
 });
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -101,11 +101,11 @@ pub(super) struct Documents {
     list: ListState,
     columns: ListColumns,
     documents: Vec<DocumentPageRow>,
-    orders: Vec<crate::SalesOrder>,
-    order_list: ListState,
-    order_total: u64,
-    order_columns: ListColumns,
-    order_errors: BTreeMap<i64, Errors>,
+    deliveries: Vec<crate::SalesDelivery>,
+    delivery_list: ListState,
+    delivery_total: u64,
+    delivery_columns: ListColumns,
+    delivery_errors: BTreeMap<i64, Errors>,
     customers: Vec<Customer>,
     series: Vec<Series>,
     figures: f::Figures,
@@ -162,19 +162,23 @@ impl Documents {
             columns: ListColumns::mount("receivables-invoices-table", columns)
                 .map_err(|_| Error::Internal)?,
             documents: vec![],
-            orders: vec![],
-            order_list: ListState::parse(query, ORDER_SPEC.clone()).map_err(|_| Error::Invalid)?,
-            order_total: 0,
-            order_columns: ListColumns::mount(
-                "receivables-order-invoices",
+            deliveries: vec![],
+            delivery_list: ListState::parse(query, DELIVERY_SPEC.clone())
+                .map_err(|_| Error::Invalid)?,
+            delivery_total: 0,
+            delivery_columns: ListColumns::mount(
+                "receivables-delivery-invoices",
                 vec![
-                    BuiltinColumn::new("number", "Order"),
+                    BuiltinColumn::new("delivery", "Delivery"),
+                    BuiltinColumn::new("order", "Order"),
+                    BuiltinColumn::new("currency", "Currency"),
+                    BuiltinColumn::new("date", "Delivered"),
                     BuiltinColumn::new("reason", "What needs attention"),
                     BuiltinColumn::new("action", ""),
                 ],
             )
             .map_err(|_| Error::Internal)?,
-            order_errors: BTreeMap::new(),
+            delivery_errors: BTreeMap::new(),
             customers: vec![],
             series: vec![],
             figures: f::Figures::default(),
@@ -213,7 +217,7 @@ impl Documents {
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.load_page(db, scope).await?;
-        self.load_orders(db, scope).await?;
+        self.load_deliveries(db, scope).await?;
         self.load_choices(db, scope).await
     }
 
@@ -554,7 +558,7 @@ impl Documents {
             ..Header::default()
         })?;
         body.push(&content);
-        body.push(&self.order_table()?);
+        body.push(&self.delivery_table()?);
         let modal = if let Some(opening) = &mut self.opening {
             Some(opening.body(db, scope).await?)
         } else if let Some(issuing) = &self.issuing {
@@ -587,23 +591,28 @@ impl Documents {
         let kind = v["type"].as_str().ok_or(Error::Invalid)?;
         // A message answers the action before it: it does not follow the
         // person into the next dialog or the next action.
-        if !matches!(kind, "clear-flash" | "grid" | "order_grid" | "draft_change") {
+        if !matches!(
+            kind,
+            "clear-flash" | "grid" | "delivery_grid" | "draft_change"
+        ) {
             self.flash.0 = None;
         }
         match kind {
-            "invoice_order" => {
-                redirect = self.invoice_order_event(db, scope, credential, v).await?;
+            "invoice_delivery" => {
+                redirect = self
+                    .invoice_delivery_event(db, scope, credential, v)
+                    .await?;
             }
-            "order_page" => {
-                self.order_list.put_page(v["page"].as_str());
-                self.load_orders(db, scope).await?;
+            "delivery_page" => {
+                self.delivery_list.put_page(v["page"].as_str());
+                self.load_deliveries(db, scope).await?;
             }
-            "order_filter" => {
-                self.order_list.apply_filters(
+            "delivery_filter" => {
+                self.delivery_list.apply_filters(
                     &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );
-                self.load_orders(db, scope).await?;
+                self.load_deliveries(db, scope).await?;
             }
             "clear-flash" => self.flash.dismiss(v),
             "filter" => {
@@ -617,8 +626,8 @@ impl Documents {
                 self.list.put_page(v["page"].as_str());
                 self.load_page(db, scope).await?;
             }
-            "order_grid" => {
-                self.order_columns.handle(
+            "delivery_grid" => {
+                self.delivery_columns.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );
@@ -654,7 +663,7 @@ impl Documents {
             html: self.body(db, scope).await?,
             query: {
                 let mut query = self.list.to_params();
-                query.extend(self.order_list.to_params());
+                query.extend(self.delivery_list.to_params());
                 query
             },
             redirect,
@@ -707,10 +716,10 @@ impl LiveState<Scope, Error> for Documents {
                 LiveInput::Params(values) => {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
-                    self.order_list =
-                        ListState::parse(values, ORDER_SPEC.clone()).map_err(|_| Error::Invalid)?;
+                    self.delivery_list = ListState::parse(values, DELIVERY_SPEC.clone())
+                        .map_err(|_| Error::Invalid)?;
                     self.load_page(r.db, r.scope).await?;
-                    self.load_orders(r.db, r.scope).await?;
+                    self.load_deliveries(r.db, r.scope).await?;
                 }
                 LiveInput::Event(_) => {}
             }
@@ -718,7 +727,7 @@ impl LiveState<Scope, Error> for Documents {
                 html: self.body(r.db, r.scope).await?,
                 query: {
                     let mut query = self.list.to_params();
-                    query.extend(self.order_list.to_params());
+                    query.extend(self.delivery_list.to_params());
                     query
                 },
                 ..LiveBody::default()

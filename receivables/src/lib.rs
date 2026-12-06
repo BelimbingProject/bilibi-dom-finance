@@ -6,6 +6,7 @@ mod cash_discounts;
 mod companies;
 mod configuration;
 mod contributions;
+mod deliveries;
 mod document_page;
 mod documents;
 mod evidence;
@@ -42,6 +43,7 @@ pub use contributions::{
     APPROVE_WRITE_OFFS, CAPABILITIES, ISSUE, MANAGE_CUSTOMERS, MANAGE_DOCUMENTS, MANAGE_SETUP,
     POST_PAYMENTS, SUBMIT_WRITE_OFFS, VIEW,
 };
+pub use deliveries::SalesDelivery;
 pub use evidence::EvidencePage;
 pub use fiscal::Fiscal;
 pub use orders::SalesOrder;
@@ -89,7 +91,8 @@ inventory::submit! {
             ("finance-receivables-016-cash-discount-term-required", include_str!("../migrations/016-cash-discount-term-required.sql")),
             ("finance-receivables-017-multi-currency", include_str!("../migrations/017-multi-currency.sql")),
             ("finance-receivables-018-line-dimensions", include_str!("../migrations/018-line-dimensions.sql")),
-            ("finance-receivables-019-prepayments", include_str!("../migrations/019-prepayments.sql"))],
+            ("finance-receivables-019-prepayments", include_str!("../migrations/019-prepayments.sql")),
+            ("finance-receivables-020-sales-deliveries", include_str!("../migrations/020-sales-deliveries.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,
@@ -113,7 +116,7 @@ inventory::submit! {
             Ok(receivables)
         }}, Service { id: mail::ENDING_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::EndingService(Arc::new(mail::MailEnded { receivables: services.get(SERVICE)? })))) }, Service { id: mail::SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(mail::SendInvoice { receivables: services.get(SERVICE)?, mailer: services.get(bilibi_mail::SERVICE)? })))) }, Service { id: orders::SWEEP_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(orders::InvoiceOrders {
             receivables: services.get(SERVICE)?, schedule: services.get("base/schedule.store")?, queue: services.get(bilibi_queue::SERVICE)?,
-        })))) }, Service { id: orders::JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(orders::InvoiceOrder { receivables: services.get(SERVICE)? })))) }, Service { id: pdf::FILES, factory: |services| Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(pdf::Downloads { receivables: services.get(SERVICE)? })))) }, Service { id: web::PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+        })))) }, Service { id: deliveries::DELIVERY_JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(deliveries::InvoiceDelivery { receivables: services.get(SERVICE)? })))) }, Service { id: pdf::FILES, factory: |services| Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(pdf::Downloads { receivables: services.get(SERVICE)? })))) }, Service { id: web::PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
             contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             plans: services.get("base/agent_api.plans")?,
             display: services.get("base/datetime.display")?,
