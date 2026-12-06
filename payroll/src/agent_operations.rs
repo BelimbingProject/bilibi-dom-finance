@@ -180,6 +180,37 @@ async fn can_read_view(
     }
 }
 
+fn hide_ledger_error(error: LedgerError, not_found: PayrollError, can_read: bool) -> PayrollError {
+    if can_read {
+        return ledger_error(error);
+    }
+    match error {
+        LedgerError::Unauthorized => PayrollError::Unauthorized,
+        LedgerError::CompanyNotFound => PayrollError::CompanyNotFound,
+        LedgerError::Failed(e) => PayrollError::Failed(e),
+        _ => not_found,
+    }
+}
+
+fn hide_payroll_error(
+    error: PayrollError,
+    not_found: PayrollError,
+    can_read: bool,
+) -> PayrollError {
+    if can_read {
+        return error;
+    }
+    match error {
+        PayrollError::Unauthorized
+        | PayrollError::CompanyNotFound
+        | PayrollError::Failed(_)
+        | PayrollError::Ledger(
+            LedgerError::Unauthorized | LedgerError::CompanyNotFound | LedgerError::Failed(_),
+        ) => error,
+        _ => not_found,
+    }
+}
+
 fn redact_ledger_preview(mut ledger: Value) -> Value {
     if let Some(bookkeeping) = ledger.get_mut("bookkeeping").and_then(Value::as_object_mut) {
         bookkeeping.remove("changed_by_user_id");
@@ -527,6 +558,14 @@ impl WriteHandler for SourcePost {
                 .map_err(|e| failure(write_refusal(e)))?;
             let can_read = can_read_view(tx_sql, scope, company).await?;
             let source_id = id(input, self.id_field()).map_err(failure)?;
+            if !can_read {
+                authorize(tx_sql, scope, company, bilibi_finance_ledger::POST_ENTRIES)
+                    .await
+                    .map_err(failure)?;
+                authorize(tx_sql, scope, company, bilibi_finance_ledger::VIEW)
+                    .await
+                    .map_err(failure)?;
+            }
             let doc = self
                 .load(service, tx_sql, scope, company, source_id, can_read)
                 .await
@@ -548,7 +587,7 @@ impl WriteHandler for SourcePost {
                     },
                 )
                 .await
-                .map_err(|e| failure(ledger_error(e)))?;
+                .map_err(|e| failure(hide_ledger_error(e, PayrollError::SourceNotFound, can_read)))?;
             let identity = prepared.document.source();
             let review = json!({
                 "company_id": company,
@@ -589,6 +628,14 @@ impl WriteHandler for SourcePost {
                 .map_err(|e| failure(write_refusal(e)))?;
             let can_read = can_read_view(tx.sql(), scope, company).await?;
             let source_id = id(input, self.id_field()).map_err(failure)?;
+            if !can_read {
+                authorize(tx.sql(), scope, company, bilibi_finance_ledger::POST_ENTRIES)
+                    .await
+                    .map_err(failure)?;
+                authorize(tx.sql(), scope, company, bilibi_finance_ledger::VIEW)
+                    .await
+                    .map_err(failure)?;
+            }
             let doc = self
                 .load(service, tx.sql(), scope, company, source_id, can_read)
                 .await
@@ -610,7 +657,7 @@ impl WriteHandler for SourcePost {
                     },
                 )
                 .await
-                .map_err(|e| failure(ledger_error(e)))?;
+                .map_err(|e| failure(hide_ledger_error(e, PayrollError::SourceNotFound, can_read)))?;
             let identity = prepared.document.source();
             let review = json!({
                 "company_id": company,
@@ -624,7 +671,7 @@ impl WriteHandler for SourcePost {
             let posting = service
                 .post_prepared_on(tx, scope, company, prepared)
                 .await
-                .map_err(failure)?;
+                .map_err(|e| failure(hide_payroll_error(e, PayrollError::SourceNotFound, can_read)))?;
             let posting = if can_read {
                 posting_view(&posting)
             } else {
@@ -667,6 +714,11 @@ impl WriteHandler for ReversePosting {
                 .map_err(failure)?
                 .expect("required reason");
             let entry_date = optional_date(input, "entry_date").map_err(failure)?;
+            if !can_read {
+                authorize(tx_sql, scope, company, bilibi_finance_ledger::POST_ENTRIES)
+                    .await
+                    .map_err(failure)?;
+            }
             let prepared = service
                 .prepare_reverse_on(
                     tx_sql, scope, company, posting_id, entry_date, &why, can_read,
@@ -684,7 +736,9 @@ impl WriteHandler for ReversePosting {
                     &prepared.ledger_reversal,
                 )
                 .await
-                .map_err(|e| failure(ledger_error(e)))?;
+                .map_err(|e| {
+                    failure(hide_ledger_error(e, PayrollError::PostingNotFound, can_read))
+                })?;
             let review = json!({
                 "company_id": company,
                 "posting_id": prepared.posting.id,
@@ -737,6 +791,16 @@ impl WriteHandler for ReversePosting {
                 .map_err(failure)?
                 .expect("required reason");
             let entry_date = optional_date(input, "entry_date").map_err(failure)?;
+            if !can_read {
+                authorize(
+                    tx.sql(),
+                    scope,
+                    company,
+                    bilibi_finance_ledger::POST_ENTRIES,
+                )
+                .await
+                .map_err(failure)?;
+            }
             let prepared = service
                 .prepare_reverse_on(
                     tx.sql(),
@@ -760,7 +824,9 @@ impl WriteHandler for ReversePosting {
                     &prepared.ledger_reversal,
                 )
                 .await
-                .map_err(|e| failure(ledger_error(e)))?;
+                .map_err(|e| {
+                    failure(hide_ledger_error(e, PayrollError::PostingNotFound, can_read))
+                })?;
             let review = json!({
                 "company_id": company,
                 "posting_id": prepared.posting.id,
@@ -782,7 +848,13 @@ impl WriteHandler for ReversePosting {
             let posting = service
                 .reverse_prepared_on(tx, scope, company, prepared)
                 .await
-                .map_err(failure)?;
+                .map_err(|e| {
+                    failure(hide_payroll_error(
+                        e,
+                        PayrollError::PostingNotFound,
+                        can_read,
+                    ))
+                })?;
             let posting = if can_read {
                 posting_view(&posting)
             } else {

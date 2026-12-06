@@ -162,51 +162,63 @@ impl Payroll {
         document: Document,
         can_read: bool,
     ) -> Result<PreparedPost> {
-        let identity = document.source();
-        if store::already_posted(client, scope.tenant(), company, identity.kind, identity.id)
-            .await?
-        {
-            return Err(if can_read {
-                PayrollError::AlreadyPosted
-            } else {
-                PayrollError::SourceNotFound
-            });
-        }
-        let document = match document {
-            Document::Run(run) => Document::Run(source::run(client, scope, company, run.id).await?),
-            other => other,
-        };
-        let settings: Settings = store::decode(
-            store::settings(client, scope.tenant(), company)
+        let result: Result<PreparedPost> = async {
+            let identity = document.source();
+            if store::already_posted(client, scope.tenant(), company, identity.kind, identity.id)
                 .await?
-                .ok_or_else(|| failed("payroll posting accounts not set"))?,
-        )?;
-        let mappings: Vec<Mapping> = store::mappings(client, scope.tenant(), company)
-            .await?
-            .into_iter()
-            .map(store::decode)
-            .collect::<Result<_>>()?;
-        let book = self.ledger.get_book_on(client, scope, company).await?;
-        if book.currency_code != document.currency() {
-            return Err(if can_read {
-                failed(format!(
+            {
+                return Err(PayrollError::AlreadyPosted);
+            }
+            let document = match document {
+                Document::Run(run) => {
+                    Document::Run(source::run(client, scope, company, run.id).await?)
+                }
+                other => other,
+            };
+            let settings: Settings = store::decode(
+                store::settings(client, scope.tenant(), company)
+                    .await?
+                    .ok_or_else(|| failed("payroll posting accounts not set"))?,
+            )?;
+            let mappings: Vec<Mapping> = store::mappings(client, scope.tenant(), company)
+                .await?
+                .into_iter()
+                .map(store::decode)
+                .collect::<Result<_>>()?;
+            let book = self.ledger.get_book_on(client, scope, company).await?;
+            if book.currency_code != document.currency() {
+                return Err(failed(format!(
                     "the book is kept in {}, the source in {}",
                     book.currency_code,
                     document.currency()
-                ))
-            } else {
-                PayrollError::SourceNotFound
-            });
+                )));
+            }
+            let entry = build(&document, &book, &settings, &mappings)?;
+            let total = total(&entry.lines, book.minor_units)?;
+            let owner = owner(&document.source());
+            Ok(PreparedPost {
+                document,
+                entry,
+                total,
+                owner,
+            })
         }
-        let entry = build(&document, &book, &settings, &mappings)?;
-        let total = total(&entry.lines, book.minor_units)?;
-        let owner = owner(&document.source());
-        Ok(PreparedPost {
-            document,
-            entry,
-            total,
-            owner,
-        })
+        .await;
+        match result {
+            Ok(prepared) => Ok(prepared),
+            Err(
+                error @ (PayrollError::Unauthorized
+                | PayrollError::CompanyNotFound
+                | PayrollError::Failed(_)
+                | PayrollError::Ledger(
+                    LedgerError::Unauthorized
+                        | LedgerError::CompanyNotFound
+                        | LedgerError::Failed(_),
+                )),
+            ) => Err(error),
+            Err(error) if can_read => Err(error),
+            Err(_) => Err(PayrollError::SourceNotFound),
+        }
     }
 
     pub(crate) async fn post_prepared_on(

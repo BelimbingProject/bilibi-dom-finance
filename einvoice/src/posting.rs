@@ -540,27 +540,15 @@ impl Einvoice {
                 let (new_entry, options) = self
                     .build_post_entry(sql, scope, company_id, &current)
                     .await
-                    .map_err(|refusal| match refusal {
-                        Refused::Final(msg) | Refused::Transient(msg) => {
-                            EinvoiceError::LedgerFollowUpFailed(msg)
-                        }
-                    })?;
+                    .map_err(|refusal| retry_refusal(refusal, can_read))?;
                 self.ledger
                     .preview_post_entry_on(sql, scope, company_id, &new_entry, &options)
                     .await
-                    .map_err(|e| match ledger_refusal(e) {
-                        Refused::Final(msg) | Refused::Transient(msg) => {
-                            EinvoiceError::LedgerFollowUpFailed(msg)
-                        }
-                    })?
+                    .map_err(|e| retry_refusal(ledger_refusal(e), can_read))?
             }
             Bridge::Reverse => {
                 let (entry_id, entry_owner, reversal) = Self::build_reverse_entry(&current, on)
-                    .map_err(|refusal| match refusal {
-                        Refused::Final(msg) | Refused::Transient(msg) => {
-                            EinvoiceError::LedgerFollowUpFailed(msg)
-                        }
-                    })?;
+                    .map_err(|refusal| retry_refusal(refusal, can_read))?;
                 self.ledger
                     .preview_reverse_owned_entry_on(
                         sql,
@@ -571,11 +559,7 @@ impl Einvoice {
                         &reversal,
                     )
                     .await
-                    .map_err(|e| match ledger_refusal(e) {
-                        Refused::Final(msg) | Refused::Transient(msg) => {
-                            EinvoiceError::LedgerFollowUpFailed(msg)
-                        }
-                    })?
+                    .map_err(|e| retry_refusal(ledger_refusal(e), can_read))?
             }
         };
         Ok(Some(PreparedRetry {
@@ -665,11 +649,7 @@ impl Einvoice {
                     .await
             }
         }
-        .map_err(|refusal| match refusal {
-            Refused::Final(msg) | Refused::Transient(msg) => {
-                EinvoiceError::LedgerFollowUpFailed(msg)
-            }
-        })?;
+        .map_err(|refusal| retry_refusal(refusal, can_read))?;
         let mut event = NewEvent::new(match bridge {
             Bridge::Post => "posted",
             Bridge::Reverse => "posting_reversed",
@@ -883,6 +863,18 @@ fn reference(current: &Recorded) -> String {
         current.document.code_number,
         current.document_uuid().unwrap_or_default()
     )
+}
+
+fn retry_refusal(refusal: Refused, can_read: bool) -> EinvoiceError {
+    if can_read {
+        match refusal {
+            Refused::Final(msg) | Refused::Transient(msg) => {
+                EinvoiceError::LedgerFollowUpFailed(msg)
+            }
+        }
+    } else {
+        EinvoiceError::DocumentNotFound
+    }
 }
 
 /// A ledger refusal is final; a database failure that may pass is not.

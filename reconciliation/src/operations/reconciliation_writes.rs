@@ -206,7 +206,7 @@ impl WriteHandler for CreateMatch {
                 .map_err(failure)?;
             let can_read = can_read_view(sql, s, company_id).await?;
             let (account, lines, items, note) = service
-                .prepare_match_on(sql, s, company_id, bank_account_id, &new)
+                .prepare_match_on(sql, s, company_id, bank_account_id, &new, can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({
@@ -247,7 +247,7 @@ impl WriteHandler for CreateMatch {
                 .map_err(failure)?;
             let can_read = can_read_view(tx.sql(), s, company_id).await?;
             let (account, lines, items, note) = service
-                .prepare_match_on(tx.sql(), s, company_id, bank_account_id, &new)
+                .prepare_match_on(tx.sql(), s, company_id, bank_account_id, &new, can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({
@@ -300,7 +300,7 @@ impl WriteHandler for OpenReconciliation {
                 .map_err(failure)?;
             let can_read = can_read_view(sql, s, company_id).await?;
             let (account, end_date, balance) = service
-                .prepare_open_reconciliation_on(sql, s, company_id, bank_account_id, &new)
+                .prepare_open_reconciliation_on(sql, s, company_id, bank_account_id, &new, can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({
@@ -340,7 +340,14 @@ impl WriteHandler for OpenReconciliation {
                 .map_err(failure)?;
             let can_read = can_read_view(tx.sql(), s, company_id).await?;
             let (account, end_date, balance) = service
-                .prepare_open_reconciliation_on(tx.sql(), s, company_id, bank_account_id, &new)
+                .prepare_open_reconciliation_on(
+                    tx.sql(),
+                    s,
+                    company_id,
+                    bank_account_id,
+                    &new,
+                    can_read,
+                )
                 .await
                 .map_err(failure)?;
             let review = json!({

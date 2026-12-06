@@ -1174,6 +1174,42 @@ impl Sst {
         input: &AdjustmentInput,
         can_read: bool,
     ) -> Result<Value> {
+        let key = input.box_key.trim();
+        let description = bilibi_ui::params::blank_to_none(input.description.as_deref());
+        let reference = bilibi_ui::params::blank_to_none(input.reference.as_deref());
+        let preloaded_book = if !can_read {
+            let mut errors = Vec::new();
+            if !TaxType::ALL
+                .iter()
+                .any(|t| form::boxes(*t).iter().any(|b| b.adjustable && b.key == key))
+            {
+                errors.push(FieldError::new(
+                    "box",
+                    "is not a box of this return a preparer adjusts",
+                ));
+            }
+            if description.is_none() {
+                errors.push(FieldError::new("description", "can't be blank"));
+            }
+            length("description", description.as_deref(), 500, &mut errors);
+            length("reference", reference.as_deref(), 100, &mut errors);
+            let book = self.ledger.get_book_on(sql, s, company).await?;
+            let minor_units = u32::from(book.minor_units.get());
+            for (field, raw) in [
+                ("taxable_amount", input.taxable_amount.as_deref()),
+                ("tax_amount", input.tax_amount.as_deref()),
+            ] {
+                if bilibi_ui::params::blank_to_none(raw).is_some() {
+                    let _ = adjustment_amount(field, raw, true, minor_units, &mut errors);
+                }
+            }
+            if !errors.is_empty() {
+                return Err(SstError::Invalid(errors));
+            }
+            Some(book)
+        } else {
+            None
+        };
         let loaded = load(sql, s, company, return_id).await?;
         match loaded.open() {
             Ok(()) => {}
@@ -1182,17 +1218,23 @@ impl Sst {
             }
             Err(error) => return Err(error),
         }
-        let key = input.box_key.trim();
         let found = form::boxes(loaded.tax_return.tax_type)
             .iter()
             .find(|b| b.adjustable && b.key == key);
         let Some(found) = found else {
-            return Err(SstError::Invalid(vec![FieldError::new(
-                "box",
-                "is not a box of this return a preparer adjusts",
-            )]));
+            return Err(if can_read {
+                SstError::Invalid(vec![FieldError::new(
+                    "box",
+                    "is not a box of this return a preparer adjusts",
+                )])
+            } else {
+                SstError::ReturnNotFound
+            });
         };
-        let book = self.ledger.get_book_on(sql, s, company).await?;
+        let book = match preloaded_book {
+            Some(book) => book,
+            None => self.ledger.get_book_on(sql, s, company).await?,
+        };
         let minor_units = u32::from(book.minor_units.get());
         let mut errors = Vec::new();
         let taxable = adjustment_amount(
@@ -1217,15 +1259,17 @@ impl Sst {
                 ));
             }
         }
-        let description = bilibi_ui::params::blank_to_none(input.description.as_deref());
-        let reference = bilibi_ui::params::blank_to_none(input.reference.as_deref());
         if description.is_none() {
             errors.push(FieldError::new("description", "can't be blank"));
         }
         length("description", description.as_deref(), 500, &mut errors);
         length("reference", reference.as_deref(), 100, &mut errors);
         if !errors.is_empty() {
-            return Err(SstError::Invalid(errors));
+            return Err(if can_read {
+                SstError::Invalid(errors)
+            } else {
+                SstError::ReturnNotFound
+            });
         }
         Ok(json!({
             "return_id": return_id,
@@ -1407,6 +1451,12 @@ impl Sst {
         id: i64,
         can_read: bool,
     ) -> Result<(Loaded, Figures)> {
+        if !can_read {
+            authorize(sql, s, company, bilibi_finance_ledger::VIEW).await?;
+            authorize(sql, s, company, bilibi_finance_receivables::VIEW).await?;
+            authorize(sql, s, company, bilibi_finance_payables::VIEW).await?;
+            self.ledger.get_book_on(sql, s, company).await?;
+        }
         let tenant = s.tenant();
         let loaded = load(sql, s, company, id).await?;
         match loaded.open() {

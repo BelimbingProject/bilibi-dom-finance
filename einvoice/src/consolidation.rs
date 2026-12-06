@@ -372,6 +372,23 @@ impl Einvoice {
         let month = request.month.first_of_month();
         let window = authority.consolidation_window(month);
         open(&window, now)?;
+        if !can_read {
+            match request.code_number.as_deref().map(str::trim) {
+                None | Some("") => {
+                    return Err(EinvoiceError::Invalid(vec![crate::FieldError::new(
+                        "code_number",
+                        "can't be blank",
+                    )]));
+                }
+                Some(code) if code.chars().count() > 50 => {
+                    return Err(EinvoiceError::Invalid(vec![crate::FieldError::new(
+                        "code_number",
+                        "should be at most 50 character(s)",
+                    )]));
+                }
+                Some(_) => {}
+            }
+        }
         let environment = self.environment(tx_sql, scope, company_id).await?;
         let (eligible, _refused) = candidates(
             tx_sql,
@@ -454,9 +471,11 @@ impl Einvoice {
             original: None,
             consolidated: true,
         };
-        let valid = draft
-            .validate(now, &authority, &context)
-            .map_err(EinvoiceError::Invalid)?;
+        let valid = match draft.validate(now, &authority, &context) {
+            Ok(valid) => valid,
+            Err(errors) if can_read => return Err(EinvoiceError::Invalid(errors)),
+            Err(_) => return Err(EinvoiceError::DocumentNotFound),
+        };
         if documents::code_number_taken(tx_sql, company_id, &environment, &valid.code_number)
             .await?
         {

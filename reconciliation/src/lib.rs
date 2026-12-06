@@ -1684,6 +1684,7 @@ impl Reconciliation {
         company_id: i64,
         bank_account_id: i64,
         new: &NewMatch,
+        can_read: bool,
     ) -> Result<(
         BankAccount,
         Vec<StatementLine>,
@@ -1691,12 +1692,24 @@ impl Reconciliation {
         Option<String>,
     )> {
         let tenant = scope.tenant();
+        let prechecked_note = if !can_read {
+            let note = matching::note(new.note.as_deref())
+                .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
+            matching::validate_selection(&new.statement_line_ids, &new.entry_ids)?;
+            authorize(sql, scope, company_id, bilibi_finance_ledger::VIEW).await?;
+            Some(note)
+        } else {
+            None
+        };
         let account = bank_accounts::find(sql, tenant, company_id, bank_account_id)
             .await?
             .ok_or(ReconciliationError::BankAccountNotFound)?;
-        let note = matching::note(new.note.as_deref())
-            .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
-        let (lines, items) = matching::prepare(
+        let note = match prechecked_note {
+            Some(note) => note,
+            None => matching::note(new.note.as_deref())
+                .map_err(|error| ReconciliationError::Invalid(vec![error]))?,
+        };
+        let (lines, items) = match matching::prepare(
             &self.ledger,
             sql,
             scope,
@@ -1705,7 +1718,17 @@ impl Reconciliation {
             &new.statement_line_ids,
             &new.entry_ids,
         )
-        .await?;
+        .await
+        {
+            Ok(found) => found,
+            Err(
+                error @ (ReconciliationError::Unauthorized
+                | ReconciliationError::CompanyNotFound
+                | ReconciliationError::Failed(_)),
+            ) => return Err(error),
+            Err(error) if can_read => return Err(error),
+            Err(_) => return Err(ReconciliationError::BankAccountNotFound),
+        };
         Ok((account, lines, items, note))
     }
 
@@ -1755,7 +1778,7 @@ impl Reconciliation {
             )
             .await?;
         let (account, lines, items, note) = self
-            .prepare_match_on(tx.sql(), scope, company_id, bank_account_id, new)
+            .prepare_match_on(tx.sql(), scope, company_id, bank_account_id, new, true)
             .await?;
         let recorded = self
             .record_match_on(&mut tx, scope, company_id, account.id, &lines, &items, note)
@@ -1997,15 +2020,46 @@ impl Reconciliation {
         company_id: i64,
         bank_account_id: i64,
         new: &NewReconciliation,
+        can_read: bool,
     ) -> Result<(BankAccount, Date, Money)> {
         let tenant = scope.tenant();
+        let book = if !can_read {
+            let max_units = bilibi_finance_ledger::MinorUnits::new(i64::from(
+                bilibi_finance_ledger::MinorUnits::MAX,
+            ))
+            .ok_or(Error::Internal)?;
+            let mut errors = Vec::new();
+            if new.end_date.is_none() {
+                errors.push(FieldError::new("end_date", "can't be blank"));
+            }
+            if new.statement_balance.trim().is_empty() {
+                errors.push(FieldError::new("statement_balance", "can't be blank"));
+            } else if let Err(error) = Money::parse(&new.statement_balance, max_units) {
+                if !matches!(error, bilibi_finance_ledger::MoneyError::TooFine(_)) {
+                    errors.push(FieldError::new("statement_balance", error.to_string()));
+                }
+            }
+            if !errors.is_empty() {
+                return Err(ReconciliationError::Invalid(errors));
+            }
+            Some(self.ledger.get_book_on(sql, scope, company_id).await?)
+        } else {
+            None
+        };
         let account = bank_accounts::find(sql, tenant, company_id, bank_account_id)
             .await?
             .ok_or(ReconciliationError::BankAccountNotFound)?;
         if !account.active {
-            return Err(ReconciliationError::BankAccountInactive);
+            return Err(if can_read {
+                ReconciliationError::BankAccountInactive
+            } else {
+                ReconciliationError::BankAccountNotFound
+            });
         }
-        let book = self.ledger.get_book_on(sql, scope, company_id).await?;
+        let book = match book {
+            Some(book) => book,
+            None => self.ledger.get_book_on(sql, scope, company_id).await?,
+        };
         let account_units = currency::minor_units_for(sql, &book, &account.currency_code)
             .await
             .map_err(ReconciliationError::Failed)?;
@@ -2020,6 +2074,7 @@ impl Reconciliation {
         }
         let (end_date, balance) = match opening {
             Ok(opening) if errors.is_empty() => opening,
+            _ if !can_read => return Err(ReconciliationError::BankAccountNotFound),
             _ => return Err(ReconciliationError::Invalid(errors)),
         };
         Ok((account, end_date, balance))
@@ -2069,7 +2124,7 @@ impl Reconciliation {
             )
             .await?;
         let (account, end_date, balance) = self
-            .prepare_open_reconciliation_on(tx.sql(), scope, company_id, bank_account_id, new)
+            .prepare_open_reconciliation_on(tx.sql(), scope, company_id, bank_account_id, new, true)
             .await?;
         let opened = self
             .open_reconciliation_on(&mut tx, scope, company_id, &account, end_date, balance)
@@ -2111,6 +2166,9 @@ impl Reconciliation {
     )> {
         let reason = matching::optional_text("reason", reason)
             .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
+        if !can_read {
+            self.ledger.get_book_on(sql, scope, company_id).await?;
+        }
         let tenant = scope.tenant();
         let open = reconciliations::find(sql, tenant, company_id, reconciliation_id)
             .await?

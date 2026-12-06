@@ -35,7 +35,9 @@ fn failure(error: AttachmentError) -> bilibi_agent_api::Error {
     use bilibi_agent_api::Error as E;
     match error {
         AttachmentError::Unauthorized => E::Forbidden,
-        AttachmentError::AttachmentNotFound | AttachmentError::CompanyNotFound => E::NotFound,
+        AttachmentError::AttachmentNotFound
+        | AttachmentError::CompanyNotFound
+        | AttachmentError::NotFound => E::NotFound,
         AttachmentError::Failed(error) => error.into(),
         AttachmentError::Invalid(errors) => {
             let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -229,8 +231,13 @@ impl WriteHandler for RetentionSet {
                 .await
                 .map_err(failure)?;
             let sql = sql(client)?;
+            let can_read = match crate::operations::authorize(sql, scope, company, VIEW).await {
+                Ok(()) => true,
+                Err(AttachmentError::Unauthorized) => false,
+                Err(error) => return Err(failure(error)),
+            };
             service
-                .prepare_retention(sql, scope, company, years, reason_of(input))
+                .prepare_retention(sql, scope, company, years, reason_of(input), can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({"company_id": company, "years": years, "reason": reason_of(input)});
@@ -251,8 +258,7 @@ impl WriteHandler for RetentionSet {
             let reason = reason_of(input);
             // Recheck before the fence, so a caller without the capability
             // is refused even when this step was not previewed.
-            service
-                .prepare_retention(tx.sql(), scope, company, years, reason)
+            crate::operations::authorize(tx.sql(), scope, company, MANAGE_RETENTION)
                 .await
                 .map_err(failure)?;
             crate::operations::lock_writable(tx, scope, company)
@@ -264,6 +270,10 @@ impl WriteHandler for RetentionSet {
                 Err(AttachmentError::Unauthorized) => false,
                 Err(error) => return Err(failure(error)),
             };
+            service
+                .prepare_retention(tx.sql(), scope, company, years, reason, can_read)
+                .await
+                .map_err(failure)?;
             let review = json!({"company_id": company, "years": years, "reason": reason});
             fence(tx.sql(), &review, true).await?;
             let record = service
