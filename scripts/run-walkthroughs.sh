@@ -58,6 +58,7 @@ WALKTHROUGHS=(
   'fixed-assets|fixed-assets|'
   'fixed-assets-runs|fixed-assets-runs|'
   'fixed-assets-ui|fixed-assets-ui|'
+  'inventory-accounting|inventory-accounting|'
   'opening-balances|opening-balances|'
   'order-invoices|order-invoices|absent'
   'party-code|party-code|'

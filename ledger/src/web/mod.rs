@@ -12,6 +12,7 @@ mod entry;
 mod exchange_rates;
 mod group;
 mod groups;
+mod inventory_postings;
 mod journal;
 mod journal_period;
 mod journals;
@@ -160,6 +161,16 @@ route!(
     "/finance/ledger/dimensions/{id}",
     "dimension"
 );
+route!(
+    "finance/ledger.inventory",
+    "/finance/ledger/inventory",
+    "inventory"
+);
+route!(
+    "finance/ledger.inventory_batch",
+    "/finance/ledger/inventory/batches/{id}",
+    "inventory_batch"
+);
 
 macro_rules! menu {
     ($id:literal, $label:literal, $path:literal, $order:literal) => {
@@ -237,6 +248,12 @@ menu!(
     "/finance/ledger/dimensions",
     15
 );
+menu!(
+    "finance.ledger.inventory",
+    "Inventory postings",
+    "/finance/ledger/inventory",
+    16
+);
 
 // Every write these pages make is a ledger contract (ADR 01).
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: MODULE, source: file!(), line: line!() }, &PageWrites {
@@ -301,6 +318,12 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("create_dimension_rule", "finance.ledger.dimension.rule.create"),
         ("update_dimension_rule", "finance.ledger.dimension.rule.update"),
         ("delete_dimension_rule", "finance.ledger.dimension.rule.delete"),
+        ("open_post", "finance.ledger.inventory.post"),
+        ("confirm_post", "finance.ledger.inventory.post"),
+        ("save_mapping", "finance.ledger.inventory.mapping.set"),
+        ("inline_mapping", "finance.ledger.inventory.mapping.set"),
+        ("ask_remove", "finance.ledger.inventory.mapping.remove"),
+        ("confirm_remove", "finance.ledger.inventory.mapping.remove"),
     ],
     pending: Pending::None,
 }) }
@@ -842,6 +865,10 @@ fn field_label(path: &str) -> String {
         "account_kind" => "Account type".into(),
         "account_code_from" => "From account code".into(),
         "account_code_to" => "To account code".into(),
+        "account_role" => "Inventory role".into(),
+        "counterpart_role" => "Counterpart role".into(),
+        "inventory_account_id" => "Inventory account".into(),
+        "counterpart_account_id" => "Counterpart account".into(),
         other => {
             let text = other.replace('_', " ");
             let mut chars = text.chars();
@@ -1120,6 +1147,9 @@ pub(crate) fn owner_page(module: &str, record: &str) -> Option<(String, &'static
         ("finance/receivables", "payment") => ("/finance/receivables/receipts", "receipt"),
         ("finance/payables", "document") => ("/finance/payables/bills", "bill"),
         ("finance/payables", "payment") => ("/finance/payables/payments", "payment"),
+        ("finance/ledger", "inventory_batch") => {
+            ("/finance/ledger/inventory/batches", "inventory batch")
+        }
         _ => return None,
     };
     Some((format!("{path}/{id}"), noun))
@@ -1187,6 +1217,7 @@ pub(crate) fn source_label(module: &str) -> String {
         "finance/fixed_assets" => "Fixed assets".into(),
         "finance/einvoice" => "E-invoicing".into(),
         "finance/sst" => "Tax return".into(),
+        "finance/ledger" => "Inventory".into(),
         other => other.rsplit('/').next().unwrap_or(other).replace('_', " "),
     }
 }
@@ -1223,6 +1254,8 @@ impl Page<Scope, Error> for Pages {
             "exchange_rates" => "Exchange rates",
             "dimensions" => "Analytical dimensions",
             "dimension" => "Analytical dimension",
+            "inventory" => "Inventory postings",
+            "inventory_batch" => "Inventory batch",
             _ => return None,
         })
     }
@@ -1294,6 +1327,12 @@ impl Pages {
             "dimension" => Box::new(dimensions::detail::DimensionDetail::new(
                 pages,
                 id_param(r.path)?,
+            )?),
+            "inventory" => Box::new(inventory_postings::InventoryPage::new(pages, r.query)?),
+            "inventory_batch" => Box::new(inventory_postings::BatchDetail::new(
+                pages,
+                id_param(r.path)?,
+                r.query,
             )?),
             _ => return Err(Error::NotFound),
         })

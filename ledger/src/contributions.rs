@@ -5,8 +5,8 @@
 //! `agent_operations.rs`; its pages and their menu items are in `web/`.
 use crate::MODULE;
 use bilibi_authz::{
-    CapabilityDefinition as C, EngagementRole, RoleDefinition, VocabularyContribution,
-    ENGAGEMENT_ROLES, VOCABULARY,
+    CapabilityDefinition as C, EngagementRole, RoleDefinition, SystemPrincipalDefinition,
+    VocabularyContribution, ENGAGEMENT_ROLES, VOCABULARY,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 
@@ -99,7 +99,15 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
         description: "Read-only access to one company's ledger, reports and source evidence for a named audit engagement. Payroll person-level detail needs the separate payroll evidence role.",
         grant_all: false, capabilities: &[VIEW],
     }],
-    system_principals: &[],
+    system_principals: &[SystemPrincipalDefinition {
+        name: crate::inventory_accounting::INVENTORY_PRINCIPAL,
+        capabilities: &[
+            bilibi_schedule::EXECUTE,
+            bilibi_schedule::TENANT_WORK,
+            VIEW,
+            POST_ENTRIES,
+        ],
+    }],
 }) }
 
 // The shared projection still checks each owner's visibility; this permission

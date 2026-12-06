@@ -23,6 +23,8 @@ pub(super) fn invalid(error: LedgerError) -> bilibi_agent_api::Error {
         | LedgerError::DimensionNotFound
         | LedgerError::DimensionValueNotFound
         | LedgerError::DimensionRuleNotFound
+        | LedgerError::InventoryMappingNotFound
+        | LedgerError::InventoryBatchNotFound
         | LedgerError::FiscalYearNotFound
         | LedgerError::PeriodNotFound
         | LedgerError::ExceptionNotFound => E::NotFound,
@@ -612,7 +614,26 @@ impl Write {
                 }
                 let reason = periods::reason(input["reason"].as_str(), required)
                     .map_err(LedgerError::Invalid)?;
-                json!({"before":p,"reason":reason,"approval_exception":matches!(self,Self::ReopenPeriod)})
+                let mut out = json!({"before":p,"reason":reason,"approval_exception":matches!(self,Self::ReopenPeriod)});
+                if matches!(self, Self::ClosePeriod) {
+                    let ym = format!("{:04}-{:02}", p.start_date.year(), p.start_date.month());
+                    let month_label = crate::dates::month(p.start_date);
+                    let preview =
+                        inventory_accounting::preview_period_on(client, scope, company, &ym)
+                            .await?;
+                    if !preview.batches.is_empty() {
+                        authorize_on(client, scope, company, POST_ENTRIES).await?;
+                    }
+                    if preview.held_count > 0 {
+                        return Err(LedgerError::UnpostedInventoryEvents {
+                            period: ym,
+                            count: preview.held_count,
+                            month_label,
+                        });
+                    }
+                    out["inventory_posting"] = json!(preview);
+                }
+                out
             }
             Self::CloseYear | Self::ReopenYear | Self::LockYear => {
                 self.review_year(client, scope, company, input).await?
@@ -677,7 +698,36 @@ impl Write {
                     .iter()
                     .find(|a| a.retained_earnings && a.active)
                     .ok_or(LedgerError::NoRetainedEarningsAccount)?;
-                let balances = periods::closing_balances(client, tenant, company, year).await?;
+                let mut inv_ready = 0_i64;
+                let mut inv_batches = 0_i64;
+                let mut inv_previews = Vec::new();
+                for p in year
+                    .periods
+                    .iter()
+                    .filter(|p| p.status == PeriodStatus::Open)
+                {
+                    let ym = format!("{:04}-{:02}", p.start_date.year(), p.start_date.month());
+                    let month_label = crate::dates::month(p.start_date);
+                    let preview =
+                        inventory_accounting::preview_period_on(client, scope, company, &ym)
+                            .await?;
+                    if preview.held_count > 0 {
+                        return Err(LedgerError::UnpostedInventoryEvents {
+                            period: ym,
+                            count: preview.held_count,
+                            month_label,
+                        });
+                    }
+                    inv_ready += preview.to_post_count;
+                    inv_batches += preview.batches.len() as i64;
+                    inv_previews.push(preview);
+                }
+                let balances = fold_inventory_closing_balances(
+                    periods::closing_balances(client, tenant, company, year).await?,
+                    &all,
+                    year,
+                    &inv_previews,
+                );
                 let closing = if balances.is_empty() {
                     None
                 } else {
@@ -705,7 +755,9 @@ impl Write {
                         .map_err(LedgerError::Invalid)?,
                     )
                 };
-                Ok(json!({"before":year,"retained_earnings":retained,"entry":closing}))
+                Ok(
+                    json!({"before":year,"retained_earnings":retained,"entry":closing,"inventory_posting":{"event_count":inv_ready,"batch_count":inv_batches}}),
+                )
             }
             _ => {
                 if year.status == YearStatus::Open {
@@ -784,6 +836,85 @@ pub(super) async fn fence(
         )
         .await?;
     Ok(())
+}
+
+fn fold_inventory_closing_balances(
+    existing: Vec<periods::ClosingBalance>,
+    accounts: &[Account],
+    year: &FiscalYear,
+    previews: &[inventory_accounting::InventoryPostPreview],
+) -> Vec<periods::ClosingBalance> {
+    let by_id: BTreeMap<i64, &Account> = accounts.iter().map(|a| (a.id, a)).collect();
+    let mut merged: BTreeMap<(i64, Vec<(i64, i64)>), rust_decimal::Decimal> = BTreeMap::new();
+    for b in existing {
+        let key = b
+            .dimensions
+            .iter()
+            .map(|d| (d.dimension_id, d.value_id))
+            .collect();
+        *merged.entry((b.account_id, key)).or_default() += b.net;
+    }
+    for preview in previews {
+        for batch in &preview.batches {
+            if batch.entry_date < year.start_date || batch.entry_date > year.end_date {
+                continue;
+            }
+            for line in &batch.lines {
+                let Some(acc) = by_id.get(&line.account_id) else {
+                    continue;
+                };
+                if !matches!(acc.account_type, AccountType::Income | AccountType::Expense) {
+                    continue;
+                }
+                let net = line.debit.amount() - line.credit.amount();
+                if net.is_zero() {
+                    continue;
+                }
+                let dims = match (line.dimension_id, line.dimension_value_id) {
+                    (Some(dim_id), Some(val_id)) => vec![(dim_id, val_id)],
+                    _ => Vec::new(),
+                };
+                *merged.entry((line.account_id, dims)).or_default() += net;
+            }
+        }
+    }
+    struct SortableBalance {
+        code: String,
+        dims: Vec<(i64, i64)>,
+        balance: periods::ClosingBalance,
+    }
+    let mut out: Vec<SortableBalance> = merged
+        .into_iter()
+        .filter(|(_, net)| !net.is_zero())
+        .map(|((account_id, dims), net)| {
+            let code = by_id
+                .get(&account_id)
+                .map_or_else(String::new, |a| a.code.clone());
+            let dimensions = dims
+                .iter()
+                .map(|&(dimension_id, value_id)| LineDimensionTag {
+                    dimension_id,
+                    value_id,
+                })
+                .collect();
+            SortableBalance {
+                code,
+                dims,
+                balance: periods::ClosingBalance {
+                    account_id,
+                    net,
+                    dimensions,
+                },
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.code
+            .cmp(&b.code)
+            .then_with(|| a.dims.len().cmp(&b.dims.len()))
+            .then_with(|| a.dims.cmp(&b.dims))
+    });
+    out.into_iter().map(|entry| entry.balance).collect()
 }
 
 impl WriteHandler for Write {

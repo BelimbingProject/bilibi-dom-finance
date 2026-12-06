@@ -162,10 +162,15 @@ impl Entry {
         if let Some(owner) = &entry.owner {
             match super::owner_page(&owner.module, &owner.record) {
                 Some((href, noun)) => {
-                    let mut body = Html::text(&format!(
-                        "Posted from {} {noun}. Correct it on the ",
-                        if noun.starts_with('i') { "an" } else { "a" }
-                    ));
+                    let intro = if noun == "inventory batch" {
+                        "Posted from an inventory batch. Inspect the ".to_owned()
+                    } else {
+                        format!(
+                            "Posted from {} {noun}. Correct it on the ",
+                            if noun.starts_with('i') { "an" } else { "a" }
+                        )
+                    };
+                    let mut body = Html::text(&intro);
                     body.push(&render(super::RecordLink {
                         href: &href,
                         label: noun,

@@ -91,6 +91,25 @@ pub(crate) enum Inactive<'a> {
 }
 
 impl ValidEntry {
+    /// Builds a valid owned entry directly from validated lines (used for
+    /// system-summarised postings such as inventory cost batches).
+    pub(crate) fn new_owned(
+        entry_date: Date,
+        description: String,
+        reference: Option<String>,
+        owner: EntryOwner,
+        lines: Vec<ValidLine>,
+    ) -> Self {
+        Self {
+            entry_date,
+            description,
+            reference,
+            owner: Some(owner),
+            reverses_entry_id: None,
+            lines,
+        }
+    }
+
     /// Marks the entry as the reversal of `original`, carrying its owner.
     pub(crate) fn reversing(mut self, original: &Entry) -> Self {
         self.reverses_entry_id = Some(original.id);

@@ -185,6 +185,7 @@ pub(super) struct Years {
     pick: Pick,
     choice: Option<Chosen>,
     opening: Option<Opening>,
+    inventory_hold: Option<(i64, String)>,
 }
 
 impl Years {
@@ -203,6 +204,7 @@ impl Years {
             },
             choice: None,
             opening: None,
+            inventory_hold: None,
         })
     }
 
@@ -313,6 +315,23 @@ impl Years {
             body.push(&no_company("ledger-years-no-company")?);
         } else {
             body.push(&self.filter(scope, &companies, &listed)?);
+            if let Some((hold_company, hold_msg)) = &self.inventory_hold {
+                let mut hold_body = Html::text(hold_msg);
+                if Pages::company(scope) == Some(*hold_company) {
+                    hold_body.push(&Html::text(" "));
+                    hold_body.push(&render(bilibi_ui::ActionLink {
+                        href: "/finance/ledger/inventory?tab=events",
+                        body: Html::text("Go to inventory postings"),
+                        ..bilibi_ui::ActionLink::default()
+                    })?);
+                }
+                body.push(&render(Alert {
+                    id: "ledger-years-inventory-hold",
+                    kind: StatusKind::Error,
+                    class: "mb-3",
+                    body: hold_body,
+                })?);
+            }
             if allowed.open && !listed.is_empty() {
                 actions.push(&render(CreateButton {
                     noun: "Fiscal year",
@@ -884,10 +903,7 @@ impl Years {
         let (consequence, detail, confirm, working) = match choice.kind {
             Kind::ClosePeriod => (
                 format!("Close {}?", choice.label),
-                format!(
-                    "No one can add or change entries dated in {} until someone reopens it.",
-                    choice.month
-                ),
+                close_period_detail(&choice.month, choice.review.as_ref()),
                 format!("Close {}", choice.month),
                 "Closing…",
             ),
@@ -1014,6 +1030,7 @@ impl Years {
             notice: String::new(),
         };
         if !kind.needs_reason() {
+            self.inventory_hold = None;
             match self
                 .pages
                 .review_in(
@@ -1029,7 +1046,12 @@ impl Years {
             {
                 Ok(review) => choice.review = Some(review),
                 Err(failure) => {
-                    self.flash.error(failure.text(&choice.label));
+                    let msg = failure.text(&choice.label);
+                    if msg.contains("unposted inventory") {
+                        self.inventory_hold = Some((company.id, choice.say(msg)));
+                    } else {
+                        self.flash.error(choice.say(msg));
+                    }
                     return Ok(());
                 }
             }
@@ -1073,7 +1095,14 @@ impl Years {
                     _ => format!("The fiscal year {label} is locked for good."),
                 }));
             }
-            Err(failure) => self.flash.error(choice.say(failure.text(&choice.label))),
+            Err(failure) => {
+                let msg = failure.text(&choice.label);
+                if msg.contains("unposted inventory") {
+                    self.inventory_hold = Some((choice.company, choice.say(msg)));
+                } else {
+                    self.flash.error(choice.say(msg));
+                }
+            }
         }
         Ok(())
     }
@@ -1436,14 +1465,41 @@ fn review_detail(review: &Review) -> String {
     }
 }
 
+fn close_period_detail(month: &str, review: Option<&Review>) -> String {
+    let base =
+        format!("No one can add or change entries dated in {month} until someone reopens it.");
+    let ready = review
+        .and_then(|r| r.facts["inventory_posting"]["to_post_count"].as_i64())
+        .unwrap_or(0);
+    if ready > 0 {
+        format!(
+            "{base} Closing also posts {ready} ready inventory {} into summarised journal entries.",
+            if ready == 1 { "event" } else { "events" }
+        )
+    } else {
+        base
+    }
+}
+
 fn close_year_detail(review: Option<&Review>) -> String {
     let base = "Any month still open closes with it, and no one can add or change entries dated in the year until someone reopens it.";
+    let inv_ready = review
+        .and_then(|r| r.facts["inventory_posting"]["event_count"].as_i64())
+        .unwrap_or(0);
+    let inv_note = if inv_ready > 0 {
+        format!(
+            " Closing also posts {inv_ready} ready inventory {}.",
+            if inv_ready == 1 { "event" } else { "events" }
+        )
+    } else {
+        String::new()
+    };
     let entry = review.map(|r| &r.facts["entry"]).filter(|e| !e.is_null());
     match entry.and_then(|e| e["lines"].as_array()).map(Vec::len) {
         Some(lines) => format!(
-            "{base} Closing also posts one closing entry of {lines} lines that moves income and expenses into retained earnings."
+            "{base}{inv_note} Closing also posts one closing entry of {lines} lines that moves income and expenses into retained earnings."
         ),
-        None => format!("{base} Nothing is posted: the year has no income or expense to move."),
+        None => format!("{base}{inv_note} Nothing is posted to retained earnings: the year has no income or expense to move."),
     }
 }
 
