@@ -14,7 +14,7 @@ CREATE TABLE finance_receivables_sales_deliveries (
     order_id bigint NOT NULL CHECK (order_id > 0),
     order_number text NOT NULL,
     order_revision bigint NOT NULL CHECK (order_revision > 0),
-    status text NOT NULL CHECK (status IN ('delivered', 'cancelled')),
+    status text NOT NULL CHECK (status = 'delivered'),
     part_count integer NOT NULL CHECK (part_count BETWEEN 1 AND 100),
     facts jsonb NOT NULL,
     issue_date date NOT NULL,
@@ -58,7 +58,7 @@ BEGIN
        OR NEW.order_revision <> OLD.order_revision OR NEW.facts <> OLD.facts
        OR NEW.part_count <> OLD.part_count OR NEW.issue_date <> OLD.issue_date
        OR (OLD.document_id IS NOT NULL AND NEW.document_id IS DISTINCT FROM OLD.document_id)
-       OR NEW.revision < OLD.revision OR (OLD.status = 'cancelled' AND NEW.status <> 'cancelled') THEN
+       OR NEW.revision < OLD.revision THEN
         RAISE EXCEPTION 'sales delivery source is permanent' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;

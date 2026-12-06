@@ -125,7 +125,7 @@ struct OrderHeaderSnapshot {
     #[serde(default)]
     exchange_rate: Option<Value>,
     #[serde(default)]
-    rate_type: Option<String>,
+    rate_type: Option<Value>,
     lines: Vec<OrderLineSnapshot>,
 }
 
@@ -151,7 +151,7 @@ fn delivery_snapshot(payload: &Value) -> bilibi_database::Result<DeliverySnapsho
         || s.customer_id <= 0
         || s.revision <= 0
         || !matches!(s.customer_kind.as_str(), "company" | "person")
-        || !matches!(s.status.as_str(), "delivered" | "cancelled")
+        || s.status != "delivered"
         || !(1..=100).contains(&s.part_count)
         || !(1..=s.part_count).contains(&s.part_index)
         || s.lines.len() != 1
@@ -201,7 +201,7 @@ impl Subscribe for Deliveries {
     ) -> SubscriberFuture<'a> {
         Box::pin(async move {
             let s = delivery_snapshot(&event.payload)?;
-            if event.version != 1 || event.tenant != scope.tenant() || s.status != "delivered" {
+            if event.version != 1 || event.tenant != scope.tenant() {
                 return Err(Error::Invalid);
             }
             // Core owns the party code; strip customer_code from the stored copy.
@@ -459,9 +459,6 @@ impl Receivables {
             })?;
         if row["document_id"].is_number() {
             return Ok(json!({"delivery": row}));
-        }
-        if row["status"] != "delivered" {
-            return Err(invalid("sales_delivery_id", "the delivery was cancelled"));
         }
         let parts = client
             .query(
@@ -726,25 +723,24 @@ impl Receivables {
             (Some(json!({"customer": p.after, "target": p.target})), None)
         };
 
-        let explicit_rate = crate::fx::parse_exchange_rate(
-            attrs
-                .get("exchange_rate")
-                .filter(|v| !v.is_null())
-                .or(order_head.exchange_rate.as_ref()),
-            "exchange_rate",
-        )?;
-        let explicit_rate_type = crate::fx::parse_rate_type(attrs.get("rate_type"), "rate_type")?
-            .or_else(|| {
-                if explicit_rate.is_none() {
-                    order_head
-                        .rate_type
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|s| s.trim().to_ascii_lowercase())
-                } else {
-                    None
-                }
-            });
+        let parsed_rate =
+            crate::fx::parse_exchange_rate(attrs.get("exchange_rate"), "exchange_rate")?;
+        let parsed_rate_type = crate::fx::parse_rate_type(attrs.get("rate_type"), "rate_type")?;
+        let (explicit_rate, explicit_rate_type) = if parsed_rate.is_some()
+            || parsed_rate_type.is_some()
+        {
+            (parsed_rate, parsed_rate_type)
+        } else {
+            let order_rate =
+                crate::fx::parse_exchange_rate(order_head.exchange_rate.as_ref(), "exchange_rate")?;
+            let order_rate_type =
+                crate::fx::parse_rate_type(order_head.rate_type.as_ref(), "rate_type")?;
+            if order_rate.is_some() {
+                (order_rate, None)
+            } else {
+                (None, order_rate_type)
+            }
+        };
         let issue = row["issue_date"].as_str().ok_or(Error::Internal)?;
         let issue_date: Date = issue
             .parse()
@@ -1023,7 +1019,7 @@ impl InvoiceDelivery {
                         .map(|f| f.message.as_str())
                         .collect::<Vec<_>>()
                         .join("; "),
-                    R::Unauthorized => {
+                    R::Unauthorized | R::Ledger(LedgerError::Unauthorized) => {
                         "Grant the order worker permission to prepare invoices, create customers, and (when auto-issuing) issue invoices and post to the ledger."
                             .into()
                     }
