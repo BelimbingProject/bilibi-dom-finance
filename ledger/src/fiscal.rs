@@ -5,14 +5,17 @@
 //!
 //! - a module that posts sales documents (`finance/receivables`) contributes
 //!   a [`FiscalSources`] reader: what one posted record says (its party, its
-//!   lines, the entry it posted), for the module that issues fiscal documents;
+//!   lines, the entry it posted) and posted settlement adjustments, for the
+//!   module that issues fiscal documents;
 //! - a module that issues fiscal documents (`finance/einvoice`) contributes a
-//!   [`FiscalDocuments`] reader: where each record's fiscal document stands
-//!   and the address that starts one, for the record's own list and page.
+//!   [`FiscalDocuments`] reader: where each record's fiscal document stands,
+//!   the address that starts one, and previewing or idempotently staging
+//!   settlement adjustment notes inside the caller's audited transaction.
 //!
 //! Each reader works on the connection it is handed and authorizes the person
 //! itself with its own capability: a person who may not view the other side
-//! gets nothing, never a refusal.
+//! gets nothing, never a refusal, and staging skips ineligible or
+//! unauthorized adjustments without failing the caller.
 use crate::MODULE;
 use bilibi_agent_api::OperationClient;
 use bilibi_module_registry::{Catalog, Consumer, Entry, RegistryError};
