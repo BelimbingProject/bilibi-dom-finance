@@ -774,6 +774,22 @@ impl Detail {
                     value: made_for,
                 });
             }
+            if let Some(orig_id) = d.document.original_document_id {
+                let label = d
+                    .document
+                    .details
+                    .original_code_number
+                    .as_deref()
+                    .unwrap_or("Open original");
+                facts.push(Fact {
+                    title: "Original e-invoice",
+                    id: "einvoice-document-original",
+                    value: render(SourceRecordLink {
+                        href: &format!("{ADDRESS}/{orig_id}"),
+                        name: label,
+                    })?,
+                });
+            }
             view.authority = render(Facts {
                 id: "einvoice-document-authority-facts",
                 items: facts,

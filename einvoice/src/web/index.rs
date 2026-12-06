@@ -2,11 +2,14 @@
 use super::new_document::{NewDocument, Outcome, EVENT};
 use super::*;
 use crate::{DocumentPage, DocumentQuery};
+use bilibi_agent_api::page::Call;
 use bilibi_finance_ledger::FiscalStart;
 use bilibi_ui::{
-    params, BuiltinColumn, Choice, CreateButton, EmptyState, Filter, FilterToolbar, ListSpec,
-    ListState, PageCounts, Pagination, RecordLink, TableEmpty, ToolbarControl,
+    params, Alert, BuiltinColumn, Button, Choice, CreateButton, EmptyState, Filter, FilterToolbar,
+    FlashMap, ListSpec, ListState, PageCounts, Pagination, RecordLink, StatusKind, TableEmpty,
+    ToolbarControl, NO_FLASH,
 };
+use serde_json::json;
 use std::{collections::HashMap, sync::LazyLock};
 
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
@@ -61,17 +64,22 @@ pub(super) struct Index {
     requested: Option<(String, String)>,
     /// The New e-invoice dialog, while it is open.
     new: Option<NewDocument>,
+    /// Number of pending cash-discount settlement notes ready to stage.
+    pending_settlement_notes: usize,
+    flash: Option<(StatusKind, String)>,
 }
 #[derive(Template)]
 #[template(path = "documents.html")]
-struct View {
+struct View<'a> {
     title_actions: Html,
     actions: Html,
     toolbar: Html,
+    settlement_banner: Html,
     table: Html,
     pagination: Html,
     unavailable: bool,
     dialog: Html,
+    flash: FlashMap<'a>,
 }
 
 /// The header's buttons to the two other document views.
@@ -135,6 +143,8 @@ impl Index {
             framed,
             requested: FiscalStart::read(query),
             new: None,
+            pending_settlement_notes: 0,
+            flash: None,
         })
     }
     /// Opens the New e-invoice dialog for the document the address names.
@@ -158,7 +168,7 @@ impl Index {
                 .allowed(db, scope, bilibi_finance_ledger::VIEW)
                 .await?)
     }
-    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         let query = DocumentQuery {
             search: self.list.search.clone(),
             status: self.list.filters["status"].clone(),
@@ -181,6 +191,27 @@ impl Index {
             Err(EinvoiceError::Failed(error)) => return Err(error),
             Err(_) => None,
         };
+        self.pending_settlement_notes =
+            if self.documents.is_some() && self.pages.allowed(db, scope, crate::ISSUE).await? {
+                self.pages
+                    .read(
+                        db,
+                        scope,
+                        "finance.einvoice.settlement_note.list",
+                        json!({"pending_only": true}),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|v| v["records"].as_array().cloned())
+                    .map(|rows| {
+                        rows.iter()
+                            .filter(|row| row["ready"] == json!(true))
+                            .count()
+                    })
+                    .unwrap_or(0)
+            } else {
+                0
+            };
         self.columns.load(
             self.documents
                 .as_ref()
@@ -368,6 +399,40 @@ impl Index {
                 ..CreateButton::default()
             })?);
         }
+        let mut flash = NO_FLASH;
+        if let Some((kind, message)) = &self.flash {
+            match kind {
+                StatusKind::Success => flash.success = message,
+                StatusKind::Info => flash.info = message,
+                _ => flash.error = message,
+            }
+        }
+        let settlement_banner = if self.pending_settlement_notes > 0 {
+            let n = self.pending_settlement_notes;
+            let words = if n == 1 {
+                "1 cash-discount e-invoice note is ready to stage.".to_owned()
+            } else {
+                format!("{n} cash-discount e-invoice notes are ready to stage.")
+            };
+            let mut body = Html::text(&words);
+            body.push(&Html::text(" "));
+            body.push(&render(Button {
+                id: "einvoice-stage-settlement-notes",
+                event: "stage_settlement_notes",
+                button_type: "button",
+                working: "Staging…",
+                body: Html::text("Stage cash-discount notes"),
+                ..Button::default()
+            })?);
+            render(Alert {
+                id: "einvoice-pending-settlement-notes",
+                kind: StatusKind::Info,
+                class: "mt-4",
+                body,
+            })?
+        } else {
+            Html::EMPTY
+        };
         View {
             dialog: match &self.new {
                 Some(dialog) => dialog.dialog()?,
@@ -376,9 +441,11 @@ impl Index {
             title_actions: bilibi_ui::Html::EMPTY,
             actions,
             toolbar: render(toolbar)?,
+            settlement_banner,
             table: render(grid)?,
             pagination,
             unavailable: self.documents.is_none(),
+            flash,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -402,6 +469,74 @@ impl LiveState<Scope, Error> for Index {
                 }
                 LiveInput::Event(value) => {
                     match value.get("type").and_then(serde_json::Value::as_str) {
+                        Some("clear-flash") => {
+                            messages::clear_flash(&mut self.flash, value);
+                            false
+                        }
+                        Some("stage_settlement_notes") => {
+                            let call = Call {
+                                scope: request.scope,
+                                credential: request.credential,
+                                service: PAGES,
+                                event: "stage_settlement_notes",
+                                contract: "finance.einvoice.settlement_note.stage",
+                            };
+                            match self
+                                .pages
+                                .contracts
+                                .submit(
+                                    request.db,
+                                    &call,
+                                    json!({"company_id": company(request.scope)?}),
+                                )
+                                .await
+                            {
+                                Ok(answer) => {
+                                    let created = answer["result"]["record"]["staged"]
+                                        .as_array()
+                                        .map(|rows| {
+                                            rows.iter()
+                                                .filter(|r| r["created"] == json!(true))
+                                                .count()
+                                        })
+                                        .unwrap_or(0);
+                                    self.flash = Some(if created == 1 {
+                                        (
+                                            StatusKind::Success,
+                                            "Staged 1 cash-discount e-invoice note.".into(),
+                                        )
+                                    } else if created > 1 {
+                                        (
+                                            StatusKind::Success,
+                                            format!(
+                                                "Staged {created} cash-discount e-invoice notes."
+                                            ),
+                                        )
+                                    } else {
+                                        (
+                                            StatusKind::Info,
+                                            "All eligible cash-discount e-invoice notes are already staged."
+                                                .into(),
+                                        )
+                                    });
+                                }
+                                Err(bilibi_agent_api::Error::Forbidden) => {
+                                    self.flash = Some((
+                                        StatusKind::Error,
+                                        "You do not have permission to do that.".into(),
+                                    ));
+                                }
+                                Err(bilibi_agent_api::Error::Backend(err)) => return Err(err),
+                                Err(_) => {
+                                    self.flash = Some((
+                                        StatusKind::Error,
+                                        "Nothing was changed. Reload the page and try again."
+                                            .into(),
+                                    ));
+                                }
+                            }
+                            true
+                        }
                         Some("new_einvoice") => {
                             self.new = if self.can_start(request.db, request.scope).await? {
                                 Some(

@@ -308,6 +308,10 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         (new_document::EVENT, new_document::ISSUE),
         (new_document::EVENT, new_document::SUBMIT),
         ("submit", new_document::SUBMIT),
+        (
+            "stage_settlement_notes",
+            "finance.einvoice.settlement_note.stage",
+        ),
     ],
     pending: bilibi_module_registry::contributions::Pending::Multiple(&[
         bilibi_module_registry::contributions::Pending::Temporary {

@@ -462,6 +462,14 @@ pub trait Authority {
     /// corrects one when `credit_note`.
     fn source_document_type(&self, credit_note: bool) -> &'static str;
 
+    /// The document type of a settlement adjustment note: credit note when
+    /// `!debit`, debit note when `debit`.
+    fn adjustment_document_type(&self, debit: bool) -> &'static str;
+
+    /// The fallback classification code for a settlement adjustment line when
+    /// the original invoice's lines have mixed or retired codes.
+    fn adjustment_classification_code(&self) -> &'static str;
+
     /// The kinds of registration number a party carries, each with the name
     /// a person reads.
     fn registration_types(&self) -> Vec<(&'static str, &'static str)>;

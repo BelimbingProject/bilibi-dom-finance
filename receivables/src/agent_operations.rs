@@ -264,7 +264,11 @@ impl Write {
                         &p.reversal,
                     )
                     .await?;
-                json!({"before":p.before,"after":p.after,"posting":posting})
+                let mut changes = json!({"before":p.before,"after":p.after,"posting":posting});
+                if !p.fiscal_notes.is_empty() {
+                    changes["fiscal_notes"] = json!(p.fiscal_notes);
+                }
+                changes
             }
         };
         let mut review = json!({"company_id":company,"summary":self.summary(),"changes":changes});
@@ -603,7 +607,11 @@ impl ReadHandler for Read {
                     },
                     Self::DocumentPage => crate::document_page::page(client, service, scope, company, input).await?,
                     Self::DocumentSummary => crate::document_page::summary(client, tenant, company, input).await?,
-                    Self::Payment => json!(posting::read_payment(client,tenant,company,id(input,"payment_id")?).await?),
+                    Self::Payment => {
+                        let mut payment = posting::read_payment(client,tenant,company,id(input,"payment_id")?).await?;
+                        service.payment_fiscal_on(client, scope, company, &mut payment).await?;
+                        json!(payment)
+                    },
                     Self::History | Self::Documents | Self::Payments => {
                         let customer = input["customer_id"].as_i64();
                         let kind = input["kind"].as_str();

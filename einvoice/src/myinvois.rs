@@ -259,6 +259,18 @@ impl Authority for MyInvois {
         }
     }
 
+    fn adjustment_document_type(&self, debit: bool) -> &'static str {
+        if debit {
+            NOTES[1]
+        } else {
+            NOTES[0]
+        }
+    }
+
+    fn adjustment_classification_code(&self) -> &'static str {
+        "022"
+    }
+
     fn registration_types(&self) -> Vec<(&'static str, &'static str)> {
         vec![
             ("BRN", "Business registration number"),

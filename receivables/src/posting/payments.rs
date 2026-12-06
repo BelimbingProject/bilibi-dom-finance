@@ -554,8 +554,12 @@ impl Receivables {
         let mut control_groups: BTreeMap<(i64, Decimal), (Money, Money)> = BTreeMap::new();
         let mut settlement_account_set = BTreeSet::new();
         let mut discount_debits = Vec::new();
+        let mut fiscal_items = Vec::new();
 
-        for mut d in drafted {
+        for (mut d, invoice) in drafted.into_iter().zip(&invoices) {
+            if d.disc_txn.is_positive() {
+                fiscal_items.push((invoice, d.disc_txn, d.func_disc));
+            }
             let fx_diff = (d.func_cash + d.func_disc).amount() - d.func_settled.amount();
             let fx_money = Money::new(fx_diff, book.minor_units).map_err(|_| Error::Internal)?;
             if fx_diff > Decimal::ZERO {
@@ -607,6 +611,19 @@ impl Receivables {
         }
 
         let (number, reference) = next_number(client, tenant, company, &series, true).await?;
+        let fiscal_notes = self
+            .preview_draft_payment_adjustments_on(
+                client,
+                scope,
+                company,
+                &reference,
+                &date.to_string(),
+                &resolved_currency.code,
+                &book.currency_code,
+                rate,
+                &fiscal_items,
+            )
+            .await?;
         let mut lines = vec![if is_book {
             NewLine::debit(deposit, amount)
         } else {
@@ -688,20 +705,24 @@ impl Receivables {
         data["rate_type"] = json!(posting_rate.rate_type);
         data["recorded_by_user_id"] = json!(scope.user());
         data["recorded_by_impersonator_id"] = json!(scope.impersonator().map(|s| s.user()));
+        let mut facts = json!({
+            "book": book,
+            "customer": customer,
+            "series": series,
+            "invoices": invoices,
+            "effective_rate_id": posting_rate.effective_rate_id,
+            "fx_accounts": fx_accounts,
+            "owner": {"module": MODULE, "record": "payment:<allocated at commit>"},
+        });
+        if !fiscal_notes.is_empty() {
+            facts["fiscal_notes"] = json!(fiscal_notes);
+        }
         Ok(PreparedPayment {
             after: data,
             allocations,
             entry,
             options,
-            facts: json!({
-                "book": book,
-                "customer": customer,
-                "series": series,
-                "invoices": invoices,
-                "effective_rate_id": posting_rate.effective_rate_id,
-                "fx_accounts": fx_accounts,
-                "owner": {"module": MODULE, "record": "payment:<allocated at commit>"},
-            }),
+            facts,
         })
     }
 
@@ -760,9 +781,17 @@ impl Receivables {
             })
         })
         .await?;
-        let result = read_payment(tx.sql(), tenant, company, id).await?;
+        let mut result = read_payment(tx.sql(), tenant, company, id).await?;
         if result.discount_total.is_positive() {
             self.record_cash_discount_event(tx, scope, company, id, false)
+                .await?;
+            let adjustments = self
+                .payment_adjustments_on(tx.sql(), tenant, company, &result, false, None)
+                .await?;
+            self.ledger
+                .fiscal_stage_adjustments_on(tx, scope, company, &adjustments)
+                .await?;
+            self.payment_fiscal_on(tx.sql(), scope, company, &mut result)
                 .await?;
         }
         Ok(result)

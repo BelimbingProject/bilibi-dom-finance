@@ -469,6 +469,23 @@ impl Payment {
                 ),
             ]);
         }
+        let mut fiscal_notes = Vec::new();
+        for a in &p.allocations {
+            if let Some(cn) = &a.fiscal_credit_note {
+                fiscal_notes.push(("Credit note", cn));
+            }
+            if let Some(dn) = &a.fiscal_debit_note {
+                fiscal_notes.push(("Debit note", dn));
+            }
+        }
+        if !fiscal_notes.is_empty() {
+            summary_items.push(f::fact_html(
+                "E-invoice notes",
+                render(FiscalNotesHtml {
+                    notes: fiscal_notes,
+                })?,
+            ));
+        }
         let mut summary = render(Card {
             id: "receivables-receipt-summary-card",
             role: "region",
@@ -598,6 +615,15 @@ fn stamp(
     value.push(&Html::text(" · "));
     value.push(&f::time(display, element, at)?);
     Ok(value)
+}
+
+#[derive(askama::Template)]
+#[template(
+    source = r#"<ul id="receivables-receipt-fiscal-notes" class="space-y-1.5">{% for (kind, note) in notes %}<li class="flex flex-wrap items-center gap-2"><a href="{{ note.href }}" class="text-action hover:underline">{{ kind }} {{ note.number }}</a> {{ note.badge()|safe }}</li>{% endfor %}</ul>"#,
+    ext = "html"
+)]
+struct FiscalNotesHtml<'a> {
+    notes: Vec<(&'static str, &'a bilibi_finance_ledger::FiscalStanding)>,
 }
 
 #[derive(askama::Template)]

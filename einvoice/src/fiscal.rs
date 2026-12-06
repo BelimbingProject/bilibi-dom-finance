@@ -12,8 +12,9 @@ use crate::{
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Db;
 use bilibi_finance_ledger::{
-    FiscalDocuments, FiscalDocumentsDefinition, FiscalFuture, FiscalSource, FiscalSourceKind,
-    FiscalStanding, FiscalStandings, FiscalTone, FISCAL_DOCUMENTS,
+    FiscalAdjustment, FiscalAdjustmentPreview, FiscalDocuments, FiscalDocumentsDefinition,
+    FiscalFuture, FiscalSource, FiscalSourceKind, FiscalStagingResult, FiscalStanding,
+    FiscalStandings, FiscalTone, FISCAL_DOCUMENTS,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
@@ -50,11 +51,11 @@ fn tone(status: &str) -> FiscalTone {
 
 /// A document the authority turned back or that was cancelled no longer
 /// stands, so another may be issued for the same record.
-fn replaceable(status: &str) -> bool {
+pub(crate) fn replaceable(status: &str) -> bool {
     matches!(status, "refused" | "invalid" | "cancelled")
 }
 
-async fn may(
+pub(crate) async fn may(
     client: &dyn OperationClient,
     scope: &Scope,
     company_id: i64,
@@ -72,7 +73,7 @@ async fn may(
 }
 
 /// The newest e-invoice of each record: `(record, document id, number, status)`.
-async fn newest(
+pub(crate) async fn newest(
     client: &dyn OperationClient,
     tenant: i64,
     company_id: i64,
@@ -108,7 +109,7 @@ async fn newest(
         .collect())
 }
 
-fn standing(record: String, id: i64, number: String, status: String) -> FiscalStanding {
+pub(crate) fn standing(record: String, id: i64, number: String, status: String) -> FiscalStanding {
     FiscalStanding {
         record,
         label: status_label(&status).to_owned(),
@@ -201,6 +202,40 @@ impl FiscalDocuments for Issued {
                 documents,
                 start: start.then(|| START.to_owned()),
             })
+        })
+    }
+
+    fn preview_adjustments<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        company_id: i64,
+        adjustments: &'a [FiscalAdjustment],
+    ) -> FiscalFuture<'a, Vec<FiscalAdjustmentPreview>> {
+        Box::pin(async move {
+            let Some(service) = crate::settlement_notes::bound() else {
+                return Ok(Vec::new());
+            };
+            service
+                .preview_adjustments_on(client, scope, company_id, adjustments)
+                .await
+        })
+    }
+
+    fn stage_adjustments<'a, 'c>(
+        &'a self,
+        tx: &'a mut bilibi_database::MutationTransaction<'c>,
+        scope: &'a Scope,
+        company_id: i64,
+        adjustments: &'a [FiscalAdjustment],
+    ) -> FiscalFuture<'a, FiscalStagingResult> {
+        Box::pin(async move {
+            let Some(service) = crate::settlement_notes::bound() else {
+                return Ok(FiscalStagingResult::default());
+            };
+            service
+                .stage_adjustments_on(tx, scope, company_id, adjustments)
+                .await
         })
     }
 }
