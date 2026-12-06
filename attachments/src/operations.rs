@@ -787,6 +787,11 @@ impl Attachments {
         reason: &str,
     ) -> Result<()> {
         authorize(client, scope, company_id, DELETE).await?;
+        match authorize(client, scope, company_id, VIEW).await {
+            Ok(()) => {}
+            Err(AttachmentError::Unauthorized) => return Err(AttachmentError::AttachmentNotFound),
+            Err(error) => return Err(error),
+        }
         self.changeable_attachment(
             SourceClient::Transaction(client),
             scope,

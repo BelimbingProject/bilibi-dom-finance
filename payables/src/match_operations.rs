@@ -87,11 +87,11 @@ impl WriteHandler for Approve {
             let company = company(input).map_err(failure)?;
             let id = document_id(input).map_err(failure)?;
             let approval = approval_of(input).map_err(failure)?;
+            let can_read = can_read(c, s, company).await?;
             let review = owner
-                .prepare_match_exception(c, s, company, id, &approval)
+                .prepare_match_exception(c, s, company, id, &approval, can_read)
                 .await
                 .map_err(failure)?;
-            let can_read = can_read(c, s, company).await?;
             fence(
                 c,
                 &json!({"operation": KEY, "input": input, "review": review}),
@@ -119,11 +119,11 @@ impl WriteHandler for Approve {
             let approval = approval_of(input).map_err(failure)?;
             // Recheck the live capability before the fence, so a caller who
             // cannot approve is refused even without a prior preview.
+            let can_read = can_read(tx.sql(), s, company).await?;
             let review = owner
-                .prepare_match_exception(tx.sql(), s, company, id, &approval)
+                .prepare_match_exception(tx.sql(), s, company, id, &approval, can_read)
                 .await
                 .map_err(failure)?;
-            let can_read = can_read(tx.sql(), s, company).await?;
             fence(
                 tx.sql(),
                 &json!({"operation": KEY, "input": input, "review": review}),
@@ -135,7 +135,14 @@ impl WriteHandler for Approve {
                 .await
                 .map_err(failure)?;
             let record = if can_read {
-                json!(record)
+                json!({
+                    "id": record.id,
+                    "document_number": record.document_number,
+                    "status": record.status,
+                    "match_status": record.match_status,
+                    "held_event_id": approval.held_event_id,
+                    "outcome": "exception_approved",
+                })
             } else {
                 json!({"id": record.id, "held_event_id": approval.held_event_id, "outcome": "exception_approved"})
             };

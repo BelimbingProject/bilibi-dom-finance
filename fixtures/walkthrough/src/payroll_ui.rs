@@ -40,11 +40,12 @@ async fn event(
     scope: &Scope,
     value: Value,
 ) -> Outcome<String> {
+    let token = crate::session_token(scope);
     Ok(state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Event(&value),
         })
         .await?
@@ -55,11 +56,12 @@ async fn refresh(
     state: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
 ) -> Outcome<String> {
+    let token = crate::session_token(scope);
     Ok(state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Refresh,
         })
         .await?
@@ -391,6 +393,87 @@ pub async fn run(db: &mut Db, services: &Services, historical: i64) -> Outcome<(
     assert!(refresh(db, setup.as_mut(), &manager)
         .await?
         .contains("Boundary 500"));
+    // #254 shared Payroll WriteHandlers: verify redacted outputs (no raw actor IDs)
+    // and clean refusals on missing sources or postings.
+    let saved_settings = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.settings.set",
+        &json!({
+            "company_id": 1,
+            "net_pay_account_id": settings.net_pay_account_id,
+            "claims_payable_account_id": settings.claims_payable_account_id,
+            "reason": "Payroll agent parity check",
+        }),
+    )
+    .await?;
+    for hidden in ["updated_by_user_id", "updated_by_impersonator_id"] {
+        assert!(
+            saved_settings["result"]["settings"].get(hidden).is_none(),
+            "payroll.settings.set leaked {hidden}: {saved_settings}"
+        );
+    }
+    assert_eq!(
+        saved_settings["result"]["settings"]["net_pay_account_id"],
+        settings.net_pay_account_id
+    );
+    let saved_mapping = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payroll.mapping.save",
+        &json!({
+            "company_id": 1,
+            "kind": "component",
+            "code": "history-boundary",
+            "direction": "deduction",
+            "liability_account_id": settings.net_pay_account_id,
+            "reason": "Mapping agent parity check",
+        }),
+    )
+    .await?;
+    for hidden in ["updated_by_user_id", "updated_by_impersonator_id"] {
+        assert!(
+            saved_mapping["result"]["mapping"].get(hidden).is_none(),
+            "payroll.mapping.save leaked {hidden}: {saved_mapping}"
+        );
+    }
+    assert_eq!(
+        saved_mapping["result"]["mapping"]["code"],
+        "history-boundary"
+    );
+    for (op, payload, missing_source_allowed) in [
+        (
+            "finance.payroll.run.post",
+            json!({"company_id": 1, "run_id": 999_999}),
+            !payroll.people_available(),
+        ),
+        (
+            "finance.payroll.claim.post",
+            json!({"company_id": 1, "claim_id": 999_999}),
+            !payroll.people_available(),
+        ),
+        (
+            "finance.payroll.posting.reverse",
+            json!({"company_id": 1, "posting_id": 999_999, "reason": "Missing posting"}),
+            false,
+        ),
+    ] {
+        let missing = crate::commit_write_operation(db, services, &manager, op, &payload).await;
+        let err = missing
+            .as_ref()
+            .err()
+            .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>());
+        assert!(
+            if missing_source_allowed {
+                matches!(err, Some(bilibi_agent_api::Error::InvalidInput(_)))
+            } else {
+                matches!(err, Some(bilibi_agent_api::Error::NotFound))
+            },
+            "unexpected refusal for {op}: {missing:?}"
+        );
+    }
     println!(
         "Payroll UI contracts passed: People absent/no writes; accounts in place; + Mapping dialog with field refusals and only its direction's accounts; row accounts in place; independent columns; Ledger withheld; revoked settings and reversal grants; invalid date keeps the dialog; cancel/single commit; complete history past 500"
     );

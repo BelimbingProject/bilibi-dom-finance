@@ -14,9 +14,13 @@ pub(crate) use export::Downloads;
 
 use crate::{Sst, MODULE, VIEW};
 use askama::Template;
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    Error as ContractError,
+};
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{Clock, DisplayContext, DisplayPolicy, Format, Precision};
-use bilibi_finance_ledger::Ledger;
+use bilibi_finance_ledger::{FieldError, Ledger};
 use bilibi_locale::Locales;
 use bilibi_module_registry::{
     contributions::{Access, Download, Method, Route, DOWNLOADS, ROUTES},
@@ -43,9 +47,53 @@ const DENIED: &str = "You do not have permission to do that.";
 pub(crate) struct Pages {
     pub sst: Arc<Sst>,
     pub ledger: Arc<Ledger>,
+    pub contracts: Arc<PageContracts>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+}
+
+pub(super) enum Written {
+    Done(serde_json::Value),
+    Invalid {
+        fields: Vec<FieldError>,
+        rest: Vec<String>,
+    },
+    Forbidden,
+    NotFound,
+    Refused(String),
+}
+
+fn known_field(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "sales_tax_number" => "sales_tax_number",
+        "service_tax_number" => "service_tax_number",
+        "period_months" => "period_months",
+        "period_start" => "period_start",
+        "service_tax_basis" => "service_tax_basis",
+        "reason" => "reason",
+        "box" => "box",
+        "taxable_amount" => "taxable_amount",
+        "tax_amount" => "tax_amount",
+        "description" => "description",
+        "reference" => "reference",
+        _ => return None,
+    })
+}
+
+pub(super) fn written_message(fields: &[FieldError], rest: &[String]) -> String {
+    let mut parts: Vec<String> = fields
+        .iter()
+        .map(|e| format!("{} {}", e.field.replace('_', " "), e.message))
+        .collect();
+    parts.extend(rest.iter().cloned());
+    if !fields.is_empty() && rest.is_empty() {
+        format!("Refused: {}.", parts.join("; "))
+    } else if parts.is_empty() {
+        "Nothing was changed. Reload the page and try again.".into()
+    } else {
+        parts.join(" ")
+    }
 }
 
 // Bilimbi `Contributions.menu`: id, label, icon, parent, route, capability, order.
@@ -112,6 +160,63 @@ impl Pages {
     async fn allowed(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
         let c = db.get().await?;
         Ok(bilibi_authz::decide(&**c, scope, capability).await?.allowed)
+    }
+
+    pub(super) async fn write(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &'static str,
+        contract: &'static str,
+        mut input: serde_json::Value,
+    ) -> Result<Written> {
+        let Some(company) = company(scope) else {
+            return Ok(Written::Forbidden);
+        };
+        input["company_id"] = serde_json::json!(company);
+        let call = Call {
+            scope,
+            credential,
+            service: PAGES,
+            event,
+            contract,
+        };
+        match self.contracts.submit(db, &call, input).await {
+            Ok(mut answer) => Ok(Written::Done(answer["result"].take())),
+            Err(ContractError::InvalidInput(map)) => {
+                let mut fields = Vec::new();
+                let mut rest = Vec::new();
+                for (key, messages) in map {
+                    if let Some(static_key) = known_field(&key) {
+                        for message in messages {
+                            fields.push(FieldError::new(static_key, message));
+                        }
+                    } else if key == "base" {
+                        rest.extend(messages);
+                    } else {
+                        let label = key.replace('_', " ");
+                        for message in messages {
+                            rest.push(format!("{label} {message}"));
+                        }
+                    }
+                }
+                Ok(Written::Invalid { fields, rest })
+            }
+            Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
+                Ok(Written::Forbidden)
+            }
+            Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => {
+                Ok(Written::NotFound)
+            }
+            Err(ContractError::Backend(
+                error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
+            )) => Err(error),
+            Err(ContractError::Backend(Error::Internal)) => Err(Error::Internal),
+            Err(_) => Ok(Written::Refused(
+                "Nothing was changed. Reload the page and try again.".into(),
+            )),
+        }
     }
 
     /// The names of the people a page mentions ("Ana Lim", never "user 5").
@@ -367,10 +472,15 @@ struct Time<'a> {
 
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, PAGES, bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: PAGES,
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["register", "save_mapping", "prepare", "finalise", "submit_reason", "add_adjustment"],
-        reason: "Registering for SST, saving tax-code mappings, and preparing, adjusting, finalising or withdrawing a return still call the SST facade.",
-        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-    },
+    contracts: &[
+        ("register", "finance.sst.registration.set"),
+        ("save_mapping", "finance.sst.mapping.set"),
+        ("prepare", "finance.sst.return.prepare"),
+        ("finalise", "finance.sst.return.finalise"),
+        ("submit_reason", "finance.sst.return.discard"),
+        ("submit_reason", "finance.sst.return.amend"),
+        ("submit_reason", "finance.sst.adjustment.withdraw"),
+        ("add_adjustment", "finance.sst.adjustment.add"),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }

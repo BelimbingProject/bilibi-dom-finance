@@ -329,11 +329,12 @@ async fn page(
         })
         .await?
         .ok_or(Error::Internal)?;
+    let token = bilibi_finance_walkthrough_fixture::session_token(scope);
     Ok(state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: match event.as_ref() {
                 Some(e) => LiveInput::Event(e),
                 None => LiveInput::Refresh,

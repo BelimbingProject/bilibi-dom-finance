@@ -328,22 +328,18 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, control::SERVICE, bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: control::SERVICE,
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Multiple(&[
-        bilibi_module_registry::contributions::Pending::Temporary {
-            events: &["issue", "test_connection"],
-            reason: "Issuing a consolidated document and testing the authority connection call the tax authority over the network.",
-            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-        },
-        bilibi_module_registry::contributions::Pending::Temporary {
-            events: &["retry_posting", "retry_reversal"],
-            reason: "Retrying a posting or its reversal still calls the e-invoice facade, which posts through the ledger outside this page's contract.",
-            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-        },
-        bilibi_module_registry::contributions::Pending::Temporary {
-            events: &["save_posting_account"],
-            reason: "Saving a posting account still calls the e-invoice facade; the setting write is not an operation yet.",
-            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-        },
-    ]),
+    contracts: &[
+        ("issue", "finance.einvoice.consolidation.issue"),
+        ("retry_posting", "finance.einvoice.posting.retry"),
+        ("retry_reversal", "finance.einvoice.reversal.retry"),
+        (
+            posting_accounts::SAVE,
+            "finance.einvoice.posting_account.choose",
+        ),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
+        events: &["test_connection"],
+        reason: "Testing the authority connection calls the tax authority over the network.",
+        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+    },
 }) }

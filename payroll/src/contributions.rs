@@ -49,10 +49,14 @@ bilibi_menu::contribute!(
 
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/payroll.pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "finance/payroll.pages",
-    contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["save_account", "save_mapping_account", "save_mapping", "confirm_reversal", "post_run", "post_claim", "post_all_claims"],
-        reason: "Posting runs and claims, reversing a posting, and saving mappings or account settings still call the Payroll facade.",
-        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-    },
+    contracts: &[
+        ("confirm_reversal", "finance.payroll.posting.reverse"),
+        ("post_all_claims", "finance.payroll.claim.post"),
+        ("post_claim", "finance.payroll.claim.post"),
+        ("post_run", "finance.payroll.run.post"),
+        ("save_account", "finance.payroll.settings.set"),
+        ("save_mapping", "finance.payroll.mapping.save"),
+        ("save_mapping_account", "finance.payroll.mapping.save"),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }

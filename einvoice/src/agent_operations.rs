@@ -16,10 +16,10 @@ pub(super) fn bind(owner: Arc<Einvoice>) -> bilibi_module_registry::Result<()> {
         .set(owner)
         .map_err(|_| RegistryError::Service("duplicate e-invoice operation binding".into()))
 }
-fn owner() -> bilibi_agent_api::Result<&'static Einvoice> {
+pub(super) fn owner() -> bilibi_agent_api::Result<&'static Einvoice> {
     OWNER.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
-fn failure(error: EinvoiceError) -> bilibi_agent_api::Error {
+pub(super) fn failure(error: EinvoiceError) -> bilibi_agent_api::Error {
     use bilibi_agent_api::Error as E;
     match error {
         EinvoiceError::Unauthorized => E::Forbidden,
@@ -38,10 +38,10 @@ fn failure(error: EinvoiceError) -> bilibi_agent_api::Error {
         other => E::InvalidInput(BTreeMap::from([("base".into(), vec![other.to_string()])])),
     }
 }
-fn invalid(field: impl Into<String>, message: impl Into<String>) -> EinvoiceError {
+pub(super) fn invalid(field: impl Into<String>, message: impl Into<String>) -> EinvoiceError {
     EinvoiceError::Invalid(vec![FieldError::new(field, message)])
 }
-fn id(input: &Value, key: &str) -> Result<i64> {
+pub(super) fn id(input: &Value, key: &str) -> Result<i64> {
     input[key]
         .as_i64()
         .filter(|v| *v > 0)
@@ -117,7 +117,7 @@ fn draft(input: &Value) -> Result<Draft> {
 }
 
 impl Einvoice {
-    async fn operation_company(
+    pub(super) async fn operation_company(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
@@ -202,7 +202,7 @@ fn review(company: i64, prepared: &PreparedIssue) -> Value {
 
 // The pinned engine previews every step before executing any. Recheck the
 // FIFO head immediately before mutation to catch earlier steps' changes.
-async fn fence(
+pub(super) async fn fence(
     client: &dyn OperationClient,
     operation: &str,
     input: &Value,
@@ -642,13 +642,13 @@ impl ReadHandler for Read {
     }
 }
 
-fn identifier() -> Value {
+pub(super) fn identifier() -> Value {
     json!({"type":"integer","minimum":1,"maximum":i64::MAX})
 }
-fn string(max: usize) -> Value {
+pub(super) fn string(max: usize) -> Value {
     json!({"type":"string","maxLength":max})
 }
-fn object(required: &[&str], properties: Value) -> Value {
+pub(super) fn object(required: &[&str], properties: Value) -> Value {
     json!({"type":"object","required":required,"properties":properties})
 }
 fn party() -> Value {
@@ -687,7 +687,7 @@ fn issue() -> Value {
         }),
     )
 }
-fn get() -> Value {
+pub(super) fn get() -> Value {
     object(
         &["company_id", "document_id"],
         json!({"company_id":identifier(),"document_id":identifier()}),
@@ -726,7 +726,7 @@ fn settlement_note_stage() -> Value {
         json!({"company_id":identifier(),"record":string(100)}),
     )
 }
-fn output() -> Value {
+pub(super) fn output() -> Value {
     json!({"type":"object","description":"Immutable fiscal document with exact decimal strings and ISO instants, a newest-first summary cursor page, or reviewed immutable issue snapshots. No credentials. Issuance returns a null navigation path."})
 }
 

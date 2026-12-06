@@ -232,6 +232,58 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
             .await,
         |e| matches!(e, PayablesError::NotHeld),
     )?;
+    let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            3,
+            bilibi_finance_payables::APPROVE_MATCH,
+            Some(bilibi_authz::grants::Direct::Allow(
+                bilibi_authz::Reach::All,
+            )),
+        )
+        .await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            3,
+            bilibi_finance_payables::VIEW,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let no_view_approve = crate::commit_write_operation(
+        db,
+        services,
+        &staff,
+        "finance.payables.match_exception.approve",
+        &serde_json::json!({
+            "company_id": COMPANY,
+            "document_id": bill.id,
+            "held_event_id": 1,
+            "reason": "Price agreed by phone",
+        }),
+    )
+    .await;
+    grants
+        .set_direct(db, &admin, 3, bilibi_finance_payables::APPROVE_MATCH, None)
+        .await?;
+    grants
+        .set_direct(db, &admin, 3, bilibi_finance_payables::VIEW, None)
+        .await?;
+    assert!(
+        matches!(
+            no_view_approve
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
+            Some(bilibi_agent_api::Error::NotFound)
+        ),
+        "match_exception.approve without payables.view must refuse NotFound, got {no_view_approve:?}"
+    );
+    println!("match_exception.approve without payables.view refused as NotFound");
     let held = p
         .page_documents(
             db,

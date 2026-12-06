@@ -12,12 +12,12 @@ use jiff::{civil::Date, tz::TimeZone, Timestamp};
 use rust_decimal::{Decimal, RoundingStrategy};
 use std::{collections::BTreeMap, error::Error as StdError};
 
-enum Document {
+pub(crate) enum Document {
     Run(source::Run),
     Claim(source::Claim),
 }
 impl Document {
-    fn source(&self) -> store::Source<'_> {
+    pub(crate) fn source(&self) -> store::Source<'_> {
         match self {
             Self::Run(r) => store::Source {
                 kind: "payroll_run",
@@ -37,6 +37,21 @@ impl Document {
             Self::Claim(c) => &c.currency_code,
         }
     }
+}
+
+pub(crate) struct PreparedPost {
+    pub document: Document,
+    pub entry: NewEntry,
+    pub total: Money,
+    pub owner: EntryOwner,
+}
+
+pub(crate) struct PreparedReverse {
+    pub posting: Posting,
+    pub entry_id: i64,
+    pub owner: EntryOwner,
+    pub ledger_reversal: bilibi_finance_ledger::Reversal,
+    pub reason: String,
 }
 
 impl Payroll {
@@ -139,6 +154,84 @@ impl Payroll {
         }
     }
 
+    pub(crate) async fn prepare_post_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        document: Document,
+    ) -> Result<PreparedPost> {
+        let identity = document.source();
+        if store::already_posted(client, scope.tenant(), company, identity.kind, identity.id)
+            .await?
+        {
+            return Err(PayrollError::AlreadyPosted);
+        }
+        let document = match document {
+            Document::Run(run) => Document::Run(source::run(client, scope, company, run.id).await?),
+            other => other,
+        };
+        let settings: Settings = store::decode(
+            store::settings(client, scope.tenant(), company)
+                .await?
+                .ok_or_else(|| failed("payroll posting accounts not set"))?,
+        )?;
+        let mappings: Vec<Mapping> = store::mappings(client, scope.tenant(), company)
+            .await?
+            .into_iter()
+            .map(store::decode)
+            .collect::<Result<_>>()?;
+        let book = self.ledger.get_book_on(client, scope, company).await?;
+        if book.currency_code != document.currency() {
+            return Err(failed(format!(
+                "the book is kept in {}, the source in {}",
+                book.currency_code,
+                document.currency()
+            )));
+        }
+        let entry = build(&document, &book, &settings, &mappings)?;
+        let total = total(&entry.lines, book.minor_units)?;
+        let owner = owner(&document.source());
+        Ok(PreparedPost {
+            document,
+            entry,
+            total,
+            owner,
+        })
+    }
+
+    pub(crate) async fn post_prepared_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        prepared: PreparedPost,
+    ) -> Result<Posting> {
+        let entry = self
+            .ledger
+            .post_entry_in(
+                tx,
+                scope,
+                company,
+                &prepared.entry,
+                &PostOptions {
+                    owner: Some(prepared.owner),
+                    ..PostOptions::default()
+                },
+            )
+            .await?;
+        let identity = prepared.document.source();
+        let id = store::record(
+            tx,
+            scope,
+            company,
+            identity,
+            store::Outcome::Posted(&entry, prepared.total),
+        )
+        .await?;
+        store::posting(tx.sql(), scope.tenant(), company, id).await
+    }
+
     async fn post_once(
         &self,
         db: &mut Db,
@@ -158,70 +251,38 @@ impl Payroll {
             )
             .await
             .map_err(ledger_error)?;
-        let identity = document.source();
-        if store::already_posted(
-            tx.sql(),
-            scope.tenant(),
-            company,
-            identity.kind,
-            identity.id,
-        )
-        .await?
-        {
-            return Err(PayrollError::AlreadyPosted);
-        }
-        let refreshed;
-        let document = match document {
-            Document::Run(run) => {
-                refreshed = Document::Run(source::run(tx.sql(), scope, company, run.id).await?);
-                &refreshed
-            }
-            other => other,
+        let cloned = match document {
+            Document::Run(r) => Document::Run(source::Run {
+                id: r.id,
+                reference: r.reference.clone(),
+                currency_code: r.currency_code.clone(),
+                pay_date: r.pay_date,
+                finalised: r.finalised,
+                components: r
+                    .components
+                    .iter()
+                    .map(|c| source::Component {
+                        code: c.code.clone(),
+                        direction: c.direction.clone(),
+                        amount: c.amount,
+                    })
+                    .collect(),
+            }),
+            Document::Claim(c) => Document::Claim(source::Claim {
+                id: c.id,
+                reference: c.reference.clone(),
+                currency_code: c.currency_code.clone(),
+                approved_on: c.approved_on,
+                amount: c.amount,
+                category_code: c.category_code.clone(),
+            }),
         };
-        let settings: Settings = store::decode(
-            store::settings(tx.sql(), scope.tenant(), company)
-                .await?
-                .ok_or_else(|| failed("payroll posting accounts not set"))?,
-        )?;
-        let mappings: Vec<Mapping> = store::mappings(tx.sql(), scope.tenant(), company)
-            .await?
-            .into_iter()
-            .map(store::decode)
-            .collect::<Result<_>>()?;
-        let book = self.ledger.get_book_on(tx.sql(), scope, company).await?;
-        if book.currency_code != document.currency() {
-            return Err(failed(format!(
-                "the book is kept in {}, the source in {}",
-                book.currency_code,
-                document.currency()
-            )));
-        }
-        let new = build(document, &book, &settings, &mappings)?;
-        let total = total(&new.lines, book.minor_units)?;
-        let identity = document.source();
-        let owner = owner(&identity);
-        let entry = self
-            .ledger
-            .post_entry_in(
-                &mut tx,
-                scope,
-                company,
-                &new,
-                &PostOptions {
-                    owner: Some(owner),
-                    ..PostOptions::default()
-                },
-            )
+        let prepared = self
+            .prepare_post_on(tx.sql(), scope, company, cloned)
             .await?;
-        let id = store::record(
-            &mut tx,
-            scope,
-            company,
-            identity,
-            store::Outcome::Posted(&entry, total),
-        )
-        .await?;
-        let posting = store::posting(tx.sql(), scope.tenant(), company, id).await?;
+        let posting = self
+            .post_prepared_on(&mut tx, scope, company, prepared)
+            .await?;
         tx.commit().await?;
         Ok(posting)
     }
@@ -265,6 +326,103 @@ impl Payroll {
         }
     }
 
+    pub(crate) async fn prepare_reverse_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        date: Option<Date>,
+        why: &str,
+        can_read: bool,
+    ) -> Result<PreparedReverse> {
+        let post = store::posting(client, scope.tenant(), company, id).await?;
+        if post.reversal.is_some() {
+            return Err(if can_read {
+                PayrollError::AlreadyReversed
+            } else {
+                PayrollError::PostingNotFound
+            });
+        }
+        let date = match date {
+            Some(date) => date,
+            None => {
+                let timezone = self
+                    .settings
+                    .get(
+                        client,
+                        scope,
+                        Target::Company(company.try_into().map_err(|_| Error::Invalid)?),
+                        bilibi_datetime::TIMEZONE_KEY,
+                    )
+                    .await?;
+                let zone = TimeZone::get(timezone.value.as_str().ok_or(Error::Internal)?)
+                    .map_err(|_| Error::Internal)?;
+                Timestamp::now().to_zoned(zone).date()
+            }
+        };
+        let owner = owner(&identity(&post));
+        let ledger_reversal = bilibi_finance_ledger::Reversal {
+            entry_date: date,
+            description: format!(
+                "Reversal of {} {}",
+                if post.source_kind == "payroll_run" {
+                    "Payroll run"
+                } else {
+                    "Staff"
+                },
+                post.source_reference
+            ),
+            reference: Some(
+                format!(
+                    "{} {}: {}",
+                    post.source_kind, post.source_id, post.source_reference
+                )
+                .chars()
+                .take(100)
+                .collect(),
+            ),
+        };
+        Ok(PreparedReverse {
+            entry_id: post.entry_id,
+            posting: post,
+            owner,
+            ledger_reversal,
+            reason: why.to_owned(),
+        })
+    }
+
+    pub(crate) async fn reverse_prepared_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        prepared: PreparedReverse,
+    ) -> Result<Posting> {
+        let id = prepared.posting.id;
+        let entry = self
+            .ledger
+            .reverse_owned_entry(
+                tx,
+                scope,
+                company,
+                prepared.entry_id,
+                &prepared.owner,
+                &prepared.ledger_reversal,
+            )
+            .await?;
+        let amount = entry.lines.iter().map(|l| l.debit).sum();
+        store::record(
+            tx,
+            scope,
+            company,
+            identity(&prepared.posting),
+            store::Outcome::Reversed(&entry, amount, &prepared.reason),
+        )
+        .await?;
+        store::posting(tx.sql(), scope.tenant(), company, id).await
+    }
+
     async fn reverse_once(
         &self,
         db: &mut Db,
@@ -286,68 +444,12 @@ impl Payroll {
             )
             .await
             .map_err(ledger_error)?;
-        let post = store::posting(tx.sql(), scope.tenant(), company, id).await?;
-        if post.reversal.is_some() {
-            return Err(PayrollError::AlreadyReversed);
-        }
-        let date = match date {
-            Some(date) => date,
-            None => {
-                let timezone = self
-                    .settings
-                    .get(
-                        tx.sql(),
-                        scope,
-                        Target::Company(company.try_into().map_err(|_| Error::Invalid)?),
-                        bilibi_datetime::TIMEZONE_KEY,
-                    )
-                    .await?;
-                let zone = TimeZone::get(timezone.value.as_str().ok_or(Error::Internal)?)
-                    .map_err(|_| Error::Internal)?;
-                Timestamp::now().to_zoned(zone).date()
-            }
-        };
-        let entry = self
-            .ledger
-            .reverse_owned_entry(
-                &mut tx,
-                scope,
-                company,
-                post.entry_id,
-                &owner(&identity(&post)),
-                &bilibi_finance_ledger::Reversal {
-                    entry_date: date,
-                    description: format!(
-                        "Reversal of {} {}",
-                        if post.source_kind == "payroll_run" {
-                            "Payroll run"
-                        } else {
-                            "Staff"
-                        },
-                        post.source_reference
-                    ),
-                    reference: Some(
-                        format!(
-                            "{} {}: {}",
-                            post.source_kind, post.source_id, post.source_reference
-                        )
-                        .chars()
-                        .take(100)
-                        .collect(),
-                    ),
-                },
-            )
+        let prepared = self
+            .prepare_reverse_on(tx.sql(), scope, company, id, date, why, true)
             .await?;
-        let amount = entry.lines.iter().map(|l| l.debit).sum();
-        store::record(
-            &mut tx,
-            scope,
-            company,
-            identity(&post),
-            store::Outcome::Reversed(&entry, amount, why),
-        )
-        .await?;
-        let post = store::posting(tx.sql(), scope.tenant(), company, id).await?;
+        let post = self
+            .reverse_prepared_on(&mut tx, scope, company, prepared)
+            .await?;
         tx.commit().await?;
         Ok(post)
     }

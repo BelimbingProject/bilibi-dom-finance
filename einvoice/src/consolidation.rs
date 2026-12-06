@@ -27,7 +27,9 @@ use crate::documents::{
     self, ConsolidatedSource, DocumentSummary, DocumentView, NewEvent, Recorded, SourceLink,
     RELEASING,
 };
+use crate::draft::ValidDraft;
 use crate::{authorize, supplier_profile, Einvoice, EinvoiceError, Result, ISSUE, VIEW};
+use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -36,7 +38,6 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use tokio_postgres::GenericClient;
 
 /// A source's status before it is consolidated: recorded, or released by a
 /// consolidated document that was cancelled or found invalid.
@@ -117,7 +118,7 @@ fn open(window: &crate::ConsolidationWindow, now: Timestamp) -> Result<()> {
 /// The window's documents a consolidated document may cover, oldest first,
 /// and those the authority's limits keep out with the reason.
 async fn candidates(
-    client: &(impl GenericClient + Sync),
+    client: &dyn OperationClient,
     authority: &impl Authority,
     tenant: i64,
     company_id: i64,
@@ -148,8 +149,7 @@ async fn candidates(
                 &crate::SUBMIT_WORKER,
             ],
         )
-        .await
-        .map_err(Error::from)?;
+        .await?;
     let (mut eligible, mut refused) = (Vec::new(), Vec::new());
     for row in rows {
         let Some(recorded) = documents::fetch(client, tenant, company_id, row.get(0)).await? else {
@@ -314,31 +314,50 @@ impl Einvoice {
             payable_amount: sum(&eligible, |d| d.document.payable_amount),
         })
     }
+}
 
-    /// Issues the consolidated document for a month's sales no buyer asked an
-    /// individual document for (`finance.einvoice.documents.issue`), at `now`
-    /// (pass the current instant; the database stamps when it was recorded):
-    /// the month must have ended and the authority's window not yet closed
-    /// (`PeriodNotEnded`, `ConsolidationWindowClosed`). Its lines are one per
-    /// covered document and tax; it records which documents each line covers
-    /// and a `consolidated` event on each, so none is consolidated twice or
-    /// submitted on its own while it holds them. It is submitted, polled,
-    /// posted (dated the month's last day) and cancelled like any document,
-    /// and is the audit action `finance.einvoice.document.consolidated`.
-    /// Sources issued with a source link pass their links on, and the
-    /// consolidated document then never posts either; linked and unlinked
-    /// sources do not consolidate together (`MixedSourceLinks`). Other
-    /// refusals: `NothingToConsolidate`, `NotConsolidatable(id)` for a named
-    /// document that is not eligible, `InvalidOption` for an empty or
-    /// non-positive list, `CodeNumberTaken`, and `Invalid`.
-    pub async fn issue_consolidated_document(
+/// Issues the consolidated document for a month's sales no buyer asked an
+/// individual document for (`finance.einvoice.documents.issue`), at `now`
+/// (pass the current instant; the database stamps when it was recorded):
+/// the month must have ended and the authority's window not yet closed
+/// (`PeriodNotEnded`, `ConsolidationWindowClosed`). Its lines are one per
+/// covered document and tax; it records which documents each line covers
+/// and a `consolidated` event on each, so none is consolidated twice or
+/// submitted on its own while it holds them. It is submitted, polled,
+/// posted (dated the month's last day) and cancelled like any document,
+/// and is the audit action `finance.einvoice.document.consolidated`.
+/// Sources issued with a source link pass their links on, and the
+/// consolidated document then never posts either; linked and unlinked
+/// sources do not consolidate together (`MixedSourceLinks`). Other
+/// refusals: `NothingToConsolidate`, `NotConsolidatable(id)` for a named
+/// document that is not eligible, `InvalidOption` for an empty or
+/// non-positive list, `CodeNumberTaken`, and `Invalid`.
+pub(crate) struct PreparedConsolidation {
+    pub(crate) authority_id: &'static str,
+    pub(crate) environment: String,
+    pub(crate) month_text: String,
+    pub(crate) valid: ValidDraft,
+    pub(crate) supplier: PartySnapshot,
+    pub(crate) buyer: PartySnapshot,
+    pub(crate) details: Details,
+    pub(crate) lines: Vec<ConsolidatedLine>,
+    pub(crate) source_links: Vec<SourceLink>,
+    pub(crate) source_ids: Vec<i64>,
+    pub(crate) document_count: usize,
+    pub(crate) payable_amount: Decimal,
+    pub(crate) tax_amount: Decimal,
+    pub(crate) currency_code: String,
+}
+
+impl Einvoice {
+    pub(crate) async fn prepare_consolidated_document(
         &self,
-        db: &mut Db,
+        tx_sql: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         company_id: i64,
         request: &ConsolidationRequest,
         now: Timestamp,
-    ) -> Result<DocumentView> {
+    ) -> Result<PreparedConsolidation> {
         if request
             .document_ids
             .as_ref()
@@ -348,23 +367,13 @@ impl Einvoice {
         }
         let authority = Self::authority();
         let now = Timestamp::from_second(now.as_second()).map_err(|_| Error::Internal)?;
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .write(
-                client,
-                scope,
-                company_id,
-                ISSUE,
-                "finance.einvoice.issue_consolidated_document",
-            )
-            .await?;
         let tenant = scope.tenant();
         let month = request.month.first_of_month();
         let window = authority.consolidation_window(month);
         open(&window, now)?;
-        let environment = self.environment(tx.sql(), scope, company_id).await?;
+        let environment = self.environment(tx_sql, scope, company_id).await?;
         let (eligible, _refused) = candidates(
-            tx.sql(),
+            tx_sql,
             &authority,
             tenant,
             company_id,
@@ -396,7 +405,7 @@ impl Einvoice {
             return Err(EinvoiceError::MixedSourceLinks);
         }
         let lines = group(&sources);
-        let name = bilibi_company::identity(tx.sql(), scope, company_id)
+        let name = bilibi_company::identity(tx_sql, scope, company_id)
             .await?
             .ok_or(EinvoiceError::CompanyNotFound)?
             .display_name;
@@ -408,14 +417,14 @@ impl Einvoice {
         let target = crate::clearance::company_target(company_id)?;
         let values = self
             .settings
-            .resolve_many(tx.sql(), scope, target, &keys)
+            .resolve_many(tx_sql, scope, target, &keys)
             .await?;
         let profile = supplier_profile(&values, name);
         let mut codes: BTreeMap<String, Codes> = BTreeMap::new();
         for list in code_lists::lists(authority.id()) {
             codes.insert(
                 list.to_owned(),
-                code_lists::codes(tx.sql(), tenant, company_id, authority.id(), list).await?,
+                code_lists::codes(tx_sql, tenant, company_id, authority.id(), list).await?,
             );
         }
         let draft = authority.consolidated_document(&ConsolidatedRequest {
@@ -433,7 +442,7 @@ impl Einvoice {
         let valid = draft
             .validate(now, &authority, &context)
             .map_err(EinvoiceError::Invalid)?;
-        if documents::code_number_taken(tx.sql(), company_id, &environment, &valid.code_number)
+        if documents::code_number_taken(tx_sql, company_id, &environment, &valid.code_number)
             .await?
         {
             return Err(EinvoiceError::CodeNumberTaken);
@@ -457,45 +466,105 @@ impl Einvoice {
             original_document_uuid: None,
             consolidation_month: Some(month_text.clone()),
         };
-        let code_number = valid.code_number.clone();
-        let document_id = documents::insert_document(
-            &mut tx,
-            scope,
-            company_id,
-            authority.id(),
-            environment.clone(),
+        let source_links = sources
+            .iter()
+            .flat_map(|source| source.source_links.iter().cloned())
+            .collect();
+        let source_ids = sources.iter().map(|source| source.document.id).collect();
+        Ok(PreparedConsolidation {
+            authority_id: authority.id(),
+            environment,
+            month_text,
+            payable_amount: valid.line_extension_amount + valid.tax_amount,
+            tax_amount: valid.tax_amount,
+            currency_code: valid.currency_code.clone(),
             valid,
             supplier,
             buyer,
             details,
+            lines,
+            source_links,
+            source_ids,
+            document_count: sources.len(),
+        })
+    }
+
+    pub(crate) async fn record_consolidated_document_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        prepared: PreparedConsolidation,
+    ) -> Result<i64> {
+        let code_number = prepared.valid.code_number.clone();
+        let document_id = documents::insert_document(
+            tx,
+            scope,
+            company_id,
+            prepared.authority_id,
+            prepared.environment.clone(),
+            prepared.valid,
+            prepared.supplier,
+            prepared.buyer,
+            prepared.details,
         )
         .await?;
         record_sources(
-            &mut tx,
+            tx,
             scope,
             company_id,
             document_id,
             &code_number,
-            &lines,
+            &prepared.lines,
         )
         .await?;
-        let links: Vec<SourceLink> = sources
-            .iter()
-            .flat_map(|source| source.source_links.iter().cloned())
-            .collect();
-        for link in links {
-            documents::record_source_link(&mut tx, scope, company_id, document_id, link).await?;
+        for link in prepared.source_links {
+            documents::record_source_link(tx, scope, company_id, document_id, link).await?;
         }
         crate::clearance::action(
-            &tx,
+            tx,
             "finance.einvoice.document.consolidated",
             json!({
                 "document_id": document_id, "code_number": code_number,
-                "environment": environment, "month": month_text,
-                "document_count": sources.len(),
+                "environment": prepared.environment, "month": prepared.month_text,
+                "document_count": prepared.document_count,
             }),
         )
         .await?;
+        Ok(document_id)
+    }
+
+    pub async fn issue_consolidated_document(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        request: &ConsolidationRequest,
+        now: Timestamp,
+    ) -> Result<DocumentView> {
+        if request
+            .document_ids
+            .as_ref()
+            .is_some_and(|ids| ids.is_empty() || ids.iter().any(|id| *id < 1))
+        {
+            return Err(EinvoiceError::InvalidOption);
+        }
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(
+                client,
+                scope,
+                company_id,
+                ISSUE,
+                "finance.einvoice.issue_consolidated_document",
+            )
+            .await?;
+        let prepared = self
+            .prepare_consolidated_document(tx.sql(), scope, company_id, request, now)
+            .await?;
+        let document_id = self
+            .record_consolidated_document_on(&mut tx, scope, company_id, prepared)
+            .await?;
         tx.commit().await?;
         self.view(db, scope, company_id, document_id).await
     }

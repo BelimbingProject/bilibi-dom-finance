@@ -1677,6 +1677,65 @@ impl Reconciliation {
     /// `EntryMatched`, and PostgreSQL refuses a line or an entry already in a
     /// standing match on its own. Reads the entries through the ledger, so it
     /// also needs `finance.ledger.view`.
+    pub(crate) async fn prepare_match_on(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        bank_account_id: i64,
+        new: &NewMatch,
+    ) -> Result<(
+        BankAccount,
+        Vec<StatementLine>,
+        Vec<LedgerItem>,
+        Option<String>,
+    )> {
+        let tenant = scope.tenant();
+        let account = bank_accounts::find(sql, tenant, company_id, bank_account_id)
+            .await?
+            .ok_or(ReconciliationError::BankAccountNotFound)?;
+        let note = matching::note(new.note.as_deref())
+            .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
+        let (lines, items) = matching::prepare(
+            &self.ledger,
+            sql,
+            scope,
+            company_id,
+            &account,
+            &new.statement_line_ids,
+            &new.entry_ids,
+        )
+        .await?;
+        Ok((account, lines, items, note))
+    }
+
+    pub(crate) async fn record_match_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        account_id: i64,
+        lines: &[StatementLine],
+        items: &[LedgerItem],
+        note: Option<String>,
+    ) -> Result<Match> {
+        let tenant = scope.tenant();
+        let match_id = matching::insert(
+            tx,
+            tenant,
+            company_id,
+            people(scope),
+            account_id,
+            lines,
+            items,
+            note,
+        )
+        .await?;
+        Ok(matching::find(tx.sql(), tenant, company_id, match_id)
+            .await?
+            .ok_or(Error::Internal)?)
+    }
+
     pub async fn record_match(
         &self,
         db: &mut Db,
@@ -1695,36 +1754,12 @@ impl Reconciliation {
                 "finance.reconciliation.match",
             )
             .await?;
-        let tenant = scope.tenant();
-        let account = bank_accounts::find(tx.sql(), tenant, company_id, bank_account_id)
-            .await?
-            .ok_or(ReconciliationError::BankAccountNotFound)?;
-        let note = matching::note(new.note.as_deref())
-            .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
-        let (lines, items) = matching::prepare(
-            &self.ledger,
-            tx.sql(),
-            scope,
-            company_id,
-            &account,
-            &new.statement_line_ids,
-            &new.entry_ids,
-        )
-        .await?;
-        let match_id = matching::insert(
-            &mut tx,
-            tenant,
-            company_id,
-            people(scope),
-            account.id,
-            &lines,
-            &items,
-            note,
-        )
-        .await?;
-        let recorded = matching::find(tx.sql(), tenant, company_id, match_id)
-            .await?
-            .ok_or(Error::Internal)?;
+        let (account, lines, items, note) = self
+            .prepare_match_on(tx.sql(), scope, company_id, bank_account_id, new)
+            .await?;
+        let recorded = self
+            .record_match_on(&mut tx, scope, company_id, account.id, &lines, &items, note)
+            .await?;
         tx.commit().await?;
         Ok(recorded)
     }
@@ -1955,6 +1990,66 @@ impl Reconciliation {
     /// balance finer than the bank account's currency, `Invalid` says so. The
     /// account must be active. Reads the book through the ledger, so it also
     /// needs `finance.ledger.view`.
+    pub(crate) async fn prepare_open_reconciliation_on(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        bank_account_id: i64,
+        new: &NewReconciliation,
+    ) -> Result<(BankAccount, Date, Money)> {
+        let tenant = scope.tenant();
+        let account = bank_accounts::find(sql, tenant, company_id, bank_account_id)
+            .await?
+            .ok_or(ReconciliationError::BankAccountNotFound)?;
+        if !account.active {
+            return Err(ReconciliationError::BankAccountInactive);
+        }
+        let book = self.ledger.get_book_on(sql, scope, company_id).await?;
+        let account_units = currency::minor_units_for(sql, &book, &account.currency_code)
+            .await
+            .map_err(ReconciliationError::Failed)?;
+        let opening = reconciliations::opening(new.end_date, &new.statement_balance, account_units);
+        let mut errors = opening.as_ref().err().cloned().unwrap_or_default();
+        if let Some(end_date) = new.end_date {
+            if let Err(more) =
+                reconciliations::check_open(sql, tenant, company_id, account.id, end_date).await?
+            {
+                errors.extend(more);
+            }
+        }
+        let (end_date, balance) = match opening {
+            Ok(opening) if errors.is_empty() => opening,
+            _ => return Err(ReconciliationError::Invalid(errors)),
+        };
+        Ok((account, end_date, balance))
+    }
+
+    pub(crate) async fn open_reconciliation_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        account: &BankAccount,
+        end_date: Date,
+        balance: Money,
+    ) -> Result<BankReconciliation> {
+        let tenant = scope.tenant();
+        let id = reconciliations::insert(
+            tx,
+            tenant,
+            company_id,
+            people(scope),
+            account,
+            end_date,
+            balance,
+        )
+        .await?;
+        Ok(reconciliations::find(tx.sql(), tenant, company_id, id)
+            .await?
+            .ok_or(Error::Internal)?)
+    }
+
     pub async fn open_reconciliation(
         &self,
         db: &mut Db,
@@ -1973,44 +2068,12 @@ impl Reconciliation {
                 "finance.reconciliation.open_reconciliation",
             )
             .await?;
-        let tenant = scope.tenant();
-        let account = bank_accounts::find(tx.sql(), tenant, company_id, bank_account_id)
-            .await?
-            .ok_or(ReconciliationError::BankAccountNotFound)?;
-        if !account.active {
-            return Err(ReconciliationError::BankAccountInactive);
-        }
-        let book = self.ledger.get_book_on(tx.sql(), scope, company_id).await?;
-        let account_units = currency::minor_units_for(tx.sql(), &book, &account.currency_code)
-            .await
-            .map_err(ReconciliationError::Failed)?;
-        let opening = reconciliations::opening(new.end_date, &new.statement_balance, account_units);
-        let mut errors = opening.as_ref().err().cloned().unwrap_or_default();
-        if let Some(end_date) = new.end_date {
-            if let Err(more) =
-                reconciliations::check_open(tx.sql(), tenant, company_id, account.id, end_date)
-                    .await?
-            {
-                errors.extend(more);
-            }
-        }
-        let (end_date, balance) = match opening {
-            Ok(opening) if errors.is_empty() => opening,
-            _ => return Err(ReconciliationError::Invalid(errors)),
-        };
-        let id = reconciliations::insert(
-            &mut tx,
-            tenant,
-            company_id,
-            people(scope),
-            &account,
-            end_date,
-            balance,
-        )
-        .await?;
-        let opened = reconciliations::find(tx.sql(), tenant, company_id, id)
-            .await?
-            .ok_or(Error::Internal)?;
+        let (account, end_date, balance) = self
+            .prepare_open_reconciliation_on(tx.sql(), scope, company_id, bank_account_id, new)
+            .await?;
+        let opened = self
+            .open_reconciliation_on(&mut tx, scope, company_id, &account, end_date, balance)
+            .await?;
         tx.commit().await?;
         Ok(opened)
     }
@@ -2031,59 +2094,67 @@ impl Reconciliation {
     /// impersonation included, unless the company has turned separation of
     /// duties off, when the finalisation is listed in the ledger's approval
     /// exceptions ([`Ledger::check_approval`], asked on this write).
-    pub async fn finalise_reconciliation(
+    pub(crate) async fn prepare_finalise_reconciliation_on(
         &self,
-        db: &mut Db,
+        sql: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         company_id: i64,
         reconciliation_id: i64,
         reason: Option<&str>,
-    ) -> Result<BankReconciliation> {
+        can_read: bool,
+    ) -> Result<(
+        BankReconciliation,
+        BankAccount,
+        Option<String>,
+        Figures,
+        Approval,
+    )> {
         let reason = matching::optional_text("reason", reason)
             .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .write(
-                client,
-                scope,
-                company_id,
-                &[FINALISE_RECONCILIATIONS],
-                "finance.reconciliation.finalise_reconciliation",
-            )
-            .await?;
         let tenant = scope.tenant();
-        let open = reconciliations::find(tx.sql(), tenant, company_id, reconciliation_id)
+        let open = reconciliations::find(sql, tenant, company_id, reconciliation_id)
             .await?
             .ok_or(ReconciliationError::ReconciliationNotFound)?;
-        reconciliations::still_open(&open)?;
-        let account = bank_accounts::find(tx.sql(), tenant, company_id, open.bank_account_id)
+        match reconciliations::still_open(&open) {
+            Ok(_) => {}
+            Err(
+                ReconciliationError::ReconciliationFinalised
+                | ReconciliationError::ReconciliationAbandoned,
+            ) if !can_read => return Err(ReconciliationError::ReconciliationNotFound),
+            Err(error) => return Err(error),
+        }
+        let account = bank_accounts::find(sql, tenant, company_id, open.bank_account_id)
             .await?
             .ok_or(ReconciliationError::BankAccountNotFound)?;
-        self.ledger
-            .check_approval(
-                &mut tx,
-                scope,
-                company_id,
-                &Approval {
-                    source: MODULE.into(),
-                    action: "reconciliation_finalisation".into(),
-                    subject_type: "reconciliation".into(),
-                    subject_id: open.id,
-                    subject: format!(
-                        "Reconciliation {} of {} to {}",
-                        open.reconciliation_number, account.name, open.end_date
-                    ),
-                    prepared_by: vec![Preparer {
-                        user_id: open.opened_by_user_id,
-                        impersonator_id: open.opened_by_impersonator_id,
-                    }],
-                    override_reason: None,
-                },
-            )
-            .await?;
+        let approval = Approval {
+            source: MODULE.into(),
+            action: "reconciliation_finalisation".into(),
+            subject_type: "reconciliation".into(),
+            subject_id: open.id,
+            subject: format!(
+                "Reconciliation {} of {} to {}",
+                open.reconciliation_number, account.name, open.end_date
+            ),
+            prepared_by: vec![Preparer {
+                user_id: open.opened_by_user_id,
+                impersonator_id: open.opened_by_impersonator_id,
+            }],
+            override_reason: None,
+        };
+        match self
+            .ledger
+            .preview_approval_on(sql, scope, company_id, &approval)
+            .await
+        {
+            Ok(_) => {}
+            Err(LedgerError::SamePerson) if !can_read => {
+                return Err(ReconciliationError::ReconciliationNotFound);
+            }
+            Err(error) => return Err(error.into()),
+        }
         let read = reconciliations::compute(
             &self.ledger,
-            tx.sql(),
+            sql,
             scope,
             company_id,
             &account,
@@ -2093,6 +2164,9 @@ impl Reconciliation {
         )
         .await?;
         if !read.figures.currency_mismatches.is_empty() {
+            if !can_read {
+                return Err(ReconciliationError::ReconciliationNotFound);
+            }
             return Err(ReconciliationError::UnresolvedCurrencyMismatch {
                 bank_currency: read.figures.currency_code.clone(),
                 entry_numbers: read
@@ -2104,26 +2178,85 @@ impl Reconciliation {
             });
         }
         if !read.figures.difference.is_zero() {
+            if !can_read {
+                return Err(ReconciliationError::ReconciliationNotFound);
+            }
             return Err(ReconciliationError::Difference(read.figures.difference));
         }
         let waiting = read.figures.lines_not_in_books();
         if waiting > 0 && reason.is_none() {
+            if !can_read {
+                return Err(ReconciliationError::ReconciliationNotFound);
+            }
             return Err(ReconciliationError::LinesNotInBooks(waiting));
         }
+        Ok((open, account, reason, read.figures, approval))
+    }
+
+    pub(crate) async fn finalise_reconciliation_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        open: &BankReconciliation,
+        reason: Option<String>,
+        figures: Figures,
+        approval: &Approval,
+    ) -> Result<BankReconciliation> {
+        let tenant = scope.tenant();
+        self.ledger
+            .check_approval(tx, scope, company_id, approval)
+            .await?;
         reconciliations::record_finalised(
-            &mut tx,
+            tx,
             tenant,
             company_id,
             people(scope),
             open.id,
             reason,
-            read.figures.clone(),
+            figures.clone(),
         )
         .await?;
         let mut finalised = reconciliations::find(tx.sql(), tenant, company_id, open.id)
             .await?
             .ok_or(Error::Internal)?;
-        finalised.figures = Some(read.figures);
+        finalised.figures = Some(figures);
+        Ok(finalised)
+    }
+
+    pub async fn finalise_reconciliation(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        reconciliation_id: i64,
+        reason: Option<&str>,
+    ) -> Result<BankReconciliation> {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(
+                client,
+                scope,
+                company_id,
+                &[FINALISE_RECONCILIATIONS],
+                "finance.reconciliation.finalise_reconciliation",
+            )
+            .await?;
+        let (open, _account, reason, figures, approval) = self
+            .prepare_finalise_reconciliation_on(
+                tx.sql(),
+                scope,
+                company_id,
+                reconciliation_id,
+                reason,
+                true,
+            )
+            .await?;
+        let finalised = self
+            .finalise_reconciliation_on(
+                &mut tx, scope, company_id, &open, reason, figures, &approval,
+            )
+            .await?;
         tx.commit().await?;
         Ok(finalised)
     }
@@ -2131,6 +2264,57 @@ impl Reconciliation {
     /// Abandons an open reconciliation with a needed `reason`
     /// (`finance.reconciliation.reconciliations.manage`); a finalised one is
     /// kept (`ReconciliationFinalised`).
+    pub(crate) async fn prepare_abandon_reconciliation_on(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        reconciliation_id: i64,
+        reason: Option<&str>,
+        can_read: bool,
+    ) -> Result<(BankReconciliation, String)> {
+        let reason = reconciliations::abandon_reason(reason)
+            .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
+        let tenant = scope.tenant();
+        let open = reconciliations::find(sql, tenant, company_id, reconciliation_id)
+            .await?
+            .ok_or(ReconciliationError::ReconciliationNotFound)?;
+        match reconciliations::still_open(&open) {
+            Ok(_) => {}
+            Err(
+                ReconciliationError::ReconciliationFinalised
+                | ReconciliationError::ReconciliationAbandoned,
+            ) if !can_read => return Err(ReconciliationError::ReconciliationNotFound),
+            Err(error) => return Err(error),
+        }
+        Ok((open, reason))
+    }
+
+    pub(crate) async fn abandon_reconciliation_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        reconciliation_id: i64,
+        reason: String,
+    ) -> Result<BankReconciliation> {
+        let tenant = scope.tenant();
+        reconciliations::record_abandoned(
+            tx,
+            tenant,
+            company_id,
+            people(scope),
+            reconciliation_id,
+            reason,
+        )
+        .await?;
+        Ok(
+            reconciliations::find(tx.sql(), tenant, company_id, reconciliation_id)
+                .await?
+                .ok_or(Error::Internal)?,
+        )
+    }
+
     pub async fn abandon_reconciliation(
         &self,
         db: &mut Db,
@@ -2149,25 +2333,19 @@ impl Reconciliation {
                 "finance.reconciliation.abandon_reconciliation",
             )
             .await?;
-        let tenant = scope.tenant();
-        let open = reconciliations::find(tx.sql(), tenant, company_id, reconciliation_id)
-            .await?
-            .ok_or(ReconciliationError::ReconciliationNotFound)?;
-        reconciliations::still_open(&open)?;
-        let reason = reconciliations::abandon_reason(reason)
-            .map_err(|error| ReconciliationError::Invalid(vec![error]))?;
-        reconciliations::record_abandoned(
-            &mut tx,
-            tenant,
-            company_id,
-            people(scope),
-            open.id,
-            reason,
-        )
-        .await?;
-        let abandoned = reconciliations::find(tx.sql(), tenant, company_id, open.id)
-            .await?
-            .ok_or(Error::Internal)?;
+        let (open, reason) = self
+            .prepare_abandon_reconciliation_on(
+                tx.sql(),
+                scope,
+                company_id,
+                reconciliation_id,
+                reason,
+                true,
+            )
+            .await?;
+        let abandoned = self
+            .abandon_reconciliation_on(&mut tx, scope, company_id, open.id, reason)
+            .await?;
         tx.commit().await?;
         Ok(abandoned)
     }

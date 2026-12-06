@@ -3,10 +3,29 @@ use crate::{
     authorize, ledger_error, reason, store, Mapping, MappingChange, Payroll, PayrollError, Result,
     Settings, SettingsChange, MANAGE_SETTINGS, VIEW,
 };
-use bilibi_database::{Change, Db, Error};
+use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{Account, AccountType, FieldError};
 use bilibi_tenancy::Scope;
 use serde_json::Value;
+
+pub(crate) struct PreparedSettings {
+    pub old: Option<Value>,
+    pub net: i64,
+    pub claims: i64,
+    pub reason: Option<String>,
+    pub no_change: bool,
+}
+
+pub(crate) struct PreparedMapping {
+    pub old: Option<Value>,
+    pub kind: String,
+    pub code: String,
+    pub direction: String,
+    pub expense: Option<i64>,
+    pub liability: Option<i64>,
+    pub reason: Option<String>,
+    pub no_change: bool,
+}
 
 impl Payroll {
     pub async fn get_settings(&self, db: &Db, scope: &Scope, company: i64) -> Result<Settings> {
@@ -62,9 +81,30 @@ impl Payroll {
             )
             .await
             .map_err(ledger_error)?;
+        let prepared = self
+            .prepare_put_settings(tx.sql(), scope, company, new)
+            .await?;
+        if prepared.no_change {
+            return store::decode(prepared.old.expect("existing settings"));
+        }
+        let saved = self
+            .put_settings_prepared(&mut tx, scope, company, prepared)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+
+    pub(crate) async fn prepare_put_settings(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        new: &SettingsChange,
+    ) -> Result<PreparedSettings> {
+        authorize(client, scope, company, MANAGE_SETTINGS).await?;
         let reason = reason(new.reason.as_deref(), false)?;
         let tenant = scope.tenant();
-        let old = store::settings(tx.sql(), tenant, company).await?;
+        let old = store::settings(client, tenant, company).await?;
         let net = new
             .net_pay_account_id
             .or_else(|| old.as_ref().and_then(|v| v["net_pay_account_id"].as_i64()));
@@ -72,10 +112,7 @@ impl Payroll {
             old.as_ref()
                 .and_then(|v| v["claims_payable_account_id"].as_i64())
         });
-        let accounts = self
-            .ledger
-            .list_accounts_on(tx.sql(), scope, company)
-            .await?;
+        let accounts = self.ledger.list_accounts_on(client, scope, company).await?;
         let mut errors = Vec::new();
         account(
             &accounts,
@@ -100,13 +137,38 @@ impl Payroll {
             net.expect("validated net account"),
             claims.expect("validated claims account"),
         );
-        if old.as_ref().is_some_and(|o| {
+        let no_change = old.as_ref().is_some_and(|o| {
             o["net_pay_account_id"] == net && o["claims_payable_account_id"] == claims
-        }) {
-            return store::decode(old.expect("existing settings"));
+        });
+        Ok(PreparedSettings {
+            old,
+            net,
+            claims,
+            reason,
+            no_change,
+        })
+    }
+
+    pub(crate) async fn put_settings_prepared(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        prepared: PreparedSettings,
+    ) -> Result<Settings> {
+        if prepared.no_change {
+            return store::decode(prepared.old.expect("existing settings"));
         }
+        let tenant = scope.tenant();
         let actor = scope.user();
         let impersonator = scope.impersonator().map(|p| p.user());
+        let PreparedSettings {
+            old,
+            net,
+            claims,
+            reason,
+            ..
+        } = prepared;
         let saved = tx.mutate(move |sql| Box::pin(async move {
             let row = sql.query_one("INSERT INTO finance_payroll_settings AS s(tenant_id,company_id,net_pay_account_id,claims_payable_account_id,inserted_at,updated_at) VALUES($1,$2,$3,$4,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') ON CONFLICT(company_id) DO UPDATE SET net_pay_account_id=$3,claims_payable_account_id=$4,updated_at=now() AT TIME ZONE 'UTC' RETURNING to_jsonb(s)", &[&tenant,&company,&net,&claims]).await?;
             let saved: Value = row.get(0);
@@ -116,7 +178,6 @@ impl Payroll {
             let changes = vec![store::change("settings",old.unwrap_or(Value::Null),saved.clone()),store::change("settings_change",Value::Null,row.get(0))];
             Ok((saved,changes))
         })).await?;
-        tx.commit().await?;
         store::decode(saved)
     }
 
@@ -139,6 +200,27 @@ impl Payroll {
             )
             .await
             .map_err(ledger_error)?;
+        let prepared = self
+            .prepare_put_mapping(tx.sql(), scope, company, new)
+            .await?;
+        if prepared.no_change {
+            return store::decode(prepared.old.expect("existing mapping"));
+        }
+        let saved = self
+            .put_mapping_prepared(&mut tx, scope, company, prepared)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+
+    pub(crate) async fn prepare_put_mapping(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        new: &MappingChange,
+    ) -> Result<PreparedMapping> {
+        authorize(client, scope, company, MANAGE_SETTINGS).await?;
         let reason = reason(new.reason.as_deref(), false)?;
         let (kind, code, direction) = (
             new.kind.trim().to_owned(),
@@ -161,10 +243,7 @@ impl Payroll {
         ) {
             errors.push(FieldError::new("direction", "is invalid"));
         }
-        let accounts = self
-            .ledger
-            .list_accounts_on(tx.sql(), scope, company)
-            .await?;
+        let accounts = self.ledger.list_accounts_on(client, scope, company).await?;
         let expense_needed = matches!(direction.as_str(), "earning" | "employer" | "claim");
         let liability_needed = matches!(direction.as_str(), "deduction" | "employer");
         for (field, id, needed, liability) in [
@@ -199,20 +278,51 @@ impl Payroll {
             return Err(PayrollError::Invalid(errors));
         }
         let tenant = scope.tenant();
-        let old = store::mappings(tx.sql(), tenant, company)
+        let old = store::mappings(client, tenant, company)
             .await?
             .into_iter()
             .find(|v| v["kind"] == kind && v["code"] == code && v["direction"] == direction);
         let expense = new.expense_account_id;
         let liability = new.liability_account_id;
-        if old.as_ref().is_some_and(|v| {
+        let no_change = old.as_ref().is_some_and(|v| {
             v["expense_account_id"].as_i64() == expense
                 && v["liability_account_id"].as_i64() == liability
-        }) {
-            return store::decode(old.expect("existing mapping"));
+        });
+        Ok(PreparedMapping {
+            old,
+            kind,
+            code,
+            direction,
+            expense,
+            liability,
+            reason,
+            no_change,
+        })
+    }
+
+    pub(crate) async fn put_mapping_prepared(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        prepared: PreparedMapping,
+    ) -> Result<Mapping> {
+        if prepared.no_change {
+            return store::decode(prepared.old.expect("existing mapping"));
         }
+        let tenant = scope.tenant();
         let actor = scope.user();
         let impersonator = scope.impersonator().map(|p| p.user());
+        let PreparedMapping {
+            old,
+            kind,
+            code,
+            direction,
+            expense,
+            liability,
+            reason,
+            ..
+        } = prepared;
         let saved = tx.mutate(move |sql| Box::pin(async move {
             let saved: Value = sql.query_one("INSERT INTO finance_payroll_mappings AS m(tenant_id,company_id,kind,code,direction,expense_account_id,liability_account_id,inserted_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') ON CONFLICT(company_id,kind,code,direction) DO UPDATE SET expense_account_id=$6,liability_account_id=$7,updated_at=now() AT TIME ZONE 'UTC' RETURNING to_jsonb(m)", &[&tenant,&company,&kind,&code,&direction,&expense,&liability]).await?.get(0);
             let id = saved["id"].as_i64().ok_or(Error::Internal)?;
@@ -222,7 +332,6 @@ impl Payroll {
             let changes: Vec<Change> = vec![store::change("mapping",old.unwrap_or(Value::Null),saved.clone()),store::change("mapping_change",Value::Null,history)];
             Ok((saved,changes))
         })).await?;
-        tx.commit().await?;
         store::decode(saved)
     }
 }

@@ -390,26 +390,49 @@ impl Payables {
         q: &TaxQuery,
     ) -> Result<Vec<TaxTotal>> {
         let c = db.get().await.map_err(Error::from)?;
-        authorize(&**c, s, company, VIEW).await?;
-        fence(q.through_entry_number)?;
-        if q.from.zip(q.to).is_some_and(|(f, t)| f > t) {
-            return Err(PayablesError::InvalidOption);
-        }
-        let rows=c.query("SELECT d.document_type,t.tax_code_id,t.tax_code,t.rate,t.account_id,count(DISTINCT d.id),sum(t.functional_taxable_amount),sum(t.functional_tax_amount) FROM finance_payables_document_tax_lines t JOIN finance_payables_documents d ON d.id=t.document_id AND d.tenant_id=t.tenant_id AND d.company_id=t.company_id WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.status='posted' AND ($3::text IS NULL OR d.document_date>=$3::text::date) AND ($4::text IS NULL OR d.document_date<=$4::text::date) AND ($5::bigint IS NULL OR d.entry_number<=$5) GROUP BY d.document_type,t.tax_code_id,t.tax_code,t.rate,t.account_id ORDER BY t.tax_code,d.document_type,t.rate,t.account_id",&[&s.tenant(),&company,&q.from.map(|d|d.to_string()),&q.to.map(|d|d.to_string()),&q.through_entry_number]).await?;
-        rows.iter()
-            .map(|r| {
-                Ok(TaxTotal {
-                    document_type: r.get(0),
-                    tax_code_id: r.get(1),
-                    tax_code: r.get(2),
-                    rate: r.get(3),
-                    account_id: r.get(4),
-                    document_count: r.get(5),
-                    taxable_amount: store::money(r.get(6))?,
-                    tax_amount: store::money(r.get(7))?,
+        self.tax_totals_on(&**c, s, company, q).await
+    }
+    /// Authorized period tax totals on the caller's snapshot or write transaction.
+    pub async fn tax_totals_on(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        s: &Scope,
+        company: i64,
+        q: &TaxQuery,
+    ) -> Result<Vec<TaxTotal>> {
+        async fn run(
+            c: &(impl tokio_postgres::GenericClient + Sync),
+            s: &Scope,
+            company: i64,
+            q: &TaxQuery,
+        ) -> Result<Vec<TaxTotal>> {
+            authorize(c, s, company, VIEW).await?;
+            fence(q.through_entry_number)?;
+            if q.from.zip(q.to).is_some_and(|(f, t)| f > t) {
+                return Err(PayablesError::InvalidOption);
+            }
+            let rows=c.query("SELECT d.document_type,t.tax_code_id,t.tax_code,t.rate,t.account_id,count(DISTINCT d.id),sum(t.functional_taxable_amount),sum(t.functional_tax_amount) FROM finance_payables_document_tax_lines t JOIN finance_payables_documents d ON d.id=t.document_id AND d.tenant_id=t.tenant_id AND d.company_id=t.company_id WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.status='posted' AND ($3::text IS NULL OR d.document_date>=$3::text::date) AND ($4::text IS NULL OR d.document_date<=$4::text::date) AND ($5::bigint IS NULL OR d.entry_number<=$5) GROUP BY d.document_type,t.tax_code_id,t.tax_code,t.rate,t.account_id ORDER BY t.tax_code,d.document_type,t.rate,t.account_id",&[&s.tenant(),&company,&q.from.map(|d|d.to_string()),&q.to.map(|d|d.to_string()),&q.through_entry_number]).await?;
+            rows.iter()
+                .map(|r| {
+                    Ok(TaxTotal {
+                        document_type: r.get(0),
+                        tax_code_id: r.get(1),
+                        tax_code: r.get(2),
+                        rate: r.get(3),
+                        account_id: r.get(4),
+                        document_count: r.get(5),
+                        taxable_amount: store::money(r.get(6))?,
+                        tax_amount: store::money(r.get(7))?,
+                    })
                 })
-            })
-            .collect()
+                .collect()
+        }
+        if let Some(tx) = client.transaction() {
+            run(tx, s, company, q).await
+        } else {
+            let c = client.sql_client().await?;
+            run(c, s, company, q).await
+        }
     }
     pub async fn tie_out_control_accounts(
         &self,

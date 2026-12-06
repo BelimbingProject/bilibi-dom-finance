@@ -146,7 +146,24 @@ Once a return is finalised, `register` refuses a cycle or basis change whose `pe
 
 The downloads read through the facade on every request: a refused grant or reach is 403, any other refusal (a discarded or missing return) 404, as Bilimbi's controller answers. Delivery headers (`no-store`, `nosniff`, no scripts) come from Base UI's `FileBody`.
 
-**Parity notes.** Finalise is a plain button, as in Bilimbi (no confirmation). A period's Prepare button sends `tax|start` in one value because Base UI's `Button` carries one name and value. On the Setup page, a value the form cannot decode (a non-numeric month count, a malformed date) is reported as `is invalid` on its field before the facade is asked. The withdraw dialog accepts only an adjustment the page shows. People are named through the Platform's principal directory (`People`), not `user N`.
+**Parity notes.** Finalise is a plain button, as in Bilimbi (no confirmation). A period's Prepare button sends `tax|start` in one value because Base UI's `Button` carries one name and value. On the Setup page, a value the form cannot decode (a non-numeric month count, a malformed date) is reported as `is invalid` on its field before the contract is called. The withdraw dialog accepts only an adjustment the page shows. People are named through the Platform's principal directory (`People`), not `user N`.
+
+## Shared operations
+
+The page service (`finance/sst.pages`) executes every business write through `PageContracts` and declares `Pending::None`. Both the browser pages and AI Connect share these eight write operations (`agent_operations.rs`):
+
+| Operation | Capability | Notes |
+| --- | --- | --- |
+| `finance.sst.registration.set` | `finance.sst.settings.manage` | Records a new registration version (`register`) |
+| `finance.sst.mapping.set` | `finance.sst.settings.manage` | Maps a Receivables/Payables tax code to an SST-02 item (`save_mapping`, requires source view) |
+| `finance.sst.return.prepare` | `finance.sst.returns.sst-prepare` | Opens a return for a registered tax and taxable period (`prepare`) |
+| `finance.sst.return.finalise` | `finance.sst.returns.sst-finalise` | Snapshots ended-period figures and marks finalised (`finalise`, requires ledger/receivables/payables view) |
+| `finance.sst.return.discard` | `finance.sst.returns.sst-prepare` | Discards an open return with a reason (`submit_reason`) |
+| `finance.sst.return.amend` | `finance.sst.returns.sst-amend` | Opens an amendment of a finalised return with a reason (`submit_reason`) |
+| `finance.sst.adjustment.add` | `finance.sst.returns.sst-prepare` | Adds an adjustment row to an open return (`add_adjustment`) |
+| `finance.sst.adjustment.withdraw` | `finance.sst.returns.sst-prepare` | Withdraws a standing adjustment with a reason (`submit_reason`) |
+
+All shared operation outputs omit raw actor/impersonator user IDs and return-event arrays, and hide finalised/discarded/superseded/withdrawn refusals behind `NotFound` when `finance.sst.view` is absent.
 
 ## Evidence
 

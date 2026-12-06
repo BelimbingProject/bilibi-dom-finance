@@ -1170,6 +1170,100 @@ pub async fn run(
             .map(|p| (p.rows.len(), p.next)),
     );
 
+    println!("\n== Agent removal contract and redaction");
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    let agent_file = attachments
+        .attach(
+            db,
+            &manager,
+            COMPANY,
+            OPEN_SOURCE,
+            draft,
+            &file(
+                "agent-remove.pdf",
+                b"%PDF-1.4 agent",
+                Some("application/pdf"),
+            ),
+        )
+        .await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            3,
+            "finance.attachments.delete",
+            Some(bilibi_authz::grants::Direct::Allow(
+                bilibi_authz::Reach::All,
+            )),
+        )
+        .await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            3,
+            "finance.attachments.view",
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let remove_input = json!({
+        "company_id": COMPANY,
+        "attachment_id": agent_file.id,
+        "reason": "Removed through agent operation",
+    });
+    let no_view = crate::commit_write_operation(
+        db,
+        services,
+        &staff,
+        "finance.attachments.remove",
+        &remove_input,
+    )
+    .await;
+    match no_view {
+        Err(err)
+            if matches!(
+                err.downcast_ref::<bilibi_agent_api::Error>(),
+                Some(bilibi_agent_api::Error::NotFound)
+            ) =>
+        {
+            println!("remove without attachments.view: refused as NotFound");
+        }
+        other => {
+            return Err(
+                format!("expected NotFound without attachments.view, got {other:?}").into(),
+            );
+        }
+    }
+    grants
+        .set_direct(db, &admin, 3, "finance.attachments.delete", None)
+        .await?;
+    grants
+        .set_direct(db, &admin, 3, "finance.attachments.view", None)
+        .await?;
+    let removed_json = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.attachments.remove",
+        &remove_input,
+    )
+    .await?;
+    let removed_record = &removed_json["result"]["record"];
+    assert_eq!(removed_record["status"], "removed");
+    for hidden in [
+        "artifact_id",
+        "events",
+        "source_module",
+        "captured_by_user_id",
+        "captured_by_impersonator_id",
+    ] {
+        assert!(
+            removed_record.get(hidden).is_none(),
+            "removed agent output leaked {hidden}: {removed_record}"
+        );
+    }
+    println!("remove operation redacted attachment output and hid existence without view");
+
     println!("\n== The database's own refusals");
     let raw_client = db.get().await?;
     raw(

@@ -385,7 +385,34 @@ fn error_field(field: &str) -> &'static str {
         "kind" => "kind",
         "description" => "description",
         "exchange_rate" => "exchange_rate",
+        "note" => "note",
+        "end_date" => "end_date",
+        "statement_balance" => "statement_balance",
+        "lines_not_in_books" => "lines_not_in_books",
         _ => "base",
+    }
+}
+
+pub(super) fn written_errors(fields: Vec<FieldError>) -> String {
+    if fields.iter().all(|e| e.field == "base") {
+        fields
+            .into_iter()
+            .map(|e| e.message)
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        format!(
+            "Refused: {}.",
+            fields
+                .into_iter()
+                .map(|e| if e.field == "base" {
+                    e.message
+                } else {
+                    format!("{} {}", e.field.replace('_', " "), e.message)
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
     }
 }
 /// A dialog's buttons at the end of its row: Cancel, then the one primary
@@ -592,12 +619,17 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("import_opening", "finance.reconciliation.opening.import"),
         ("preview_opening_match", "finance.reconciliation.opening.match"),
         ("commit_opening_match", "finance.reconciliation.opening.match"),
+        ("match", "finance.reconciliation.match.create"),
+        ("accept", "finance.reconciliation.match.create"),
         ("unmatch", "finance.reconciliation.opening.unmatch"),
         ("unmatch", "finance.reconciliation.match.unmatch"),
+        ("open_reconciliation", "finance.reconciliation.reconciliation.open"),
+        ("finalise", "finance.reconciliation.reconciliation.finalise"),
+        ("abandon", "finance.reconciliation.reconciliation.abandon"),
     ],
     pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["import", "import_mapped", "open_reconciliation", "match", "accept", "finalise", "abandon"],
-        reason: "Importing a statement, mapping its columns, and opening, matching, accepting, finalising or abandoning a reconciliation still call the Reconciliation facade.",
+        events: &["import", "import_mapped"],
+        reason: "Importing a statement and mapping its columns read uploaded file bytes before saving.",
         issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
     },
 }) }

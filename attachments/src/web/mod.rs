@@ -75,7 +75,7 @@ pub(crate) fn contract_message(error: bilibi_agent_api::Error) -> Result<String>
                 refusal(AttachmentError::Invalid(errors))
             }
         }
-        E::NotFound => refusal(AttachmentError::CompanyNotFound),
+        E::NotFound => refusal(AttachmentError::AttachmentNotFound),
         _ => Ok("Something went wrong. Reload the page and try again.".into()),
     }
 }

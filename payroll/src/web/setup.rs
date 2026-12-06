@@ -12,6 +12,7 @@ impl State {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         company: i64,
         value: &Value,
     ) -> Result<()> {
@@ -43,18 +44,9 @@ impl State {
                 return Ok(());
             }
         };
-        let change = if configured {
-            let mut change = SettingsChange {
-                net_pay_account_id: None,
-                claims_payable_account_id: None,
-                reason: None,
-            };
-            if field == "net_pay_account_id" {
-                change.net_pay_account_id = Some(id);
-            } else {
-                change.claims_payable_account_id = Some(id);
-            }
-            change
+        let mut input = serde_json::json!({"company_id": company});
+        if configured {
+            input[field] = serde_json::json!(id);
         } else {
             self.settings.insert(field.to_owned(), id.to_string());
             let held = |k: &str| self.settings.get(k).and_then(|v| v.parse::<i64>().ok());
@@ -62,20 +54,30 @@ impl State {
                 held("net_pay_account_id"),
                 held("claims_payable_account_id"),
             ) {
-                (Some(net), Some(claims)) => SettingsChange {
-                    net_pay_account_id: Some(net),
-                    claims_payable_account_id: Some(claims),
-                    reason: None,
-                },
+                (Some(net), Some(claims)) => {
+                    input["net_pay_account_id"] = serde_json::json!(net);
+                    input["claims_payable_account_id"] = serde_json::json!(claims);
+                }
                 // The first choice waits on the page for the other.
                 _ => {
                     self.statuses.put(key, CommitStatus::None);
                     return Ok(());
                 }
             }
-        };
-        match payroll.put_settings(db, scope, company, &change).await {
-            Ok(_) => {
+        }
+        match self
+            .pages
+            .write(
+                db,
+                scope,
+                credential,
+                "save_account",
+                "finance.payroll.settings.set",
+                input,
+            )
+            .await?
+        {
+            Written::Done(_) => {
                 self.settings.clear();
                 for (other, _) in SETTINGS_ACCOUNTS {
                     self.statuses
@@ -83,14 +85,16 @@ impl State {
                 }
                 self.statuses.put(key, CommitStatus::Saved);
             }
-            Err(PayrollError::Invalid(errors)) => {
+            Written::Invalid { fields, rest } => {
+                let mut matched = false;
                 for (other, other_label) in SETTINGS_ACCOUNTS {
-                    let reasons: Vec<&str> = errors
+                    let reasons: Vec<&str> = fields
                         .iter()
                         .filter(|e| e.field == other)
                         .map(|e| e.message.as_str())
                         .collect();
                     if !reasons.is_empty() {
+                        matched = true;
                         let shown = self.settings.get(other).cloned().unwrap_or_default();
                         let shown = if other == field {
                             submitted.clone()
@@ -103,8 +107,27 @@ impl State {
                         );
                     }
                 }
+                if !matched {
+                    let message = if !rest.is_empty() {
+                        rest.join("; ")
+                    } else {
+                        PayrollError::Invalid(fields).to_string()
+                    };
+                    self.statuses.put(key, CommitStatus::Error(message));
+                }
             }
-            Err(e) => self.statuses.put(key, CommitStatus::Error(e.to_string())),
+            Written::Forbidden => {
+                self.statuses.put(key, CommitStatus::Error(DENIED.into()));
+            }
+            Written::NotFound => {
+                self.statuses.put(
+                    key,
+                    CommitStatus::Error(PayrollError::CompanyNotFound.to_string()),
+                );
+            }
+            Written::Refused(msg) => {
+                self.statuses.put(key, CommitStatus::Error(msg));
+            }
         }
         Ok(())
     }
@@ -115,6 +138,7 @@ impl State {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         company: i64,
         value: &Value,
     ) -> Result<()> {
@@ -153,29 +177,51 @@ impl State {
             );
             return Ok(());
         };
-        let change = MappingChange {
-            kind: m.kind,
-            code: m.code,
-            direction: m.direction,
-            expense_account_id: if field == "expense_account_id" {
-                Some(account)
-            } else {
-                m.expense_account_id
-            },
-            liability_account_id: if field == "liability_account_id" {
-                Some(account)
-            } else {
-                m.liability_account_id
-            },
-            reason: None,
+        let mut input = serde_json::json!({
+            "company_id": company,
+            "kind": m.kind,
+            "code": m.code,
+            "direction": m.direction,
+        });
+        let expense = if field == "expense_account_id" {
+            Some(account)
+        } else {
+            m.expense_account_id
         };
-        let status = match payroll.put_mapping(db, scope, company, &change).await {
-            Ok(_) => CommitStatus::Saved,
-            Err(PayrollError::Invalid(errors)) => {
-                let reasons: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+        let liability = if field == "liability_account_id" {
+            Some(account)
+        } else {
+            m.liability_account_id
+        };
+        if let Some(expense) = expense {
+            input["expense_account_id"] = serde_json::json!(expense);
+        }
+        if let Some(liability) = liability {
+            input["liability_account_id"] = serde_json::json!(liability);
+        }
+        let status = match self
+            .pages
+            .write(
+                db,
+                scope,
+                credential,
+                "save_mapping_account",
+                "finance.payroll.mapping.save",
+                input,
+            )
+            .await?
+        {
+            Written::Done(_) => CommitStatus::Saved,
+            Written::Invalid { fields, rest } => {
+                let mut reasons: Vec<&str> = fields.iter().map(|e| e.message.as_str()).collect();
+                if reasons.is_empty() {
+                    reasons.extend(rest.iter().map(String::as_str));
+                }
                 CommitStatus::refusal(label, &submitted, &reasons)
             }
-            Err(e) => CommitStatus::Error(e.to_string()),
+            Written::Forbidden => CommitStatus::Error(DENIED.into()),
+            Written::NotFound => CommitStatus::Error("This mapping is no longer here.".into()),
+            Written::Refused(msg) => CommitStatus::Error(msg),
         };
         self.statuses.put(key, status);
         Ok(())

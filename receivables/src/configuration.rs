@@ -272,6 +272,32 @@ impl Receivables {
     ) -> Result<Vec<TaxCode>> {
         self.code_list(db, scope, company, TAX).await
     }
+    /// Authorized tax-code list on the caller's snapshot or write transaction.
+    pub async fn list_tax_codes_on(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<TaxCode>> {
+        if let Some(tx) = client.transaction() {
+            authorize(tx, scope, company, VIEW).await?;
+            store::list(tx, TAX, scope.tenant(), company)
+                .await?
+                .into_iter()
+                .map(store::decode)
+                .map(|r| r.map_err(R::from))
+                .collect()
+        } else {
+            let c = client.sql_client().await?;
+            authorize(c, scope, company, VIEW).await?;
+            store::list(c, TAX, scope.tenant(), company)
+                .await?
+                .into_iter()
+                .map(store::decode)
+                .map(|r| r.map_err(R::from))
+                .collect()
+        }
+    }
     pub async fn create_tax_code(
         &self,
         db: &mut bilibi_database::Db,

@@ -48,11 +48,12 @@ async fn update(
     scope: &Scope,
     input: LiveInput<'_>,
 ) -> Outcome<LiveBody> {
+    let token = crate::session_token(scope);
     Ok(state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input,
         })
         .await?)
@@ -726,6 +727,50 @@ pub async fn run() -> Outcome<()> {
         settlement(einvoice.setup(db, &manager, COMPANY).await?).as_deref(),
         Some("1100")
     );
+    // Shared #254 E-invoice control WriteHandlers: verify agent output redacts internal actor IDs
+    // and consolidation/retry handlers validate inputs and hide unreadable/missing records cleanly.
+    let agent_choose = crate::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.einvoice.posting_account.choose",
+        &json!({
+            "company_id": COMPANY,
+            "field": "settlement_account",
+            "code": "1100",
+        }),
+    )
+    .await?;
+    assert_eq!(agent_choose["result"]["record"]["code"], "1100");
+    assert!(agent_choose["result"]["record"]
+        .get("changed_by_user_id")
+        .is_none());
+    for (op, payload) in [
+        (
+            "finance.einvoice.posting.retry",
+            json!({"company_id": COMPANY, "document_id": 999_999}),
+        ),
+        (
+            "finance.einvoice.reversal.retry",
+            json!({"company_id": COMPANY, "document_id": 999_999}),
+        ),
+        (
+            "finance.einvoice.consolidation.issue",
+            json!({"company_id": COMPANY, "month": "2026-09", "code_number": "NE6-NONE", "document_ids": [999_999]}),
+        ),
+    ] {
+        let missing = crate::commit_write_operation(db, services, &manager, op, &payload).await;
+        assert!(
+            matches!(
+                missing
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
+                Some(bilibi_agent_api::Error::NotFound | bilibi_agent_api::Error::InvalidInput(_))
+            ),
+            "expected clean refusal for {op}, got {missing:?}"
+        );
+    }
     println!("NE6: a posting account is chosen in place; an unknown code and a withdrawn grant change nothing");
     println!("NE6: read-only controls withheld; setup refusal and stale manage grant passed");
     if std::env::args().any(|a| a == "--serve") {

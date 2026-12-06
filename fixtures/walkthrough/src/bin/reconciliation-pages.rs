@@ -1320,6 +1320,76 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
+    // #254 shared reconciliation write contracts: verify redacted output and NotFound on refused finalise without view.
+    let disposable_rec = facade
+        .open_reconciliation(
+            db,
+            &manager,
+            COMPANY,
+            savings.id,
+            &NewReconciliation {
+                end_date: Some(date(2026, 10, 31)),
+                statement_balance: "0.00".into(),
+            },
+        )
+        .await;
+    if let Ok(rec) = disposable_rec {
+        let abandoned = bilibi_finance_walkthrough_fixture::commit_write_operation(
+            db,
+            services,
+            &manager,
+            "finance.reconciliation.reconciliation.abandon",
+            &json!({"company_id": COMPANY, "reconciliation_id": rec.id, "reason": "Redaction check"}),
+        )
+        .await?;
+        let r_obj = &abandoned["result"]["record"];
+        assert_eq!(r_obj["status"], "abandoned");
+        for hidden in [
+            "opened_by_user_id",
+            "opened_by_impersonator_id",
+            "finalised_by_user_id",
+            "finalised_by_impersonator_id",
+            "abandoned_by_user_id",
+            "abandoned_by_impersonator_id",
+        ] {
+            assert!(
+                r_obj.get(hidden).is_none(),
+                "reconciliation leaked {hidden}: {r_obj}"
+            );
+        }
+    }
+    let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            1,
+            "finance.reconciliation.view",
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let no_view_finalise = bilibi_finance_walkthrough_fixture::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.reconciliation.reconciliation.finalise",
+        &json!({"company_id": COMPANY, "reconciliation_id": browse_open.id, "reason": "Opener without view"}),
+    )
+    .await;
+    grants
+        .set_direct(db, &admin, 1, "finance.reconciliation.view", None)
+        .await?;
+    assert!(
+        matches!(
+            no_view_finalise
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
+            Some(bilibi_agent_api::Error::NotFound)
+        ),
+        "expected NotFound without reconciliation.view on refused finalise, got {no_view_finalise:?}"
+    );
     println!("NC4 proof passed: matching, suggestions, unmatching, refusals, withheld controls, posting notices, charges and interest, finalising by a non-opener, abandoning, recording a line elsewhere and finalising with lines left.");
     println!(
         "Matching page: {origin}/finance/reconciliation/accounts/{}/matching",

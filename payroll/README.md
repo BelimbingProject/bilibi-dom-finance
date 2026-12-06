@@ -50,6 +50,20 @@ Resolve `Payroll` at `finance/payroll.payroll`. Every company-scoped call takes 
 
 Writes open `Ledger::write`, recheck the owner's capability inside the audited transaction and hold the writable-company lock. Ledger independently authorizes its reads/posting/reversal. An archived company cannot change. Every affected Payroll row is a `Change`; settings and mapping histories commit atomically with their current values.
 
+## Shared operations
+
+The page service (`finance/payroll.pages`) executes every business write through `PageContracts` and declares `Pending::None`. Both the browser pages and AI Connect share these five write operations (`agent_operations.rs`):
+
+| Operation | Capability | Notes |
+| --- | --- | --- |
+| `finance.payroll.settings.set` | `finance.payroll.settings.manage` | Sets `net_pay_account_id` and `claims_payable_account_id` (requires `finance.ledger.view`) |
+| `finance.payroll.mapping.save` | `finance.payroll.settings.manage` | Upserts a component or claim-category mapping (requires `finance.ledger.view`) |
+| `finance.payroll.run.post` | `finance.payroll.postings.post` | Previews and posts a finalised run to the ledger |
+| `finance.payroll.claim.post` | `finance.payroll.postings.post` | Previews and posts an approved staff claim (also used per unposted claim by `post_all_claims`) |
+| `finance.payroll.posting.reverse` | `finance.payroll.postings.post` | Previews and reverses an owned payroll/claim posting |
+
+Posting and reversal results omit raw actor/impersonator user IDs and attempt actor IDs, and posting reversals withhold `AlreadyReversed` behind `PostingNotFound` when `finance.payroll.view` is absent.
+
 ## Posting accounts and mappings
 
 `SettingsChange` accepts optional `net_pay_account_id`, `claims_payable_account_id` and `reason`. Both accounts are required initially, active liabilities of this company; omitted values retain existing settings. `MappingChange` upserts by the trimmed, case-sensitive `(kind, code, direction)` key. Code is 1–60 characters. Keys never change; no delete exists.

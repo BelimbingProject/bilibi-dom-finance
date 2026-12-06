@@ -347,6 +347,21 @@ impl Sst {
         adjustments: &[&Adjustment],
         pins: Pins,
     ) -> Result<Figures> {
+        let c = db.get().await.map_err(Error::from)?;
+        self.compute_on(&**c, s, company, period, registration, adjustments, pins)
+            .await
+    }
+
+    pub(crate) async fn compute_on(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        s: &Scope,
+        company: i64,
+        period: &Period,
+        registration: &Registration,
+        adjustments: &[&Adjustment],
+        pins: Pins,
+    ) -> Result<Figures> {
         let tax_type = period.tax_type;
         let (from, to) = (period.period_start, period.period_end);
         let payment_basis =
@@ -354,15 +369,19 @@ impl Sst {
         let mapping_number = match pins.through_mapping_number {
             Some(number) => number,
             None => {
-                let c = db.get().await.map_err(Error::from)?;
-                mappings::last_number(&**c, s.tenant(), company).await?
+                if let Some(tx) = client.transaction() {
+                    mappings::last_number(tx, s.tenant(), company).await?
+                } else {
+                    let c = client.sql_client().await?;
+                    mappings::last_number(c, s.tenant(), company).await?
+                }
             }
         };
-        let book = self.ledger.get_book(db, s, company).await?;
+        let book = self.ledger.get_book_on(client, s, company).await?;
         let totals = self
             .ledger
-            .account_totals(
-                db,
+            .account_totals_on(
+                client,
                 s,
                 company,
                 &TotalsQuery {
@@ -376,8 +395,8 @@ impl Sst {
         let through = totals.through_entry_number;
         let receivables = self
             .receivables
-            .tax_totals(
-                db,
+            .tax_totals_on(
+                client,
                 s,
                 company,
                 &TaxOptions {
@@ -389,8 +408,8 @@ impl Sst {
             .await?;
         let payables = self
             .payables
-            .tax_totals(
-                db,
+            .tax_totals_on(
+                client,
                 s,
                 company,
                 &TaxQuery {
@@ -402,8 +421,8 @@ impl Sst {
             .await?;
         let received = if payment_basis {
             self.receivables
-                .received_tax_totals(
-                    db,
+                .received_tax_totals_on(
+                    client,
                     s,
                     company,
                     &ReceivedTaxOptions {
@@ -417,10 +436,12 @@ impl Sst {
         } else {
             Vec::new()
         };
-        let chart = self.ledger.list_accounts(db, s, company).await?;
-        let mappings = {
-            let c = db.get().await.map_err(Error::from)?;
-            mappings::at(&**c, s.tenant(), company, mapping_number).await?
+        let chart = self.ledger.list_accounts_on(client, s, company).await?;
+        let mappings = if let Some(tx) = client.transaction() {
+            mappings::at(tx, s.tenant(), company, mapping_number).await?
+        } else {
+            let c = client.sql_client().await?;
+            mappings::at(c, s.tenant(), company, mapping_number).await?
         };
 
         let accrual: Vec<Row> = receivables

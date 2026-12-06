@@ -322,6 +322,80 @@ pub async fn sign_in(db: &Db, services: &Services, tenant: i64, user: i64) -> Re
         .await?)
 }
 
+/// The raw session token created by [`sign_in`] for `scope`, passed as
+/// `LiveRequest::credential` when walkthrough pages invoke `PageContracts`.
+pub fn session_token(scope: &Scope) -> String {
+    format!("walkthrough-{}-{}", scope.tenant(), scope.user())
+}
+
+struct WalkthroughAuthority {
+    scope: Scope,
+    credential_binding: String,
+}
+
+impl bilibi_agent_api::plans::PlanAuthority for WalkthroughAuthority {
+    fn verify<'a>(
+        &'a self,
+        _tx: &'a tokio_postgres::Transaction<'_>,
+    ) -> bilibi_tenancy::ProofFuture<'a, bilibi_agent_api::plans::PlanIdentity> {
+        let identity = bilibi_agent_api::plans::PlanIdentity {
+            scope: self.scope.clone(),
+            credential_binding: self.credential_binding.clone(),
+        };
+        Box::pin(async move { Ok(identity) })
+    }
+}
+
+/// Runs `Plans::preview` for a single operation through the real AI Connect engine
+/// so walkthrough proofs exercise `TransactionRead` (`client.transaction() -> Some`).
+pub async fn preview_write_operation(
+    db: &mut Db,
+    services: &Services,
+    scope: &Scope,
+    key: &'static str,
+    input: &serde_json::Value,
+) -> std::result::Result<serde_json::Value, Box<dyn std::error::Error>> {
+    use bilibi_agent_api::plans::{PlannedOperation, Plans};
+    let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let authority = WalkthroughAuthority {
+        scope: scope.clone(),
+        credential_binding: format!("browser-session:{}", session_token(scope)),
+    };
+    let op = PlannedOperation {
+        key: key.to_owned(),
+        input: input.clone(),
+    };
+    plans
+        .preview(db, &authority, &[op])
+        .await
+        .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
+}
+
+/// Runs `Plans::submit` for a single operation through the real AI Connect engine
+/// so walkthrough proofs exercise `TransactionRead`, preview fences, and commit together.
+pub async fn commit_write_operation(
+    db: &mut Db,
+    services: &Services,
+    scope: &Scope,
+    key: &'static str,
+    input: &serde_json::Value,
+) -> std::result::Result<serde_json::Value, Box<dyn std::error::Error>> {
+    use bilibi_agent_api::plans::{PlannedOperation, Plans};
+    let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let authority = WalkthroughAuthority {
+        scope: scope.clone(),
+        credential_binding: format!("browser-session:{}", session_token(scope)),
+    };
+    let op = PlannedOperation {
+        key: key.to_owned(),
+        input: input.clone(),
+    };
+    plans
+        .submit(db, scope, &authority, &op)
+        .await
+        .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
+}
+
 /// Gives a fixture account a desk in a company a walkthrough created, which
 /// the Platform requires before the account can act there (an installed
 /// manager has Companies 001 and 002 only). Idempotent fixture identity SQL.

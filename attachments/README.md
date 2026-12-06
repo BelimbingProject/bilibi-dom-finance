@@ -38,7 +38,7 @@ Resolve the `Attachments` service (`finance/attachments.attachments`) and call i
 
 Capabilities are `finance.attachments.view`, `.create`, `.delete` and `.retention.manage`, verbatim from Bilimbi, all granted to `tenant_owner`. The module declares no verb. Every call authorizes the capability for the scope's actor and the target company when it runs; a write holds the company's row lock in an audited `MutationBoundary` transaction. Errors are `AttachmentError` variants with Bilimbi's refusal names (`Unauthorized`, `CompanyNotFound`, `CompanyArchived`, `DocumentFinal`, `AttachmentNotStanding`, `RetentionNotExtended`, `AlreadyOnHold`, ...); refused values come back as `Invalid(Vec<FieldError>)`.
 
-To find a standing file by name in AI Connect, give `finance.attachments.list` the company, source kind and source record ID. It returns the attachment ID, filename and capture time under the same read grants as the panel. Give that attachment ID and a reason to `finance.attachments.remove`, the same operation the panel uses. A successful removal returns only the attachment ID and status if the caller lacks `finance.attachments.view`.
+To find a standing file by name in AI Connect, give `finance.attachments.list` the company, source kind and source record ID. It returns the attachment ID, filename and capture time under the same read grants as the panel. Give that attachment ID and a reason to `finance.attachments.remove`, the same operation the panel uses. Removing requires `finance.attachments.view` as well as `finance.attachments.delete`; without `view`, removal is refused as missing.
 
 ## Source: the record an attachment supports
 
@@ -78,7 +78,7 @@ PanelSpec {
     embed: bilibi_finance_attachments::PANEL_EMBED.into(), // "finance.attachments-panel"
     path: HashMap::from([
         ("panel".into(), "payables-bill-attachments".into()), // the spec's own id
-        ("source".into(), "finance/payables/bill".into()),    // the source id
+        ("source".into(), "finance/payables/document".into()), // the source id
         ("document".into(), bill_id.to_string()),
     ]),
     query: HashMap::new(),

@@ -48,11 +48,12 @@ async fn event(
     scope: &Scope,
     value: serde_json::Value,
 ) -> Outcome<bilibi_ui::page::LiveBody> {
+    let token = bilibi_finance_walkthrough_fixture::session_token(scope);
     Ok(state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Event(&value),
         })
         .await?)
@@ -79,11 +80,12 @@ async fn mount(
         })
         .await?
         .ok_or(Error::Internal)?;
+    let token = bilibi_finance_walkthrough_fixture::session_token(scope);
     state
         .update(LiveRequest {
             db,
             scope,
-            credential: "",
+            credential: &token,
             input: LiveInput::Refresh,
         })
         .await?;
@@ -225,7 +227,7 @@ async fn main() -> Outcome<()> {
             println!("posted entry {}", entry.entry_number);
             return Ok(());
         }
-        None => (),
+        None | Some("--check") => (),
         _ => return Err(Error::Invalid.into()),
     }
     let sst = services.get::<Sst>(bilibi_finance_sst::SERVICE)?;
@@ -332,11 +334,174 @@ async fn main() -> Outcome<()> {
     ));
     println!("downloads: CSV attachment and inline print page; unaffiliated account refused; discarded return not exported");
 
+    // #254 shared SST WriteHandlers: exercise registration, mapping, adjustment add/withdraw,
+    // amend, discard, redacted outputs, and NotFound when sst.view is absent on refused state transitions.
+    let reg = sst
+        .get_registration(db, &manager, COMPANY)
+        .await?
+        .ok_or("expected SST registration")?;
+    let reg_json = bilibi_finance_walkthrough_fixture::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.sst.registration.set",
+        &serde_json::json!({
+            "company_id": COMPANY,
+            "sales_tax_number": reg.sales_tax_number,
+            "service_tax_number": reg.service_tax_number,
+            "period_months": reg.period_months,
+            "period_start": reg.period_start.to_string(),
+            "service_tax_basis": reg.service_tax_basis,
+            "reason": "Agent operation check",
+        }),
+    )
+    .await?;
+    for hidden in ["recorded_by_user_id", "recorded_by_impersonator_id"] {
+        assert!(reg_json["result"]["record"].get(hidden).is_none());
+    }
+    if let Some(mapping) = sst
+        .list_mappings(db, &manager, COMPANY, None, None)
+        .await?
+        .into_iter()
+        .next()
+    {
+        let map_json = bilibi_finance_walkthrough_fixture::commit_write_operation(
+            db,
+            services,
+            &manager,
+            "finance.sst.mapping.set",
+            &serde_json::json!({
+                "company_id": COMPANY,
+                "source": match mapping.source {
+                    bilibi_finance_sst::TaxSource::Receivables => "receivables",
+                    bilibi_finance_sst::TaxSource::Payables => "payables",
+                },
+                "tax_code_id": mapping.tax_code_id,
+                "box": mapping.box_key,
+                "reason": "Mapping redaction check",
+            }),
+        )
+        .await?;
+        for hidden in ["recorded_by_user_id", "recorded_by_impersonator_id"] {
+            assert!(map_json["result"]["record"].get(hidden).is_none());
+        }
+    }
+    let amended = bilibi_finance_walkthrough_fixture::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.sst.return.amend",
+        &serde_json::json!({
+            "company_id": COMPANY,
+            "return_id": finalised.id,
+            "reason": "Walkthrough amendment check",
+        }),
+    )
+    .await?;
+    let amend_id = amended["result"]["record"]["id"]
+        .as_i64()
+        .ok_or("missing amended return id")?;
+    for hidden in [
+        "prepared_by_user_id",
+        "finalised_by_user_id",
+        "discarded_by_user_id",
+    ] {
+        assert!(amended["result"]["record"].get(hidden).is_none());
+    }
+    let added_adj = bilibi_finance_walkthrough_fixture::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.sst.adjustment.add",
+        &serde_json::json!({
+            "company_id": COMPANY,
+            "return_id": amend_id,
+            "box": "13a",
+            "tax_amount": "12.50",
+            "description": "Walkthrough adjustment check",
+        }),
+    )
+    .await?;
+    let adj_id = added_adj["result"]["record"]["id"]
+        .as_i64()
+        .ok_or("missing adjustment id")?;
+    for hidden in ["created_by_user_id", "withdrawn_by_user_id"] {
+        assert!(added_adj["result"]["record"].get(hidden).is_none());
+    }
+    let withdrawn_adj = bilibi_finance_walkthrough_fixture::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.sst.adjustment.withdraw",
+        &serde_json::json!({
+            "company_id": COMPANY,
+            "adjustment_id": adj_id,
+            "reason": "Remove check adjustment",
+        }),
+    )
+    .await?;
+    assert!(withdrawn_adj["result"]["record"]
+        .get("withdrawn_by_user_id")
+        .is_none());
+    let admin = sign_in(db, services, 1, 4).await?;
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            1,
+            bilibi_finance_sst::VIEW,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let no_view_discard = bilibi_finance_walkthrough_fixture::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.sst.return.discard",
+        &serde_json::json!({
+            "company_id": COMPANY,
+            "return_id": discarded.id,
+            "reason": "Missing view must return NotFound",
+        }),
+    )
+    .await;
+    grants
+        .set_direct(db, &admin, 1, bilibi_finance_sst::VIEW, None)
+        .await?;
+    assert!(
+        matches!(
+            no_view_discard
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<bilibi_agent_api::Error>()),
+            Some(bilibi_agent_api::Error::NotFound)
+        ),
+        "expected NotFound without sst.view on already-discarded return, got {no_view_discard:?}"
+    );
+    let discarded_amend = bilibi_finance_walkthrough_fixture::commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.sst.return.discard",
+        &serde_json::json!({
+            "company_id": COMPANY,
+            "return_id": amend_id,
+            "reason": "Clean up walkthrough amendment",
+        }),
+    )
+    .await?;
+    assert_eq!(discarded_amend["result"]["record"]["status"], "discarded");
+    println!("SST shared write operations, redaction, and NotFound view-gate passed");
+
     println!("Fixture accounts: manager@example.test (every SST capability), viewer@example.test (view only); the walkthrough fixture's password applies");
     println!(
         "Finalised return: {origin}/finance/sst/returns/{}",
         finalised.id
     );
+    if std::env::args().any(|a| a == "--check") {
+        return Ok(());
+    }
     let listener = tokio::net::TcpListener::bind(
         std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:4316".into()),
     )
