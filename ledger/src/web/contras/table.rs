@@ -12,7 +12,7 @@ use bilibi_ui::{
 };
 
 impl Contras {
-    pub(super) fn list_card(&mut self, page_items: &[Contra], total: u64) -> Result<Html> {
+    pub(super) fn list_card(&mut self, page_items: &[&Contra], total: u64) -> Result<Html> {
         self.columns.load(page_items, |c| c.id.to_string());
         let mut rows = Vec::with_capacity(page_items.len());
         for c in page_items {

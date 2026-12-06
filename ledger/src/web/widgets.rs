@@ -142,6 +142,7 @@ pub(crate) fn owner_page(module: &str, record: &str) -> Option<(String, &'static
         ("finance/ledger", "inventory_batch") => {
             ("/finance/ledger/inventory/batches", "inventory batch")
         }
+        ("finance/ledger", "contra") => ("/finance/ledger/contras", "contra settlement"),
         _ => return None,
     };
     Some((format!("{path}/{id}"), noun))
