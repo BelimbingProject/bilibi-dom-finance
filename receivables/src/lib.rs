@@ -20,6 +20,7 @@ mod order_operations;
 mod orders;
 mod pdf;
 mod posting;
+mod prepayments;
 mod print_layouts;
 mod print_snapshot;
 mod print_values;
@@ -45,6 +46,10 @@ pub use evidence::EvidencePage;
 pub use fiscal::Fiscal;
 pub use orders::SalesOrder;
 pub use pdf::PdfFile;
+pub use prepayments::{
+    OpenPrepaymentPartySummary, OpenPrepaymentSummary, Prepayment, PrepaymentAllocation,
+    PrepaymentAllocationLine, PrepaymentAllocationReversal, PrepaymentQuery, PrepaymentReversal,
+};
 pub use records::{
     Allocation, Customer, Document, DocumentLine, DocumentQuery, InvoiceLayout, Page, Payment,
     PaymentQuery, PaymentReversal, Series, Setup, SetupChange, TaxCode, TaxLine,
@@ -83,7 +88,8 @@ inventory::submit! {
             ("finance-receivables-015-cash-discounts", include_str!("../migrations/015-cash-discounts.sql")),
             ("finance-receivables-016-cash-discount-term-required", include_str!("../migrations/016-cash-discount-term-required.sql")),
             ("finance-receivables-017-multi-currency", include_str!("../migrations/017-multi-currency.sql")),
-            ("finance-receivables-018-line-dimensions", include_str!("../migrations/018-line-dimensions.sql"))],
+            ("finance-receivables-018-line-dimensions", include_str!("../migrations/018-line-dimensions.sql")),
+            ("finance-receivables-019-prepayments", include_str!("../migrations/019-prepayments.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,
@@ -103,6 +109,7 @@ inventory::submit! {
             cash_discounts::bind(receivables.clone())?;
             order_operations::bind(receivables.clone())?;
             opening_operations::bind(receivables.clone())?;
+            prepayments::operations::bind(receivables.clone())?;
             Ok(receivables)
         }}, Service { id: mail::ENDING_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::EndingService(Arc::new(mail::MailEnded { receivables: services.get(SERVICE)? })))) }, Service { id: mail::SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(mail::SendInvoice { receivables: services.get(SERVICE)?, mailer: services.get(bilibi_mail::SERVICE)? })))) }, Service { id: orders::SWEEP_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(orders::InvoiceOrders {
             receivables: services.get(SERVICE)?, schedule: services.get("base/schedule.store")?, queue: services.get(bilibi_queue::SERVICE)?,
@@ -144,6 +151,10 @@ pub enum ReceivableError {
     NotADraft,
     #[error("Payment not found")]
     PaymentNotFound,
+    #[error("Customer deposit not found")]
+    PrepaymentNotFound,
+    #[error("Customer deposit allocation not found")]
+    PrepaymentAllocationNotFound,
     #[error("Already reversed")]
     AlreadyReversed,
     #[error(transparent)]

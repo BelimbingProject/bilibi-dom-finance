@@ -19,7 +19,7 @@ use super::{
     format::{self as f, Errors},
     render, Account, Flash, Pages, Written, DENIED, READ_LIMIT,
 };
-use crate::{Payment, Series, Setup, SetupChange, TaxCode, MANAGE_SETUP};
+use crate::{Payment, Prepayment, Series, Setup, SetupChange, TaxCode, MANAGE_SETUP};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -137,6 +137,18 @@ impl Settings {
         db: &mut bilibi_database::Db,
         scope: &Scope,
     ) -> Result<String> {
+        self.mounted(db, scope).await?;
+        self.load(db, scope).await?;
+        self.body(db, scope).await
+    }
+
+    pub(super) async fn mounted(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
+        self.receipts_into.clear();
+        self.receipts_cut = false;
         if let Ok((payments, cut)) = self
             .pages
             .read_all::<Payment>(
@@ -148,11 +160,26 @@ impl Settings {
             )
             .await
         {
-            self.receipts_into = payments.iter().map(|p| p.deposit_account_id).collect();
-            self.receipts_cut = cut;
+            self.receipts_into
+                .extend(payments.iter().map(|p| p.deposit_account_id));
+            self.receipts_cut |= cut;
         }
-        self.load(db, scope).await?;
-        self.body(db, scope).await
+        if let Ok((prepayments, cut)) = self
+            .pages
+            .read_all::<Prepayment>(
+                db,
+                scope,
+                "finance.receivables.prepayment.list",
+                json!({}),
+                ("after", "next_after"),
+            )
+            .await
+        {
+            self.receipts_into
+                .extend(prepayments.iter().map(|p| p.deposit_account_id));
+            self.receipts_cut |= cut;
+        }
+        Ok(())
     }
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
@@ -252,6 +279,9 @@ impl Settings {
             Some(setup) if key == "realized_fx_loss_account_id" => {
                 setup.realized_fx_loss_account_id
             }
+            Some(setup) if key == "customer_deposit_account_id" => {
+                setup.customer_deposit_account_id
+            }
             Some(setup) => Some(setup.income_account_id),
             None => self.pending.get(key).copied(),
         }
@@ -297,7 +327,7 @@ impl Settings {
             }
         } else if key == "receivable_account_id" && self.receipts_cut {
             format!(
-                "{hint} Only the first {READ_LIMIT} receipts were checked for accounts receipts are paid into; the ledger refuses such an account."
+                "{hint} Only the first {READ_LIMIT} receipts and deposits were checked for accounts money is paid into; the ledger refuses such an account."
             )
         } else {
             hint.to_owned()
@@ -521,6 +551,12 @@ impl Settings {
                     "Realized FX loss account",
                     "expense",
                     "Optional expense or income account debited when a foreign-currency settlement realizes an exchange loss.",
+                )?,
+                self.default_fact(
+                    "customer_deposit_account_id",
+                    "Customer deposit account",
+                    "liability",
+                    "Optional liability account credited when recording customer prepayment deposits.",
                 )?,
             ],
         })?);
@@ -802,6 +838,7 @@ impl Settings {
                         "cash_discount_account_id" => "Cash discount account",
                         "realized_fx_gain_account_id" => "Realized FX gain account",
                         "realized_fx_loss_account_id" => "Realized FX loss account",
+                        "customer_deposit_account_id" => "Customer deposit account",
                         _ => "Receivable account",
                     }),
                 )
@@ -859,6 +896,7 @@ impl Settings {
             Some("cash_discount_account_id") => "cash_discount_account_id",
             Some("realized_fx_gain_account_id") => "realized_fx_gain_account_id",
             Some("realized_fx_loss_account_id") => "realized_fx_loss_account_id",
+            Some("customer_deposit_account_id") => "customer_deposit_account_id",
             _ => return Err(Error::Invalid),
         };
         let label = match key {
@@ -866,6 +904,7 @@ impl Settings {
             "cash_discount_account_id" => "Cash discount account",
             "realized_fx_gain_account_id" => "Realized FX gain account",
             "realized_fx_loss_account_id" => "Realized FX loss account",
+            "customer_deposit_account_id" => "Customer deposit account",
             _ => "Default income account",
         };
         let submitted = v["value"].as_str().ok_or(Error::Invalid)?.trim().to_owned();
@@ -922,6 +961,9 @@ impl Settings {
         }
         if let Some(fx_loss) = self.pending.get("realized_fx_loss_account_id").copied() {
             payload["realized_fx_loss_account_id"] = json!(fx_loss);
+        }
+        if let Some(dep) = self.pending.get("customer_deposit_account_id").copied() {
+            payload["customer_deposit_account_id"] = json!(dep);
         }
         let written = self
             .pages

@@ -121,3 +121,8 @@ path = "src/bin/multi-currency-reconciliation.rs"
 [[bin]]
 name = "fx-revaluation"
 path = "src/bin/fx-revaluation.rs"
+
+# Customer prepayment deposits and supplier prepayment advances: multi-currency posting, allocation, realized FX and browser proof.
+[[bin]]
+name = "prepayments"
+path = "src/bin/prepayments.rs"

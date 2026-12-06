@@ -90,3 +90,53 @@ impl Source for Payments {
     }
 }
 inventory::submit! {Contribution::new(SOURCES,PAYMENT_SOURCE,Provenance {module:MODULE,source:file!(),line:line!()},&SourceDefinition {source:&Payments})}
+
+struct Prepayments;
+impl Source for Prepayments {
+    fn label(&self) -> &'static str {
+        "Supplier advance"
+    }
+    fn view_capabilities(&self) -> &'static [&'static str] {
+        &[VIEW]
+    }
+    fn document<'a>(
+        &'a self,
+        c: SourceClient<'a>,
+        s: &'a Scope,
+        company: i64,
+        id: i64,
+    ) -> SourceFuture<'a> {
+        Box::pin(async move {
+            on_source_client!(c, |sql| {
+                authorize(sql, s, company, VIEW)
+                    .await
+                    .map_err(|e| match e {
+                        PayablesError::Unauthorized => SourceRefusal::Unauthorized,
+                        PayablesError::CompanyNotFound => SourceRefusal::NotFound,
+                        PayablesError::Failed(e) => SourceRefusal::Failed(e),
+                        _ => SourceRefusal::Failed(Error::Invalid),
+                    })?;
+                let r = sql
+                    .query_opt(
+                        "SELECT prepayment_reference, payment_date::text FROM finance_payables_prepayments WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                        &[&s.tenant(), &company, &id],
+                    )
+                    .await
+                    .map_err(Error::from)?
+                    .ok_or(SourceRefusal::NotFound)?;
+                Ok(SourceDocument {
+                    label: format!("Advance {}", r.get::<_, String>(0)),
+                    date: r
+                        .get::<_, String>(1)
+                        .parse()
+                        .map_err(|_| SourceRefusal::Failed(Error::Invalid))?,
+                    is_final: true,
+                })
+            })
+        })
+    }
+    fn href(&self, id: i64) -> Option<String> {
+        Some(format!("/finance/payables/advances/{id}"))
+    }
+}
+inventory::submit! {Contribution::new(SOURCES,PREPAYMENT_SOURCE,Provenance {module:MODULE,source:file!(),line:line!()},&SourceDefinition {source:&Prepayments})}

@@ -254,6 +254,7 @@ pub async fn prove_fx_opening_import(
                     price_tolerance: None,
                     realized_fx_gain_account_id: Some(gain2),
                     realized_fx_loss_account_id: Some(loss2),
+                    supplier_advance_account_id: None,
                 },
                 reason: Some("Company 2 FX opening setup".into()),
             },

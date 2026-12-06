@@ -170,7 +170,15 @@ async fn settings_input(
                 v,
                 "realized_fx_loss_account_id",
                 "clear_realized_fx_loss_account",
-                previous.and_then(|p| p.realized_fx_loss_account_id),
+                previous
+                    .as_ref()
+                    .and_then(|p| p.realized_fx_loss_account_id),
+            )?,
+            supplier_advance_account_id: optional_account(
+                v,
+                "supplier_advance_account_id",
+                "clear_supplier_advance_account",
+                previous.and_then(|p| p.supplier_advance_account_id),
             )?,
         },
         reason: opt(v, "reason"),
@@ -1243,6 +1251,8 @@ fn settings_schema() -> Value {
             "realized_fx_loss_account_id": identifier(),
             "clear_realized_fx_gain_account": boolean(),
             "clear_realized_fx_loss_account": boolean(),
+            "supplier_advance_account_id": identifier(),
+            "clear_supplier_advance_account": boolean(),
             "reason": string(500),
         }),
     )

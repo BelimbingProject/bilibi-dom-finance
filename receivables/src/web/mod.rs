@@ -9,6 +9,8 @@ mod company_pick;
 mod credits;
 mod customer;
 mod customers;
+mod deposit;
+mod deposits;
 mod document;
 mod documents;
 mod format;
@@ -88,6 +90,7 @@ bilibi_records::drop_target!(
     }
 );
 pub(crate) const RECEIPTS: &str = "/finance/receivables/receipts";
+pub(crate) const DEPOSITS: &str = "/finance/receivables/deposits";
 const AGING: &str = "/finance/receivables/aging";
 pub(crate) const SETTINGS: &str = "/finance/receivables/settings";
 
@@ -190,6 +193,11 @@ route!(
     "/finance/receivables/receipts/{id}",
     "receipt"
 );
+route!(
+    "finance/receivables.deposit",
+    "/finance/receivables/deposits/{id}",
+    "deposit"
+);
 route!("finance/receivables.aging", AGING, "aging");
 route!("finance/receivables.settings", SETTINGS, "settings");
 
@@ -230,6 +238,10 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("send_statement", "finance.receivables.statement.send"),
         ("save_receipt", "finance.receivables.payment.record"),
         ("reverse", "finance.receivables.payment.reverse"),
+        ("save_deposit", "finance.receivables.prepayment.record"),
+        ("save_allocation", "finance.receivables.prepayment.allocate"),
+        ("reverse_deposit", "finance.receivables.prepayment.reverse"),
+        ("reverse_allocation", "finance.receivables.prepayment.allocation.reverse"),
         ("configure", "finance.receivables.setup.configure"),
         ("save_layout", "finance.receivables.setup.configure"),
         ("confirm_receivable", "finance.receivables.setup.configure"),
@@ -646,6 +658,7 @@ impl Page<Scope, Error> for Pages {
             "invoice" => Some("Invoice"),
             "receipts" => Some("Receipts"),
             "receipt" => Some("Receipt"),
+            "deposit" => Some("Customer deposit"),
             "aging" => Some("Receivables aging"),
             "settings" => Some("Receivables settings"),
             _ => None,
@@ -683,6 +696,7 @@ enum State {
     Invoice(Box<document::Document>),
     Receipts(Box<payments::Payments>),
     Receipt(Box<payment::Payment>),
+    Deposit(Box<deposit::Deposit>),
     Aging(Box<aging::Aging>),
     Settings(Box<settings::Settings>),
 }
@@ -705,6 +719,7 @@ impl Pages {
                 State::Receipts(Box::new(payments::Payments::new(pages, r.query, r.framed)?))
             }
             "receipt" => State::Receipt(Box::new(payment::Payment::new(pages, r.path, r.query)?)),
+            "deposit" => State::Deposit(Box::new(deposit::Deposit::new(pages, r.path, r.query)?)),
             "aging" => State::Aging(Box::new(aging::Aging::new(pages, r.query)?)),
             "settings" => State::Settings(Box::new(settings::Settings::new(pages)?)),
             _ => return Err(Error::NotFound),
@@ -722,6 +737,7 @@ impl State {
             State::Invoice(s) => s.first(db, scope).await,
             State::Receipts(s) => s.first(db, scope).await,
             State::Receipt(s) => s.first(db, scope).await,
+            State::Deposit(s) => s.first(db, scope).await,
             State::Aging(s) => s.first(db, scope).await,
             State::Settings(s) => s.first(db, scope).await,
         }
@@ -735,7 +751,9 @@ impl State {
             State::Invoices(s) => s.mounted(db, scope).await,
             State::Invoice(s) => s.mounted(db, scope).await,
             State::Receipt(s) => s.mounted(db, scope).await,
+            State::Deposit(s) => s.mounted(db, scope).await,
             State::Receipts(s) => s.mounted(db, scope).await,
+            State::Settings(s) => s.mounted(db, scope).await,
             _ => Ok(()),
         }
     }
@@ -745,6 +763,7 @@ impl State {
             State::Customer(s) => s.title(),
             State::Invoice(s) => s.title(),
             State::Receipt(s) => s.title(),
+            State::Deposit(s) => s.title(),
             _ => None,
         }
     }
@@ -757,6 +776,7 @@ impl State {
             State::Invoice(s) => s,
             State::Receipts(s) => s,
             State::Receipt(s) => s,
+            State::Deposit(s) => s,
             State::Aging(s) => s,
             State::Settings(s) => s,
         }

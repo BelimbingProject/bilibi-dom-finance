@@ -413,6 +413,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "updated_at",
             "realized_fx_gain_account_id",
             "realized_fx_loss_account_id",
+            "supplier_advance_account_id",
         ],
     ),
     (
@@ -440,6 +441,8 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "new_realized_fx_gain_account_id",
             "old_realized_fx_loss_account_id",
             "new_realized_fx_loss_account_id",
+            "old_supplier_advance_account_id",
+            "new_supplier_advance_account_id",
         ],
     ),
     (
@@ -600,6 +603,116 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "updated_at",
         ],
     ),
+    (
+        "prepayment",
+        "finance_payables_prepayments",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "vendor_id",
+            "party_key",
+            "party_code",
+            "party_name",
+            "prepayment_number",
+            "prepayment_reference",
+            "payment_date",
+            "currency_code",
+            "currency_minor_units",
+            "book_currency_code",
+            "exchange_rate",
+            "amount",
+            "functional_amount",
+            "paid_from_account_id",
+            "prepayment_account_id",
+            "reference",
+            "description",
+            "entry_id",
+            "entry_number",
+            "recorded_by_user_id",
+            "recorded_by_impersonator_id",
+            "recorded_at",
+        ],
+    ),
+    (
+        "prepayment_reversal",
+        "finance_payables_prepayment_reversals",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "prepayment_id",
+            "reversal_date",
+            "reason",
+            "entry_id",
+            "entry_number",
+            "reversed_by_user_id",
+            "reversed_by_impersonator_id",
+            "reversed_at",
+        ],
+    ),
+    (
+        "prepayment_allocation",
+        "finance_payables_prepayment_allocations",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "prepayment_id",
+            "allocation_number",
+            "allocation_date",
+            "currency_code",
+            "currency_minor_units",
+            "book_currency_code",
+            "amount",
+            "functional_advance_amount",
+            "functional_settled_amount",
+            "realized_fx_gain_loss",
+            "reference",
+            "description",
+            "entry_id",
+            "entry_number",
+            "recorded_by_user_id",
+            "recorded_by_impersonator_id",
+            "recorded_at",
+        ],
+    ),
+    (
+        "prepayment_allocation_line",
+        "finance_payables_prepayment_allocation_lines",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "allocation_id",
+            "line_number",
+            "document_id",
+            "currency_code",
+            "advance_exchange_rate",
+            "bill_exchange_rate",
+            "amount",
+            "functional_advance_amount",
+            "functional_settled_amount",
+            "realized_fx_gain_loss",
+        ],
+    ),
+    (
+        "prepayment_allocation_reversal",
+        "finance_payables_prepayment_allocation_reversals",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "allocation_id",
+            "reversal_date",
+            "reason",
+            "entry_id",
+            "entry_number",
+            "reversed_by_user_id",
+            "reversed_by_impersonator_id",
+            "reversed_at",
+        ],
+    ),
 ];
 
 /// One page: the explicit fields, the rows and the cursor of the next page
@@ -652,6 +765,10 @@ fn column(dataset: &str, field: &str) -> String {
             | "ordered_unit_price"
             | "received_quantity"
             | "rejected_quantity"
+            | "advance_exchange_rate"
+            | "bill_exchange_rate"
+            | "functional_advance_amount"
+            | "functional_settled_amount"
             | "unit_price"
             | "exchange_rate"
             | "functional_total_net"

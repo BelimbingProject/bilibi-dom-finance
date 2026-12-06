@@ -191,6 +191,7 @@ async fn main() -> Outcome<()> {
                     price_tolerance: None,
                     realized_fx_gain_account_id: None,
                     realized_fx_loss_account_id: None,
+                    supplier_advance_account_id: None,
                 },
                 reason: None,
             },

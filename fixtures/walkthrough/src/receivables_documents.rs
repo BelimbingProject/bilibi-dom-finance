@@ -1359,7 +1359,7 @@ pub async fn run(
         "boundaries: due-today bucket zero; tax entry pins; competing settlements/reversals serialize; received-tax fractions stay unrounded"
     );
     let datasets = Receivables::evidence_datasets();
-    assert_eq!(datasets.len(), 22);
+    assert_eq!(datasets.len(), 27);
     for dataset in datasets {
         let mut after = None;
         let mut count = 0;
@@ -1405,6 +1405,11 @@ pub async fn run(
                         | "sales_order"
                         | "sales_order_part"
                         | "settlement"
+                        | "prepayment"
+                        | "prepayment_reversal"
+                        | "prepayment_allocation"
+                        | "prepayment_allocation_line"
+                        | "prepayment_allocation_reversal"
                 ),
             "empty evidence {dataset}"
         );

@@ -124,6 +124,7 @@ impl Receivables {
             "cash_discount_account_id",
             "realized_fx_gain_account_id",
             "realized_fx_loss_account_id",
+            "customer_deposit_account_id",
         ] {
             if old.as_ref().and_then(|o| o[field].as_i64()).is_some()
                 && attrs
@@ -138,6 +139,8 @@ impl Receivables {
                         crate::cash_discounts::validate_discount_account(
                             &chart, account_id, field,
                         )?;
+                    } else if field == "customer_deposit_account_id" {
+                        v::account(&mut data, field, &chart, AccountType::Liability)?;
                     } else {
                         crate::fx::validate_fx_account(&chart, account_id, field)?;
                     }
@@ -150,7 +153,8 @@ impl Receivables {
         let deposit = old.as_ref().map(|o| o["receivable_account_id"].as_i64()) != Some(Some(control))
             && client
                 .query(
-                    "SELECT EXISTS (SELECT 1 FROM finance_receivables_payments WHERE tenant_id=$1 AND company_id=$2 AND deposit_account_id=$3)",
+                    "SELECT EXISTS (SELECT 1 FROM finance_receivables_payments WHERE tenant_id=$1 AND company_id=$2 AND deposit_account_id=$3) \
+                     OR EXISTS (SELECT 1 FROM finance_receivables_prepayments WHERE tenant_id=$1 AND company_id=$2 AND deposit_account_id=$3)",
                     &[&tenant, &company, &control],
                 )
                 .await?[0]
@@ -170,6 +174,7 @@ impl Receivables {
                     "cash_discount_account_id",
                     "realized_fx_gain_account_id",
                     "realized_fx_loss_account_id",
+                    "customer_deposit_account_id",
                 ]
                 .iter()
                 .any(|field| data[*field].as_i64() == Some(a.id))

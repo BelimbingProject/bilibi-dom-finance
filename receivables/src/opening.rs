@@ -611,8 +611,20 @@ impl Receivables {
             reconciliation.push(json!({"gross_debits":debits.get(&id).copied().unwrap_or(Money::ZERO),"gross_credits":credits.get(&id).copied().unwrap_or(Money::ZERO),"account_id":id,"account_code":account.code,"register_balance":balance,"opening_balance":expected,"difference":Money::ZERO}));
         }
         let account_ids: Vec<i64> = control_accounts.iter().copied().collect();
-        if c.query_opt("SELECT id FROM finance_receivables_payments WHERE tenant_id=$1 AND company_id=$2 AND deposit_account_id=ANY($3::bigint[]) LIMIT 1", &[&s.tenant(), &company, &account_ids]).await?.is_some() {
-            return Err(invalid("csv", "an account used for receipt deposits cannot be a receivables control"));
+        if c.query_opt(
+            "SELECT 1 FROM finance_receivables_payments WHERE tenant_id=$1 AND company_id=$2 AND deposit_account_id=ANY($3::bigint[]) \
+             UNION ALL \
+             SELECT 1 FROM finance_receivables_prepayments WHERE tenant_id=$1 AND company_id=$2 AND deposit_account_id=ANY($3::bigint[]) \
+             LIMIT 1",
+            &[&s.tenant(), &company, &account_ids],
+        )
+        .await?
+        .is_some()
+        {
+            return Err(invalid(
+                "csv",
+                "an account used for receipt or customer deposits cannot be a receivables control",
+            ));
         }
         let parties: Vec<i64> = rows
             .iter()

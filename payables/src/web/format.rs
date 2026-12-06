@@ -281,3 +281,26 @@ struct ActionRow {
 pub(super) fn actions(buttons: Html) -> Result<Html> {
     Html::render(&ActionRow { buttons }).map_err(|_| Error::Internal)
 }
+
+pub(super) fn alert_sentence(path: &str, message: &str) -> String {
+    if path == "base" || message.starts_with(char::is_uppercase) {
+        return message.to_owned();
+    }
+    let label = match path {
+        "realized_fx_gain_account_id" => "Realized FX gain account".to_owned(),
+        "realized_fx_loss_account_id" => "Realized FX loss account".to_owned(),
+        "prepayment_id" => "Advance".to_owned(),
+        "allocation_id" => "Allocation".to_owned(),
+        other => {
+            let segment = other.rsplit('.').next().unwrap_or(other);
+            let stripped = segment.strip_suffix("_id").unwrap_or(segment);
+            let words = stripped.replace('_', " ");
+            let mut chars = words.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => "Field".to_owned(),
+            }
+        }
+    };
+    bilibi_ui::error_sentence(&label, message)
+}
