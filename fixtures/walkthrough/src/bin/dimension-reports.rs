@@ -598,6 +598,11 @@ async fn main() -> Outcome<()> {
             amounts[expected],
             "{code:?}"
         );
+        let summary = activity
+            .dimensions
+            .as_ref()
+            .expect("the narrowing, in names");
+        assert_eq!(summary.filters[0].dimension.name, "Cost center");
         let own: Money = activity.entries.iter().map(|e| e.credit - e.debit).sum();
         assert_eq!(own, amounts[expected], "entries add up for {code:?}");
     }

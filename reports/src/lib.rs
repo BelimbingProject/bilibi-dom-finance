@@ -431,6 +431,9 @@ pub struct AccountActivity {
     pub credits: Money,
     pub entries: Vec<ActivityEntry>,
     pub more: bool,
+    /// What the figure was narrowed to, with names; absent when it was not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dimensions: Option<bilibi_finance_ledger::ViewSummary>,
 }
 
 /// What [`Reports::issue_report`] freezes: a statement with the periods or
@@ -685,6 +688,7 @@ impl Reports {
             through_entry_number: query.through_entry_number,
             exclude_closing: query.exclude_closing,
         };
+        let mut narrowed = None;
         let (totals, entries) = if query.dimensions.is_empty() {
             let totals = self
                 .ledger
@@ -733,6 +737,7 @@ impl Reports {
                 .ledger
                 .account_totals_by_dimension_on(&**client, scope, company_id, &window, &view)
                 .await?;
+            narrowed = Some(totals.view.clone());
             let entries = self
                 .ledger
                 .list_entries_by_dimension_on(
@@ -777,6 +782,7 @@ impl Reports {
             });
         let more = entries.len() == limit as usize;
         Ok(AccountActivity {
+            dimensions: narrowed,
             company_id,
             from,
             to,

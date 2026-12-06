@@ -214,8 +214,12 @@ pub(super) fn header(
                 type_label(a.account.account_type),
                 window(a)
             )));
-            if let Some(note) = dimension_words(query) {
-                subtitle.push(&text("activity-dimensions", &format!(" · {note}"), false)?);
+            if let Some(view) = &a.dimensions {
+                subtitle.push(&text(
+                    "activity-dimensions",
+                    &format!(" · {}", view_words(view)),
+                    false,
+                )?);
             }
             if query.get("closing").is_some_and(|v| v == "excluded") {
                 subtitle.push(&text(
@@ -766,32 +770,14 @@ fn type_label(t: AccountType) -> &'static str {
         AccountType::Expense => "Expenses",
     }
 }
-/// The narrowing an entries address carries, in words, from its codes.
-fn dimension_words(query: &HashMap<String, String>) -> Option<String> {
-    let slices = bilibi_finance_ledger::DimensionControls::drill_slices(query);
-    if slices.is_empty() {
-        return None;
-    }
-    Some(
-        slices
-            .iter()
-            .map(|slice| {
-                let mut kept = slice.values.clone();
-                if slice.include_untagged {
-                    kept.push(bilibi_finance_ledger::NO_VALUE.to_owned());
-                }
-                format!("{}: {}", slice.dimension, kept.join(", "))
-            })
-            .collect::<Vec<_>>()
-            .join("; "),
-    )
-}
-
 /// What a dimension view kept and split by, in words: "Cost center: Plant A,
 /// No value; by Department".
 pub(crate) fn narrowing_text(note: &crate::DimensionNote) -> String {
-    let mut parts: Vec<String> = note
-        .view
+    view_words(&note.view)
+}
+
+fn view_words(view: &bilibi_finance_ledger::ViewSummary) -> String {
+    let mut parts: Vec<String> = view
         .filters
         .iter()
         .map(|slice| {
@@ -802,7 +788,7 @@ pub(crate) fn narrowing_text(note: &crate::DimensionNote) -> String {
             format!("{}: {}", slice.dimension.name, kept.join(", "))
         })
         .collect();
-    if let Some(by) = &note.view.breakdown {
+    if let Some(by) = &view.breakdown {
         parts.push(format!("by {}", by.name));
     }
     parts.join("; ")
