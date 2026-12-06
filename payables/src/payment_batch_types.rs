@@ -48,6 +48,8 @@ pub struct PaymentBatch {
     pub created_at: String,
     pub items: Vec<PaymentBatchItem>,
     pub confirmation: Option<PaymentBatchConfirmation>,
+    #[serde(default)]
+    pub confirmations: Vec<PaymentBatchConfirmation>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -223,8 +225,10 @@ pub struct BatchConfirmationPreview {
     pub sha256: String,
     pub accepted_count: i32,
     pub rejected_count: i32,
+    pub pending_count: i32,
     pub accepted_amount: Money,
     pub rejected_amount: Money,
+    pub pending_amount: Money,
     pub currency_code: String,
     pub items: Vec<BatchConfirmationPreviewItem>,
 }

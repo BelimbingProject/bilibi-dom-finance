@@ -285,9 +285,24 @@ impl BatchPage {
                 ..bilibi_ui::Fact::default()
             });
         }
+        if !b.confirmations.is_empty() {
+            let acc = b.accepted_count.unwrap_or(0);
+            let rej = b.rejected_count.unwrap_or(0);
+            let pending = b.item_count - acc - rej;
+            let outcome = if pending > 0 {
+                format!("{acc} accepted, {rej} rejected, {pending} pending")
+            } else {
+                format!("{acc} accepted, {rej} rejected")
+            };
+            summary.push(f::fact("Outcome", &outcome));
+        }
         if let Some(conf) = &b.confirmation {
             summary.push(bilibi_ui::Fact {
-                title: "Confirmed",
+                title: if b.status == "confirmed" {
+                    "Confirmed"
+                } else {
+                    "Last confirmation"
+                },
                 value: f::actor_at(
                     &display,
                     &people,
@@ -299,15 +314,13 @@ impl BatchPage {
                 )?,
                 ..bilibi_ui::Fact::default()
             });
-            summary.push(f::fact(
-                "Outcome",
-                &format!(
-                    "{} accepted, {} rejected",
-                    conf.accepted_count, conf.rejected_count
-                ),
-            ));
+            let file_label = if b.confirmations.len() > 1 {
+                "Latest confirmation file"
+            } else {
+                "Confirmation file"
+            };
             summary.push(bilibi_ui::Fact {
-                title: "Confirmation file",
+                title: file_label,
                 value: if conf.artifact_id.is_some() {
                     render(DownloadLink {
                         id: "payables-batch-confirmation-download",
@@ -319,6 +332,12 @@ impl BatchPage {
                 },
                 ..bilibi_ui::Fact::default()
             });
+            if b.confirmations.len() > 1 {
+                summary.push(f::fact(
+                    "Confirmation imports",
+                    &b.confirmations.len().to_string(),
+                ));
+            }
         }
         if let (Some(user), Some(at)) = (b.cancelled_by_user_id, b.cancelled_at.as_deref()) {
             summary.push(bilibi_ui::Fact {
@@ -439,7 +458,9 @@ impl BatchPage {
                 format!("{here}/export"),
             ));
         }
-        if self.can_batch && matches!(b.status.as_str(), "draft" | "exported") {
+        if self.can_batch
+            && (b.status == "draft" || (b.status == "exported" && b.confirmations.is_empty()))
+        {
             items.push(RecordAction::here(
                 "no-symbol",
                 "Cancel batch",

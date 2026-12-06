@@ -17,9 +17,17 @@ pub struct Vendor {
     pub expense_account_id: Option<i64>,
     pub tax_code_id: Option<i64>,
     pub active: bool,
+    #[serde(default)]
+    pub bank_account_number: Option<String>,
+    #[serde(default)]
+    pub bank_code: Option<String>,
+    #[serde(default)]
+    pub payee_id: Option<String>,
+    #[serde(default)]
+    pub national_id: Option<String>,
     pub party: PartyFacts,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VendorInput {
     #[serde(default)]
@@ -39,6 +47,14 @@ pub struct VendorInput {
     #[serde(default)]
     pub tax_code_id: Option<i64>,
     pub active: bool,
+    #[serde(default)]
+    pub bank_account_number: Option<String>,
+    #[serde(default)]
+    pub bank_code: Option<String>,
+    #[serde(default)]
+    pub payee_id: Option<String>,
+    #[serde(default)]
+    pub national_id: Option<String>,
 }
 /// The vendor a settlement key belongs to, when it is the key of a vendor of
 /// this company.
@@ -189,8 +205,13 @@ impl Payables {
                 ));
             }
         }
+        let bank_account_number =
+            crate::settings::optional(&input.bank_account_number, "bank_account_number", 64)?;
+        let bank_code = crate::settings::optional(&input.bank_code, "bank_code", 32)?;
+        let payee_id = crate::settings::optional(&input.payee_id, "payee_id", 64)?;
+        let national_id = crate::settings::optional(&input.national_id, "national_id", 64)?;
         Ok(
-            json!({"tenant_id":s.tenant(),"company_id":company,"record_kind":kind,"record_id":party_id.map(|id|id.to_string()),"_target":target,"payment_terms_days":input.payment_terms_days,"payable_account_id":input.payable_account_id,"expense_account_id":input.expense_account_id,"tax_code_id":input.tax_code_id,"active":input.active}),
+            json!({"tenant_id":s.tenant(),"company_id":company,"record_kind":kind,"record_id":party_id.map(|id|id.to_string()),"_target":target,"payment_terms_days":input.payment_terms_days,"payable_account_id":input.payable_account_id,"expense_account_id":input.expense_account_id,"tax_code_id":input.tax_code_id,"active":input.active,"bank_account_number":bank_account_number,"bank_code":bank_code,"payee_id":payee_id,"national_id":national_id}),
         )
     }
     pub async fn create_vendor(
@@ -281,7 +302,7 @@ impl Payables {
         let id=tx.mutate(move |sql| Box::pin(async move {
             if let Some(id)=id {
                 let before=store::raw(sql,Table::Vendors,tenant,company,id).await?;
-                sql.execute("UPDATE finance_payables_vendors SET payment_terms_days=($4::jsonb->>'payment_terms_days')::int,payable_account_id=($4::jsonb->>'payable_account_id')::bigint,expense_account_id=($4::jsonb->>'expense_account_id')::bigint,tax_code_id=($4::jsonb->>'tax_code_id')::bigint,active=($4::jsonb->>'active')::boolean,updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&tenant,&company,&id,&value]).await?;
+                sql.execute("UPDATE finance_payables_vendors SET payment_terms_days=($4::jsonb->>'payment_terms_days')::int,payable_account_id=($4::jsonb->>'payable_account_id')::bigint,expense_account_id=($4::jsonb->>'expense_account_id')::bigint,tax_code_id=($4::jsonb->>'tax_code_id')::bigint,active=($4::jsonb->>'active')::boolean,bank_account_number=$4::jsonb->>'bank_account_number',bank_code=$4::jsonb->>'bank_code',payee_id=$4::jsonb->>'payee_id',national_id=$4::jsonb->>'national_id',updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&tenant,&company,&id,&value]).await?;
                 let after=store::raw(sql,Table::Vendors,tenant,company,id).await?;
                 Ok((id,vec![store::update_change(Table::Vendors,id,before,after)]))
             } else {

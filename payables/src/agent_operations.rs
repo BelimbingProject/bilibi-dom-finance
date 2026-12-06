@@ -213,6 +213,62 @@ async fn tax_input(
         reason: opt(v, "reason"),
     })
 }
+fn optional_text_setting(
+    v: &Value,
+    name: &'static str,
+    clear: &'static str,
+    previous: Option<String>,
+) -> Result<Option<String>> {
+    if v[clear].as_bool() == Some(true) {
+        if v.get(name).is_some_and(|val| !val.is_null()) {
+            return Err(invalid(clear, format!("cannot be combined with {name}")));
+        }
+        return Ok(None);
+    }
+    match v.get(name) {
+        None => Ok(previous),
+        Some(Value::Null) => Ok(None),
+        Some(val) => Ok(Some(
+            val.as_str()
+                .ok_or_else(|| invalid(name, "must be a string"))?
+                .to_owned(),
+        )),
+    }
+}
+async fn bank_account_input(
+    c: &dyn OperationClient,
+    s: &Scope,
+    company: i64,
+    v: &Value,
+) -> Result<PaymentBankAccountInput> {
+    let ledger_account_id = id(v, "ledger_account_id")?;
+    let previous = owner()?
+        .get_payment_bank_account_on(c, s, company, ledger_account_id)
+        .await?;
+    Ok(PaymentBankAccountInput {
+        ledger_account_id,
+        bank_account_number: optional_text_setting(
+            v,
+            "bank_account_number",
+            "clear_bank_account_number",
+            previous
+                .as_ref()
+                .and_then(|p| p.bank_account_number.clone()),
+        )?,
+        bank_code: optional_text_setting(
+            v,
+            "bank_code",
+            "clear_bank_code",
+            previous.as_ref().and_then(|p| p.bank_code.clone()),
+        )?,
+        payer_id: optional_text_setting(
+            v,
+            "payer_id",
+            "clear_payer_id",
+            previous.and_then(|p| p.payer_id),
+        )?,
+    })
+}
 async fn vendor_input(
     c: &dyn OperationClient,
     s: &Scope,
@@ -230,7 +286,19 @@ async fn vendor_input(
         let old = owner()?
             .vendor_on(c, s, company, id(v, "vendor_id")?)
             .await?;
-        json!({"record_kind":old.record_kind,"record_id":old.party.id,"payment_terms_days":old.payment_terms_days,"payable_account_id":old.payable_account_id,"expense_account_id":old.expense_account_id,"tax_code_id":old.tax_code_id,"active":old.active})
+        json!({
+            "record_kind": old.record_kind,
+            "record_id": old.party.id,
+            "payment_terms_days": old.payment_terms_days,
+            "payable_account_id": old.payable_account_id,
+            "expense_account_id": old.expense_account_id,
+            "tax_code_id": old.tax_code_id,
+            "active": old.active,
+            "bank_account_number": old.bank_account_number,
+            "bank_code": old.bank_code,
+            "payee_id": old.payee_id,
+            "national_id": old.national_id,
+        })
     } else {
         json!({"payment_terms_days":0,"active":true})
     };
@@ -242,6 +310,10 @@ async fn vendor_input(
                 | "clear_payable_account"
                 | "clear_expense_account"
                 | "clear_tax_code"
+                | "clear_bank_account_number"
+                | "clear_bank_code"
+                | "clear_payee_id"
+                | "clear_national_id"
         ) {
             input[key] = value.clone();
         }
@@ -250,9 +322,13 @@ async fn vendor_input(
         ("payable_account_id", "clear_payable_account"),
         ("expense_account_id", "clear_expense_account"),
         ("tax_code_id", "clear_tax_code"),
+        ("bank_account_number", "clear_bank_account_number"),
+        ("bank_code", "clear_bank_code"),
+        ("payee_id", "clear_payee_id"),
+        ("national_id", "clear_national_id"),
     ] {
         if v[clear].as_bool() == Some(true) {
-            if v.get(field).is_some() {
+            if v.get(field).is_some_and(|val| !val.is_null()) {
                 return Err(invalid(clear, format!("cannot be combined with {field}")));
             }
             input[field] = Value::Null;
@@ -261,7 +337,24 @@ async fn vendor_input(
     serde_json::from_value(input).map_err(|_| invalid("base", "vendor settings are invalid"))
 }
 fn vendor_schema(update: bool) -> Value {
-    let mut props = json!({"payment_terms_days":{"type":"integer","minimum":0,"maximum":3650},"payable_account_id":identifier(),"expense_account_id":identifier(),"tax_code_id":identifier(),"clear_payable_account":boolean(),"clear_expense_account":boolean(),"clear_tax_code":boolean(),"active":boolean()});
+    let mut props = json!({
+        "payment_terms_days": {"type":"integer","minimum":0,"maximum":3650},
+        "payable_account_id": identifier(),
+        "expense_account_id": identifier(),
+        "tax_code_id": identifier(),
+        "clear_payable_account": boolean(),
+        "clear_expense_account": boolean(),
+        "clear_tax_code": boolean(),
+        "bank_account_number": string(64),
+        "bank_code": string(32),
+        "payee_id": string(64),
+        "national_id": string(64),
+        "clear_bank_account_number": boolean(),
+        "clear_bank_code": boolean(),
+        "clear_payee_id": boolean(),
+        "clear_national_id": boolean(),
+        "active": boolean(),
+    });
     let mut required = vec![];
     if !update {
         props["record_kind"] = json!({"type":"string","enum":["company","person"]});
@@ -456,6 +549,7 @@ enum Write {
     VendorCreate,
     VendorUpdate,
     Settings,
+    BankAccountPut,
     TaxCreate,
     TaxUpdate,
     Bill,
@@ -475,6 +569,7 @@ impl Write {
             Self::VendorCreate
             | Self::VendorUpdate
             | Self::Settings
+            | Self::BankAccountPut
             | Self::TaxCreate
             | Self::TaxUpdate => MANAGE_SETTINGS,
             Self::Bill | Self::Replace | Self::Note => CREATE_DOCUMENTS,
@@ -521,6 +616,13 @@ impl Write {
                 let input = settings_input(c, s, company, v).await?;
                 let (before, reason) = p.validate_settings(c, s, company, &input).await?;
                 json!({"before":before.map(|(_,s)|s),"after":input.settings,"reason":reason,"accounts":p.ledger.list_accounts_on(c,s,company).await?})
+            }
+            Self::BankAccountPut => {
+                let input = bank_account_input(c, s, company, v).await?;
+                let (before, normalized) = p
+                    .validate_payment_bank_account(c, s, company, &input)
+                    .await?;
+                json!({"before":before,"after":normalized})
             }
             Self::TaxCreate | Self::TaxUpdate => {
                 let input = tax_input(c, s, company, v, matches!(self, Self::TaxUpdate)).await?;
@@ -824,6 +926,13 @@ impl WriteHandler for Write {
                         )
                         .await?
                     ),
+                    Self::BankAccountPut => {
+                        let input = bank_account_input(tx.sql(), s, company, v).await?;
+                        json!(
+                            p.put_payment_bank_account_on(tx, s, company, &input)
+                                .await?
+                        )
+                    }
                     Self::TaxCreate | Self::TaxUpdate => {
                         let input =
                             tax_input(tx.sql(), s, company, v, matches!(self, Self::TaxUpdate))
@@ -948,6 +1057,7 @@ enum Read {
     Vendor,
     Vendors,
     Settings,
+    BankAccounts,
     Taxes,
     Document,
     Documents,
@@ -1018,6 +1128,7 @@ impl ReadHandler for Read {
                         json!({"records":records,"next_after_id":next})
                     },
                     Self::Settings=>json!({"settings":store::settings(c,tenant,company).await?.map(|(_,s)|s)}),
+                    Self::BankAccounts=>json!({"records":owner()?.list_payment_bank_accounts_on(c,s,company).await?}),
                     Self::DocumentPage=>json!(owner()?.page_documents_on(c,s,company,&DocumentPageQuery {
                         source:opt(v,"source"), document_type:opt(v,"document_type"), status:opt(v,"status"),
                         search:opt(v,"search").unwrap_or_default(), page:v["page"].as_i64().unwrap_or(1),
@@ -1133,6 +1244,20 @@ fn settings_schema() -> Value {
             "clear_realized_fx_gain_account": boolean(),
             "clear_realized_fx_loss_account": boolean(),
             "reason": string(500),
+        }),
+    )
+}
+fn bank_account_schema() -> Value {
+    schema(
+        &["ledger_account_id"],
+        json!({
+            "ledger_account_id": identifier(),
+            "bank_account_number": string(64),
+            "bank_code": string(32),
+            "payer_id": string(64),
+            "clear_bank_account_number": boolean(),
+            "clear_bank_code": boolean(),
+            "clear_payer_id": boolean(),
         }),
     )
 }
@@ -1267,6 +1392,8 @@ inventory::submit! {Contribution::new(DEFINITIONS,"finance/payables.operations",
         Operation {key:"finance.payables.vendor.create",title:"Add a vendor",summary:"Link a Core company through Base Records; retain Finance settings only.",keywords:&[],capability:MANAGE_SETTINGS,input:||vendor_schema(false),output,handler:Handler::SafeWrite(&Write::VendorCreate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.vendor.update",title:"Change vendor settings",summary:"Change terms, availability and account or tax defaults; code and company are permanent.",keywords:&[],capability:MANAGE_SETTINGS,input:||vendor_schema(true),output,handler:Handler::SafeWrite(&Write::VendorUpdate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.settings.get",title:"Read payables settings",summary:"Read the control account and matching tolerances; null before configuration.",keywords:&[],capability:VIEW,input:||schema(&[],json!({})),output,handler:Handler::Read(&Read::Settings),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.bank_account.list",title:"List paying bank account details",summary:"Read paying-company bank account numbers, bank/SWIFT codes and bank-assigned payer IDs by ledger account.",keywords:&["payment","batch","bank","payer"],capability:VIEW,input:||schema(&[],json!({})),output,handler:Handler::Read(&Read::BankAccounts),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.bank_account.put",title:"Set paying bank account details",summary:"Store or clear the bank account number, bank/SWIFT code and bank-assigned payer ID for an asset or liability ledger account.",keywords:&["payment","batch","bank","payer"],capability:MANAGE_SETTINGS,input:bank_account_schema,output,handler:Handler::SafeWrite(&Write::BankAccountPut),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.tax_code.list",title:"List payables tax codes",summary:"Read configured tax codes by ID with a bounded cursor.",keywords:&[],capability:VIEW,input:||list_schema("tax"),output,handler:Handler::Read(&Read::Taxes),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.document.get",title:"Read a payable document",summary:"Read a bill or debit note with immutable snapshots and either current or pinned outstanding and activity.",keywords:&[],capability:VIEW,input:dated_document,output,handler:Handler::Read(&Read::Document),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.document.page",title:"Read bills page",summary:"Read bills and debit notes with source and status filters, search, SQL totals and bounded page offsets. Each posted bill says where its money is: due_date, outstanding, payment_status (awaiting_payment, part_paid, paid) and days_overdue.",keywords:&["opening","overdue","unpaid","paid"],capability:VIEW,input:document_page_schema,output,handler:Handler::Read(&Read::DocumentPage),channels:Channels::Every,step_up:&[]},

@@ -10,12 +10,17 @@ use crate::{
         BatchConfirmationInput, BatchConfirmationPreview, BatchConfirmationPreviewItem,
         PaymentBatch, PaymentBatchItem,
     },
-    payment_formats::{BatchConfirmationOutcome, BatchConfirmationRow},
+    payment_formats::{
+        BatchConfirmationContext, BatchConfirmationItem, BatchConfirmationOutcome,
+        BatchConfirmationRow, PaymentFormatReader,
+    },
     settings::{optional, string},
     store::{self, Table},
-    Error, MutationTransaction, OperationClient, Payables, PayablesError, Result, POST_PAYMENTS,
+    Error, MutationTransaction, OperationClient, Payables, PayablesError, Result, Vendor,
+    POST_PAYMENTS,
 };
 use bilibi_database::Db;
+use bilibi_finance_ledger::PartyLinks;
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
@@ -65,8 +70,96 @@ impl Payables {
             .formats
             .get(&batch.format_key)
             .ok_or(PayablesError::PaymentFormatUnavailable)?;
+
+        let book = self.ledger.get_book_on(c, s, company).await?;
+        let batch_units = crate::currency::minor_units_for(c, &book, &batch.currency_code).await?;
+        let accounts = self.ledger.list_accounts_on(c, s, company).await?;
+        let paid_from = accounts
+            .iter()
+            .find(|a| a.id == batch.paid_from_account_id)
+            .ok_or_else(|| invalid("paid_from_account_id", "is not an account of this company"))?;
+        let company_facts = PartyLinks::new(&self.parties)
+            .summary(c, s, "company", company)
+            .await?;
+        let paid_from_bank = crate::bank_accounts::find_by_ledger_account(
+            c,
+            s.tenant(),
+            company,
+            batch.paid_from_account_id,
+        )
+        .await?;
+
+        let mut vendors_by_id: BTreeMap<i64, Vendor> = BTreeMap::new();
+        let mut confirm_items = Vec::with_capacity(batch.items.len());
+        for item in &batch.items {
+            let (bank_account_number, bank_code, payee_id) = if let Some(vid) = item.vendor_id {
+                let v = match vendors_by_id.get(&vid) {
+                    Some(v) => v,
+                    None => {
+                        let loaded = self.vendor_on(c, s, company, vid).await?;
+                        vendors_by_id.entry(vid).or_insert(loaded)
+                    }
+                };
+                (
+                    v.bank_account_number.clone(),
+                    v.bank_code.clone(),
+                    v.payee_id.clone(),
+                )
+            } else {
+                (None, None, None)
+            };
+            confirm_items.push(BatchConfirmationItem {
+                line_number: item.line_number,
+                item_id: item.id,
+                request_id: item.request_id,
+                request_number: item.request_number,
+                payment_id: item.payment_id,
+                payment_number: item.payment_number,
+                vendor_id: item.vendor_id,
+                party_key: item.party_key.clone(),
+                party_code: item.party_code.clone(),
+                party_name: item.party_name.clone(),
+                amount: item.amount,
+                currency_code: item.currency_code.clone(),
+                payment_reference: item.payment_reference.clone(),
+                status: item.status.clone(),
+                bank_account_number,
+                bank_code,
+                payee_id,
+            });
+        }
+
+        let confirm_context = BatchConfirmationContext {
+            company_id: company,
+            company_code: company_facts.code,
+            company_name: company_facts.name,
+            company_tax_id: company_facts.tax_id,
+            company_registration_number: company_facts.registration_number,
+            batch_id: batch.id,
+            batch_number: batch.batch_number,
+            payment_date: batch.payment_date,
+            paid_from_account_id: paid_from.id,
+            paid_from_account_code: paid_from.code.clone(),
+            paid_from_account_name: paid_from.name.clone(),
+            paid_from_bank_account_number: paid_from_bank
+                .as_ref()
+                .and_then(|b| b.bank_account_number.clone()),
+            paid_from_bank_code: paid_from_bank.as_ref().and_then(|b| b.bank_code.clone()),
+            paid_from_payer_id: paid_from_bank.as_ref().and_then(|b| b.payer_id.clone()),
+            currency_code: batch.currency_code.clone(),
+            minor_units: batch_units,
+            reference: batch.reference.clone(),
+            description: batch.description.clone(),
+            items: confirm_items,
+        };
+        let reader = PaymentFormatReader {
+            scope: s,
+            client: c,
+            settings: &self.settings,
+        };
         let rows = format
-            .parse_confirmation(&input.bytes)
+            .parse_confirmation(&reader, &confirm_context, &input.bytes)
+            .await
             .map_err(|e| invalid("content", e.message))?;
         let preview = match_confirmation_rows(
             &batch,
@@ -201,8 +294,28 @@ impl Payables {
         let tenant = s.tenant();
         let actor_user = s.user();
         let actor_imp = s.impersonator().map(|p| p.user());
-        let accepted_count = preview.accepted_count;
-        let rejected_count = preview.rejected_count;
+        let file_accepted = preview.accepted_count;
+        let file_rejected = preview.rejected_count;
+        let prior_accepted = batch
+            .items
+            .iter()
+            .filter(|i| i.status == "accepted")
+            .count() as i32;
+        let prior_rejected = batch
+            .items
+            .iter()
+            .filter(|i| i.status == "rejected")
+            .count() as i32;
+        let total_accepted = prior_accepted + file_accepted;
+        let total_rejected = prior_rejected + file_rejected;
+        let next_status = if total_accepted + total_rejected == batch.item_count {
+            "confirmed"
+        } else {
+            "exported"
+        };
+        let confirmed_by_user = (next_status == "confirmed").then_some(actor_user);
+        let confirmed_by_imp = (next_status == "confirmed").then_some(actor_imp).flatten();
+
         let conf_record = json!({
             "tenant_id": tenant,
             "company_id": company,
@@ -213,8 +326,8 @@ impl Payables {
             "content_type": preview.content_type,
             "byte_size": preview.byte_size,
             "sha256": preview.sha256,
-            "accepted_count": accepted_count,
-            "rejected_count": rejected_count,
+            "accepted_count": file_accepted,
+            "rejected_count": file_rejected,
             "imported_by_user_id": actor_user,
             "imported_by_impersonator_id": actor_imp,
         });
@@ -257,17 +370,18 @@ impl Payables {
                     store::raw(sql, Table::PaymentBatches, tenant, company, batch_id).await?;
                 sql.execute(
                     "UPDATE finance_payables_payment_batches \
-                     SET status='confirmed', accepted_count=$4, rejected_count=$5, \
-                         confirmed_by_user_id=$6, confirmed_by_impersonator_id=$7 \
+                     SET status=$4, accepted_count=$5, rejected_count=$6, \
+                         confirmed_by_user_id=$7, confirmed_by_impersonator_id=$8 \
                      WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
                     &[
                         &tenant,
                         &company,
                         &batch_id,
-                        &accepted_count,
-                        &rejected_count,
-                        &actor_user,
-                        &actor_imp,
+                        &next_status,
+                        &total_accepted,
+                        &total_rejected,
+                        &confirmed_by_user,
+                        &confirmed_by_imp,
                     ],
                 )
                 .await?;
@@ -302,6 +416,72 @@ impl Payables {
     }
 }
 
+fn find_item_for_row<'a>(
+    batch: &'a PaymentBatch,
+    row_label: usize,
+    row: &BatchConfirmationRow,
+    row_ref: Option<&str>,
+) -> Result<&'a PaymentBatchItem> {
+    let has_numeric =
+        row.line_number.is_some() || row.payment_id.is_some() || row.payment_number.is_some();
+    let candidates: Vec<&PaymentBatchItem> = if has_numeric {
+        batch
+            .items
+            .iter()
+            .filter(|item| {
+                row.line_number.is_some_and(|n| n == item.line_number)
+                    || row.payment_id.is_some_and(|id| id == item.payment_id)
+                    || row
+                        .payment_number
+                        .is_some_and(|no| no == item.payment_number)
+            })
+            .collect()
+    } else if let Some(ref_text) = row_ref {
+        let exact: Vec<&PaymentBatchItem> = batch
+            .items
+            .iter()
+            .filter(|item| item.payment_reference.as_deref().map(str::trim) == Some(ref_text))
+            .collect();
+        if !exact.is_empty() {
+            exact
+        } else {
+            batch
+                .items
+                .iter()
+                .filter(|item| {
+                    item.payment_reference
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|ir| ir.eq_ignore_ascii_case(ref_text))
+                })
+                .collect()
+        }
+    } else {
+        return Err(invalid(
+            "content",
+            format!("confirmation row {row_label} has no payment identifier"),
+        ));
+    };
+
+    match candidates.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(invalid(
+            "content",
+            format!(
+                "confirmation row {row_label} matches no payment in batch #{}",
+                batch.batch_number
+            ),
+        )),
+        _ => Err(invalid(
+            "content",
+            format!(
+                "confirmation row {row_label} matches multiple payments in batch #{}",
+                batch.batch_number
+            ),
+        )),
+    }
+}
+
 fn match_confirmation_rows(
     batch: &PaymentBatch,
     format_display_name: &str,
@@ -317,47 +497,40 @@ fn match_confirmation_rows(
         BTreeMap::new();
     for (idx, row) in rows.into_iter().enumerate() {
         let row_label = idx + 1;
-        let candidates: Vec<&PaymentBatchItem> = batch
-            .items
-            .iter()
-            .filter(|item| {
-                let by_line = row.line_number.is_some_and(|n| n == item.line_number);
-                let by_pid = row.payment_id.is_some_and(|id| id == item.payment_id);
-                let by_pno = row
-                    .payment_number
-                    .is_some_and(|no| no == item.payment_number);
-                by_line || by_pid || by_pno
-            })
-            .collect();
-        let item = match candidates.as_slice() {
-            [one] => *one,
-            [] => {
-                return Err(invalid(
-                    "content",
-                    format!(
-                        "confirmation row {row_label} matches no payment in batch #{}",
-                        batch.batch_number
-                    ),
-                ))
-            }
-            _ => {
-                return Err(invalid(
-                    "content",
-                    format!("confirmation row {row_label} has conflicting identifiers"),
-                ))
-            }
-        };
+        let row_ref = row
+            .payment_reference
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let item = find_item_for_row(batch, row_label, &row, row_ref)?;
+        let ref_disagrees = row_ref.is_some_and(|r| {
+            !item
+                .payment_reference
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|ir| ir.eq_ignore_ascii_case(r))
+        });
         if row.line_number.is_some_and(|n| n != item.line_number)
             || row.payment_id.is_some_and(|id| id != item.payment_id)
             || row
                 .payment_number
                 .is_some_and(|no| no != item.payment_number)
+            || ref_disagrees
         {
             return Err(invalid(
                 "content",
                 format!(
                     "confirmation row {row_label} identifiers disagree with batch line {}",
                     item.line_number
+                ),
+            ));
+        }
+        if item.status != "exported" {
+            return Err(invalid(
+                "content",
+                format!(
+                    "batch line {} is already confirmed ({})",
+                    item.line_number, item.status
                 ),
             ));
         }
@@ -389,46 +562,45 @@ fn match_confirmation_rows(
         }
     }
 
-    let mut preview_items = Vec::with_capacity(batch.items.len());
+    let mut preview_items = Vec::new();
     let mut accepted_count = 0i32;
     let mut rejected_count = 0i32;
+    let mut pending_count = 0i32;
     let mut accepted_amounts = Vec::new();
     let mut rejected_amounts = Vec::new();
+    let mut pending_amounts = Vec::new();
 
     for item in &batch.items {
-        let Some((outcome, bank_reference, detail)) = matched.remove(&item.id) else {
-            return Err(invalid(
-                "content",
-                format!(
-                    "confirmation file omits batch line {} (payment #{})",
-                    item.line_number, item.payment_number
-                ),
-            ));
-        };
-        match outcome {
-            BatchConfirmationOutcome::Accepted => {
-                accepted_count += 1;
-                accepted_amounts.push(item.amount);
+        if let Some((outcome, bank_reference, detail)) = matched.remove(&item.id) {
+            match outcome {
+                BatchConfirmationOutcome::Accepted => {
+                    accepted_count += 1;
+                    accepted_amounts.push(item.amount);
+                }
+                BatchConfirmationOutcome::Rejected => {
+                    rejected_count += 1;
+                    rejected_amounts.push(item.amount);
+                }
             }
-            BatchConfirmationOutcome::Rejected => {
-                rejected_count += 1;
-                rejected_amounts.push(item.amount);
-            }
+            preview_items.push(BatchConfirmationPreviewItem {
+                item_id: item.id,
+                line_number: item.line_number,
+                payment_id: item.payment_id,
+                payment_number: item.payment_number,
+                request_id: item.request_id,
+                request_number: item.request_number,
+                party_code: item.party_code.clone(),
+                party_name: item.party_name.clone(),
+                amount: item.amount,
+                outcome,
+                bank_reference,
+                detail,
+            });
+        } else if item.status == "exported" {
+            // Omitted lines stay pending (exported) with no rejection.
+            pending_count += 1;
+            pending_amounts.push(item.amount);
         }
-        preview_items.push(BatchConfirmationPreviewItem {
-            item_id: item.id,
-            line_number: item.line_number,
-            payment_id: item.payment_id,
-            payment_number: item.payment_number,
-            request_id: item.request_id,
-            request_number: item.request_number,
-            party_code: item.party_code.clone(),
-            party_name: item.party_name.clone(),
-            amount: item.amount,
-            outcome,
-            bank_reference,
-            detail,
-        });
     }
 
     Ok(BatchConfirmationPreview {
@@ -442,8 +614,10 @@ fn match_confirmation_rows(
         sha256: sha256_hex(bytes),
         accepted_count,
         rejected_count,
+        pending_count,
         accepted_amount: sum_money(accepted_amounts),
         rejected_amount: sum_money(rejected_amounts),
+        pending_amount: sum_money(pending_amounts),
         currency_code: batch.currency_code.clone(),
         items: preview_items,
     })

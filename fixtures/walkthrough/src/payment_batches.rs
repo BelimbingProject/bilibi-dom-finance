@@ -4,10 +4,11 @@ use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity};
 use bilibi_database::Error;
 use bilibi_finance_ledger::{Ledger, MinorUnits, Money, NewBook};
 use bilibi_finance_payables::{
-    AllocationInput, BatchConfirmationInput, BatchConfirmationOutcome, BatchConfirmationRow,
-    BatchExportContext, Document, DocumentLineInput, ExportedPaymentFile, NewDocument, NewPayment,
-    NewPaymentBatch, Payables, PayablesError, Payment, PaymentBatchPageQuery, PaymentFileFormat,
-    PaymentFormatError, PaymentRequest, GENERIC_CSV_FORMAT,
+    AllocationInput, BatchConfirmationContext, BatchConfirmationInput, BatchConfirmationOutcome,
+    BatchConfirmationRow, BatchExportContext, Document, DocumentLineInput, ExportedPaymentFile,
+    NewDocument, NewPayment, NewPaymentBatch, Payables, PayablesError, Payment,
+    PaymentBatchPageQuery, PaymentFileFormat, PaymentFormatError, PaymentFormatFuture,
+    PaymentFormatReader, PaymentRequest, GENERIC_CSV_FORMAT,
 };
 use bilibi_finance_reports::Reports;
 use bilibi_module_registry::Services;
@@ -40,8 +41,11 @@ impl PlanAuthority for Browser<'_> {
     }
 }
 
+pub const PIPE_FORMAT_TAG_SETTING: &str = "finance.payables.pipe_summary.tag";
+
 /// Stand-in extension adapter proving `PaymentFileFormat` is pluggable without
-/// changing Payables.
+/// changing Payables, reads company settings via `PaymentFormatReader`, carries
+/// paying & supplier bank/statutory fields, and supports partial/reference matches.
 pub struct PipeSummaryFormat;
 
 impl PaymentFileFormat for PipeSummaryFormat {
@@ -51,63 +55,113 @@ impl PaymentFileFormat for PipeSummaryFormat {
     fn display_name(&self) -> &str {
         "Pipe-Delimited Summary"
     }
-    fn generate_export(
-        &self,
-        ctx: &BatchExportContext,
-    ) -> std::result::Result<ExportedPaymentFile, PaymentFormatError> {
-        let mut out = format!(
-            "HDR|{}|{}|{}\n",
-            ctx.batch_number, ctx.payment_date, ctx.currency_code
-        );
-        for item in &ctx.items {
-            out.push_str(&format!(
-                "ITEM|{}|{}|{}|{}\n",
-                item.line_number,
-                item.payment_number,
-                item.party_code,
-                item.amount.shown(ctx.minor_units)
-            ));
-        }
-        Ok(ExportedPaymentFile {
-            file_name: format!("batch-{}.txt", ctx.batch_number),
-            media_type: "text/plain; charset=utf-8".into(),
-            bytes: out.into_bytes(),
+    fn generate_export<'a>(
+        &'a self,
+        reader: &'a PaymentFormatReader<'a>,
+        ctx: &'a BatchExportContext,
+    ) -> PaymentFormatFuture<'a, ExportedPaymentFile> {
+        Box::pin(async move {
+            let target = reader.company_target(ctx.company_id)?;
+            let tag = reader
+                .settings
+                .get(reader.client, reader.scope, target, PIPE_FORMAT_TAG_SETTING)
+                .await
+                .map_err(|err| PaymentFormatError::new(format!("read format setting: {err}")))?
+                .value
+                .as_str()
+                .ok_or_else(|| PaymentFormatError::new("format tag setting must be text"))?
+                .to_owned();
+            let mut out = format!(
+                "HDR|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+                tag,
+                ctx.batch_number,
+                ctx.payment_date,
+                ctx.currency_code,
+                ctx.company_registration_number.as_deref().unwrap_or(""),
+                ctx.company_tax_id.as_deref().unwrap_or(""),
+                ctx.paid_from_bank_account_number.as_deref().unwrap_or(""),
+                ctx.paid_from_bank_code.as_deref().unwrap_or(""),
+                ctx.paid_from_payer_id.as_deref().unwrap_or(""),
+                ctx.total_amount.shown(ctx.minor_units),
+            );
+            for item in &ctx.items {
+                out.push_str(&format!(
+                    "ITEM|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+                    item.line_number,
+                    item.payment_number,
+                    item.payment_reference.as_deref().unwrap_or(""),
+                    item.party_code,
+                    item.party_kind.as_deref().unwrap_or(""),
+                    item.party_registration_number.as_deref().unwrap_or(""),
+                    item.party_tax_id.as_deref().unwrap_or(""),
+                    item.party_national_id.as_deref().unwrap_or(""),
+                    item.bank_account_number.as_deref().unwrap_or(""),
+                    item.bank_code.as_deref().unwrap_or(""),
+                    item.payee_id.as_deref().unwrap_or(""),
+                    item.amount.shown(ctx.minor_units),
+                ));
+            }
+            Ok(ExportedPaymentFile {
+                file_name: format!("batch-{}.txt", ctx.batch_number),
+                media_type: "text/plain; charset=utf-8".into(),
+                bytes: out.into_bytes(),
+            })
         })
     }
-    fn parse_confirmation(
-        &self,
-        bytes: &[u8],
-    ) -> std::result::Result<Vec<BatchConfirmationRow>, PaymentFormatError> {
-        let text =
-            std::str::from_utf8(bytes).map_err(|_| PaymentFormatError::new("must be UTF-8"))?;
-        let mut rows = Vec::new();
-        for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            let parts: Vec<&str> = line.split('|').collect();
-            if parts.len() < 3 {
-                return Err(PaymentFormatError::new("expected line|outcome|bank_ref"));
+    fn parse_confirmation<'a>(
+        &'a self,
+        reader: &'a PaymentFormatReader<'a>,
+        context: &'a BatchConfirmationContext,
+        bytes: &'a [u8],
+    ) -> PaymentFormatFuture<'a, Vec<BatchConfirmationRow>> {
+        Box::pin(async move {
+            let target = reader.company_target(context.company_id)?;
+            let _ = reader
+                .settings
+                .get(reader.client, reader.scope, target, PIPE_FORMAT_TAG_SETTING)
+                .await
+                .map_err(|err| PaymentFormatError::new(format!("read format setting: {err}")))?;
+            if reader.tenant_id() <= 0 || context.items.is_empty() {
+                return Err(PaymentFormatError::new("missing confirmation context"));
             }
-            let line_number = parts[0]
-                .parse::<i32>()
-                .map_err(|_| PaymentFormatError::new("bad line number"))?;
-            let outcome = match parts[1] {
-                "OK" => BatchConfirmationOutcome::Accepted,
-                "ERR" => BatchConfirmationOutcome::Rejected,
-                _ => return Err(PaymentFormatError::new("bad outcome")),
-            };
-            rows.push(BatchConfirmationRow {
-                line_number: Some(line_number),
-                payment_id: None,
-                payment_number: None,
-                amount: None,
-                outcome,
-                bank_reference: (!parts[2].is_empty()).then(|| parts[2].to_owned()),
-                detail: parts
-                    .get(3)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| (*s).to_owned()),
-            });
-        }
-        Ok(rows)
+            let text =
+                std::str::from_utf8(bytes).map_err(|_| PaymentFormatError::new("must be UTF-8"))?;
+            let mut rows = Vec::new();
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                let parts: Vec<&str> = line.split('|').collect();
+                if parts.len() < 3 {
+                    return Err(PaymentFormatError::new("expected line|outcome|bank_ref"));
+                }
+                let (line_number, payment_reference) =
+                    if let Some(ref_text) = parts[0].strip_prefix("REF:") {
+                        (None, Some(ref_text.to_owned()))
+                    } else {
+                        let num = parts[0]
+                            .parse::<i32>()
+                            .map_err(|_| PaymentFormatError::new("bad line number"))?;
+                        (Some(num), None)
+                    };
+                let outcome = match parts[1] {
+                    "OK" => BatchConfirmationOutcome::Accepted,
+                    "ERR" => BatchConfirmationOutcome::Rejected,
+                    _ => return Err(PaymentFormatError::new("bad outcome")),
+                };
+                rows.push(BatchConfirmationRow {
+                    line_number,
+                    payment_id: None,
+                    payment_number: None,
+                    payment_reference,
+                    amount: None,
+                    outcome,
+                    bank_reference: (!parts[2].is_empty()).then(|| parts[2].to_owned()),
+                    detail: parts
+                        .get(3)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| (*s).to_owned()),
+                });
+            }
+            Ok(rows)
+        })
     }
 }
 
@@ -243,6 +297,7 @@ pub struct TailContext<'a> {
     pub vendor_b: i64,
     pub units: MinorUnits,
     pub pay_c_id: i64,
+    pub person_pay_id: i64,
     pub batch2_id: i64,
     pub valid_new: &'a NewPaymentBatch,
 }
@@ -252,7 +307,9 @@ pub async fn verify_extension_archive_evidence_and_pages(
     db: &mut bilibi_database::Db,
     ctx: TailContext<'_>,
 ) -> Outcome<(i64, i64)> {
-    // 7. Custom extension format ("pipe_summary_v1") end-to-end proof on alt_bank.
+    // 7. Custom extension format ("pipe_summary_v1") end-to-end proof on alt_bank
+    // reading a company setting, paying & supplier bank/statutory fields, and partial
+    // confirmation matching by payment_reference.
     let batch3 = ctx
         .payables
         .create_payment_batch(
@@ -263,7 +320,7 @@ pub async fn verify_extension_archive_evidence_and_pages(
                 payment_date: date(2026, 11, 15),
                 paid_from_account_id: ctx.alt_bank,
                 format_key: "pipe_summary_v1".into(),
-                payment_ids: vec![ctx.pay_c_id],
+                payment_ids: vec![ctx.pay_c_id, ctx.person_pay_id],
                 reference: Some("EXT-FMT-01".into()),
                 description: None,
             },
@@ -276,7 +333,65 @@ pub async fn verify_extension_archive_evidence_and_pages(
         .payables
         .read_payment_batch_export(db, ctx.viewer, COMPANY, batch3.id)
         .await?;
-    assert!(String::from_utf8(pipe_export.bytes)?.starts_with("HDR|3|2026-11-15|MYR\nITEM|1|"));
+    let pipe_text = String::from_utf8(pipe_export.bytes)?;
+    assert!(
+        pipe_text.starts_with(
+            "HDR|KL-GIRO|3|2026-11-15|MYR|202601000123|C1122334400|9900112233|MBBEMYKL|PAYER-MY-01|490.00\n"
+        ),
+        "unexpected pipe export header: {pipe_text}"
+    );
+    assert!(
+        pipe_text.contains("|PAY-C-103|")
+            && pipe_text.contains(
+                "|company|201801009988|C9988776600||8001234567|CIMBMYKL|SUP-A-01|310.00\n"
+            ),
+        "missing company supplier bank/statutory details: {pipe_text}"
+    );
+    assert!(
+        pipe_text.contains("|PAY-D-PERSON|")
+            && pipe_text.contains("|person|||900102-14-5678|1122334455|PBBEMYKL|IND-01|180.00\n"),
+        "missing person supplier national_id/bank details: {pipe_text}"
+    );
+    let partial_ext_confirm = ctx
+        .payables
+        .confirm_payment_batch(
+            db,
+            ctx.admin,
+            COMPANY,
+            batch3.id,
+            &BatchConfirmationInput {
+                file_name: "pipe-partial-ref.txt".into(),
+                content_type: Some("text/plain".into()),
+                bytes: b"REF:PAY-C-103|OK|EXT-REF-01|Settled by ref\n".to_vec(),
+            },
+        )
+        .await?;
+    assert_eq!(partial_ext_confirm.status, "exported");
+    assert_eq!(partial_ext_confirm.accepted_count, Some(1));
+    assert_eq!(partial_ext_confirm.rejected_count, Some(0));
+    assert_eq!(partial_ext_confirm.items[0].status, "accepted");
+    assert_eq!(partial_ext_confirm.items[1].status, "exported");
+    assert!(matches!(
+        ctx.payables
+            .cancel_payment_batch(db, ctx.admin, COMPANY, batch3.id, "Already part-confirmed")
+            .await,
+        Err(PayablesError::PaymentBatchPartiallyConfirmed)
+    ));
+    assert!(ctx
+        .payables
+        .confirm_payment_batch(
+            db,
+            ctx.admin,
+            COMPANY,
+            batch3.id,
+            &BatchConfirmationInput {
+                file_name: "pipe-dup-line1.txt".into(),
+                content_type: Some("text/plain".into()),
+                bytes: b"1|OK|EXT-REF-DUP|\n".to_vec(),
+            },
+        )
+        .await
+        .is_err());
     let confirmed3 = ctx
         .payables
         .confirm_payment_batch(
@@ -287,11 +402,13 @@ pub async fn verify_extension_archive_evidence_and_pages(
             &BatchConfirmationInput {
                 file_name: "pipe-return.txt".into(),
                 content_type: Some("text/plain".into()),
-                bytes: b"1|OK|EXT-REF-77|\n".to_vec(),
+                bytes: b"2|OK|EXT-REF-77|\n".to_vec(),
             },
         )
         .await?;
     assert_eq!(confirmed3.status, "confirmed");
+    assert_eq!(confirmed3.accepted_count, Some(2));
+    assert_eq!(confirmed3.rejected_count, Some(0));
     println!("PASS: pluggable custom PaymentFileFormat export and confirmation succeeded");
 
     // 8. Archived-company refusal (writes refused, historical reads and downloads preserved).
@@ -357,6 +474,8 @@ pub async fn verify_extension_archive_evidence_and_pages(
     // 9. Evidence datasets & Auditor Pack export verification.
     let ds_names = ctx.payables.evidence_datasets();
     for expected in [
+        "vendor",
+        "payment_bank_account",
         "payment_batch",
         "payment_batch_item",
         "payment_batch_confirmation",
@@ -378,6 +497,8 @@ pub async fn verify_extension_archive_evidence_and_pages(
         .await?;
     let mut zip = zip::ZipArchive::new(Cursor::new(&pack.bytes))?;
     for csv_name in [
+        "payables-vendor.csv",
+        "payables-payment_bank_account.csv",
         "payables-payment_batch.csv",
         "payables-payment_batch_item.csv",
         "payables-payment_batch_confirmation.csv",
@@ -386,6 +507,15 @@ pub async fn verify_extension_archive_evidence_and_pages(
         let mut content = String::new();
         entry.read_to_string(&mut content)?;
         assert!(content.lines().count() >= 2, "{csv_name} has data rows");
+        if csv_name == "payables-vendor.csv" {
+            let header = content.lines().next().unwrap_or("");
+            assert!(
+                header.contains(
+                    "bank_account_number,bank_code,payee_id,national_id,record_kind,record_id"
+                ),
+                "Auditor Pack vendor CSV must place new columns before record_kind, record_id: {header}"
+            );
+        }
     }
     drop(zip);
     println!(
@@ -565,8 +695,40 @@ pub async fn verify_extension_archive_evidence_and_pages(
         .html;
     assert!(detail_html.contains("Import bank confirmation"));
     assert!(!detail_html.contains("missing-icon"));
+
+    let setup_html = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "setup",
+            scope: Some(ctx.admin),
+            path: &empty_path,
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    assert!(setup_html.contains("Paying bank accounts"));
+    assert!(setup_html.contains("9900112233"));
+
+    let vendors_html = pages
+        .0
+        .render(PageRequest {
+            db,
+            operation: "vendors",
+            scope: Some(ctx.admin),
+            path: &empty_path,
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .html;
+    assert!(vendors_html.contains("8001234567"));
+    assert!(vendors_html.contains("900102-14-5678"));
     println!(
-        "PASS: Payables payment batch list and detail pages render cleanly for writer and reader"
+        "PASS: Payables payment batch, setup and supplier pages render cleanly for writer and reader"
     );
     Ok((draft_batch.id, exported_batch.id))
 }

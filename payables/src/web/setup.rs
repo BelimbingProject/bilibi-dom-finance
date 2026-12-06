@@ -6,9 +6,12 @@
 //! `finance.payables.settings.put` or `.tax_code.create` / `.update`, the
 //! contracts the agent doors call; the account's change history is folded
 //! under the settings.
+mod bank_accounts;
+
 use super::{company, format as f, render, Pages, Written};
-use crate::{Settings, TaxCode, Tolerance, ToleranceKind, MANAGE_SETTINGS};
+use crate::{PaymentBankAccount, Settings, TaxCode, Tolerance, ToleranceKind, MANAGE_SETTINGS};
 use askama::Template;
+use bank_accounts::{mount_columns, parse_bank_accounts, BankAccountDraft};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{Account, AccountName, AccountType, People};
 use bilibi_tenancy::Scope;
@@ -39,13 +42,16 @@ pub(super) struct Setup {
     company: String,
     settings: Option<Settings>,
     taxes: Vec<TaxCode>,
+    bank_accounts: Vec<PaymentBankAccount>,
     accounts: Vec<Account>,
     changes: Vec<Value>,
     can_manage: bool,
     statuses: CommitStates,
     tax: Option<TaxDraft>,
+    bank_account: Option<BankAccountDraft>,
     flash: Option<(StatusKind, String)>,
     columns: ListColumns,
+    bank_columns: ListColumns,
     history: ListColumns,
 }
 
@@ -111,11 +117,13 @@ impl Setup {
             company: String::new(),
             settings: None,
             taxes: vec![],
+            bank_accounts: vec![],
             accounts: vec![],
             changes: vec![],
             can_manage: false,
             statuses: CommitStates::default(),
             tax: None,
+            bank_account: None,
             flash: None,
             columns: mount(
                 "payables-tax-codes-table",
@@ -128,6 +136,7 @@ impl Setup {
                 ],
                 &["rate"],
             )?,
+            bank_columns: mount_columns()?,
             history: mount(
                 "payables-settings-history-table",
                 &[
@@ -142,11 +151,16 @@ impl Setup {
         })
     }
 
-    pub(super) async fn reload(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    pub(super) async fn reload(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
         self.can_manage = self.pages.allowed(db, scope, MANAGE_SETTINGS).await?;
         self.company = self.pages.company_name(db, scope).await;
         self.settings = None;
         self.taxes.clear();
+        self.bank_accounts.clear();
         self.accounts.clear();
         self.changes.clear();
         let Some(company) = company(scope) else {
@@ -163,6 +177,18 @@ impl Setup {
             .payables
             .list_tax_codes(db, scope, company)
             .await
+            .unwrap_or_default();
+        self.bank_accounts = self
+            .pages
+            .contracts
+            .read(
+                db,
+                scope,
+                "finance.payables.bank_account.list",
+                &json!({"company_id": company}),
+            )
+            .await
+            .map(|res| parse_bank_accounts(res["result"].clone()))
             .unwrap_or_default();
         self.accounts = self
             .pages
@@ -181,6 +207,8 @@ impl Setup {
             .map(|page| page.rows)
             .unwrap_or_default();
         self.columns.load(&self.taxes, |t| t.id.to_string());
+        self.bank_columns
+            .load(&self.bank_accounts, |b| b.ledger_account_id.to_string());
         self.history.load(&self.changes, |c| c["id"].to_string());
         Ok(())
     }
@@ -269,11 +297,17 @@ impl Setup {
             ..Header::default()
         })?;
         body.push(&self.settings_card(db, scope).await?);
+        body.push(&self.bank_accounts_card()?);
         body.push(&self.taxes_card()?);
+        let dialog = match (&self.tax, &self.bank_account) {
+            (Some(t), _) => Some(self.tax_dialog(t)?),
+            (_, Some(b)) => Some(self.bank_account_dialog(b)?),
+            _ => None,
+        };
         View {
             flash,
             body,
-            dialog: self.tax.as_ref().map(|t| self.tax_dialog(t)).transpose()?,
+            dialog,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -945,6 +979,41 @@ impl Setup {
                     &params::string_values_checked(v, params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );
+                Ok(false)
+            }
+            "bank_accounts_grid" => {
+                self.bank_columns.handle(
+                    &params::string_values_checked(v, params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?,
+                );
+                Ok(false)
+            }
+            "save_bank_account" => {
+                self.save_bank_account_inline(db, scope, credential, v)
+                    .await?;
+                Ok(true)
+            }
+            "show_bank_account" => {
+                if self.can_manage {
+                    self.bank_account = Some(BankAccountDraft::default());
+                } else {
+                    self.flash = Some((
+                        StatusKind::Error,
+                        "You do not have permission to change the payables setup.".into(),
+                    ));
+                }
+                Ok(false)
+            }
+            "cancel_bank_account" => {
+                self.bank_account = None;
+                Ok(false)
+            }
+            "bank_account_edit" | "save_bank_account_new" => {
+                self.read_bank_account_form(v)?;
+                if event == "save_bank_account_new" {
+                    self.add_bank_account(db, scope, credential).await?;
+                    return Ok(true);
+                }
                 Ok(false)
             }
             "save_settings" => {

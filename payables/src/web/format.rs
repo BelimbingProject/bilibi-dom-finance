@@ -201,6 +201,11 @@ pub(super) fn batch_status(
             true,
         ),
         ("confirmed", _, _) => badge("confirmed", BadgeKind::Success, true),
+        ("exported", Some(acc), Some(rej)) if acc > 0 || rej > 0 => badge(
+            &format!("exported · {acc} accepted, {rej} rejected"),
+            BadgeKind::Warning,
+            true,
+        ),
         ("exported", _, _) => badge("exported", BadgeKind::Warning, true),
         ("cancelled", _, _) => badge("cancelled", BadgeKind::Danger, true),
         ("draft", _, _) => badge("draft", BadgeKind::Neutral, true),

@@ -168,29 +168,41 @@ impl BatchDialogs {
     ) -> Result<Html> {
         let body = if let Some(held) = &self.held_confirmation {
             let p = &held.preview;
+            let mut fact_items = vec![
+                f::fact("File", &p.file_name),
+                f::fact(
+                    "Accepted",
+                    &format!(
+                        "{} ({} {})",
+                        p.accepted_count,
+                        p.accepted_amount.display(units),
+                        p.currency_code
+                    ),
+                ),
+                f::fact(
+                    "Rejected",
+                    &format!(
+                        "{} ({} {})",
+                        p.rejected_count,
+                        p.rejected_amount.display(units),
+                        p.currency_code
+                    ),
+                ),
+            ];
+            if p.pending_count > 0 {
+                fact_items.push(f::fact(
+                    "Remaining pending",
+                    &format!(
+                        "{} ({} {})",
+                        p.pending_count,
+                        p.pending_amount.display(units),
+                        p.currency_code
+                    ),
+                ));
+            }
             let facts = render(Facts {
                 id: "batch-confirm-preview-facts",
-                items: vec![
-                    f::fact("File", &p.file_name),
-                    f::fact(
-                        "Accepted",
-                        &format!(
-                            "{} ({} {})",
-                            p.accepted_count,
-                            p.accepted_amount.display(units),
-                            p.currency_code
-                        ),
-                    ),
-                    f::fact(
-                        "Rejected",
-                        &format!(
-                            "{} ({} {})",
-                            p.rejected_count,
-                            p.rejected_amount.display(units),
-                            p.currency_code
-                        ),
-                    ),
-                ],
+                items: fact_items,
             })?;
             let mut rows = Vec::with_capacity(p.items.len());
             for item in &p.items {
@@ -243,13 +255,15 @@ impl BatchDialogs {
                 actions: f::actions(buttons)?,
             })?
         } else {
+            let pending_in_batch =
+                b.item_count - b.accepted_count.unwrap_or(0) - b.rejected_count.unwrap_or(0);
             let upload = render(
                 self.uploads
                     .input(CONFIRM_UPLOAD, "batch-confirm-file")
                     .label("Bank confirmation file")
                     .hint(format!(
-                        "Upload the {} return file matching all {} payment(s) in this batch.",
-                        b.format_display_name, b.item_count
+                        "Upload the {} return file for the {} unconfirmed payment(s). Unlisted lines stay pending.",
+                        b.format_display_name, pending_in_batch
                     ))
                     .wrapper_class("mb-0"),
             )?;

@@ -461,6 +461,8 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("confirm_payment_batch", "finance.payables.payment_batch.confirm"),
         ("cancel_payment_batch", "finance.payables.payment_batch.cancel"),
         ("save_settings", "finance.payables.settings.put"),
+        ("save_bank_account", "finance.payables.bank_account.put"),
+        ("save_bank_account_new", "finance.payables.bank_account.put"),
         ("save_tax_code", "finance.payables.tax_code.update"),
         ("save_tax_code_new", "finance.payables.tax_code.create"),
         ("toggle_tax_code", "finance.payables.tax_code.update"),
