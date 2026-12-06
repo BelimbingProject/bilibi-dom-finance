@@ -8,6 +8,7 @@ mod contributions;
 mod disposal_evidence;
 mod opening;
 mod opening_csv;
+mod opening_dims;
 mod opening_evidence;
 mod opening_lifecycle;
 mod opening_operations;

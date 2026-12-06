@@ -65,6 +65,7 @@ use crate::{
     accounts, agent_operations, join, people, AccountType, Ledger, LedgerError, Result,
     MANAGE_DIMENSIONS, VIEW,
 };
+use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -106,8 +107,20 @@ impl Ledger {
         active_only: bool,
     ) -> Result<Vec<Dimension>> {
         let client = db.get().await.map_err(Error::from)?;
-        agent_operations::authorize_on(&**client, scope, company_id, VIEW).await?;
-        list_dimensions(&**client, scope.tenant(), company_id, active_only).await
+        self.list_dimensions_on(&**client, scope, company_id, active_only)
+            .await
+    }
+
+    /// Authorized [`Ledger::list_dimensions`] on the caller's connection.
+    pub async fn list_dimensions_on(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company_id: i64,
+        active_only: bool,
+    ) -> Result<Vec<Dimension>> {
+        agent_operations::authorize_on(client, scope, company_id, VIEW).await?;
+        list_dimensions(client, scope.tenant(), company_id, active_only).await
     }
 
     /// Reads one analytical dimension of the company (`finance.ledger.view`).
@@ -267,15 +280,28 @@ impl Ledger {
         active_only: bool,
     ) -> Result<Vec<DimensionValue>> {
         let client = db.get().await.map_err(Error::from)?;
-        agent_operations::authorize_on(&**client, scope, company_id, VIEW).await?;
-        if find_dimension(&**client, scope.tenant(), company_id, dimension_id)
+        self.list_dimension_values_on(&**client, scope, company_id, dimension_id, active_only)
+            .await
+    }
+
+    /// Authorized [`Ledger::list_dimension_values`] on the caller's connection.
+    pub async fn list_dimension_values_on(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company_id: i64,
+        dimension_id: i64,
+        active_only: bool,
+    ) -> Result<Vec<DimensionValue>> {
+        agent_operations::authorize_on(client, scope, company_id, VIEW).await?;
+        if find_dimension(client, scope.tenant(), company_id, dimension_id)
             .await?
             .is_none()
         {
             return Err(LedgerError::DimensionNotFound);
         }
         list_values(
-            &**client,
+            client,
             scope.tenant(),
             company_id,
             dimension_id,
@@ -435,16 +461,28 @@ impl Ledger {
         dimension_id: Option<i64>,
     ) -> Result<Vec<DimensionRule>> {
         let client = db.get().await.map_err(Error::from)?;
-        agent_operations::authorize_on(&**client, scope, company_id, VIEW).await?;
+        self.list_dimension_rules_on(&**client, scope, company_id, dimension_id)
+            .await
+    }
+
+    /// Authorized [`Ledger::list_dimension_rules`] on the caller's connection.
+    pub async fn list_dimension_rules_on(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company_id: i64,
+        dimension_id: Option<i64>,
+    ) -> Result<Vec<DimensionRule>> {
+        agent_operations::authorize_on(client, scope, company_id, VIEW).await?;
         if let Some(dim_id) = dimension_id {
-            if find_dimension(&**client, scope.tenant(), company_id, dim_id)
+            if find_dimension(client, scope.tenant(), company_id, dim_id)
                 .await?
                 .is_none()
             {
                 return Err(LedgerError::DimensionNotFound);
             }
         }
-        list_rules(&**client, scope.tenant(), company_id, dimension_id).await
+        list_rules(client, scope.tenant(), company_id, dimension_id).await
     }
 
     /// Creates a dimension requirement rule (`finance.ledger.dimensions.manage`).

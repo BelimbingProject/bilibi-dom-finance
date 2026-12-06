@@ -1,5 +1,6 @@
 //! Reviewed opening action on the record list. Bilimbi has no opening-import UI; shared Base
 //! components render it and PageContracts supplies the same write as MCP.
+mod review;
 use crate::*;
 use askama::Template;
 use bilibi_agent_api::{page::Call, Error as ContractError};
@@ -9,6 +10,7 @@ use bilibi_ui::{
     params, Alert, BuiltinColumn, Button, ButtonVariant, Cell, ErrorSummary, Field, FlashGroup,
     FlexRow, FlexTable, Form, Html, InputKind, ListColumns, Modal, ModalWidth, StatusKind,
 };
+use review::Review;
 
 use super::{Pages, PAGES};
 use serde_json::{json, Value};
@@ -44,10 +46,36 @@ fn render(t: impl Template) -> Result<Html> {
 struct Actions {
     buttons: Html,
 }
-struct Review {
-    contract: &'static str,
-    input: Value,
-    facts: Value,
+fn row_columns(id: &str, split: bool) -> Result<ListColumns> {
+    let mut columns = vec![
+        BuiltinColumn::new("source", "Source ID"),
+        BuiltinColumn::new("record", "Record"),
+        BuiltinColumn::new("date", "Original date"),
+        BuiltinColumn::new("original", "Source cost").right(),
+        BuiltinColumn::new("balance", "Carrying value").right(),
+        BuiltinColumn::new("accumulated", "Source accumulation").right(),
+        BuiltinColumn::new("remaining", "Remaining months").right(),
+        BuiltinColumn::new("residual", "Residual value").right(),
+        BuiltinColumn::new("service", "In-service date"),
+        BuiltinColumn::new("cost_account", "Cost account"),
+        BuiltinColumn::new("accumulated_account", "Accumulation account"),
+    ];
+    if split {
+        columns.push(BuiltinColumn::new("dimensions", "Dimensions"));
+    }
+    ListColumns::mount(id, columns).map_err(|_| Error::Internal)
+}
+fn balance_columns(id: &str, split: bool) -> Result<ListColumns> {
+    let mut columns = vec![BuiltinColumn::new("account", "Account")];
+    if split {
+        columns.push(BuiltinColumn::new("dimensions", "Dimensions"));
+    }
+    columns.extend([
+        BuiltinColumn::new("register", "Register balance").right(),
+        BuiltinColumn::new("opening", "Opening balance").right(),
+        BuiltinColumn::new("difference", "Difference").right(),
+    ]);
+    ListColumns::mount(id, columns).map_err(|_| Error::Internal)
 }
 pub(super) struct Opening {
     pub(super) completed: bool,
@@ -57,7 +85,9 @@ pub(super) struct Opening {
     message: Option<(StatusKind, String)>,
     review: Option<Review>,
     columns: ListColumns,
+    split_columns: ListColumns,
     balance_columns: ListColumns,
+    balance_split_columns: ListColumns,
     stage_columns: ListColumns,
     class_columns: ListColumns,
     evidence: super::source_evidence::EvidenceView,
@@ -93,33 +123,10 @@ impl Opening {
                 ],
             )
             .map_err(|_| Error::Internal)?,
-            balance_columns: ListColumns::mount(
-                "conversion-balances",
-                vec![
-                    BuiltinColumn::new("account", "Account"),
-                    BuiltinColumn::new("register", "Register balance").right(),
-                    BuiltinColumn::new("opening", "Opening balance").right(),
-                    BuiltinColumn::new("difference", "Difference").right(),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
-            columns: ListColumns::mount(
-                "conversion-rows",
-                vec![
-                    BuiltinColumn::new("source", "Source ID"),
-                    BuiltinColumn::new("record", "Record"),
-                    BuiltinColumn::new("date", "Original date"),
-                    BuiltinColumn::new("original", "Source cost").right(),
-                    BuiltinColumn::new("balance", "Carrying value").right(),
-                    BuiltinColumn::new("accumulated", "Source accumulation").right(),
-                    BuiltinColumn::new("remaining", "Remaining months").right(),
-                    BuiltinColumn::new("residual", "Residual value").right(),
-                    BuiltinColumn::new("service", "In-service date"),
-                    BuiltinColumn::new("cost_account", "Cost account"),
-                    BuiltinColumn::new("accumulated_account", "Accumulation account"),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            balance_columns: balance_columns("conversion-balances", false)?,
+            balance_split_columns: balance_columns("conversion-balances-split", true)?,
+            columns: row_columns("conversion-rows", false)?,
+            split_columns: row_columns("conversion-rows-split", true)?,
         })
     }
     fn errors(&self, key: &str) -> Vec<String> {
@@ -333,7 +340,7 @@ impl Opening {
                         "Source register CSV",
                         InputKind::Textarea,
                         false,
-                        "Paste the complete register: 1 to 500 rows, at most 128 KiB.",
+                        "Paste the complete register: 1 to 500 rows, at most 128 KiB. Add optional dimension:<code> columns after residual_value.",
                     ),
                     (
                         "source_evidence",
@@ -400,7 +407,7 @@ impl Opening {
                 fields.push(&render(Alert {
                     id: "conversion-header",
                     body: Html::text(&format!(
-                        "CSV header: {}",
+                        "CSV header: {}, with optional dimension:<code> columns",
                         context["header"]
                             .as_array()
                             .into_iter()
@@ -459,226 +466,10 @@ impl Opening {
             }
             page.push(&render(Actions { buttons })?);
         }
-        if let Some(review) = &self.review {
-            let facts = &review.facts;
-            let units = facts["minor_units"]
-                .as_i64()
-                .or_else(|| context["book"]["minor_units"].as_i64())
-                .and_then(bilibi_finance_ledger::MinorUnits::new)
-                .ok_or(Error::Internal)?;
-            let money = |v: &Value| {
-                v.as_str()
-                    .and_then(|s| bilibi_finance_ledger::Money::parse(s, units).ok())
-                    .map(|m| m.display(units))
-                    .unwrap_or_default()
-            };
-            let mut rows = vec![];
-            for r in facts["rows"].as_array().into_iter().flatten() {
-                let text = |key: &str| r[key].as_str().unwrap_or("");
-                rows.push(
-                    FlexRow::new(text("source_id"))
-                        .cell("source", Cell::text(text("source_id")))
-                        .cell("record", Cell::text(text("description")))
-                        .cell(
-                            "date",
-                            Cell::text(bilibi_finance_ledger::dates::display_text(text(
-                                "acquisition_date",
-                            ))),
-                        )
-                        .cell("original", Cell::text(money(&r["cost"])))
-                        .cell("balance", Cell::text(money(&r["carrying_value"])))
-                        .cell(
-                            "accumulated",
-                            Cell::text(money(&r["accumulated_depreciation"])),
-                        )
-                        .cell(
-                            "remaining",
-                            Cell::text(r["remaining_life_months"].to_string()),
-                        )
-                        .cell("residual", Cell::text(money(&r["residual_value"])))
-                        .cell(
-                            "service",
-                            Cell::text(bilibi_finance_ledger::dates::display_text(text(
-                                "in_service_date",
-                            ))),
-                        )
-                        .cell("cost_account", Cell::text(text("cost_account_id_code")))
-                        .cell(
-                            "accumulated_account",
-                            Cell::text(text("accumulated_account_id_code")),
-                        ),
-                );
-            }
-            let mut table = FlexTable::new("conversion-rows", self.columns.flex_columns(), rows);
-            table.event = "opening_grid";
-            table.zoom = self.columns.zoom;
-            table.suggestions = self.columns.flex_suggestions();
-            table.add_query = &self.columns.add_query;
-            let mut body = self
-                .pages
-                .plans
-                .instance(db)
-                .await?
-                .banner("conversion-instance", "")
-                .map_err(|_| Error::Internal)?;
-            body.push(&render(Alert{id:"conversion-review-context",body:Html::text(&format!("Conversion date {}. Source {}. {} records. Review every source identifier, date, amount and account mapping before approval.",bilibi_finance_ledger::dates::display_text(facts["conversion_date"].as_str().or_else(||context["opening"]["entry"]["entry_date"].as_str()).unwrap_or("")),facts["source_reference"].as_str().unwrap_or(""),facts["rows"].as_array().map_or_else(||facts["rows"].as_u64().unwrap_or(0) as usize,Vec::len))),..Alert::default()})?);
-            if !facts["replaces_batch_id"].is_null() {
-                body.push(&render(Alert{id:"conversion-correction-review",kind:StatusKind::Warning,body:Html::text(&format!("Replace register {} as of the conversion date {}. Reason: {}. Prior records and approvals remain available at their original report boundaries.",facts["replaces_batch_id"],bilibi_finance_ledger::dates::display_text(facts["conversion_date"].as_str().unwrap_or("")),facts["reason"].as_str().unwrap_or(""))),..Alert::default()})?);
-            }
-            if let Some(classes) = facts["class_totals"].as_array() {
-                let rows = classes
-                    .iter()
-                    .map(|row| {
-                        FlexRow::new(format!(
-                            "{}-{}-{}",
-                            row["category_id"],
-                            row["cost_account_id"],
-                            row["accumulated_account_id"]
-                        ))
-                        .cell(
-                            "class",
-                            Cell::text(row["category_name"].as_str().unwrap_or("")),
-                        )
-                        .cell(
-                            "cost_account",
-                            Cell::text(row["cost_account"].as_str().unwrap_or("")),
-                        )
-                        .cell(
-                            "accumulated_account",
-                            Cell::text(row["accumulated_account"].as_str().unwrap_or("")),
-                        )
-                        .cell("cost", Cell::text(money(&row["cost"])))
-                        .cell(
-                            "accumulated",
-                            Cell::text(money(&row["accumulated_depreciation"])),
-                        )
-                        .cell("carrying", Cell::text(money(&row["carrying_value"])))
-                    })
-                    .collect();
-                let mut table = FlexTable::new(
-                    "conversion-classes",
-                    self.class_columns.flex_columns(),
-                    rows,
-                );
-                table.caption = "Source totals by class and account pair";
-                table.event = "class_grid";
-                table.zoom = self.class_columns.zoom;
-                table.suggestions = self.class_columns.flex_suggestions();
-                table.add_query = &self.class_columns.add_query;
-                body.push(&render(table)?);
-            }
-            if let Some(reconciliation) = facts["reconciliation"].as_array() {
-                let rows = reconciliation
-                    .iter()
-                    .map(|row| {
-                        FlexRow::new(row["account_id"].to_string())
-                            .cell(
-                                "account",
-                                Cell::text(row["account_code"].as_str().unwrap_or("")),
-                            )
-                            .cell("register", Cell::text(money(&row["register_balance"])))
-                            .cell("opening", Cell::text(money(&row["opening_balance"])))
-                            .cell("difference", Cell::text(money(&row["difference"])))
-                    })
-                    .collect();
-                let mut balances = FlexTable::new(
-                    "conversion-balances",
-                    self.balance_columns.flex_columns(),
-                    rows,
-                );
-                balances.event = "balance_grid";
-                balances.caption = "Opening reconciliation; balances are debit-positive";
-                balances.zoom = self.balance_columns.zoom;
-                balances.suggestions = self.balance_columns.flex_suggestions();
-                balances.add_query = &self.balance_columns.add_query;
-                body.push(&render(balances)?);
-            } else if !facts["total"].is_null() {
-                body.push(&render(bilibi_ui::Facts {
-                    id: "conversion-totals",
-                    items: vec![
-                        bilibi_ui::Fact {
-                            title: "Register outstanding",
-                            value: Html::text(&money(&facts["total"])),
-                            ..Default::default()
-                        },
-                        bilibi_ui::Fact {
-                            title: "Opening control balance",
-                            value: Html::text(&money(&facts["opening_balance"])),
-                            ..Default::default()
-                        },
-                        bilibi_ui::Fact {
-                            title: "Difference",
-                            value: Html::text(&money(&facts["difference"])),
-                            ..Default::default()
-                        },
-                    ],
-                })?);
-            }
-            if review.contract != STAGE {
-                body.push(&render(table)?);
-            }
-            if let Some(evidence) = facts["source_evidence"].as_object() {
-                for (source, facts) in evidence {
-                    body.push(&self.evidence.render(source, facts, units)?);
-                }
-            }
-            if review.contract != STAGE {
-                body.push(&render(Alert{id:"conversion-review-reconciliation",kind:StatusKind::Info,body:Html::text("The complete register reconciles exactly to the approved opening account balances. This import records opening state and retains source evidence; it creates no new ledger entry."),..Alert::default()})?);
-            } else {
-                body.push(&render(Alert{id:"conversion-stage-review",body:Html::text(&format!("Previewed source batch {} of {}, containing {} rows. Committing this batch retains source evidence. It does not create opening records or approve reconciliation.",facts["part"],facts["part_count"],facts["rows"])),..Alert::default()})?);
-            }
-            if let Some(convention) = facts["month_convention"].as_str() {
-                body.push(&render(Alert {
-                    id: "conversion-month-convention",
-                    body: Html::text(convention),
-                    ..Alert::default()
-                })?);
-            }
-            if let Some(policy) = facts["depreciation"].as_str() {
-                body.push(&render(Alert {
-                    id: "conversion-depreciation",
-                    body: Html::text(policy),
-                    ..Alert::default()
-                })?);
-            }
-            body.push(&render(Alert{id:"conversion-final",kind:StatusKind::Warning,body:Html::text("Source batches and reconciled registers are permanent evidence. A correction retains the prior register and requires dependent activity to be reversed first. The opening journal remains protected against reversal."),..Alert::default()})?);
-            let mut buttons = render(Button {
-                button_type: "button",
-                event: "cancel_opening",
-                body: Html::text("Cancel"),
-                ..Button::default()
-            })?;
-            buttons.push(&render(Button {
-                id: "conversion-import",
-                button_type: "button",
-                event: "import_opening",
-                body: Html::text(if review.contract == STAGE {
-                    "Commit source batch"
-                } else {
-                    "Approve reconciliation"
-                }),
-                variant: ButtonVariant::Primary,
-                working: "Importing…",
-                ..Button::default()
-            })?);
-            body.push(&render(Actions { buttons })?);
-            page = render(Modal {
-                id: "conversion-review-modal",
-                title: if review.contract == STAGE {
-                    "Review source batch"
-                } else {
-                    "Review opening import"
-                },
-                description: if review.contract == STAGE {
-                    "Commit this source batch for later reconciliation."
-                } else {
-                    "Approve the reconciled opening register for the current company."
-                },
-                cancel_event: "cancel_opening",
-                width: ModalWidth::Wide,
-                body,
-                ..Modal::default()
-            })?;
+        if let Some(review) = self.review.take() {
+            let rendered = self.render_review(db, &context, &review).await;
+            self.review = Some(review);
+            page = rendered?;
         } else {
             page = render(Modal {
                 id: "conversion-modal", title: TITLE,
@@ -775,9 +566,11 @@ impl Opening {
                             if result["valid"] == true {
                                 let facts = result["preview"]["result"]["changes"].clone();
                                 if let Some(rows) = facts["rows"].as_array() {
-                                    self.columns.load(rows, |r| {
+                                    let key = |r: &Value| {
                                         r["source_id"].as_str().unwrap_or("").to_owned()
-                                    });
+                                    };
+                                    self.columns.load(rows, key);
+                                    self.split_columns.load(rows, key);
                                 }
                                 self.review = Some(Review {
                                     contract,
@@ -837,16 +630,16 @@ impl Opening {
                     );
                 }
                 "balance_grid" => {
-                    self.balance_columns.handle(
-                        &params::string_values_checked(value, params::FIELD_LIMIT)
-                            .map_err(bilibi_database::Error::refused)?,
-                    );
+                    let posted = params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?;
+                    self.balance_columns.handle(&posted);
+                    self.balance_split_columns.handle(&posted);
                 }
                 "opening_grid" => {
-                    self.columns.handle(
-                        &params::string_values_checked(value, params::FIELD_LIMIT)
-                            .map_err(bilibi_database::Error::refused)?,
-                    );
+                    let posted = params::string_values_checked(value, params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?;
+                    self.columns.handle(&posted);
+                    self.split_columns.handle(&posted);
                 }
                 "clear-flash" => {
                     if self

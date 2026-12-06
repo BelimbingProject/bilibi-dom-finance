@@ -16,16 +16,16 @@ pub(super) struct Acquire {
     dimensions: Vec<DimensionOffer>,
 }
 
-struct DimensionOffer {
-    id: i64,
-    name: String,
-    values: Vec<DimensionValueOffer>,
+pub(super) struct DimensionOffer {
+    pub id: i64,
+    pub name: String,
+    pub values: Vec<DimensionValueOffer>,
 }
 
-struct DimensionValueOffer {
-    id: i64,
-    name: String,
-    code: String,
+pub(super) struct DimensionValueOffer {
+    pub id: i64,
+    pub name: String,
+    pub code: String,
 }
 
 /// A purchase as the combobox stores it: `bill:12:1` or `entry:40:2`.
@@ -477,6 +477,15 @@ async fn dimension_offers(
     pages: &Pages,
     s: &Scope,
 ) -> Vec<DimensionOffer> {
+    dimension_catalog(db, pages, s, true).await
+}
+
+pub(super) async fn dimension_catalog(
+    db: &mut bilibi_database::Db,
+    pages: &Pages,
+    s: &Scope,
+    active_only: bool,
+) -> Vec<DimensionOffer> {
     let Some(company_id) = company(s) else {
         return Vec::new();
     };
@@ -494,7 +503,7 @@ async fn dimension_offers(
     };
     let mut offers = Vec::new();
     for record in listed["result"]["records"].as_array().into_iter().flatten() {
-        if record["is_active"] != json!(true) {
+        if active_only && record["is_active"] != json!(true) {
             continue;
         }
         let Some(id) = record["id"].as_i64() else {
@@ -514,7 +523,7 @@ async fn dimension_offers(
         };
         let mut values = Vec::new();
         for row in detail["result"]["values"].as_array().into_iter().flatten() {
-            if row["is_active"] != json!(true) {
+            if active_only && row["is_active"] != json!(true) {
                 continue;
             }
             let Some(value_id) = row["id"].as_i64() else {
