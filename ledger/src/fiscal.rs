@@ -24,6 +24,9 @@ use std::{collections::HashMap, future::Future, pin::Pin, sync::OnceLock};
 
 /// The catalog key readers of posted records are contributed to.
 pub const FISCAL_SOURCES: &str = "finance/ledger.fiscal_sources";
+/// Most allocations one [`FiscalSources::adjustments`] call returns.
+/// Ask again with `after_id` set to the greatest allocation id already seen.
+pub const FISCAL_ADJUSTMENT_PAGE: i64 = 500;
 /// The catalog key readers of fiscal documents are contributed to.
 pub const FISCAL_DOCUMENTS: &str = "finance/ledger.fiscal_documents";
 
@@ -242,17 +245,22 @@ pub trait FiscalSources: Send + Sync {
     ) -> FiscalFuture<'a, Vec<FiscalChoice>>;
 
     /// Posted settlement adjustments eligible for fiscal credit/debit notes,
-    /// optionally narrowed to one adjustment record (`cash_discount:42`),
-    /// ordered credit notes before debit notes and oldest first up to `limit`.
+    /// optionally narrowed to one adjustment record (`cash_discount:42`).
+    /// `after_id` keeps only adjustments whose source allocation id is greater
+    /// than it. Credit notes precede debit notes, oldest first, at most
+    /// `limit` allocations (a value above [`FISCAL_ADJUSTMENT_PAGE`] is read
+    /// as that page size). A reversal may add a second note for the same
+    /// allocation.
     fn adjustments<'a>(
         &'a self,
         client: &'a dyn OperationClient,
         scope: &'a Scope,
         company_id: i64,
         record: Option<&'a str>,
+        after_id: Option<i64>,
         limit: i64,
     ) -> FiscalFuture<'a, Vec<FiscalAdjustment>> {
-        let _ = (client, scope, company_id, record, limit);
+        let _ = (client, scope, company_id, record, after_id, limit);
         Box::pin(async { Ok(Vec::new()) })
     }
 }
@@ -624,20 +632,22 @@ pub(crate) async fn validation_url(
 
 impl crate::Ledger {
     /// Posted settlement adjustments across mounted `FISCAL_SOURCES` readers,
-    /// optionally narrowed to one adjustment `record`.
+    /// optionally narrowed to one adjustment `record` and to allocation ids
+    /// greater than `after_id`.
     pub async fn fiscal_adjustments_on(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
         company_id: i64,
         record: Option<&str>,
+        after_id: Option<i64>,
         limit: i64,
     ) -> crate::Result<Vec<FiscalAdjustment>> {
         let mut all = Vec::new();
         for (_, reader) in SOURCES.get().into_iter().flatten() {
             all.extend(
                 reader
-                    .adjustments(client, scope, company_id, record, limit)
+                    .adjustments(client, scope, company_id, record, after_id, limit)
                     .await?,
             );
         }

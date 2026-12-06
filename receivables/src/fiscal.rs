@@ -10,7 +10,7 @@ use bilibi_agent_api::OperationClient;
 use bilibi_finance_ledger::{
     FiscalAdjustment, FiscalAdjustmentKind, FiscalChoice, FiscalFuture, FiscalLine, FiscalParty,
     FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources, FiscalSourcesDefinition,
-    FiscalStanding, FiscalStart, FISCAL_SOURCES,
+    FiscalStanding, FiscalStart, FISCAL_ADJUSTMENT_PAGE, FISCAL_SOURCES,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
@@ -542,12 +542,18 @@ impl FiscalSources for Issued {
         scope: &'a Scope,
         company_id: i64,
         filter_record: Option<&'a str>,
+        after_id: Option<i64>,
         limit: i64,
     ) -> FiscalFuture<'a, Vec<FiscalAdjustment>> {
         Box::pin(async move {
             if !may_view(client, scope, company_id).await? {
                 return Ok(Vec::new());
             }
+            let after_id = if filter_record.is_some() {
+                None
+            } else {
+                after_id
+            };
             let (only_alloc_id, only_kind) = match filter_record {
                 Some(rec) => {
                     if let Some(id) = rec
@@ -588,12 +594,14 @@ impl FiscalSources for Issued {
                        AND NOT EXISTS (SELECT 1 FROM finance_receivables_opening_items i \
                          WHERE i.tenant_id = $1 AND i.company_id = $2 AND i.document_id = d.id) \
                        AND ($3::bigint IS NULL OR a.id = $3) \
+                       AND ($5::bigint IS NULL OR a.id > $5) \
                      ORDER BY a.id ASC LIMIT $4",
                     &[
                         &scope.tenant(),
                         &company_id,
                         &only_alloc_id,
-                        &limit.clamp(1, 500),
+                        &limit.clamp(1, FISCAL_ADJUSTMENT_PAGE),
+                        &after_id,
                     ],
                 )
                 .await?;

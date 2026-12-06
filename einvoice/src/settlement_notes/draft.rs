@@ -5,7 +5,7 @@ use crate::code_lists::Codes;
 use crate::document::{Details, PartySnapshot};
 use crate::documents::{self, Recorded, SourceLink, STATUS_EVENTS, VALID_STATUSES};
 use crate::draft::{Draft, DraftAddress, DraftLine, DraftParty};
-use crate::fiscal::{newest, replaceable, standing};
+use crate::fiscal::{replaceable, standing};
 use crate::Einvoice;
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Error;
@@ -296,6 +296,7 @@ impl Einvoice {
         environment: &str,
         codes: &BTreeMap<String, Codes>,
         staged_in_batch: &BTreeSet<String>,
+        known: &BTreeMap<String, (i64, String, String)>,
         reserved_codes: &BTreeSet<String>,
         now: Timestamp,
     ) -> std::result::Result<Evaluated, Error> {
@@ -306,18 +307,14 @@ impl Einvoice {
         // 1. Idempotency: if a non-replaceable fiscal document already exists
         // for this adjustment record, reuse it and write nothing.
         if is_concrete_record(&adjustment.record) {
-            if let Some((rec, id, number, status)) = newest(
-                client,
-                tenant,
-                company_id,
-                &adjustment.module,
-                std::slice::from_ref(&adjustment.record),
-            )
-            .await?
-            .pop()
-            {
-                if !replaceable(&status) {
-                    return Ok(Evaluated::AlreadyStaged(standing(rec, id, number, status)));
+            if let Some((id, number, status)) = known.get(&adjustment.record) {
+                if !replaceable(status) {
+                    return Ok(Evaluated::AlreadyStaged(standing(
+                        adjustment.record.clone(),
+                        *id,
+                        number.clone(),
+                        status.clone(),
+                    )));
                 }
             }
         }
@@ -357,16 +354,9 @@ impl Einvoice {
                 });
             };
             let has_active_cn = staged_in_batch.contains(cn_record)
-                || newest(
-                    client,
-                    tenant,
-                    company_id,
-                    &adjustment.module,
-                    std::slice::from_ref(cn_record),
-                )
-                .await?
-                .pop()
-                .is_some_and(|(_, _, _, status)| !replaceable(&status));
+                || known
+                    .get(cn_record.as_str())
+                    .is_some_and(|(_, _, status)| !replaceable(status));
             if !has_active_cn {
                 return Ok(Evaluated::Skipped {
                     original: Some(orig_pair),

@@ -124,7 +124,7 @@ pub use fiscal::{
     FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources, FiscalSourcesDefinition,
     FiscalStagingResult, FiscalStanding, FiscalStandings, FiscalStart, FiscalTone,
     SkippedFiscalNote, SstNumbers, SstRegistration, SstRegistrationDefinition, StagedFiscalNote,
-    FISCAL_DOCUMENTS, FISCAL_SOURCES, SST_REGISTRATION,
+    FISCAL_ADJUSTMENT_PAGE, FISCAL_DOCUMENTS, FISCAL_SOURCES, SST_REGISTRATION,
 };
 pub use money::{MinorUnits, Money, MoneyError};
 pub use opening::{OpeningBalances, OpeningImport, OpeningProgress};

@@ -29,7 +29,7 @@ use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{
     FiscalAdjustment, FiscalAdjustmentKind, FiscalAdjustmentPreview, FiscalStagingResult,
-    FiscalStanding, SkippedFiscalNote, StagedFiscalNote,
+    FiscalStanding, SkippedFiscalNote, StagedFiscalNote, FISCAL_ADJUSTMENT_PAGE,
 };
 use bilibi_module_registry::RegistryError;
 use bilibi_party_ids::OrganisationId;
@@ -40,8 +40,6 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
-
-const MAX_ADJUSTMENTS: i64 = 500;
 
 static OWNER: OnceLock<Arc<Einvoice>> = OnceLock::new();
 
@@ -157,6 +155,7 @@ impl Einvoice {
         let mut staged_in_batch = BTreeSet::new();
         let mut reserved_codes = BTreeSet::new();
         let mut previews = Vec::with_capacity(adjustments.len());
+        let known = known_notes(client, scope, company_id, adjustments).await?;
 
         for adj in adjustments {
             let debit = adj.kind == FiscalAdjustmentKind::DebitNote;
@@ -164,17 +163,18 @@ impl Einvoice {
             if !can_issue {
                 // Still check whether a note already exists so viewers see standing.
                 let already = if is_concrete_record(&adj.record) {
-                    newest(
-                        client,
-                        scope.tenant(),
-                        company_id,
-                        &adj.module,
-                        std::slice::from_ref(&adj.record),
-                    )
-                    .await?
-                    .pop()
-                    .filter(|(_, _, _, status)| !replaceable(status))
-                    .map(|(rec, id, num, status)| standing(rec, id, num, status))
+                    known.get(&adj.record).and_then(|(id, number, status)| {
+                        if replaceable(status) {
+                            None
+                        } else {
+                            Some(standing(
+                                adj.record.clone(),
+                                *id,
+                                number.clone(),
+                                status.clone(),
+                            ))
+                        }
+                    })
                 } else {
                     None
                 };
@@ -208,6 +208,7 @@ impl Einvoice {
                     &environment,
                     &codes,
                     &staged_in_batch,
+                    &known,
                     &reserved_codes,
                     now,
                 )
@@ -315,6 +316,7 @@ impl Einvoice {
         let now = Timestamp::now();
         let mut staged_in_batch = BTreeSet::new();
         let reserved_codes = BTreeSet::new();
+        let known = known_notes(tx.sql(), scope, company_id, adjustments).await?;
 
         for adj in adjustments {
             if !is_concrete_record(&adj.record) || adj.ledger_entry_id <= 0 {
@@ -335,6 +337,7 @@ impl Einvoice {
                     &environment,
                     &codes,
                     &staged_in_batch,
+                    &known,
                     &reserved_codes,
                     now,
                 )
@@ -429,6 +432,69 @@ impl Einvoice {
         Ok(outcome)
     }
 
+    /// Posted cash-discount adjustments: one named record, or every allocation
+    /// oldest-first in allocation-id pages.
+    async fn posted_adjustments(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company_id: i64,
+        record: Option<&str>,
+    ) -> Result<Vec<FiscalAdjustment>> {
+        if record.is_some() {
+            return self
+                .ledger
+                .fiscal_adjustments_on(
+                    client,
+                    scope,
+                    company_id,
+                    record,
+                    None,
+                    FISCAL_ADJUSTMENT_PAGE,
+                )
+                .await
+                .map_err(ledger_error);
+        }
+        let mut after: Option<i64> = None;
+        let mut all = Vec::new();
+        loop {
+            let page = self
+                .ledger
+                .fiscal_adjustments_on(
+                    client,
+                    scope,
+                    company_id,
+                    None,
+                    after,
+                    FISCAL_ADJUSTMENT_PAGE,
+                )
+                .await
+                .map_err(ledger_error)?;
+            if page.is_empty() {
+                break;
+            }
+            let mut ids = BTreeSet::new();
+            let mut max_id = 0_i64;
+            for adj in &page {
+                if let Some(id) = allocation_id(&adj.record) {
+                    ids.insert(id);
+                    max_id = max_id.max(id);
+                }
+            }
+            let advanced = after.is_none_or(|prev| max_id > prev);
+            if !advanced {
+                break;
+            }
+            let full = ids.len() >= FISCAL_ADJUSTMENT_PAGE as usize;
+            all.extend(page);
+            if !full || max_id <= 0 {
+                break;
+            }
+            after = Some(max_id);
+        }
+        Ok(all)
+    }
+
     /// Reads cash-discount settlement adjustments and their fiscal note
     /// standing (`finance.einvoice.view`).
     pub async fn pending_settlement_notes(
@@ -454,10 +520,8 @@ impl Einvoice {
             .await
             .map_err(crate::refusal)?;
         let adjustments = self
-            .ledger
-            .fiscal_adjustments_on(client, scope, company_id, record, MAX_ADJUSTMENTS)
-            .await
-            .map_err(ledger_error)?;
+            .posted_adjustments(client, scope, company_id, record)
+            .await?;
         let previews = self
             .preview_adjustments_on(client, scope, company_id, &adjustments)
             .await?;
@@ -522,10 +586,8 @@ impl Einvoice {
         record: Option<&str>,
     ) -> Result<Vec<FiscalAdjustmentPreview>> {
         let adjustments = self
-            .ledger
-            .fiscal_adjustments_on(client, scope, company_id, record, MAX_ADJUSTMENTS)
-            .await
-            .map_err(ledger_error)?;
+            .posted_adjustments(client, scope, company_id, record)
+            .await?;
         if let Some(rec) = record {
             if adjustments.is_empty() {
                 return Err(EinvoiceError::Invalid(vec![FieldError::new(
@@ -551,10 +613,8 @@ impl Einvoice {
             .await
             .map_err(crate::company_write)?;
         let adjustments = self
-            .ledger
-            .fiscal_adjustments_on(tx.sql(), scope, company_id, record, MAX_ADJUSTMENTS)
-            .await
-            .map_err(ledger_error)?;
+            .posted_adjustments(tx.sql(), scope, company_id, record)
+            .await?;
         if let Some(rec) = record {
             if adjustments.is_empty() {
                 return Err(EinvoiceError::Invalid(vec![FieldError::new(
@@ -567,6 +627,45 @@ impl Einvoice {
             .stage_adjustments_on(tx, scope, company_id, &adjustments)
             .await?)
     }
+}
+
+fn allocation_id(record: &str) -> Option<i64> {
+    let rest = record
+        .strip_prefix("cash_discount_reversal:")
+        .or_else(|| record.strip_prefix("cash_discount:"))?;
+    rest.parse().ok().filter(|id| *id > 0)
+}
+
+async fn known_notes(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+    adjustments: &[FiscalAdjustment],
+) -> std::result::Result<BTreeMap<String, (i64, String, String)>, Error> {
+    let mut grouped: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for adj in adjustments {
+        let records = grouped.entry(adj.module.as_str()).or_default();
+        if is_concrete_record(&adj.record) {
+            records.insert(adj.record.clone());
+        }
+        if let Some(reversed) = &adj.reverses_record {
+            if is_concrete_record(reversed) {
+                records.insert(reversed.clone());
+            }
+        }
+    }
+    let mut known = BTreeMap::new();
+    for (module, records) in grouped {
+        let records: Vec<String> = records.into_iter().collect();
+        for chunk in records.chunks(FISCAL_ADJUSTMENT_PAGE as usize) {
+            for (record, id, number, status) in
+                newest(client, scope.tenant(), company_id, module, chunk).await?
+            {
+                known.insert(record, (id, number, status));
+            }
+        }
+    }
+    Ok(known)
 }
 
 fn einvoice_to_db(error: EinvoiceError) -> Error {
