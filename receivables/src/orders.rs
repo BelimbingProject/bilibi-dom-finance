@@ -1,6 +1,6 @@
-//! Commerce's documented v1 events, kept as Finance-owned facts. Delivery
-//! only copies parts; the scheduled worker uses the normal authorized draft
-//! and customer paths. No publisher dependency and no borrowed user authority.
+//! Commerce's documented v1 events, kept as Finance-owned facts. Event
+//! delivery only copies parts; the scheduled worker uses the normal authorized
+//! draft and customer paths. No publisher dependency and no borrowed user authority.
 use crate::{store, ReceivableError as R, Receivables, Result, MODULE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_authz::SystemScope;
@@ -58,7 +58,7 @@ pub(super) const ORDER_PARTS: store::Table = store::Table {
     timestamps: false,
 };
 
-/// A copied order and the invoice, or the reason it still needs attention.
+/// A copied confirmed sales order kept as an expected-order reference.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SalesOrder {
     pub id: i64,
@@ -350,7 +350,7 @@ impl InvoiceOrders {
         let scope = execution.scope().ok_or(R::Unauthorized)?;
         let owner = &self.receivables;
         let client = db.get_mut().await.map_err(Error::from)?;
-        // The waiting orders, read under the job's fence. Each order is then
+        // The waiting deliveries, read under the job's fence. Each delivery is then
         // queued in its own fenced transaction on the same connection (ADR 37).
         let (capability, rows) = {
             let fence = execution
@@ -426,7 +426,8 @@ impl InvoiceOrders {
                      WHERE tenant_id=$1 AND company_id=$2 AND sales_delivery_id=$3",
                     &[&scope.tenant(), &company, &id],
                 )
-                .await?
+                .await
+                .map_err(Error::from)?
                 .get(0);
             if arrived_parts != part_count {
                 continue;

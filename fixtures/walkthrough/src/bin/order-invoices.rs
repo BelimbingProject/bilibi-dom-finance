@@ -580,10 +580,10 @@ async fn main() -> Result<()> {
     .await?;
     let mut einv_input = prefill["draft"].clone();
     einv_input["company_id"] = json!(1);
-    einv_input["issued_at"] = json!(format!(
-        "{}T10:00:00Z",
-        issued.issue_date.as_deref().unwrap()
-    ));
+    let now = jiff::Timestamp::now();
+    einv_input["issued_at"] = json!(jiff::Timestamp::from_second(now.as_second())
+        .unwrap_or(now)
+        .to_string());
     let blank = |v: &Value| v.as_str().is_none_or(|s| s.trim().is_empty());
     einv_input["buyer"]["tax_id"] = json!("C2584563999");
     einv_input["buyer"]["registration_type"] = json!("BRN");
