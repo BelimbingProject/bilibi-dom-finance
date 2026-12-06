@@ -82,7 +82,7 @@ impl Payroll {
             .await
             .map_err(ledger_error)?;
         let prepared = self
-            .prepare_put_settings(tx.sql(), scope, company, new)
+            .prepare_put_settings(tx.sql(), scope, company, new, true)
             .await?;
         if prepared.no_change {
             return store::decode(prepared.old.expect("existing settings"));
@@ -100,18 +100,19 @@ impl Payroll {
         scope: &Scope,
         company: i64,
         new: &SettingsChange,
+        can_read: bool,
     ) -> Result<PreparedSettings> {
         authorize(client, scope, company, MANAGE_SETTINGS).await?;
         let reason = reason(new.reason.as_deref(), false)?;
         let tenant = scope.tenant();
         let old = store::settings(client, tenant, company).await?;
+        let carried = old.as_ref().filter(|_| can_read);
         let net = new
             .net_pay_account_id
-            .or_else(|| old.as_ref().and_then(|v| v["net_pay_account_id"].as_i64()));
-        let claims = new.claims_payable_account_id.or_else(|| {
-            old.as_ref()
-                .and_then(|v| v["claims_payable_account_id"].as_i64())
-        });
+            .or_else(|| carried.and_then(|v| v["net_pay_account_id"].as_i64()));
+        let claims = new
+            .claims_payable_account_id
+            .or_else(|| carried.and_then(|v| v["claims_payable_account_id"].as_i64()));
         let accounts = self.ledger.list_accounts_on(client, scope, company).await?;
         let mut errors = Vec::new();
         account(

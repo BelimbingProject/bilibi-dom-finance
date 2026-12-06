@@ -336,11 +336,14 @@ impl WriteHandler for Remove {
             let company = company_id(input).map_err(failure)?;
             let attachment = attachment_id(input).map_err(failure)?;
             let reason = reason_of(input);
-            service
-                .prepare_remove(tx.sql(), scope, company, attachment, reason)
+            crate::operations::authorize(tx.sql(), scope, company, DELETE)
                 .await
                 .map_err(failure)?;
             crate::operations::lock_writable(tx, scope, company)
+                .await
+                .map_err(failure)?;
+            service
+                .prepare_remove(tx.sql(), scope, company, attachment, reason)
                 .await
                 .map_err(failure)?;
             let review =

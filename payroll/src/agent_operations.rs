@@ -292,7 +292,7 @@ impl WriteHandler for SetSettings {
             let can_read = can_read_view(tx_sql, scope, company).await?;
             let change = parse_settings_change(input).map_err(failure)?;
             let prepared = service
-                .prepare_put_settings(tx_sql, scope, company, &change)
+                .prepare_put_settings(tx_sql, scope, company, &change, can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({
@@ -336,7 +336,7 @@ impl WriteHandler for SetSettings {
             let can_read = can_read_view(tx.sql(), scope, company).await?;
             let change = parse_settings_change(input).map_err(failure)?;
             let prepared = service
-                .prepare_put_settings(tx.sql(), scope, company, &change)
+                .prepare_put_settings(tx.sql(), scope, company, &change, can_read)
                 .await
                 .map_err(failure)?;
             let review = json!({

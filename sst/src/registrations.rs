@@ -248,6 +248,7 @@ impl Sst {
         authorize(sql, s, company, MANAGE_SETTINGS).await?;
         let tenant = s.tenant();
         let current = latest(sql, tenant, company).await?;
+        let carried = current.as_ref().filter(|_| can_read);
         let mut errors = Vec::new();
         let number = |given: &Option<String>, carried: Option<&String>| match given {
             Some(text) => bilibi_ui::params::blank_to_none(Some(text)).map(|t| t.to_uppercase()),
@@ -255,22 +256,20 @@ impl Sst {
         };
         let sales_tax_number = number(
             &input.sales_tax_number,
-            current.as_ref().and_then(|r| r.sales_tax_number.as_ref()),
+            carried.and_then(|r| r.sales_tax_number.as_ref()),
         );
         let service_tax_number = number(
             &input.service_tax_number,
-            current.as_ref().and_then(|r| r.service_tax_number.as_ref()),
+            carried.and_then(|r| r.service_tax_number.as_ref()),
         );
         let period_months = input
             .period_months
-            .unwrap_or_else(|| current.as_ref().map_or(2, |r| i64::from(r.period_months)));
+            .unwrap_or_else(|| carried.map_or(2, |r| i64::from(r.period_months)));
         let period_start = input
             .period_start
-            .or_else(|| current.as_ref().map(|r| r.period_start));
+            .or_else(|| carried.map(|r| r.period_start));
         let service_tax_basis = input.service_tax_basis.clone().unwrap_or_else(|| {
-            current
-                .as_ref()
-                .map_or_else(|| "payment".into(), |r| r.service_tax_basis.clone())
+            carried.map_or_else(|| "payment".into(), |r| r.service_tax_basis.clone())
         });
         let reason = reason(input.reason.as_deref(), &mut errors);
         if period_start.is_none() {
@@ -308,17 +307,26 @@ impl Sst {
                 "or a service tax number is needed",
             ));
         }
-        if let (Some(latest), Some(start)) = (&current, period_start) {
-            let changed = i64::from(latest.period_months) != period_months
-                || latest.period_start != start
-                || latest.service_tax_basis != service_tax_basis;
-            if let Some(through) = reported_through(sql, tenant, company).await? {
-                if changed && start <= through {
-                    if !can_read {
-                        return Err(SstError::ReturnNotFound);
+        if !can_read && !errors.is_empty() {
+            return Err(SstError::Invalid(errors));
+        }
+        if let Some(start) = period_start {
+            if can_read {
+                if let Some(latest) = &current {
+                    let changed = i64::from(latest.period_months) != period_months
+                        || latest.period_start != start
+                        || latest.service_tax_basis != service_tax_basis;
+                    if let Some(through) = reported_through(sql, tenant, company).await? {
+                        if changed && start <= through {
+                            errors.push(FieldError::new("period_start", format!("must fall after {through}, the end of the last finalised return's period, to change the cycle or basis")));
+                        }
                     }
-                    errors.push(FieldError::new("period_start", format!("must fall after {through}, the end of the last finalised return's period, to change the cycle or basis")));
                 }
+            } else if reported_through(sql, tenant, company)
+                .await?
+                .is_some_and(|through| start <= through)
+            {
+                return Err(SstError::ReturnNotFound);
             }
         }
         if !errors.is_empty() {

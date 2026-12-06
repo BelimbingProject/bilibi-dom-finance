@@ -154,12 +154,6 @@ impl Sst {
     ) -> Result<(Option<Mapping>, serde_json::Value)> {
         authorize(sql, s, company, MANAGE_SETTINGS).await?;
         let source: TaxSource = input.source.parse()?;
-        let code = self
-            .source_codes_on(sql, s, company, source)
-            .await?
-            .into_iter()
-            .find(|c| c.id == input.tax_code_id)
-            .ok_or(SstError::TaxCodeNotFound)?;
         let box_key = bilibi_ui::params::blank_to_none(input.box_key.as_deref());
         let mut errors = Vec::new();
         if box_key.as_deref().is_some_and(|key| {
@@ -171,9 +165,17 @@ impl Sst {
                 "box",
                 format!("is not a box a {} tax code reports in", source.as_str()),
             ));
-            return Err(SstError::Invalid(errors));
         }
         let reason = reason(input.reason.as_deref(), &mut errors);
+        if !errors.is_empty() {
+            return Err(SstError::Invalid(errors));
+        }
+        let code = self
+            .source_codes_on(sql, s, company, source)
+            .await?
+            .into_iter()
+            .find(|c| c.id == input.tax_code_id)
+            .ok_or(SstError::TaxCodeNotFound)?;
         let tenant = s.tenant();
         let fields = json!({
             "source": source.as_str(),
@@ -188,9 +190,6 @@ impl Sst {
             .filter(|m| m.box_key == box_key)
         {
             return Ok((Some(current), fields));
-        }
-        if !errors.is_empty() {
-            return Err(SstError::Invalid(errors));
         }
         Ok((None, fields))
     }

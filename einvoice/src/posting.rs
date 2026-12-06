@@ -191,14 +191,14 @@ impl Einvoice {
             return Ok(None);
         }
         let entry = match bridge {
-            Bridge::Post => {
-                self.post_entry(&mut tx, scope, company_id, &current)
-                    .await?
-            }
-            Bridge::Reverse => {
-                self.reverse_entry(&mut tx, scope, company_id, &current, on)
-                    .await?
-            }
+            Bridge::Post => self
+                .post_entry(&mut tx, scope, company_id, &current)
+                .await
+                .map_err(refused)?,
+            Bridge::Reverse => self
+                .reverse_entry(&mut tx, scope, company_id, &current, on)
+                .await
+                .map_err(refused)?,
         };
         let mut event = NewEvent::new(match bridge {
             Bridge::Post => "posted",
@@ -219,24 +219,26 @@ impl Einvoice {
         scope: &Scope,
         company_id: i64,
         current: &Recorded,
-    ) -> std::result::Result<(NewEntry, PostOptions), Refused> {
+    ) -> Result<(NewEntry, PostOptions)> {
         let document = &current.document;
         if current.document_uuid().is_none() || !VALID_STATUSES.contains(&current.status()) {
-            return Err(Refused::Final("the document is not validated".into()));
+            return Err(EinvoiceError::LedgerFollowUpFailed(
+                "the document is not validated".into(),
+            ));
         }
         let book = self
             .ledger
             .get_book_on(client, scope, company_id)
             .await
-            .map_err(ledger_refusal)?;
+            .map_err(from_ledger_error)?;
         let amounts =
             crate::currency::posting_amounts(document, &book.currency_code, book.minor_units.get())
-                .map_err(Refused::Final)?;
+                .map_err(EinvoiceError::LedgerFollowUpFailed)?;
         let authority = Self::authority();
         let rule = authority
             .posting_rule(&document.document_type)
             .ok_or_else(|| {
-                Refused::Final(format!(
+                EinvoiceError::LedgerFollowUpFailed(format!(
                     "document type {} has no posting rule",
                     document.document_type
                 ))
@@ -268,7 +270,7 @@ impl Einvoice {
                 continue;
             }
             let money = Money::new(amount, book.minor_units)
-                .map_err(|error| Refused::Final(error.to_string()))?;
+                .map_err(|error| EinvoiceError::LedgerFollowUpFailed(error.to_string()))?;
             let line = match side {
                 Side::Debit => NewLine::debit(account, money),
                 Side::Credit => NewLine::credit(account, money),
@@ -279,12 +281,14 @@ impl Einvoice {
             });
         }
         if lines.len() < 2 {
-            return Err(Refused::Final("the document's amounts are zero".into()));
+            return Err(EinvoiceError::LedgerFollowUpFailed(
+                "the document's amounts are zero".into(),
+            ));
         }
         let entry_date = match &document.details.billing_period_end {
-            Some(end) if current.consolidated() => end
-                .parse::<Date>()
-                .map_err(|_| Refused::Final("the billing period's end is not a date".into()))?,
+            Some(end) if current.consolidated() => end.parse::<Date>().map_err(|_| {
+                EinvoiceError::LedgerFollowUpFailed("the billing period's end is not a date".into())
+            })?,
             _ => utc_date(document.issued_at),
         };
         Ok((
@@ -308,23 +312,20 @@ impl Einvoice {
         scope: &Scope,
         company_id: i64,
         current: &Recorded,
-    ) -> std::result::Result<Entry, Refused> {
+    ) -> Result<Entry> {
         let (new_entry, options) = self
             .build_post_entry(tx.sql(), scope, company_id, current)
             .await?;
         self.ledger
             .post_entry_in(tx, scope, company_id, &new_entry, &options)
             .await
-            .map_err(ledger_refusal)
+            .map_err(from_ledger_error)
     }
 
-    fn build_reverse_entry(
-        current: &Recorded,
-        on: Date,
-    ) -> std::result::Result<(i64, EntryOwner, Reversal), Refused> {
-        let entry_id = current
-            .ledger_entry_id()
-            .ok_or_else(|| Refused::Final("the document has no entry".into()))?;
+    fn build_reverse_entry(current: &Recorded, on: Date) -> Result<(i64, EntryOwner, Reversal)> {
+        let entry_id = current.ledger_entry_id().ok_or_else(|| {
+            EinvoiceError::LedgerFollowUpFailed("the document has no entry".into())
+        })?;
         Ok((
             entry_id,
             owner(current.document.id),
@@ -343,12 +344,12 @@ impl Einvoice {
         company_id: i64,
         current: &Recorded,
         on: Date,
-    ) -> std::result::Result<Entry, Refused> {
+    ) -> Result<Entry> {
         let (entry_id, entry_owner, reversal) = Self::build_reverse_entry(current, on)?;
         self.ledger
             .reverse_owned_entry(tx, scope, company_id, entry_id, &entry_owner, &reversal)
             .await
-            .map_err(ledger_refusal)
+            .map_err(from_ledger_error)
     }
 
     /// The ledger accounts of the rule's three settings, by the company's
@@ -360,23 +361,17 @@ impl Einvoice {
         scope: &Scope,
         company_id: i64,
         needed: [PostingAccount; 3],
-    ) -> std::result::Result<[i64; 3], Refused> {
+    ) -> Result<[i64; 3]> {
         let keys: Vec<String> = needed
             .iter()
             .map(|account| format!("finance.einvoice.posting.{}", account.field()))
             .collect();
         let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-        let target = crate::clearance::company_target(company_id).map_err(refused)?;
+        let target = crate::clearance::company_target(company_id)?;
         let values = self
             .settings
-            .resolve_many(
-                client.sql_client().await.map_err(database)?,
-                scope,
-                target,
-                &key_refs,
-            )
-            .await
-            .map_err(database)?;
+            .resolve_many(client.sql_client().await?, scope, target, &key_refs)
+            .await?;
         let codes: Vec<Option<String>> = keys
             .iter()
             .map(|key| {
@@ -406,7 +401,7 @@ impl Einvoice {
             } else {
                 format!("{} and {last} accounts", rest.join(", "))
             };
-            return Err(Refused::Final(format!(
+            return Err(EinvoiceError::LedgerFollowUpFailed(format!(
                 "Choose the {names} in the e-invoice settings."
             )));
         }
@@ -414,7 +409,7 @@ impl Einvoice {
             .ledger
             .list_accounts_on(client, scope, company_id)
             .await
-            .map_err(ledger_refusal)?;
+            .map_err(from_ledger_error)?;
         let mut ids = [0; 3];
         let mut unknown = Vec::new();
         let mut groups = Vec::new();
@@ -427,13 +422,13 @@ impl Einvoice {
             }
         }
         if !unknown.is_empty() {
-            return Err(Refused::Final(format!(
+            return Err(EinvoiceError::LedgerFollowUpFailed(format!(
                 "accounts not in the chart: {}",
                 unknown.join(", ")
             )));
         }
         if !groups.is_empty() {
-            return Err(Refused::Final(format!(
+            return Err(EinvoiceError::LedgerFollowUpFailed(format!(
                 "These are account groups, not accounts that take postings: {}",
                 groups.join(", ")
             )));
@@ -501,6 +496,9 @@ impl Einvoice {
         bilibi_company::require_writable(sql, scope, company_id, false)
             .await
             .map_err(crate::company_write)?;
+        if !can_read && bridge == Bridge::Post {
+            authorize(sql, scope, company_id, bilibi_finance_ledger::VIEW).await?;
+        }
         let current = documents::fetch(sql, scope.tenant(), company_id, document_id)
             .await?
             .ok_or(EinvoiceError::DocumentNotFound)?;
@@ -540,15 +538,15 @@ impl Einvoice {
                 let (new_entry, options) = self
                     .build_post_entry(sql, scope, company_id, &current)
                     .await
-                    .map_err(|refusal| retry_refusal(refusal, can_read))?;
+                    .map_err(|error| retry_refusal(error, can_read))?;
                 self.ledger
                     .preview_post_entry_on(sql, scope, company_id, &new_entry, &options)
                     .await
-                    .map_err(|e| retry_refusal(ledger_refusal(e), can_read))?
+                    .map_err(|error| retry_refusal(from_ledger_error(error), can_read))?
             }
             Bridge::Reverse => {
                 let (entry_id, entry_owner, reversal) = Self::build_reverse_entry(&current, on)
-                    .map_err(|refusal| retry_refusal(refusal, can_read))?;
+                    .map_err(|error| retry_refusal(error, can_read))?;
                 self.ledger
                     .preview_reverse_owned_entry_on(
                         sql,
@@ -559,7 +557,7 @@ impl Einvoice {
                         &reversal,
                     )
                     .await
-                    .map_err(|e| retry_refusal(ledger_refusal(e), can_read))?
+                    .map_err(|error| retry_refusal(from_ledger_error(error), can_read))?
             }
         };
         Ok(Some(PreparedRetry {
@@ -584,6 +582,9 @@ impl Einvoice {
         bilibi_company::require_writable(tx.sql(), scope, company_id, true)
             .await
             .map_err(crate::company_write)?;
+        if !can_read && bridge == Bridge::Post {
+            authorize(tx.sql(), scope, company_id, bilibi_finance_ledger::VIEW).await?;
+        }
         let current = documents::fetch(tx.sql(), scope.tenant(), company_id, document_id)
             .await?
             .ok_or(EinvoiceError::DocumentNotFound)?;
@@ -865,23 +866,24 @@ fn reference(current: &Recorded) -> String {
     )
 }
 
-fn retry_refusal(refusal: Refused, can_read: bool) -> EinvoiceError {
-    if can_read {
-        match refusal {
-            Refused::Final(msg) | Refused::Transient(msg) => {
-                EinvoiceError::LedgerFollowUpFailed(msg)
-            }
-        }
-    } else {
-        EinvoiceError::DocumentNotFound
+fn retry_refusal(error: EinvoiceError, can_read: bool) -> EinvoiceError {
+    match error {
+        EinvoiceError::Failed(_)
+        | EinvoiceError::Unauthorized
+        | EinvoiceError::CompanyNotFound
+        | EinvoiceError::CompanyArchived => error,
+        other if can_read => other,
+        _ => EinvoiceError::DocumentNotFound,
     }
 }
 
-/// A ledger refusal is final; a database failure that may pass is not.
-fn ledger_refusal(error: LedgerError) -> Refused {
+fn from_ledger_error(error: LedgerError) -> EinvoiceError {
     match error {
-        LedgerError::Failed(error) => database(error),
-        LedgerError::Invalid(errors) => Refused::Final(
+        LedgerError::Failed(error) => EinvoiceError::Failed(error),
+        LedgerError::Unauthorized => EinvoiceError::Unauthorized,
+        LedgerError::CompanyNotFound => EinvoiceError::CompanyNotFound,
+        LedgerError::CompanyArchived => EinvoiceError::CompanyArchived,
+        LedgerError::Invalid(errors) => EinvoiceError::LedgerFollowUpFailed(
             errors
                 .iter()
                 .map(|error| match error.line {
@@ -891,10 +893,10 @@ fn ledger_refusal(error: LedgerError) -> Refused {
                 .collect::<Vec<_>>()
                 .join("; "),
         ),
-        LedgerError::Unauthorized => Refused::Final("the actor may not post to the ledger".into()),
-        LedgerError::BookNotOpen => Refused::Final("the company's book is not open".into()),
-        LedgerError::CompanyArchived => Refused::Final("the company is archived".into()),
-        other => Refused::Final(other.to_string()),
+        LedgerError::BookNotOpen => {
+            EinvoiceError::LedgerFollowUpFailed("the company's book is not open".into())
+        }
+        other => EinvoiceError::LedgerFollowUpFailed(other.to_string()),
     }
 }
 
@@ -905,6 +907,7 @@ fn refused(error: EinvoiceError) -> Refused {
             Refused::Final("the actor may not post to the ledger".into())
         }
         EinvoiceError::CompanyArchived => Refused::Final("the company is archived".into()),
+        EinvoiceError::LedgerFollowUpFailed(message) => Refused::Final(message),
         other => Refused::Final(other.to_string()),
     }
 }
