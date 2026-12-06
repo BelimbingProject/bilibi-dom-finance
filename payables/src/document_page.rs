@@ -186,4 +186,78 @@ impl Payables {
             oldest_days_overdue: oldest.map(i64::from),
         })
     }
+
+    // A record drill-down replays the report tuple; its current remaining
+    // amount must never replace the historical figure a person followed.
+    pub(super) async fn document_at_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        s: &Scope,
+        company: i64,
+        document: i64,
+        input: &serde_json::Value,
+    ) -> Result<(Document, serde_json::Value)> {
+        let day: Date = input["as_of"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| invalid("as_of", "must be YYYY-MM-DD"))?;
+        bilibi_company::authorize_work_target(client, s, company, VIEW)
+            .await
+            .map_err(crate::refusal)?;
+        let book = self.ledger.get_book_on(client, s, company).await?;
+        let (entry, batch, settlement) = crate::settlements::report_pins(
+            client,
+            s,
+            company,
+            (
+                input["through_entry_number"].as_i64(),
+                input["through_opening_batch_id"].as_i64(),
+                input["through_settlement_number"].as_i64(),
+            ),
+            day,
+        )
+        .await?;
+        let day_text = day.to_string();
+        let residual_row = client.query_opt("SELECT CASE WHEN d.document_date<=$3::text::date AND d.entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=b.id AND x.batch_id<=$5 AND x.effective_date<=$3::text::date))) THEN finance_payables_residual($1,$2,d.id,$3::text::date,$4,$6) ELSE 0 END, CASE WHEN d.document_date<=$3::text::date AND d.entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=b.id AND x.batch_id<=$5 AND x.effective_date<=$3::text::date))) THEN finance_payables_functional_residual($1,$2,d.id,$3::text::date,$4,$6) ELSE 0 END FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$7 AND d.document_type IN ('bill','opening_credit') AND d.status='posted' AND d.document_date<=$3::text::date AND d.entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date)))",&[&s.tenant(),&company,&day_text,&entry,&batch,&settlement,&document]).await.map_err(Error::from)?.ok_or(PayablesError::DocumentNotFound)?;
+        let amount: rust_decimal::Decimal = residual_row.get(0);
+        let functional_amount: rust_decimal::Decimal = residual_row.get(1);
+        let mut record = crate::store::document(client, s.tenant(), company, document)
+            .await?
+            .ok_or(PayablesError::DocumentNotFound)?;
+        let doc_units =
+            crate::currency::minor_units_for_client(client, &book, &record.currency_code).await?;
+        let amount =
+            Money::new(amount, doc_units).map_err(|e| invalid("document_id", e.to_string()))?;
+        let functional_amount = Money::new(functional_amount, book.minor_units)
+            .map_err(|e| invalid("document_id", e.to_string()))?;
+        let events: Vec<serde_json::Value> = client.query("SELECT to_jsonb(e)-'review' FROM finance_payables_settlements e WHERE e.tenant_id=$1 AND e.company_id=$2 AND (e.credit_document_id=$3 OR e.target_document_id=$3) AND e.effective_date<=$4::text::date AND e.settlement_number<=$5 AND (e.entry_number IS NULL OR e.entry_number<=$6) ORDER BY e.settlement_number",&[&s.tenant(),&company,&document,&day_text,&settlement,&entry]).await.map_err(Error::from)?.iter().map(|r|r.get(0)).collect();
+        if let Some(opening) = &mut record.opening {
+            let opening_batch = opening["batch_id"].as_i64();
+            opening["replaced_by_batch_id"] = match opening_batch {
+                Some(opening_batch) => client
+                    .query_opt("SELECT batch_id FROM finance_payables_opening_decisions WHERE tenant_id=$1 AND company_id=$2 AND replaces_batch_id=$3 AND batch_id<=$4 AND effective_date<=$5::text::date", &[&s.tenant(), &company, &opening_batch, &batch, &day_text])
+                    .await
+                    .map_err(Error::from)?
+                    .map_or(serde_json::Value::Null, |row| serde_json::json!(row.get::<_, i64>(0))),
+                None => serde_json::Value::Null,
+            };
+        }
+        record.match_events.clear();
+        record.match_status = None;
+        record.settlements = events;
+        record.contra_settlements = crate::store::contra_settlements_at(
+            client,
+            s.tenant(),
+            company,
+            document,
+            Some((&day_text, entry)),
+        )
+        .await?;
+        record.outstanding = Some(amount);
+        record.functional_outstanding = Some(functional_amount);
+        Ok((
+            record,
+            serde_json::json!({"as_of":day_text,"through_entry_number":entry,"through_opening_batch_id":batch,"through_settlement_number":settlement}),
+        ))
+    }
 }

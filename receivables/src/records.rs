@@ -172,6 +172,8 @@ pub struct Document {
     pub tax_lines: Vec<TaxLine>,
     #[serde(default)]
     pub write_offs: Vec<crate::WriteOff>,
+    #[serde(default)]
+    pub contra_settlements: Vec<crate::ContraSettlement>,
     /// Present only on issue: `queued`, `none`, or `error: unauthorized`
     /// when the issuer cannot view the source (issuance still succeeds).
     #[serde(default, skip_serializing_if = "Option::is_none")]

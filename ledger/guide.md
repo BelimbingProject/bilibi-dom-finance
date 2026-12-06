@@ -27,3 +27,5 @@ An identical opening retry (reference, date, currency, exact CSV bytes) returns 
 After opening approval, read each owner's opening.context and guide and import reconciled registers without posting via finance.receivables.opening.import, finance.payables.opening.import, finance.fixed_assets.opening.import and finance.reconciliation.opening.import. Imports block reversal; correct via the owner. Never enter ordinary invoices or bills. Retain source SST, payroll, YTD and comparative schedules via finance.reports.source_period.import/.list and explain YTD differences in finance.reports.source_period.bridge.
 
 For shared decisions use base.workflow.approvals.list and finance.ledger.journal.approval.decide (policy, recall and review share that prefix). journal.approve/reject support one unambiguous stage without a required approval reason. Read base.workflow.approvals.exceptions filtered to finance.ledger.manual_journal; read authority never grants review.
+
+For contra settlements, read the finance.ledger.contra guide.

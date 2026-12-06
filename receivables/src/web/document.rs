@@ -7,6 +7,7 @@
 //! `document.issue`. The page is drawn in `document/view.rs`; an address with
 //! `?do=discard` or `?do=write_off` (its local icon buttons) opens that dialog.
 mod dialogs;
+mod live;
 mod summary;
 mod view;
 
@@ -15,7 +16,7 @@ use super::{
     fx,
     issue::{self, Asked, Issue},
     lines::Lines,
-    render, Account, Flash, Pages, Written, INVOICES,
+    Account, Flash, Pages, Written, INVOICES,
 };
 use crate::{
     Customer, Document as Record, Payment, Series, TaxCode, ISSUE, MANAGE_DOCUMENTS, POST_PAYMENTS,
@@ -23,10 +24,7 @@ use crate::{
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::RecordActions;
 use bilibi_tenancy::Scope;
-use bilibi_ui::{
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
-    params, CommitStates, CommitStatus, Html, ListColumns, StatusKind,
-};
+use bilibi_ui::{params, CommitStates, CommitStatus, ListColumns, StatusKind};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -60,6 +58,7 @@ pub(super) struct Document {
     can_manage: bool,
     can_issue: bool,
     can_receive: bool,
+    can_contra: bool,
     /// The reference of the invoice a credit note credits.
     credited: Option<String>,
     /// The dialog an address asked for (`?do=`), opened once the record loads.
@@ -108,6 +107,7 @@ impl Document {
             can_manage: false,
             can_issue: false,
             can_receive: false,
+            can_contra: false,
             credited: None,
             requested: RecordActions::requested(query),
             statuses: CommitStates::default(),
@@ -279,6 +279,7 @@ impl Document {
             self.can_issue = self.pages.allowed(db, scope, ISSUE).await?;
             self.can_receive = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         }
+        self.can_contra = false;
         let Some(d) = &self.record else { return Ok(()) };
         if !historical {
             self.credit_actions
@@ -305,6 +306,24 @@ impl Document {
             .await
             .ok()
             .and_then(|v| serde_json::from_value(v).ok());
+        if issued && !historical {
+            if let Some(cust) = &self.customer {
+                if let Ok(ctx) = self
+                    .pages
+                    .read(
+                        db,
+                        scope,
+                        "finance.ledger.contra.context",
+                        json!({"party_kind": cust.party.kind, "party_id": cust.party.id}),
+                    )
+                    .await
+                {
+                    self.can_contra = ctx["can_post"].as_bool() == Some(true)
+                        && !ctx["open_invoices"].as_array().is_none_or(Vec::is_empty)
+                        && !ctx["open_bills"].as_array().is_none_or(Vec::is_empty);
+                }
+            }
+        }
         let series: Vec<Series> = self
             .pages
             .read_all(
@@ -760,68 +779,5 @@ impl Document {
             _ => return Err(Error::Invalid),
         }
         Ok(())
-    }
-}
-
-#[derive(askama::Template)]
-#[template(
-    source = r#"<div id="receivables-invoice-attachments-slot" data-live-ignore><div id="receivables-invoice-attachments"></div></div>"#,
-    ext = "html"
-)]
-struct AttachmentsSlot;
-
-fn attachments_slot() -> Result<Html> {
-    render(AttachmentsSlot)
-}
-
-impl LiveState<Scope, Error> for Document {
-    fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
-        Box::pin(async move {
-            match r.input {
-                LiveInput::Event(v) => {
-                    self.event(r.db, r.scope, r.credential, v).await?;
-                }
-                LiveInput::Params(query) => {
-                    self.balance_input = super::credits::balance_query(query)?;
-                    self.balance_pins = Value::Null;
-                    self.requested = RecordActions::requested(query);
-                }
-                LiveInput::Refresh => {}
-            }
-            self.load(r.db, r.scope).await?;
-            if let Some(action) = self.requested.take() {
-                self.open(r.db, r.scope, &action).await?;
-            }
-            if self.record.is_none() {
-                self.flash
-                    .set(StatusKind::Error, "That document is no longer available.");
-            }
-            let redirect = self.redirect.take();
-            let flash = redirect.is_some().then(|| self.flash.0.take()).flatten();
-            Ok(LiveBody {
-                html: self.body(r.db, r.scope).await?,
-                query: super::credits::balance_params(&self.balance_pins),
-                redirect,
-                flash,
-                ..LiveBody::default()
-            })
-        })
-    }
-
-    fn panels(&self) -> Vec<PanelSpec> {
-        if self.record.is_none() || self.balance_pins.is_object() {
-            return vec![];
-        }
-        vec![PanelSpec {
-            id: "receivables-invoice-attachments".into(),
-            embed: bilibi_finance_attachments::PANEL_EMBED.into(),
-            path: [
-                ("panel".into(), "receivables-invoice-attachments".into()),
-                ("source".into(), "finance/receivables/document".into()),
-                ("document".into(), self.id.to_string()),
-            ]
-            .into(),
-            query: HashMap::new(),
-        }]
     }
 }

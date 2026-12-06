@@ -55,6 +55,7 @@ pub(super) struct Customer {
     can_edit: bool,
     can_invoice: bool,
     can_receive: bool,
+    can_contra: bool,
     statuses: CommitStates,
     flash: Flash,
     figures: f::Figures,
@@ -77,6 +78,7 @@ impl Customer {
             can_edit: false,
             can_invoice: false,
             can_receive: false,
+            can_contra: false,
             statuses: CommitStates::default(),
             flash: Flash::default(),
             figures: f::Figures::default(),
@@ -152,8 +154,23 @@ impl Customer {
             .0;
         self.company_name = self.pages.company_name(db, scope).await;
         self.company = PartyView::default();
+        self.can_contra = false;
         if let Some(company) = self.record.as_ref().map(|c| c.party.clone()) {
             self.company = self.read_company(db, scope, &company).await?;
+            if let Ok(ctx) = self
+                .pages
+                .read(
+                    db,
+                    scope,
+                    "finance.ledger.contra.context",
+                    json!({"party_kind": company.kind, "party_id": company.id}),
+                )
+                .await
+            {
+                self.can_contra = ctx["can_post"].as_bool() == Some(true)
+                    && !ctx["open_invoices"].as_array().is_none_or(Vec::is_empty)
+                    && !ctx["open_bills"].as_array().is_none_or(Vec::is_empty);
+            }
         }
         if self.record.is_some() {
             self.documents = self
@@ -516,6 +533,16 @@ impl Customer {
             items.push(RecordAction::link(
                 "Record receipt",
                 format!("{RECEIPTS}?customer={}", c.id),
+            ));
+        }
+        if c.active && self.can_contra {
+            items.push(RecordAction::link(
+                "Contra settlement",
+                format!(
+                    "/finance/ledger/contras?{}={}",
+                    bilibi_records::DROP_PARAM,
+                    c.party.reference()
+                ),
             ));
         }
         let primary = if c.active && self.can_invoice {

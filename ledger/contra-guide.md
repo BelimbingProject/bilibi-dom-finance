@@ -1,0 +1,7 @@
+Use an explicit company_id on every operation. A contra settlement offsets an open customer invoice in Receivables against an open supplier bill in Payables for the same Core party (company or person) and currency in one audited ledger transaction.
+
+Read finance.ledger.contra.context first to list Core parties with both open invoices and open bills, or pass party_kind and party_id to inspect one party's eligible open documents and available balances. Use finance.ledger.contra.list (optionally filtered by party_kind/party_id or status all, posted, reversed) and finance.ledger.contra.get to read recorded contras.
+
+Before writing, dry-check finance.ledger.contra.post with receivable_document_id, payable_document_id, contra_date, positive exact amount (up to the smaller open balance), and optional party_kind/party_id, reference, and description. Partial contras are allowed; cross-currency contras are refused. Period, lock, and controlled-bookkeeping rules match cash settlements, and same-foreign-currency booking rate differences realize FX gain or loss in functional currency. Review the full posting preview, then commit exact inputs.
+
+To reverse, dry-check and commit finance.ledger.contra.reverse with contra_id, reversal_date (not before contra_date), and reason. Reversal atomically reverses the ledger entry and restores both invoice and bill open balances together; a contra can be reversed once.

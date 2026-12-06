@@ -245,6 +245,45 @@ impl Document {
                 .slot("status", f::status_badge(&c.status)?),
             );
         }
+        for cs in &d.contra_settlements {
+            let mut row = FlexRow::new(format!("cs{}", cs.id));
+            row.dom_id = Some(format!("receivables-invoice-contra-{}", cs.id));
+            let badge = if cs.reversed {
+                render(bilibi_ui::Badge::status(
+                    bilibi_ui::BadgeKind::Warning,
+                    "Reversed",
+                ))?
+            } else {
+                render(bilibi_ui::Badge::status(
+                    bilibi_ui::BadgeKind::Success,
+                    "Posted",
+                ))?
+            };
+            applied.push(
+                row.slot(
+                    "document",
+                    f::link(
+                        &format!("/finance/ledger/contras/{}", cs.contra_id),
+                        &cs.contra_reference,
+                    )?,
+                )
+                .cell(
+                    "date",
+                    Cell::text(bilibi_finance_ledger::dates::display_text(&cs.contra_date)),
+                )
+                .slot(
+                    "amount",
+                    fx::dual_money_cell(
+                        cs.amount,
+                        &cs.currency_code,
+                        cs.currency_minor_units,
+                        Some(cs.functional_settled_amount),
+                        &self.figures,
+                    )?,
+                )
+                .slot("status", badge),
+            );
+        }
         let mut b = render(SectionHeading {
             id: "receivables-invoice-applied-heading",
             title: "Receipts and credits",

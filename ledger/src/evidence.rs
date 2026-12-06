@@ -162,6 +162,61 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "contra",
+        "finance_ledger_contras",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "contra_number",
+            "contra_reference",
+            "contra_date",
+            "party_kind",
+            "party_id",
+            "party_code",
+            "party_name",
+            "customer_id",
+            "vendor_id",
+            "receivable_document_id",
+            "receivable_document_reference",
+            "payable_document_id",
+            "payable_document_reference",
+            "receivable_account_id",
+            "payable_account_id",
+            "currency_code",
+            "currency_minor_units",
+            "functional_currency_code",
+            "amount",
+            "functional_receivable_amount",
+            "functional_payable_amount",
+            "realized_fx_gain_loss",
+            "reference",
+            "description",
+            "ledger_entry_id",
+            "ledger_entry_number",
+            "recorded_by_user_id",
+            "recorded_by_impersonator_id",
+            "recorded_at",
+        ],
+    ),
+    (
+        "contra_reversal",
+        "finance_ledger_contra_reversals",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "contra_id",
+            "reversal_date",
+            "reason",
+            "ledger_entry_id",
+            "ledger_entry_number",
+            "reversed_by_user_id",
+            "reversed_by_impersonator_id",
+            "reversed_at",
+        ],
+    ),
+    (
         "dimension",
         "finance_ledger_dimensions",
         &[
@@ -641,6 +696,8 @@ fn column(table: &str, field: &str) -> String {
             | "finance_ledger_inventory_mapping_changes"
             | "finance_ledger_inventory_batches"
             | "finance_ledger_inventory_events"
+            | "finance_ledger_contras"
+            | "finance_ledger_contra_reversals"
     );
     if field.ends_with("_at") {
         if utc_tz {
@@ -664,6 +721,9 @@ fn column(table: &str, field: &str) -> String {
             | "total_debit"
             | "total_credit"
             | "raw_net_amount"
+            | "functional_receivable_amount"
+            | "functional_payable_amount"
+            | "realized_fx_gain_loss"
     ) {
         format!("r.{field}::text AS {field}")
     } else {

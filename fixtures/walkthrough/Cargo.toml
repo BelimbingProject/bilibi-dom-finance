@@ -132,3 +132,8 @@ path = "src/bin/prepayments.rs"
 [[bin]]
 name = "inventory-accounting"
 path = "src/bin/inventory-accounting.rs"
+
+# Same-party contra settlements between Receivables invoices and Payables bills: preview, post, FX, reversal and browser proof.
+[[bin]]
+name = "contra-settlements"
+path = "src/bin/contra-settlements.rs"

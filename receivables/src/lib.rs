@@ -5,11 +5,13 @@ mod agent_operations;
 mod cash_discounts;
 mod companies;
 mod configuration;
+mod contra;
 mod contributions;
 mod deliveries;
 mod document_page;
 mod documents;
 mod evidence;
+mod evidence_datasets;
 mod fiscal;
 mod fx;
 mod mail;
@@ -39,6 +41,7 @@ pub use cash_discounts::{
     CashDiscountAllocationFact, CashDiscountSettlement, CashDiscountTerm,
     EVENT_REVERSED as CASH_DISCOUNT_REVERSED_EVENT, EVENT_SETTLED as CASH_DISCOUNT_SETTLED_EVENT,
 };
+pub use contra::ContraSettlement;
 pub use contributions::{
     APPROVE_WRITE_OFFS, CAPABILITIES, ISSUE, MANAGE_CUSTOMERS, MANAGE_DOCUMENTS, MANAGE_SETUP,
     POST_PAYMENTS, SUBMIT_WRITE_OFFS, VIEW,
@@ -92,7 +95,8 @@ inventory::submit! {
             ("finance-receivables-017-multi-currency", include_str!("../migrations/017-multi-currency.sql")),
             ("finance-receivables-018-line-dimensions", include_str!("../migrations/018-line-dimensions.sql")),
             ("finance-receivables-019-prepayments", include_str!("../migrations/019-prepayments.sql")),
-            ("finance-receivables-020-sales-deliveries", include_str!("../migrations/020-sales-deliveries.sql"))],
+            ("finance-receivables-020-sales-deliveries", include_str!("../migrations/020-sales-deliveries.sql")),
+            ("finance-receivables-021-contra-settlements", include_str!("../migrations/021-contra-settlements.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,
@@ -113,6 +117,7 @@ inventory::submit! {
             order_operations::bind(receivables.clone())?;
             opening_operations::bind(receivables.clone())?;
             prepayments::operations::bind(receivables.clone())?;
+            contra::bind(receivables.clone())?;
             Ok(receivables)
         }}, Service { id: mail::ENDING_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::EndingService(Arc::new(mail::MailEnded { receivables: services.get(SERVICE)? })))) }, Service { id: mail::SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(mail::SendInvoice { receivables: services.get(SERVICE)?, mailer: services.get(bilibi_mail::SERVICE)? })))) }, Service { id: orders::SWEEP_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(orders::InvoiceOrders {
             receivables: services.get(SERVICE)?, schedule: services.get("base/schedule.store")?, queue: services.get(bilibi_queue::SERVICE)?,

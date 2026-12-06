@@ -8,6 +8,8 @@ mod agent_operations;
 mod bank_accounts;
 pub use bank_accounts::{PaymentBankAccount, PaymentBankAccountInput};
 mod batch_operations;
+mod contra;
+pub use contra::ContraSettlement;
 mod contributions;
 mod currency;
 mod document_page;
@@ -62,6 +64,7 @@ pub use balances::{
     TaxQuery, TaxTotal, TieOut,
 };
 mod evidence;
+mod evidence_datasets;
 pub use evidence::EvidencePage;
 mod match_operations;
 mod matching;
@@ -114,6 +117,7 @@ inventory::submit! { Module {
             ("finance-payables-014-line-dimensions", include_str!("../migrations/014-line-dimensions.sql")),
             ("finance-payables-015-payment-bank-details", include_str!("../migrations/015-payment-bank-details.sql")),
             ("finance-payables-016-prepayments", include_str!("../migrations/016-prepayments.sql")),
+            ("finance-payables-017-contra-settlements", include_str!("../migrations/017-contra-settlements.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
@@ -125,7 +129,7 @@ inventory::submit! { Module {
         formats: PaymentFileRegistry::from_catalog(&catalog)?,
         order_source: orders::available(&*s.get::<bilibi_events::Events>(bilibi_events::SERVICE)?),
         events: s.get::<bilibi_events::Events>(bilibi_events::SERVICE)?,
-    }); opening_operations::bind(payables.clone())?; agent_operations::bind(payables.clone())?; batch_operations::bind(payables.clone())?; prepayments::operations::bind(payables.clone())?; Ok(payables) } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+    }); opening_operations::bind(payables.clone())?; agent_operations::bind(payables.clone())?; batch_operations::bind(payables.clone())?; prepayments::operations::bind(payables.clone())?; contra::bind(payables.clone())?; Ok(payables) } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
         records: s.get(bilibi_records::SERVICE)?,
         parties: s.get("base/tenancy.parties")?,
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
@@ -432,6 +436,8 @@ pub struct Document {
     pub match_status: Option<String>,
     /// Every match attempt, oldest first.
     pub match_events: Vec<MatchEvent>,
+    #[serde(default)]
+    pub contra_settlements: Vec<ContraSettlement>,
 }
 /// One append-only match record: `held`, `exception_approved` (naming the
 /// hold it approves, with a reason) or `posted`, with the database's time.

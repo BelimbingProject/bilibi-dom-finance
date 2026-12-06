@@ -71,6 +71,7 @@ mod bookkeeping;
 mod books;
 pub mod columns;
 mod configuration;
+mod contra;
 mod contributions;
 mod control_operations;
 mod conversion;
@@ -101,11 +102,22 @@ mod periods;
 use periods::{closing_lines, duties_reopen, Reopen};
 mod postings;
 mod saved_templates;
+mod support;
+pub(crate) use support::{
+    account_change, authorize, controlled_view, entry_changes, fiscal_year, invalid, people,
+    refusal, same_person, separation_view,
+};
 mod templates;
 mod totals;
 mod web;
 
 pub use bank_links::{money_first, BankLinks, BankLinksDefinition, BankLinksFuture, BANK_LINKS};
+pub use contra::{
+    Contra, ContraContext, ContraFuture, ContraOpenItem, ContraParty, ContraPayablesDefinition,
+    ContraPayablesSide, ContraQuery, ContraReceivablesDefinition, ContraReceivablesSide,
+    ContraReversal, ContraSideDocument, ContraSideParty, NewContra, RecordContraReversal,
+    RecordContraSide, ReverseContra, CONTRA_PAYABLES, CONTRA_RECEIVABLES,
+};
 pub use contributions::{
     APPROVE_JOURNALS, CAPABILITIES, LOCK_PERIODS, MANAGE_ACCOUNTS, MANAGE_CONTROLLED_BOOKKEEPING,
     MANAGE_DIMENSIONS, MANAGE_DUTY_SEPARATION, MANAGE_EXCHANGE_RATES, MANAGE_PERIODS,
@@ -186,20 +198,25 @@ inventory::submit! {
             ("finance-ledger-020-opening-stages", include_str!("../migrations/020-opening-stages.sql")),
             ("finance-ledger-021-batch-balance-triggers", include_str!("../migrations/021-batch-balance-triggers.sql")),
             ("finance-ledger-022-inventory-accounting", include_str!("../migrations/022-inventory-accounting.sql")),
+            ("finance-ledger-023-contra-settlements", include_str!("../migrations/023-contra-settlements.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
             bank_links::bind()?;
             fiscal::bind()?;
+            contra::bind()?;
             saved_templates::bind(services.get("base/settings.store")?)?;
             currency::bind(
                 services.get("core/currency.currencies")?,
                 services.get("base/settings.store")?,
             )?;
-            Ok(Arc::new(Ledger {
-            mutations: services.get("base/database.mutations")?,
-            postings: services.get(bilibi_database::NOTIFICATIONS)?,
-        })) } }, Service { id: inventory_accounting::SWEEP_SERVICE, factory: |services| {
+            let ledger = Arc::new(Ledger {
+                mutations: services.get("base/database.mutations")?,
+                postings: services.get(bilibi_database::NOTIFICATIONS)?,
+            });
+            contra::operations::bind(ledger.clone())?;
+            Ok(ledger)
+        } }, Service { id: inventory_accounting::SWEEP_SERVICE, factory: |services| {
             Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(
                 inventory_accounting::InventoryPostingSweep {
                     ledger: services.get(SERVICE)?,
@@ -213,6 +230,7 @@ inventory::submit! {
                 locales: services.get("base/locale.locales")?,
                 parties: services.get("base/tenancy.parties")?,
                 directory: services.get(people::DIRECTORY)?,
+                records: services.get(bilibi_records::SERVICE)?,
             }))))
         } }],
     }
@@ -4334,114 +4352,6 @@ async fn withdrawable_journal(
         return Err(LedgerError::NotSubmitter);
     }
     Ok(journal)
-}
-
-async fn separation_view(
-    client: &dyn bilibi_agent_api::OperationClient,
-    tenant: i64,
-    company_id: i64,
-) -> Result<DutySeparation> {
-    let change = duties::latest_change(client, tenant, company_id).await?;
-    Ok(DutySeparation {
-        required: duties::required(change.as_ref()),
-        change,
-    })
-}
-
-/// The actor's current grant and company reach decide every call.
-async fn authorize(
-    client: &(impl GenericClient + Sync),
-    scope: &Scope,
-    company_id: i64,
-    capability: &str,
-) -> Result<()> {
-    bilibi_company::authorize_work_target(client, scope, company_id, capability)
-        .await
-        .map(|_| ())
-        .map_err(refusal)
-}
-
-fn refusal(error: Error) -> LedgerError {
-    match error {
-        Error::Forbidden | Error::Unauthorized => LedgerError::Unauthorized,
-        Error::NotFound => LedgerError::CompanyNotFound,
-        other => LedgerError::Failed(other),
-    }
-}
-
-fn account_change(id: i64, old: serde_json::Value, new: serde_json::Value) -> Change {
-    Change {
-        kind: "finance.ledger.account".into(),
-        id,
-        old,
-        new,
-    }
-}
-
-/// The entry and its lines as the audit records them.
-pub(crate) fn entry_changes(posted: entries::Inserted) -> Vec<Change> {
-    let mut changes = vec![Change {
-        kind: "finance.ledger.entry".into(),
-        id: posted.entry.id,
-        old: serde_json::Value::Null,
-        new: posted.entry_json,
-    }];
-    changes.extend(posted.lines.into_iter().map(|(id, json)| Change {
-        kind: "finance.ledger.entry_line".into(),
-        id,
-        old: serde_json::Value::Null,
-        new: json,
-    }));
-    changes.extend(posted.dimension_changes);
-    changes
-}
-
-/// The scope's actor and any impersonator, as every record names them.
-fn people(scope: &Scope) -> (i64, Option<i64>) {
-    (
-        scope.user(),
-        scope.impersonator().map(|operator| operator.user()),
-    )
-}
-
-/// Whether two `(user, impersonator)` people overlap: either one's user or
-/// impersonator is the other's user or impersonator.
-pub(crate) fn same_person(one: (i64, Option<i64>), other: (i64, Option<i64>)) -> bool {
-    let mine = [Some(one.0), one.1];
-    let theirs = [Some(other.0), other.1];
-    mine.iter()
-        .flatten()
-        .any(|person| theirs.iter().flatten().any(|other| other == person))
-}
-
-async fn fiscal_year(
-    client: &dyn bilibi_agent_api::OperationClient,
-    tenant: i64,
-    company_id: i64,
-    fiscal_year_id: i64,
-) -> Result<FiscalYear> {
-    periods::state(client, tenant, company_id)
-        .await?
-        .years
-        .into_iter()
-        .find(|year| year.id == fiscal_year_id)
-        .ok_or(LedgerError::FiscalYearNotFound)
-}
-
-async fn controlled_view(
-    client: &dyn bilibi_agent_api::OperationClient,
-    tenant: i64,
-    company_id: i64,
-) -> Result<ControlledBookkeeping> {
-    let change = bookkeeping::latest(client, tenant, company_id).await?;
-    Ok(ControlledBookkeeping {
-        controlled: change.as_ref().is_some_and(|change| change.controlled),
-        change,
-        fiscal_years: periods::state(client, tenant, company_id)
-            .await?
-            .years
-            .len(),
-    })
 }
 
 mod party_links;

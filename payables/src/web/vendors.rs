@@ -49,6 +49,7 @@ pub(super) struct Vendors {
     notice: Option<(StatusKind, String)>,
     company_name: String,
     states: CommitStates,
+    actions: std::collections::BTreeMap<&'static str, Vec<bilibi_records::AddTo>>,
 }
 impl Vendors {
     pub(super) fn new(pages: Pages, query: &HashMap<String, String>) -> Result<Self> {
@@ -95,6 +96,7 @@ impl Vendors {
             notice: None,
             company_name: String::new(),
             states: CommitStates::default(),
+            actions: std::collections::BTreeMap::new(),
         })
     }
     fn context(&self) -> PartyPickerContext {
@@ -113,6 +115,12 @@ impl Vendors {
             return Ok(());
         };
         self.company_name = self.pages.company_name(db, s).await;
+        self.actions.clear();
+        for kind in ["company", "person"] {
+            let mut offered = self.pages.records.add_to(db, s, kind).await?;
+            offered.retain(|target| target.id != crate::web::VENDOR_TARGET);
+            self.actions.insert(kind, offered);
+        }
         let mut input = json!({"company_id":company,"page_size":100});
         self.all.clear();
         loop {

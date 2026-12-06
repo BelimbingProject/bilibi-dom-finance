@@ -135,7 +135,7 @@ impl Document {
             summary.push(&applied);
         }
         if !self.balance_pins.is_object() {
-            summary.push(&super::attachments_slot()?);
+            summary.push(&attachments_slot()?);
         }
         body.push(&DocumentLayout::render(
             "receivables-invoice-layout",
@@ -212,6 +212,18 @@ impl Document {
                     "Write off",
                     format!("{here}?{}=write_off", bilibi_finance_ledger::RECORD_DO),
                 ));
+            }
+            if owed && self.can_contra {
+                if let Some(cust) = &self.customer {
+                    items.push(RecordAction::link(
+                        "Contra settlement",
+                        format!(
+                            "/finance/ledger/contras?{}={}",
+                            bilibi_records::DROP_PARAM,
+                            cust.party.reference()
+                        ),
+                    ));
+                }
             }
         }
         if let Some(start) = d.fiscal.start.as_ref().filter(|_| !historical) {
@@ -731,4 +743,15 @@ fn billed_address(d: &crate::Document) -> String {
     } else {
         lines.join(", ")
     }
+}
+
+#[derive(askama::Template)]
+#[template(
+    source = r#"<div id="receivables-invoice-attachments-slot" data-live-ignore><div id="receivables-invoice-attachments"></div></div>"#,
+    ext = "html"
+)]
+struct AttachmentsSlot;
+
+fn attachments_slot() -> Result<Html> {
+    render(AttachmentsSlot)
 }

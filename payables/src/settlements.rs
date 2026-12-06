@@ -86,6 +86,8 @@ pub(crate) async fn lowest(
 ) -> Result<Money> {
     let row = c.query_opt("SELECT min(finance_payables_residual($1,$2,$3,balance_day,9223372036854775807,9223372036854775807)) FROM (SELECT $4::text::date AS balance_day UNION SELECT effective_date FROM finance_payables_settlements WHERE tenant_id=$1 AND company_id=$2 AND (credit_document_id=$3 OR target_document_id=$3) AND effective_date>$4::text::date UNION SELECT document_date FROM finance_payables_documents WHERE tenant_id=$1 AND company_id=$2 AND corrects_document_id=$3 AND status='posted' AND document_date>$4::text::date
  UNION SELECT p.payment_date FROM finance_payables_payments p JOIN finance_payables_payment_allocations a ON a.payment_id=COALESCE(p.reverses_payment_id,p.id) AND a.tenant_id=$1 AND a.company_id=$2 WHERE p.tenant_id=$1 AND p.company_id=$2 AND a.document_id=$3 AND p.payment_date>$4::text::date
+ UNION SELECT cs.contra_date FROM finance_payables_contra_settlements cs WHERE cs.tenant_id=$1 AND cs.company_id=$2 AND cs.document_id=$3 AND cs.contra_date>$4::text::date
+ UNION SELECT cr.reversal_date FROM finance_payables_contra_reversals cr JOIN finance_payables_contra_settlements cs ON cs.id=cr.contra_settlement_id AND cs.tenant_id=$1 AND cs.company_id=$2 WHERE cr.tenant_id=$1 AND cr.company_id=$2 AND cs.document_id=$3 AND cr.reversal_date>$4::text::date
  UNION SELECT pa.allocation_date FROM finance_payables_prepayment_allocations pa JOIN finance_payables_prepayment_allocation_lines pal ON pal.allocation_id=pa.id AND pal.tenant_id=$1 AND pal.company_id=$2 WHERE pa.tenant_id=$1 AND pa.company_id=$2 AND pal.document_id=$3 AND pa.allocation_date>$4::text::date
  UNION SELECT par.reversal_date FROM finance_payables_prepayment_allocation_reversals par JOIN finance_payables_prepayment_allocation_lines pal ON pal.allocation_id=par.allocation_id AND pal.tenant_id=$1 AND pal.company_id=$2 WHERE par.tenant_id=$1 AND par.company_id=$2 AND pal.document_id=$3 AND par.reversal_date>$4::text::date) dates", &[&tenant,&company,&document,&since.to_string()]).await?.ok_or(Error::Internal)?;
     let amount: rust_decimal::Decimal = row.get(0);
@@ -774,73 +776,5 @@ impl Payables {
             .collect::<Vec<_>>();
         let book = self.ledger.get_book_on(c, s, company).await?;
         Ok(json!({"targets":targets,"next_after_id":next,"cash_accounts":accounts,"book":book}))
-    }
-}
-
-impl Payables {
-    // A record drill-down replays the report tuple; its current remaining
-    // amount must never replace the historical figure a person followed.
-    pub(super) async fn document_at_on(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        s: &Scope,
-        company: i64,
-        document: i64,
-        input: &Value,
-    ) -> Result<(Document, Value)> {
-        let day: Date = input["as_of"]
-            .as_str()
-            .and_then(|v| v.parse().ok())
-            .ok_or_else(|| invalid("as_of", "must be YYYY-MM-DD"))?;
-        bilibi_company::authorize_work_target(client, s, company, VIEW)
-            .await
-            .map_err(crate::refusal)?;
-        let book = self.ledger.get_book_on(client, s, company).await?;
-        let (entry, batch, settlement) = report_pins(
-            client,
-            s,
-            company,
-            (
-                input["through_entry_number"].as_i64(),
-                input["through_opening_batch_id"].as_i64(),
-                input["through_settlement_number"].as_i64(),
-            ),
-            day,
-        )
-        .await?;
-        let day_text = day.to_string();
-        let residual_row = client.query_opt("SELECT CASE WHEN d.document_date<=$3::text::date AND d.entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=b.id AND x.batch_id<=$5 AND x.effective_date<=$3::text::date))) THEN finance_payables_residual($1,$2,d.id,$3::text::date,$4,$6) ELSE 0 END, CASE WHEN d.document_date<=$3::text::date AND d.entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date) OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.replaces_batch_id=b.id AND x.batch_id<=$5 AND x.effective_date<=$3::text::date))) THEN finance_payables_functional_residual($1,$2,d.id,$3::text::date,$4,$6) ELSE 0 END FROM finance_payables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$7 AND d.document_type IN ('bill','opening_credit') AND d.status='posted' AND d.document_date<=$3::text::date AND d.entry_number<=$4 AND NOT EXISTS(SELECT 1 FROM finance_payables_opening_items i JOIN finance_payables_opening_batches b ON b.tenant_id=$1 AND b.company_id=$2 AND b.id=i.batch_id WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id AND (b.conversion_date>$3::text::date OR b.id>$5 OR EXISTS(SELECT 1 FROM finance_payables_opening_decisions x WHERE x.tenant_id=$1 AND x.company_id=$2 AND x.batch_id=b.id AND x.effective_date>$3::text::date)))",&[&s.tenant(),&company,&day_text,&entry,&batch,&settlement,&document]).await.map_err(Error::from)?.ok_or(PayablesError::DocumentNotFound)?;
-        let amount: rust_decimal::Decimal = residual_row.get(0);
-        let functional_amount: rust_decimal::Decimal = residual_row.get(1);
-        let mut record = crate::store::document(client, s.tenant(), company, document)
-            .await?
-            .ok_or(PayablesError::DocumentNotFound)?;
-        let doc_units =
-            crate::currency::minor_units_for_client(client, &book, &record.currency_code).await?;
-        let amount =
-            Money::new(amount, doc_units).map_err(|e| invalid("document_id", e.to_string()))?;
-        let functional_amount = Money::new(functional_amount, book.minor_units)
-            .map_err(|e| invalid("document_id", e.to_string()))?;
-        let events:Vec<Value>=client.query("SELECT to_jsonb(e)-'review' FROM finance_payables_settlements e WHERE e.tenant_id=$1 AND e.company_id=$2 AND (e.credit_document_id=$3 OR e.target_document_id=$3) AND e.effective_date<=$4::text::date AND e.settlement_number<=$5 AND (e.entry_number IS NULL OR e.entry_number<=$6) ORDER BY e.settlement_number",&[&s.tenant(),&company,&document,&day_text,&settlement,&entry]).await.map_err(Error::from)?.iter().map(|r|r.get(0)).collect();
-        if let Some(opening) = &mut record.opening {
-            let opening_batch = opening["batch_id"].as_i64();
-            opening["replaced_by_batch_id"] = match opening_batch {
-                Some(opening_batch) => client
-                    .query_opt("SELECT batch_id FROM finance_payables_opening_decisions WHERE tenant_id=$1 AND company_id=$2 AND replaces_batch_id=$3 AND batch_id<=$4 AND effective_date<=$5::text::date", &[&s.tenant(), &company, &opening_batch, &batch, &day_text])
-                    .await
-                    .map_err(Error::from)?
-                    .map_or(Value::Null, |row| json!(row.get::<_, i64>(0))),
-                None => Value::Null,
-            };
-        }
-        record.match_events.clear();
-        record.match_status = None;
-        record.settlements = events;
-        record.outstanding = Some(amount);
-        record.functional_outstanding = Some(functional_amount);
-        Ok((
-            record,
-            json!({"as_of":day_text,"through_entry_number":entry,"through_opening_batch_id":batch,"through_settlement_number":settlement}),
-        ))
     }
 }

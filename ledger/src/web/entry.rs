@@ -4,8 +4,8 @@ use super::{
     dialog_actions, error_text, event_type, instant,
     journals::INDEX,
     line_table::{render_lines_card, LineTableConfig},
-    no_company, render, shell, source_label, unavailable, view, Announce, Failure, Flash, Pages,
-    Read, Refusal,
+    no_company, owner_source_label, render, shell, unavailable, view, Announce, Failure, Flash,
+    Pages, Read, Refusal,
 };
 use crate::POST_ENTRIES;
 use bilibi_database::{Error, Result};
@@ -187,7 +187,7 @@ impl Entry {
                     "ledger-entry-owned",
                     format!(
                         "Posted by {}. Correct it there, not here.",
-                        source_label(&owner.module)
+                        owner_source_label(&owner.module, &owner.record)
                     ),
                     None,
                 )?,
@@ -222,10 +222,9 @@ impl Entry {
                 value: Html::text(&if entry.opening {
                     "Opening".to_owned()
                 } else {
-                    entry
-                        .owner
-                        .as_ref()
-                        .map_or("Manual".to_owned(), |o| source_label(&o.module))
+                    entry.owner.as_ref().map_or("Manual".to_owned(), |o| {
+                        owner_source_label(&o.module, &o.record)
+                    })
                 }),
             },
             Fact {

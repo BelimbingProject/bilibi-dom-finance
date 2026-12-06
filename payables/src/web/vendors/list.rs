@@ -109,6 +109,7 @@ impl Vendors {
         }
         let mut table = FlexTable::new("payables-vendors-table", self.columns.flex_columns(), rows)
             .phone_columns(&["company", "owed", "overdue"]);
+        table.actions = self.actions.values().any(|offered| !offered.is_empty());
         table.caption = "Suppliers";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
@@ -208,7 +209,7 @@ impl Vendors {
             ..ActionLink::default()
         })?;
         let dash = Cell::text("—");
-        Ok(FlexRow::new(format!("shared-{}-{}", party.kind, party.id))
+        let mut row = FlexRow::new(format!("shared-{}-{}", party.kind, party.id))
             .cell("code", Cell::text(&party.code))
             .slot("company", name)
             .cell("owed", dash.clone())
@@ -222,7 +223,43 @@ impl Vendors {
             .cell("payee_id", dash.clone())
             .cell("national_id", dash.clone())
             .cell("active", dash.clone())
-            .cell("relationship", dash))
+            .cell("relationship", dash);
+        self.attach_actions(
+            &party.kind,
+            &party.id.to_string(),
+            &party.name,
+            &format!("payables-shared-{}-{}", party.kind, party.id),
+            &mut row,
+        )?;
+        Ok(row)
+    }
+
+    fn attach_actions(
+        &self,
+        kind: &str,
+        id: &str,
+        name: &str,
+        menu_id: &str,
+        row: &mut FlexRow,
+    ) -> Result<()> {
+        let Some(offered) = self.actions.get(kind).filter(|offered| !offered.is_empty()) else {
+            return Ok(());
+        };
+        let party = bilibi_records::Reference::new(kind, id.to_owned());
+        row.record = Some((party.kind.clone(), party.id.clone()));
+        row.actions = render(AddToMenu::new(
+            format!("{menu_id}-actions"),
+            name.to_owned(),
+            offered
+                .iter()
+                .map(|target| AddToItem {
+                    label: target.label.into(),
+                    href: target.href(std::slice::from_ref(&party)),
+                    disabled: None,
+                })
+                .collect(),
+        ))?;
+        Ok(())
     }
 
     /// One supplier's row: its company link and facts, and the editors for its terms, accounts, tax and status.
@@ -491,6 +528,13 @@ impl Vendors {
             _ => Html::text("Not recorded"),
         };
         row = row.slot("relationship", relation);
+        self.attach_actions(
+            &v.party.kind,
+            &v.party.id.to_string(),
+            &v.party.name,
+            &format!("payables-vendor-{}", v.id),
+            &mut row,
+        )?;
         Ok(row)
     }
 }
