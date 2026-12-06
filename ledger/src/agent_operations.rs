@@ -23,6 +23,8 @@ pub(super) fn invalid(error: LedgerError) -> bilibi_agent_api::Error {
         | LedgerError::DimensionNotFound
         | LedgerError::DimensionValueNotFound
         | LedgerError::DimensionRuleNotFound
+        | LedgerError::InventoryMappingNotFound
+        | LedgerError::InventoryBatchNotFound
         | LedgerError::FiscalYearNotFound
         | LedgerError::PeriodNotFound
         | LedgerError::ExceptionNotFound => E::NotFound,
@@ -612,7 +614,23 @@ impl Write {
                 }
                 let reason = periods::reason(input["reason"].as_str(), required)
                     .map_err(LedgerError::Invalid)?;
-                json!({"before":p,"reason":reason,"approval_exception":matches!(self,Self::ReopenPeriod)})
+                let mut out = json!({"before":p,"reason":reason,"approval_exception":matches!(self,Self::ReopenPeriod)});
+                if matches!(self, Self::ClosePeriod) {
+                    let ym = format!("{:04}-{:02}", p.start_date.year(), p.start_date.month());
+                    let month_label = crate::dates::month(p.start_date);
+                    let preview =
+                        inventory_accounting::preview_period_on(client, scope, company, &ym)
+                            .await?;
+                    if preview.held_count > 0 {
+                        return Err(LedgerError::UnpostedInventoryEvents {
+                            period: ym,
+                            count: preview.held_count,
+                            month_label,
+                        });
+                    }
+                    out["inventory_posting"] = json!(preview);
+                }
+                out
             }
             Self::CloseYear | Self::ReopenYear | Self::LockYear => {
                 self.review_year(client, scope, company, input).await?
@@ -677,6 +695,28 @@ impl Write {
                     .iter()
                     .find(|a| a.retained_earnings && a.active)
                     .ok_or(LedgerError::NoRetainedEarningsAccount)?;
+                let mut inv_ready = 0_i64;
+                let mut inv_batches = 0_i64;
+                for p in year
+                    .periods
+                    .iter()
+                    .filter(|p| p.status == PeriodStatus::Open)
+                {
+                    let ym = format!("{:04}-{:02}", p.start_date.year(), p.start_date.month());
+                    let month_label = crate::dates::month(p.start_date);
+                    let preview =
+                        inventory_accounting::preview_period_on(client, scope, company, &ym)
+                            .await?;
+                    if preview.held_count > 0 {
+                        return Err(LedgerError::UnpostedInventoryEvents {
+                            period: ym,
+                            count: preview.held_count,
+                            month_label,
+                        });
+                    }
+                    inv_ready += preview.to_post_count;
+                    inv_batches += preview.batches.len() as i64;
+                }
                 let balances = periods::closing_balances(client, tenant, company, year).await?;
                 let closing = if balances.is_empty() {
                     None
@@ -705,7 +745,9 @@ impl Write {
                         .map_err(LedgerError::Invalid)?,
                     )
                 };
-                Ok(json!({"before":year,"retained_earnings":retained,"entry":closing}))
+                Ok(
+                    json!({"before":year,"retained_earnings":retained,"entry":closing,"inventory_posting":{"event_count":inv_ready,"batch_count":inv_batches}}),
+                )
             }
             _ => {
                 if year.status == YearStatus::Open {

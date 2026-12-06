@@ -480,6 +480,138 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "end_date",
         ],
     ),
+    (
+        "inventory_mapping",
+        "finance_ledger_inventory_mappings",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "account_role",
+            "counterpart_role",
+            "inventory_account_id",
+            "counterpart_account_id",
+            "created_by_user_id",
+            "created_by_impersonator_id",
+            "created_at",
+            "updated_by_user_id",
+            "updated_by_impersonator_id",
+            "updated_at",
+        ],
+    ),
+    (
+        "inventory_mapping_change",
+        "finance_ledger_inventory_mapping_changes",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "mapping_id",
+            "action",
+            "account_role",
+            "counterpart_role",
+            "old_inventory_account_id",
+            "new_inventory_account_id",
+            "old_counterpart_account_id",
+            "new_counterpart_account_id",
+            "reason",
+            "changed_by_user_id",
+            "changed_by_impersonator_id",
+            "changed_at",
+        ],
+    ),
+    (
+        "inventory_batch",
+        "finance_ledger_inventory_batches",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "period",
+            "entry_date",
+            "currency_code",
+            "entry_id",
+            "status",
+            "event_count",
+            "total_debit",
+            "total_credit",
+            "posted_by_user_id",
+            "posted_by_impersonator_id",
+            "posted_at",
+        ],
+    ),
+    (
+        "inventory_batch_line",
+        "finance_ledger_inventory_batch_lines",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "batch_id",
+            "entry_id",
+            "entry_line_id",
+            "line_number",
+            "account_id",
+            "cost_center",
+            "dimension_id",
+            "dimension_value_id",
+            "debit",
+            "credit",
+            "raw_net_amount",
+            "event_count",
+        ],
+    ),
+    (
+        "inventory_event",
+        "finance_ledger_inventory_events",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "base_event_id",
+            "event_key",
+            "event_name",
+            "event_version",
+            "movement_id",
+            "cost_entry_id",
+            "transaction_id",
+            "transaction_entry_id",
+            "movement_kind",
+            "transaction_kind",
+            "entry_kind",
+            "cost_source",
+            "item_id",
+            "sku",
+            "lot_id",
+            "lot_code",
+            "lot_kind",
+            "quantity",
+            "native_unit_code",
+            "unit_cost",
+            "amount",
+            "currency_code",
+            "effective_date",
+            "period",
+            "closing_id",
+            "closing_run_number",
+            "account_role",
+            "counterpart_role",
+            "cost_center",
+            "reverses_transaction_id",
+            "reverses_movement_id",
+            "reversal_reason",
+            "source_reference",
+            "analytical_dimensions",
+            "status",
+            "hold_code",
+            "hold_message",
+            "batch_id",
+            "inventory_batch_line_id",
+            "counterpart_batch_line_id",
+            "received_at",
+            "posted_at",
+        ],
+    ),
 ];
 
 /// One page: the explicit fields, the rows and the cursor of the next page
@@ -505,6 +637,10 @@ fn column(table: &str, field: &str) -> String {
             | "finance_ledger_dimensions"
             | "finance_ledger_dimension_values"
             | "finance_ledger_dimension_rules"
+            | "finance_ledger_inventory_mappings"
+            | "finance_ledger_inventory_mapping_changes"
+            | "finance_ledger_inventory_batches"
+            | "finance_ledger_inventory_events"
     );
     if field.ends_with("_at") {
         if utc_tz {
@@ -516,7 +652,18 @@ fn column(table: &str, field: &str) -> String {
         format!("to_char(r.{field},'YYYY-MM-DD') AS {field}")
     } else if matches!(
         field,
-        "debit" | "credit" | "transaction_debit" | "transaction_credit" | "rate" | "exchange_rate"
+        "debit"
+            | "credit"
+            | "transaction_debit"
+            | "transaction_credit"
+            | "rate"
+            | "exchange_rate"
+            | "quantity"
+            | "unit_cost"
+            | "amount"
+            | "total_debit"
+            | "total_credit"
+            | "raw_net_amount"
     ) {
         format!("r.{field}::text AS {field}")
     } else {

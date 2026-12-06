@@ -85,6 +85,8 @@ mod exchange_rate_operations;
 mod exchange_rates;
 mod fiscal;
 mod groups;
+#[path = "inventory/mod.rs"]
+mod inventory_accounting;
 mod journal_approvals;
 mod journal_list;
 mod journals;
@@ -160,7 +162,7 @@ pub const SERVICE: &str = "finance/ledger.ledger";
 inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
-        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/records", "base/settings", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/person", "core/party", "core/currency"],
+        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/settings", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/person", "core/party", "core/currency"],
         migrations: &[
             ("finance-ledger-001-books-and-accounts", include_str!("../migrations/001-books-and-accounts.sql")),
             ("finance-ledger-002-entries", include_str!("../migrations/002-entries.sql")),
@@ -183,6 +185,7 @@ inventory::submit! {
             ("finance-ledger-019-line-dimensions", include_str!("../migrations/019-line-dimensions.sql")),
             ("finance-ledger-020-opening-stages", include_str!("../migrations/020-opening-stages.sql")),
             ("finance-ledger-021-batch-balance-triggers", include_str!("../migrations/021-batch-balance-triggers.sql")),
+            ("finance-ledger-020-inventory-accounting", include_str!("../migrations/020-inventory-accounting.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
@@ -196,7 +199,14 @@ inventory::submit! {
             Ok(Arc::new(Ledger {
             mutations: services.get("base/database.mutations")?,
             postings: services.get(bilibi_database::NOTIFICATIONS)?,
-        })) } }, Service { id: web::PAGES, factory: |services| {
+        })) } }, Service { id: inventory_accounting::SWEEP_SERVICE, factory: |services| {
+            Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(
+                inventory_accounting::InventoryPostingSweep {
+                    ledger: services.get(SERVICE)?,
+                    schedule: services.get("base/schedule.store")?,
+                },
+            ))))
+        } }, Service { id: web::PAGES, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
                 display: services.get("base/datetime.display")?,
@@ -331,6 +341,19 @@ pub enum LedgerError {
     DimensionValueNotFound,
     #[error("Not found")]
     DimensionRuleNotFound,
+    #[error("Not found")]
+    InventoryMappingNotFound,
+    #[error("Not found")]
+    InventoryBatchNotFound,
+    #[error(
+        "{month_label} still has {count} unposted inventory {}. Review and resolve them on Inventory postings before closing.",
+        if *.count == 1 { "event" } else { "events" }
+    )]
+    UnpostedInventoryEvents {
+        period: String,
+        count: i64,
+        month_label: String,
+    },
     /// Anything but a submitted journal: approved, rejected or withdrawn.
     #[error("The journal is no longer waiting for approval")]
     JournalDecided,
@@ -3526,6 +3549,13 @@ impl Ledger {
         }
         let reason = periods::reason(reason, None).map_err(LedgerError::Invalid)?;
         let period = period.clone();
+        let ym = format!(
+            "{:04}-{:02}",
+            period.start_date.year(),
+            period.start_date.month()
+        );
+        let month_label = dates::month(period.start_date);
+        inventory_accounting::post_period_on(tx, scope, company_id, &ym, &month_label).await?;
         Self::change_period(
             scope,
             company_id,
@@ -3753,6 +3783,11 @@ impl Ledger {
             .into_iter()
             .find(|account| account.retained_earnings && account.active)
             .ok_or(LedgerError::NoRetainedEarningsAccount)?;
+        for p in &open {
+            let ym = format!("{:04}-{:02}", p.start_date.year(), p.start_date.month());
+            let month_label = dates::month(p.start_date);
+            inventory_accounting::post_period_on(tx, scope, company_id, &ym, &month_label).await?;
+        }
         let balances = periods::closing_balances(tx.sql(), tenant, company_id, &year).await?;
         let closing = if balances.is_empty() {
             None
@@ -4338,7 +4373,7 @@ fn account_change(id: i64, old: serde_json::Value, new: serde_json::Value) -> Ch
 }
 
 /// The entry and its lines as the audit records them.
-fn entry_changes(posted: entries::Inserted) -> Vec<Change> {
+pub(crate) fn entry_changes(posted: entries::Inserted) -> Vec<Change> {
     let mut changes = vec![Change {
         kind: "finance.ledger.entry".into(),
         id: posted.entry.id,
@@ -4414,6 +4449,13 @@ mod money_seen;
 mod owed;
 pub use money_seen::{MoneySeen, ENTRY as MONEY_SEEN_ENTRY};
 mod record_page;
+pub use inventory_accounting::{
+    HeldSummary, InventoryAccountRole, InventoryBatch, InventoryBatchDetail, InventoryBatchLine,
+    InventoryCounterpartRole, InventoryEventQuery, InventoryEventRecord, InventoryMapping,
+    InventoryMappingChange, InventoryPostPreview, InventoryPostResult, InventorySummary,
+    NewInventoryMapping, PeriodInventoryStatus, PlannedInventoryBatch, PlannedInventoryLine,
+    UnmappedRolePair, INVENTORY_PRINCIPAL,
+};
 pub use owed::{DocumentTotals, Owed, OwedFigure, OwedSummary, PaymentStatus, Tally};
 pub use party_picker::{
     party_billing_lines, record_relationship as record_party_relationship,

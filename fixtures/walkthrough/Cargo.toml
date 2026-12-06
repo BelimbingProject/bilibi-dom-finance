@@ -126,3 +126,9 @@ path = "src/bin/fx-revaluation.rs"
 [[bin]]
 name = "prepayments"
 path = "src/bin/prepayments.rs"
+
+# Inventory-to-ledger accounting: event subscription, role mappings, held exceptions,
+# daily summarised batches, period-close guards, drill-down, 100k timing and UI proof.
+[[bin]]
+name = "inventory-accounting"
+path = "src/bin/inventory-accounting.rs"
