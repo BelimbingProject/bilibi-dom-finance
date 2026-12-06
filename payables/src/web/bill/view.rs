@@ -449,7 +449,7 @@ impl Bill {
         })
     }
 
-    fn account(&self, id: i64) -> String {
+    pub(super) fn account(&self, id: i64) -> String {
         self.accounts
             .iter()
             .find(|a| a.0 == id)
