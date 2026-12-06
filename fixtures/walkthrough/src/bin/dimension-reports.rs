@@ -83,6 +83,15 @@ async fn serve(
     scope: &Scope,
     query: HashMap<String, String>,
 ) -> Result<String, Error> {
+    Ok(String::from_utf8(serve_bytes(db, downloads, scope, query).await?).expect("utf8 csv"))
+}
+
+async fn serve_bytes(
+    db: &mut Db,
+    downloads: &bilibi_ui::download::DownloadService<Scope, Error>,
+    scope: &Scope,
+    query: HashMap<String, String>,
+) -> Result<Vec<u8>, Error> {
     let path = HashMap::new();
     let file = downloads
         .0
@@ -94,7 +103,7 @@ async fn serve(
             query: &query,
         })
         .await?;
-    Ok(String::from_utf8(file.bytes).expect("utf8 csv"))
+    Ok(file.bytes)
 }
 
 async fn update(
@@ -692,6 +701,51 @@ async fn main() -> Outcome<()> {
         plain_csv.lines().next().map(|l| l.matches(',').count()),
         Some(4)
     );
+    // A printed copy, when this machine has a browser to print with.
+    if let (Ok(binary), Ok(root)) = (
+        std::env::var("BILIBI_PDF_CHROMIUM"),
+        std::env::var("BILIBI_ATTACHMENTS_DEMO_ROOT"),
+    ) {
+        let admin = sign_in(db, &services, 1, 4)
+            .await
+            .map_err(|e| format!("admin: {e:?}"))?;
+        std::fs::create_dir_all(&root)?;
+        bilibi_finance_walkthrough_fixture::attachments::configure_storage(
+            db, &services, &admin, &root,
+        )
+        .await
+        .map_err(|e| format!("storage: {e:?}"))?;
+        let boundary =
+            services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+        let settings = services.get::<bilibi_settings::Settings>("base/settings.store")?;
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(client, admin.mutation_context("walkthrough.pdf_settings"))
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                &admin,
+                bilibi_settings::Target::Global,
+                "pdf.chromium.binary",
+                json!(binary),
+            )
+            .await?;
+        tx.commit().await?;
+        let mut pdf = export.clone();
+        pdf.insert("format".into(), "pdf".into());
+        let bytes = serve_bytes(db, &downloads, &manager, pdf)
+            .await
+            .map_err(|e| format!("print: {e:?}"))?;
+        assert!(
+            bytes.starts_with(b"%PDF"),
+            "a printed profit and loss by cost center"
+        );
+        println!(
+            "printed copy of the profit and loss by cost center: {} bytes",
+            bytes.len()
+        );
+    }
     println!("spreadsheet exports carry the dimension columns");
 
     // The ledger trial balance page: controls, columns and totals.
