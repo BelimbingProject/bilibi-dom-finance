@@ -23,6 +23,7 @@ pub(crate) enum Table {
     MatchEvents,
     MatchLines,
     MatchExceptions,
+    MatchReviews,
     OrderLines,
     OrderReceipts,
     PaymentBatches,
@@ -46,6 +47,7 @@ impl Table {
             Self::MatchEvents => "finance_payables_match_events",
             Self::MatchLines => "finance_payables_match_lines",
             Self::MatchExceptions => "finance_payables_match_exceptions",
+            Self::MatchReviews => "finance_payables_match_reviews",
             Self::OrderLines => "finance_payables_order_lines",
             Self::OrderReceipts => "finance_payables_order_receipts",
             Self::PaymentBatches => "finance_payables_payment_batches",
@@ -93,6 +95,7 @@ impl Table {
             Self::MatchEvents => "finance.payables.match_event",
             Self::MatchLines => "finance.payables.match_line",
             Self::MatchExceptions => "finance.payables.match_exception",
+            Self::MatchReviews => "finance.payables.match_review",
             Self::OrderLines => "finance.payables.order_line",
             Self::OrderReceipts => "finance.payables.order_receipt",
             Self::PaymentBatches => "finance.payables.payment_batch",
@@ -332,6 +335,7 @@ pub(crate) async fn document_record(
         functional_outstanding,
         match_status: None,
         match_events: match_events(c, tenant, company, id, true).await?,
+        match_reviews: match_reviews(c, tenant, company, id).await?,
         contra_settlements: contra_settlements_at(c, tenant, company, id, None).await?,
     })
     .map(|mut d| {
@@ -421,6 +425,30 @@ async fn match_events(
         }
     }
     Ok(events)
+}
+async fn match_reviews(
+    c: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    document: i64,
+) -> DbResult<Vec<MatchReview>> {
+    Ok(c.query(
+        "SELECT id,order_line_id,billed_quantity,received_quantity,reason,status,resolution_reason,to_char(resolved_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM finance_payables_match_reviews WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY id",
+        &[&tenant, &company, &document],
+    )
+    .await?
+    .into_iter()
+    .map(|r| MatchReview {
+        id: r.get(0),
+        order_line_id: r.get(1),
+        billed_quantity: r.get(2),
+        received_quantity: r.get(3),
+        reason: r.get(4),
+        status: r.get(5),
+        resolution_reason: r.get(6),
+        resolved_at: r.get(7),
+    })
+    .collect())
 }
 /// Records one match event with its lines and their exceptions, in the
 /// transaction that decides it; the database stamps the time and checks the

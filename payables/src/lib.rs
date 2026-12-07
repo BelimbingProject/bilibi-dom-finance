@@ -118,6 +118,7 @@ inventory::submit! { Module {
             ("finance-payables-015-payment-bank-details", include_str!("../migrations/015-payment-bank-details.sql")),
             ("finance-payables-016-prepayments", include_str!("../migrations/016-prepayments.sql")),
             ("finance-payables-017-contra-settlements", include_str!("../migrations/017-contra-settlements.sql")),
+            ("finance-payables-018-order-line-received-quantity", include_str!("../migrations/018-order-line-received-quantity.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
@@ -432,12 +433,29 @@ pub struct Document {
     #[serde(default, deserialize_with = "read_optional_money")]
     pub functional_outstanding: Option<Money>,
     /// None unless a bill (not voided) names an order line; else one of
-    /// [`MATCH_STATUSES`], read from its latest match event.
+    /// [`MATCH_STATUSES`] (`review_needed` when an open match review exists,
+    /// otherwise read from its latest match event).
     pub match_status: Option<String>,
     /// Every match attempt, oldest first.
     pub match_events: Vec<MatchEvent>,
+    /// Post-posting review flags when received quantities drop below billed quantities.
+    #[serde(default)]
+    pub match_reviews: Vec<MatchReview>,
     #[serde(default)]
     pub contra_settlements: Vec<ContraSettlement>,
+}
+/// Flag recorded when an order line's received quantity drops below what was
+/// already billed on a posted bill.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchReview {
+    pub id: i64,
+    pub order_line_id: i64,
+    pub billed_quantity: Decimal,
+    pub received_quantity: Decimal,
+    pub reason: String,
+    pub status: String,
+    pub resolution_reason: Option<String>,
+    pub resolved_at: Option<String>,
 }
 /// One append-only match record: `held`, `exception_approved` (naming the
 /// hold it approves, with a reason) or `posted`, with the database's time.

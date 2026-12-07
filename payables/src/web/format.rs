@@ -51,6 +51,7 @@ pub(super) fn match_label(status: &str) -> &'static str {
         "exception_approved" => "exception approved",
         "matched" => "matched",
         "posted_with_exceptions" => "posted with exceptions",
+        "review_needed" => "review needed",
         _ => "—",
     }
 }
@@ -58,7 +59,7 @@ pub(super) fn match_badge(status: &str, prefix: &str) -> Result<Html> {
     badge(
         &format!("{prefix}{}", match_label(status)),
         match status {
-            "held" | "posted_with_exceptions" => BadgeKind::Warning,
+            "held" | "posted_with_exceptions" | "review_needed" => BadgeKind::Warning,
             "matched" => BadgeKind::Success,
             _ => BadgeKind::Neutral,
         },

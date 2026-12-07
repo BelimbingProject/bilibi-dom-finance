@@ -28,7 +28,10 @@ pub(crate) fn datasets() -> Vec<&'static str> {
 /// A field as the export writes it.
 fn column(dataset: &str, field: &str) -> String {
     if field.ends_with("_at") {
-        if dataset.starts_with("payment_batch") || dataset.starts_with("contra_") {
+        if dataset.starts_with("payment_batch")
+            || dataset.starts_with("contra_")
+            || dataset == "match_review"
+        {
             format!("to_char(r.{field} AT TIME ZONE 'UTC','{ISO}') AS {field}")
         } else {
             format!("to_char(r.{field},'{ISO}') AS {field}")

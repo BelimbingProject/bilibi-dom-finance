@@ -265,6 +265,26 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "match_review",
+        "finance_payables_match_reviews",
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "document_id",
+            "order_line_id",
+            "event_key",
+            "billed_quantity",
+            "received_quantity",
+            "reason",
+            "status",
+            "resolved_by_user_id",
+            "resolved_by_impersonator_id",
+            "resolution_reason",
+            "resolved_at",
+        ],
+    ),
+    (
         "order_line",
         "finance_payables_order_lines",
         &[
@@ -283,6 +303,7 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "order_status",
             "superseded_by_amendment_id",
             "order_event_key",
+            "received_quantity",
         ],
     ),
     (

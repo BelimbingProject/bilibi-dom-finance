@@ -971,6 +971,7 @@ impl Payables {
             Some((payable, entry.id, entry.entry_number)),
         )
         .await?;
+        orders::reconcile_debit_note(tx, s, company, &d).await?;
         Ok(result)
     }
     /// Records the hold and keeps (or makes) the bill `held`; nothing posts.
