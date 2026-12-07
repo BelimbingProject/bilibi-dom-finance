@@ -3,8 +3,8 @@ use super::*;
 use crate::{Attention, DocumentView, PartySnapshot, StatusEvent, CANCEL, SUBMIT, VIEW};
 use bilibi_finance_ledger::Money;
 use bilibi_ui::{
-    params, BackLink, BuiltinColumn, Button, ButtonVariant, ConfirmDialog, EmptyState, Fact, Facts,
-    Field, FlashMap, Fold, IconButton, InputKind, Modal, RecordLink, StatusKind, NO_FLASH,
+    params, BuiltinColumn, ConfirmDialog, EmptyState, Fact, Facts, Field, FlashMap, Fold,
+    InputKind, Modal, RecordLink, StatusKind, NO_FLASH,
 };
 use std::collections::HashMap;
 
@@ -18,6 +18,8 @@ pub(super) struct Detail {
     lines: ListColumns,
     sources: ListColumns,
     events: ListColumns,
+    available_panels: Vec<panels::RecordPanel>,
+    panels: Vec<panels::DocPanel>,
     framed: bool,
     cancelling: bool,
     confirming: bool,
@@ -42,86 +44,10 @@ struct View<'a> {
     totals: Html,
     sources: Html,
     events: Html,
+    bottom_panels: Html,
     attention: Vec<(&'static str, Html)>,
     dialog: Html,
     flash: FlashMap<'a>,
-}
-
-/// What the document's header offers.
-struct Actions {
-    submit: bool,
-    refresh: bool,
-    cancel: bool,
-    pdf_href: Option<String>,
-}
-
-impl Actions {
-    /// Back, the document's own actions as icon buttons with their names as
-    /// tooltips, then the one primary verb (Submit to authority) at the end.
-    fn render(&self) -> Result<Html> {
-        let mut html = render(BackLink {
-            href: ADDRESS,
-            id: "einvoice-document-back",
-            title: "Back to e-invoices",
-            ..BackLink::default()
-        })?;
-        let mut icon = |id: &str, icon: &str, label: &str, event: &str, href: &str| {
-            render(IconButton {
-                id,
-                event,
-                href,
-                button_type: if href.is_empty() { "button" } else { "" },
-                title: label,
-                ..IconButton::new(icon, label)
-            })
-            .map(|button| html.push(&button))
-        };
-        if self.refresh {
-            icon(
-                "einvoice-document-refresh",
-                "arrow-path",
-                "Refresh status",
-                "refresh",
-                "",
-            )?;
-        }
-        if self.cancel {
-            icon(
-                "einvoice-document-open-cancel",
-                "x-mark",
-                "Cancel document",
-                "open_cancel",
-                "",
-            )?;
-        }
-        icon(
-            "einvoice-document-generate-pdf",
-            "document-plus",
-            "Generate PDF",
-            "generate_pdf",
-            "",
-        )?;
-        if let Some(link) = &self.pdf_href {
-            icon(
-                "einvoice-document-download-pdf",
-                "arrow-down-tray",
-                "Download PDF",
-                "",
-                link,
-            )?;
-        }
-        if self.submit {
-            html.push(&render(Button {
-                id: "einvoice-document-submit",
-                event: "submit",
-                button_type: "button",
-                variant: ButtonVariant::Primary,
-                body: Html::text("Submit to authority"),
-                ..Button::default()
-            })?);
-        }
-        Ok(html)
-    }
 }
 
 /// A ledger entry this document posted or reversed, linked to its journal.
@@ -394,6 +320,8 @@ impl Detail {
             document_id,
             document: None,
             source_records: Vec::new(),
+            available_panels: pages.panels.clone(),
+            panels: Vec::new(),
             framed,
             lines: columns(
                 "einvoice-lines",
@@ -440,6 +368,7 @@ impl Detail {
         })
     }
     async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.panels.clear();
         self.document = match self
             .pages
             .einvoice
@@ -464,6 +393,7 @@ impl Detail {
                 .load(&d.document.lines, |l| l.line_number.to_string());
             self.sources.load(&d.sources, |s| s.document.id.to_string());
             self.events.load(&d.events, |e| e.sequence.to_string());
+            self.panels = panels::resolve_panels(db, scope, &self.available_panels, d).await?;
         }
         Ok(())
     }
@@ -644,6 +574,7 @@ impl Detail {
             totals: Html::EMPTY,
             sources: Html::EMPTY,
             events: Html::EMPTY,
+            bottom_panels: Html::EMPTY,
             attention: vec![],
             dialog: Html::EMPTY,
             flash,
@@ -672,7 +603,7 @@ impl Detail {
                 .iter()
                 .map(|flag| attention(*flag, d))
                 .collect::<Result<_>>()?;
-            view.actions = Actions {
+            view.actions = panels::Actions {
                 submit: can_submit
                     && ["issued", "released", "refused", "invalid"].contains(&d.status.as_str())
                     && !d.submission_queued
@@ -684,8 +615,10 @@ impl Detail {
                     .pdf_artifact_id
                     .as_ref()
                     .map(|artifact| format!("{ADDRESS}/{}/pdf/{artifact}", d.document.id)),
+                panels: &self.panels,
             }
             .render()?;
+            view.bottom_panels = panels::render_bottom_panels(&self.panels)?;
             let at = |element, at: Option<jiff::Timestamp>| -> Result<Html> {
                 at.map_or(Ok(Html::text("—")), |at| {
                     render(Time {
@@ -1091,6 +1024,10 @@ async fn queue_submission(
 }
 
 impl LiveState<Scope, Error> for Detail {
+    fn panels(&self) -> Vec<PanelSpec> {
+        self.panels.iter().map(|panel| panel.spec.clone()).collect()
+    }
+
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let reload = match request.input {

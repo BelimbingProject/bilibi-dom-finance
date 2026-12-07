@@ -142,6 +142,7 @@ inventory::submit! {
                     display: services.get("base/datetime.display")?,
                     locales: services.get("base/locale.locales")?,
                     directory: services.get(bilibi_finance_ledger::PEOPLE)?,
+                    panels: web::record_panels()?,
                 }))
             )) },
             Service { id: web::FILES, factory: |services| Ok(Arc::new(

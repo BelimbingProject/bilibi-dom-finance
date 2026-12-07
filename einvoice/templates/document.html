@@ -48,6 +48,7 @@
     {% call ui::section_heading(id="einvoice-document-events-heading", title="History", class="p-5 pb-0") %}{% endcall %}
     {{ events }}
   {% endcall %}
+  {{ bottom_panels }}
   </div>
 {% else %}
   {% call ui::back_link(href="/finance/einvoice/documents", id="einvoice-document-back", title="Back to e-invoices") %}{% endcall %}
