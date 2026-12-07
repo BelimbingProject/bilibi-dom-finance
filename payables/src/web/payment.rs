@@ -2,7 +2,9 @@
 //! its reversal. The decisions are the contracts the agent doors call:
 //! someone other than the submitter approves (or rejects with a reason), and
 //! a posted payment is reversed by date.
-use super::{company, format as f, render, Pages, Written, PAYMENTS};
+use super::payment_dialog::{dialog_view, Dialog};
+use super::payment_panels::{resolve_panels, PaymentPanel, HEADER_ACTION_SLOT};
+use super::{company, format as f, render, Pages, RecordPanel, Written, PAYMENTS};
 use crate::{Document, Payment, PaymentRequest, PAYMENT_SOURCE, POST_PAYMENTS};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -12,17 +14,11 @@ use bilibi_finance_ledger::{
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
-    params, Alert, BackLink, BuiltinColumn, ButtonVariant, Cell, EmptyState, Facts, Field,
-    FlashMap, FlexRow, FlexTable, Html, InputKind, ListColumns, StatusKind, NO_FLASH,
+    params, Alert, BackLink, BuiltinColumn, ButtonVariant, Cell, EmptyState, Facts, FlashMap,
+    FlexRow, FlexTable, Html, ListColumns, LivePanelAnchor, LivePanelStack, StatusKind, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Dialog {
-    Reject,
-    Reverse,
-}
 
 pub(super) struct Request {
     pages: Pages,
@@ -47,6 +43,8 @@ pub(super) struct Request {
     /// The dialog an address asked for (`?do=reject`, `?do=reverse`).
     requested: Option<String>,
     allocations: ListColumns,
+    available_panels: Vec<RecordPanel>,
+    panels: Vec<PaymentPanel>,
 }
 
 impl Request {
@@ -55,6 +53,7 @@ impl Request {
         path: &HashMap<String, String>,
         query: &HashMap<String, String>,
     ) -> Result<Self> {
+        let available_panels = pages.panels.clone();
         Ok(Self {
             pages,
             id: params::positive_id(path.get("id").map(String::as_str)).unwrap_or(0),
@@ -74,6 +73,8 @@ impl Request {
             description: String::new(),
             flash: None,
             requested: bilibi_finance_ledger::RecordActions::requested(query),
+            available_panels,
+            panels: Vec::new(),
             allocations: ListColumns::mount(
                 "payables-payment-allocations-table",
                 [
@@ -107,6 +108,7 @@ impl Request {
         self.payment = None;
         self.reversal = None;
         self.bills.clear();
+        self.panels.clear();
         self.awaits_someone_else = false;
         let Some(company) = company(scope) else {
             return Ok(());
@@ -169,6 +171,16 @@ impl Request {
             .unwrap_or_default();
         self.allocations
             .load(&request.allocations, |a| a.line_number.to_string());
+        if let Some(req) = &self.request {
+            self.panels = resolve_panels(
+                db,
+                scope,
+                &self.available_panels,
+                req,
+                self.payment.as_ref(),
+            )
+            .await?;
+        }
         Ok(())
     }
 
@@ -444,10 +456,31 @@ impl Request {
         table.suggestions = self.allocations.flex_suggestions();
         table.add_query = &self.allocations.add_query;
         let allocations = render(table)?;
-        let dialog = match self.dialog {
-            Some(kind) => Some(render(self.dialog_view(kind, r))?),
-            None => None,
-        };
+        let dialog = self
+            .dialog
+            .map(|kind| {
+                render(dialog_view(
+                    kind,
+                    r,
+                    &self.date,
+                    &self.description,
+                    &self.reason,
+                ))
+            })
+            .transpose()?;
+        let bottom_panels: Vec<&str> = self
+            .panels
+            .iter()
+            .filter(|panel| panel.slot != HEADER_ACTION_SLOT)
+            .map(|panel| panel.spec.id.as_str())
+            .collect();
+        let mut sections = render(Sections { facts, allocations })?;
+        if !bottom_panels.is_empty() {
+            sections.push(&render(LivePanelStack {
+                parts: &[],
+                panel_ids: &bottom_panels,
+            })?);
+        }
         let title = format!("Payment #{}", r.request_number);
         let mut parts = Html::EMPTY;
         if self.awaits_someone_else {
@@ -477,7 +510,7 @@ impl Request {
             actions: self.header_actions(r, &title)?,
             layout: DocumentLayout::render(
                 "payables-payment-layout",
-                render(Sections { facts, allocations })?,
+                sections,
                 render(Summary {
                     facts: render(Facts {
                         id: "payables-payment-summary",
@@ -528,7 +561,7 @@ impl Request {
                 "reverse",
             ));
         }
-        RecordActions::render(
+        let mut html = RecordActions::render(
             render(BackLink {
                 href: PAYMENTS,
                 id: "payables-payment-back",
@@ -538,87 +571,17 @@ impl Request {
             "payables-payment-actions",
             subject,
             items,
-            primary,
-        )
-    }
-
-    fn dialog_view(&self, kind: Dialog, r: &PaymentRequest) -> DialogView {
-        let reverse = kind == Dialog::Reverse;
-        let base = if reverse {
-            "payables-payment-reverse"
-        } else {
-            "payables-payment-reject"
-        };
-        let mut fields = Vec::new();
-        if reverse {
-            fields.push(
-                Field::in_form("dialog", "date")
-                    .id(format!("{base}-date"))
-                    .kind(InputKind::Date)
-                    .label("Reversal date")
-                    .value(self.date.clone())
-                    .hint(format!(
-                        "Not before {}.",
-                        bilibi_finance_ledger::dates::display(r.payment_date)
-                    ))
-                    .required(),
-            );
-            fields.push(
-                Field::in_form("dialog", "description")
-                    .id(format!("{base}-description"))
-                    .label("Description (optional)")
-                    .value(self.description.clone())
-                    .attr("maxlength", "500"),
-            );
-        } else {
-            fields.push(
-                Field::in_form("dialog", "reason")
-                    .id(format!("{base}-reason"))
-                    .kind(InputKind::Textarea)
-                    .label("Reason (1 to 500 characters)")
-                    .value(self.reason.clone())
-                    .attr("maxlength", "500")
-                    .required(),
-            );
+            None,
+        )?;
+        for panel in &self.panels {
+            if panel.slot == HEADER_ACTION_SLOT {
+                html.push(&render(LivePanelAnchor { id: &panel.spec.id })?);
+            }
         }
-        DialogView {
-            modal_id: format!("{base}-modal"),
-            form_id: format!("{base}-form"),
-            close_id: format!("{base}-close"),
-            confirm_id: format!("{base}-confirm"),
-            title: if reverse {
-                "Reverse this payment"
-            } else {
-                "Reject this request"
-            },
-            description: if reverse {
-                "Posts the exact opposite entry once, and the bills are owed again from the reversal date. It cannot be undone."
-            } else {
-                "The request stays on record as rejected and nothing is paid; it cannot be undone."
-            },
-            event: if reverse {
-                "reverse_payment"
-            } else {
-                "reject_payment"
-            },
-            cancel: if reverse {
-                "Keep payment"
-            } else {
-                "Keep request"
-            },
-            confirm: if reverse {
-                "Reverse payment"
-            } else {
-                "Reject request"
-            },
-            working: if reverse {
-                "Reversing…"
-            } else {
-                "Rejecting…"
-            },
-            variant: ButtonVariant::Danger,
-            fields,
+        if let Some(primary) = primary {
+            html.push(&primary);
         }
+        Ok(html)
     }
 
     async fn event(
@@ -786,7 +749,7 @@ impl LiveState<Scope, Error> for Request {
         if self.request.is_none() {
             return vec![];
         }
-        vec![PanelSpec {
+        let mut specs = vec![PanelSpec {
             id: "payables-payment-attachments".into(),
             embed: bilibi_finance_attachments::PANEL_EMBED.into(),
             path: [
@@ -796,7 +759,9 @@ impl LiveState<Scope, Error> for Request {
             ]
             .into(),
             query: HashMap::new(),
-        }]
+        }];
+        specs.extend(self.panels.iter().map(|panel| panel.spec.clone()));
+        specs
     }
 }
 
@@ -870,21 +835,4 @@ struct Missing<'a> {
 struct BillLink {
     id: i64,
     text: String,
-}
-
-#[derive(Template)]
-#[template(path = "payment_dialog.html")]
-struct DialogView {
-    modal_id: String,
-    form_id: String,
-    close_id: String,
-    confirm_id: String,
-    title: &'static str,
-    description: &'static str,
-    event: &'static str,
-    cancel: &'static str,
-    confirm: &'static str,
-    working: &'static str,
-    variant: ButtonVariant,
-    fields: Vec<Field>,
 }

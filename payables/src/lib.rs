@@ -140,6 +140,7 @@ inventory::submit! { Module {
         display: s.get("base/datetime.display")?,
         locales: s.get("base/locale.locales")?,
         directory: s.get(bilibi_finance_ledger::PEOPLE)?,
+        panels: web::record_panels()?,
     })))) }, Service { id: web::FILES, factory: |s| Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(web::Downloads {
         payables: s.get(SERVICE)?,
     })))) }],
