@@ -279,7 +279,6 @@ impl Subscribe for Orders {
         changes: &[bilibi_database::Change],
     ) -> Option<bilibi_events::Handoff> {
         crate::deliveries::handoff_ready_delivery(changes)
-            .or_else(|| crate::returns::handoff_ready_return(changes))
     }
 }
 

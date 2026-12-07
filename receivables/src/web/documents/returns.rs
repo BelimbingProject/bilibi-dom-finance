@@ -1,12 +1,12 @@
 //! Held and waiting Commerce sales returns section on the Invoices list page.
 use super::Documents;
-use crate::web::{format::Errors, render, Written, DENIED, INVOICES};
+use crate::web::{format as f, format::Errors, render, Written, DENIED, INVOICES};
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::dates;
+use bilibi_finance_ledger::{dates, Money};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     params, Button, Cell, Choice, Combobox, Field, FlexRow, FlexTable, Form, Html, InputKind,
-    PageCounts, Pagination, RecordLink, SectionHeading, StatusKind,
+    PageCounts, Pagination, SectionHeading, StatusKind,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -17,7 +17,9 @@ pub(super) struct ReturnCandidateInvoice {
     pub document_reference: Option<String>,
     pub issue_date: Option<String>,
     pub currency_code: String,
-    pub total: String,
+    pub currency_minor_units: i16,
+    #[serde(deserialize_with = "crate::records::money")]
+    pub total: Money,
     pub order_id: i64,
     pub delivery_number: Option<String>,
 }
@@ -113,16 +115,7 @@ impl Documents {
         let mut rows = Vec::new();
         for ret in &self.returns {
             let mut action = Html::EMPTY;
-            if let Some(document) = ret.document_id {
-                action = render(RecordLink {
-                    workspace: self.framed,
-                    kind: crate::MODULE,
-                    record_id: &document.to_string(),
-                    href: &format!("{INVOICES}/{document}"),
-                    body: Html::text("Open credit note"),
-                    class: "",
-                })?;
-            } else if self.can_add && ret.status == "received" {
+            if self.can_add && ret.status == "received" {
                 let mut fields = render(
                     Field::in_form("sales_return", "sales_return_id")
                         .id(format!("sales-return-{}-id", ret.id))
@@ -169,7 +162,11 @@ impl Documents {
                                 .document_reference
                                 .clone()
                                 .unwrap_or_else(|| format!("Invoice #{}", inv.id));
-                            let mut detail = format!("{} {}", inv.total, inv.currency_code);
+                            let mut detail = f::Figures::for_currency(
+                                &inv.currency_code,
+                                inv.currency_minor_units,
+                            )
+                            .with_currency(inv.total, &inv.currency_code);
                             if let Some(del) = inv.delivery_number.as_deref() {
                                 detail.push_str(&format!(" · Delivery {del}"));
                             }

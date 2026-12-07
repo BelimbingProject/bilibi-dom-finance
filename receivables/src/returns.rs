@@ -311,7 +311,7 @@ impl Subscribe for Returns {
     }
 }
 
-pub(crate) fn handoff_ready_return(changes: &[Change]) -> Option<Handoff> {
+fn handoff_ready_return(changes: &[Change]) -> Option<Handoff> {
     let change = changes.iter().find(|c| {
         c.kind == RETURNS.kind
             && c.new["document_id"].is_null()
@@ -415,7 +415,7 @@ impl Receivables {
         } else {
             client
                 .query(
-                    "SELECT DISTINCT d.id, d.document_reference, d.issue_date::text, d.currency_code, d.total::text, \
+                    "SELECT DISTINCT d.id, d.document_reference, d.issue_date::text, d.currency_code, d.currency_minor_units, d.total::text, \
                             COALESCE(sd.order_id, so.order_id) AS order_id, sd.delivery_number \
                      FROM finance_receivables_documents d \
                      LEFT JOIN finance_receivables_sales_deliveries sd \
@@ -435,9 +435,10 @@ impl Receivables {
                         "document_reference": r.get::<_, Option<String>>(1),
                         "issue_date": r.get::<_, Option<String>>(2),
                         "currency_code": r.get::<_, String>(3),
-                        "total": r.get::<_, String>(4),
-                        "order_id": r.get::<_, i64>(5),
-                        "delivery_number": r.get::<_, Option<String>>(6),
+                        "currency_minor_units": r.get::<_, i16>(4),
+                        "total": r.get::<_, String>(5),
+                        "order_id": r.get::<_, i64>(6),
+                        "delivery_number": r.get::<_, Option<String>>(7),
                     })
                 })
                 .collect()

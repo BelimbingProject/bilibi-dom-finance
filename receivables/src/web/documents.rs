@@ -617,6 +617,13 @@ impl Documents {
         Ok(self.drop_zone(html))
     }
 
+    fn query(&self) -> HashMap<String, String> {
+        let mut query = self.list.to_params();
+        query.extend(self.delivery_list.to_params());
+        query.extend(self.return_list.to_params());
+        query
+    }
+
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -718,12 +725,7 @@ impl Documents {
         let flash = redirect.is_some().then(|| self.flash.0.take()).flatten();
         Ok(LiveBody {
             html: self.body(db, scope).await?,
-            query: {
-                let mut query = self.list.to_params();
-                query.extend(self.delivery_list.to_params());
-                query.extend(self.return_list.to_params());
-                query
-            },
+            query: self.query(),
             redirect,
             flash,
             ..LiveBody::default()
@@ -786,11 +788,7 @@ impl LiveState<Scope, Error> for Documents {
             }
             Ok(LiveBody {
                 html: self.body(r.db, r.scope).await?,
-                query: {
-                    let mut query = self.list.to_params();
-                    query.extend(self.delivery_list.to_params());
-                    query
-                },
+                query: self.query(),
                 ..LiveBody::default()
             })
         })
