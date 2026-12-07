@@ -250,7 +250,7 @@ async fn resolve_reviews(
         let (id, before): (i64, Value) = (row.get(0), row.get(1));
         let after: Value = sql
             .query_one(
-                "UPDATE finance_payables_match_reviews SET status='resolved',resolved_by_user_id=$2,resolved_by_impersonator_id=$3,resolution_reason=$4,resolved_at=timezone('UTC',clock_timestamp()),updated_at=timezone('UTC',clock_timestamp()) \
+                "UPDATE finance_payables_match_reviews SET status='resolved',resolved_by_user_id=$2,resolved_by_impersonator_id=$3,resolution_reason=$4,resolved_at=clock_timestamp(),updated_at=clock_timestamp() \
                  WHERE id=$1 RETURNING to_jsonb(finance_payables_match_reviews)",
                 &[&id, &user_id, &imp_id, &reason],
             )
@@ -339,7 +339,7 @@ async fn sync_match_reviews(
                 }
                 let after: Value = tx
                     .query_one(
-                        "UPDATE finance_payables_match_reviews SET event_key=$2,billed_quantity=$3,received_quantity=$4,reason=$5,updated_at=timezone('UTC',clock_timestamp()) \
+                        "UPDATE finance_payables_match_reviews SET event_key=$2,billed_quantity=$3,received_quantity=$4,reason=$5,updated_at=clock_timestamp() \
                          WHERE id=$1 RETURNING to_jsonb(finance_payables_match_reviews)",
                         &[&id, &event_key, &net_billed, &received, &reason],
                     )
@@ -347,18 +347,30 @@ async fn sync_match_reviews(
                     .get(0);
                 changes.push(store::update_change(Table::MatchReviews, id, before, after));
             } else {
-                let record = json!({
-                    "tenant_id": tenant,
-                    "company_id": company,
-                    "document_id": document_id,
-                    "order_line_id": order_line,
-                    "event_key": event_key,
-                    "billed_quantity": net_billed,
-                    "received_quantity": received,
-                    "reason": reason,
-                    "status": "open",
+                let row = tx
+                    .query_one(
+                        "INSERT INTO finance_payables_match_reviews (tenant_id,company_id,document_id,order_line_id,event_key,billed_quantity,received_quantity,reason,status) \
+                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'open') \
+                         RETURNING id,to_jsonb(finance_payables_match_reviews)",
+                        &[
+                            &tenant,
+                            &company,
+                            &document_id,
+                            &order_line,
+                            &event_key,
+                            &net_billed,
+                            &received,
+                            &reason,
+                        ],
+                    )
+                    .await?;
+                let (id, after): (i64, Value) = (row.get(0), row.get(1));
+                changes.push(Change {
+                    kind: Table::MatchReviews.kind().into(),
+                    id,
+                    old: Value::Null,
+                    new: after,
                 });
-                changes.push(store::insert(tx, Table::MatchReviews, record).await?.1);
             }
         }
         return Ok(());

@@ -20,9 +20,9 @@ CREATE TABLE finance_payables_match_reviews (
   resolved_by_user_id bigint,
   resolved_by_impersonator_id bigint,
   resolution_reason varchar(500),
-  resolved_at timestamp(6),
-  inserted_at timestamp(0) NOT NULL,
-  updated_at timestamp(0) NOT NULL,
+  resolved_at timestamptz,
+  inserted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   CONSTRAINT finance_payables_match_reviews_document_fkey
     FOREIGN KEY (document_id, company_id)
     REFERENCES finance_payables_documents (id, company_id) ON DELETE RESTRICT,

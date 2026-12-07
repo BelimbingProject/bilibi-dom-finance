@@ -433,7 +433,7 @@ async fn match_reviews(
     document: i64,
 ) -> DbResult<Vec<MatchReview>> {
     Ok(c.query(
-        "SELECT id,order_line_id,billed_quantity,received_quantity,reason,status,resolution_reason,to_char(resolved_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US') FROM finance_payables_match_reviews WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY id",
+        "SELECT id,order_line_id,billed_quantity,received_quantity,reason,status,resolution_reason,to_char(resolved_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM finance_payables_match_reviews WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY id",
         &[&tenant, &company, &document],
     )
     .await?
