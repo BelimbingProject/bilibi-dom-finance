@@ -4,6 +4,7 @@ mod detail;
 mod index;
 mod messages;
 mod new_document;
+mod panels;
 mod posting_accounts;
 
 use crate::{contributions::provenance, Authority, Einvoice, EinvoiceError, MODULE};
@@ -67,6 +68,8 @@ pub(crate) fn submit_refusal(error: EinvoiceError) -> String {
     messages::refusal("submit", error)
 }
 
+pub(crate) use panels::{record_panels, RecordPanel};
+
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub einvoice: Arc<Einvoice>,
@@ -74,6 +77,7 @@ pub(crate) struct Pages {
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    pub panels: Vec<RecordPanel>,
 }
 
 impl Pages {
