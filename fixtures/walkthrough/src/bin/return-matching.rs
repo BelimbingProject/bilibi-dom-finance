@@ -177,6 +177,144 @@ async fn bill_page_html(
         .html)
 }
 
+struct Walkthrough<'a> {
+    pool: &'a bilibi_database_pool::Pool,
+    db: &'a mut Db,
+    services: &'a Services,
+    payables: &'a Payables,
+    manager: &'a Scope,
+    admin: &'a Scope,
+    account_id: i64,
+    units: bilibi_finance_ledger::MinorUnits,
+}
+
+impl Walkthrough<'_> {
+    async fn post_receipt(&mut self, po_id: i64, order_line_id: i64, qty: &str) -> Result<()> {
+        let gr = write(
+            self.db,
+            self.services,
+            self.manager,
+            "supply_chain.receiving.receipt.create",
+            json!({"company_id": COMPANY, "order_id": po_id, "lines": [{"order_line_id": order_line_id, "received_quantity": qty}]}),
+        )
+        .await?;
+        let gr_id = gr["record"]["id"].as_i64().unwrap();
+        let gr_detail = read_op(
+            self.db,
+            self.services,
+            self.manager,
+            "supply_chain.receiving.receipt.get",
+            json!({"company_id": COMPANY, "receipt_id": gr_id}),
+        )
+        .await?;
+        write(
+            self.db,
+            self.services,
+            self.manager,
+            "supply_chain.receiving.receipt.post",
+            json!({"company_id": COMPANY, "receipt_id": gr_id, "expected_revision": gr_detail["record"]["posting_revision"]}),
+        )
+        .await?;
+        drain_events(self.pool, self.db, self.services, self.admin).await
+    }
+
+    async fn post_return(
+        &mut self,
+        po_id: i64,
+        order_line_id: i64,
+        qty: &str,
+        reason: &str,
+    ) -> Result<()> {
+        let ret = write(
+            self.db,
+            self.services,
+            self.manager,
+            "supply_chain.purchasing.return.save",
+            json!({"company_id": COMPANY, "order_id": po_id, "reason": reason, "lines": [{"order_line_id": order_line_id, "quantity": qty}]}),
+        )
+        .await?;
+        let ret_id = ret["record"]["id"].as_i64().unwrap();
+        write(
+            self.db,
+            self.services,
+            self.manager,
+            "supply_chain.purchasing.return.submit",
+            json!({"company_id": COMPANY, "return_id": ret_id}),
+        )
+        .await?;
+        write(
+            self.db,
+            self.services,
+            self.admin,
+            "supply_chain.purchasing.return.post",
+            json!({"company_id": COMPANY, "return_id": ret_id}),
+        )
+        .await?;
+        drain_events(self.pool, self.db, self.services, self.admin).await
+    }
+
+    async fn post_debit_note(
+        &mut self,
+        bill_id: i64,
+        order_line_id: i64,
+        num: &str,
+        qty: i64,
+        amt: &str,
+    ) -> Result<()> {
+        let dn = self
+            .payables
+            .create_debit_note(
+                self.db,
+                self.manager,
+                COMPANY,
+                bill_id,
+                &NewDocument {
+                    vendor_id: None,
+                    party_document_number: Some(num.into()),
+                    document_date: date(2026, 12, 21),
+                    due_date: None,
+                    currency_code: None,
+                    exchange_rate: None,
+                    description: Some(format!("Credit {num}")),
+                    lines: vec![DocumentLineInput {
+                        description: format!("Credit {num}"),
+                        account_id: self.account_id,
+                        amount: Money::parse(amt, self.units)?,
+                        tax_code_id: None,
+                        external_order_line_id: None,
+                        order_line_id: Some(order_line_id),
+                        quantity: Some(Decimal::from(qty)),
+                        dimensions: Vec::new(),
+                    }],
+                    tax_lines: None,
+                },
+            )
+            .await?;
+        let app = self
+            .payables
+            .approve_document(self.db, self.admin, COMPANY, dn.id)
+            .await?;
+        let posted = if app.status == "posted" {
+            app
+        } else {
+            self.payables
+                .post_document(self.db, self.manager, COMPANY, dn.id)
+                .await?
+        };
+        assert_eq!(posted.status, "posted");
+        Ok(())
+    }
+
+    async fn assert_match(&mut self, bill_id: i64, expected: &str) -> Result<()> {
+        let doc = self
+            .payables
+            .get_document(self.db, self.manager, COMPANY, bill_id)
+            .await?;
+        assert_eq!(doc.match_status.as_deref(), Some(expected));
+        Ok(())
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     bilibi_base::link();
@@ -345,75 +483,27 @@ async fn main() -> Result<()> {
     )
     .await?;
 
+    let units = installed.book.minor_units;
+    let exp_acct = account("5000");
+    let mut w = Walkthrough {
+        pool: &pool,
+        db,
+        services,
+        payables: &p,
+        manager: &manager,
+        admin: &admin,
+        account_id: exp_acct,
+        units,
+    };
+
     // 3. Receive 6 on line 1 (PO becomes partially_received).
-    let gr1 = write(
-        db,
-        services,
-        &manager,
-        "supply_chain.receiving.receipt.create",
-        json!({
-            "company_id": COMPANY,
-            "order_id": po_id,
-            "lines": [{"order_line_id": line1_id, "received_quantity": "6"}]
-        }),
-    )
-    .await?;
-    let gr1_id = gr1["record"]["id"].as_i64().unwrap();
-    let gr1_detail = read_op(
-        db,
-        services,
-        &manager,
-        "supply_chain.receiving.receipt.get",
-        json!({"company_id": COMPANY, "receipt_id": gr1_id}),
-    )
-    .await?;
-    write(
-        db,
-        services,
-        &manager,
-        "supply_chain.receiving.receipt.post",
-        json!({
-            "company_id": COMPANY,
-            "receipt_id": gr1_id,
-            "expected_revision": gr1_detail["record"]["posting_revision"]
-        }),
-    )
-    .await?;
-    drain_events(&pool, db, services, &admin).await?;
+    w.post_receipt(po_id, line1_id, "6").await?;
 
     // 4. Partially return 2 on line 1 (PO stays partially_received - NO status change!).
-    let ret1 = write(
-        db,
-        services,
-        &manager,
-        "supply_chain.purchasing.return.save",
-        json!({
-            "company_id": COMPANY,
-            "order_id": po_id,
-            "reason": "2 damaged units",
-            "lines": [{"order_line_id": line1_id, "quantity": "2"}]
-        }),
-    )
-    .await?;
-    let ret1_id = ret1["record"]["id"].as_i64().unwrap();
-    write(
-        db,
-        services,
-        &manager,
-        "supply_chain.purchasing.return.submit",
-        json!({"company_id": COMPANY, "return_id": ret1_id}),
-    )
-    .await?;
-    write(
-        db,
-        services,
-        &admin,
-        "supply_chain.purchasing.return.post",
-        json!({"company_id": COMPANY, "return_id": ret1_id}),
-    )
-    .await?;
+    w.post_return(po_id, line1_id, "2", "2 damaged units")
+        .await?;
     let po_after_ret1 = read_op(
-        db,
+        w.db,
         services,
         &manager,
         "supply_chain.purchasing.order.get",
@@ -421,13 +511,11 @@ async fn main() -> Result<()> {
     )
     .await?;
     assert_eq!(po_after_ret1["record"]["status"], "partially_received");
-    drain_events(&pool, db, services, &admin).await?;
 
     // 5. Try to post a supplier bill for 6 (the pre-return quantity) -> Payables MUST hold it!
-    let units = installed.book.minor_units;
     let bill1 = p
         .create_bill(
-            db,
+            w.db,
             &manager,
             COMPANY,
             &NewDocument {
@@ -440,7 +528,7 @@ async fn main() -> Result<()> {
                 description: None,
                 lines: vec![DocumentLineInput {
                     description: "Steel Rod billed for 6".into(),
-                    account_id: account("5000"),
+                    account_id: exp_acct,
                     amount: Money::parse("150.00", units)?,
                     tax_code_id: None,
                     external_order_line_id: None,
@@ -452,12 +540,12 @@ async fn main() -> Result<()> {
             },
         )
         .await?;
-    let bill1_approved = p.approve_document(db, &admin, COMPANY, bill1.id).await?;
+    let bill1_approved = p.approve_document(w.db, &admin, COMPANY, bill1.id).await?;
     assert_eq!(
         bill1_approved.status, "approved",
         "approve_document must not auto-post when 6 exceeds net received 4"
     );
-    let bill1_held = p.post_document(db, &manager, COMPANY, bill1.id).await?;
+    let bill1_held = p.post_document(w.db, &manager, COMPANY, bill1.id).await?;
     assert_eq!(bill1_held.status, "held");
     assert_eq!(bill1_held.match_status.as_deref(), Some("held"));
     let mline = &bill1_held.match_events.last().unwrap().lines[0];
@@ -476,41 +564,8 @@ async fn main() -> Result<()> {
     );
 
     // 6. Receive 3 more on line 1 (net = 7, still partially_received!) -> bill1 now matches and posts!
-    let gr2 = write(
-        db,
-        services,
-        &manager,
-        "supply_chain.receiving.receipt.create",
-        json!({
-            "company_id": COMPANY,
-            "order_id": po_id,
-            "lines": [{"order_line_id": line1_id, "received_quantity": "3"}]
-        }),
-    )
-    .await?;
-    let gr2_id = gr2["record"]["id"].as_i64().unwrap();
-    let gr2_detail = read_op(
-        db,
-        services,
-        &manager,
-        "supply_chain.receiving.receipt.get",
-        json!({"company_id": COMPANY, "receipt_id": gr2_id}),
-    )
-    .await?;
-    write(
-        db,
-        services,
-        &manager,
-        "supply_chain.receiving.receipt.post",
-        json!({
-            "company_id": COMPANY,
-            "receipt_id": gr2_id,
-            "expected_revision": gr2_detail["record"]["posting_revision"]
-        }),
-    )
-    .await?;
-    drain_events(&pool, db, services, &admin).await?;
-    let bill1_posted = p.post_document(db, &manager, COMPANY, bill1.id).await?;
+    w.post_receipt(po_id, line1_id, "3").await?;
+    let bill1_posted = p.post_document(w.db, &manager, COMPANY, bill1.id).await?;
     assert_eq!(bill1_posted.status, "posted");
     assert_eq!(bill1_posted.match_status.as_deref(), Some("matched"));
     println!("PASS subsequent partial receipt (net 7, still partially_received) lets bill 6 match");
@@ -518,44 +573,11 @@ async fn main() -> Result<()> {
     // 7. Receive 10 on line 2 -> match & post a bill for 10 -> then return 4 on line 2!
     //    Already-matched posted bill MUST be flagged as review_needed (not silently kept matched),
     //    and posting a debit note for 4 clears the review back to matched.
-    let gr3 = write(
-        db,
-        services,
-        &manager,
-        "supply_chain.receiving.receipt.create",
-        json!({
-            "company_id": COMPANY,
-            "order_id": po_id,
-            "lines": [{"order_line_id": line2_id, "received_quantity": "10"}]
-        }),
-    )
-    .await?;
-    let gr3_id = gr3["record"]["id"].as_i64().unwrap();
-    let gr3_detail = read_op(
-        db,
-        services,
-        &manager,
-        "supply_chain.receiving.receipt.get",
-        json!({"company_id": COMPANY, "receipt_id": gr3_id}),
-    )
-    .await?;
-    write(
-        db,
-        services,
-        &manager,
-        "supply_chain.receiving.receipt.post",
-        json!({
-            "company_id": COMPANY,
-            "receipt_id": gr3_id,
-            "expected_revision": gr3_detail["record"]["posting_revision"]
-        }),
-    )
-    .await?;
-    drain_events(&pool, db, services, &admin).await?;
+    w.post_receipt(po_id, line2_id, "10").await?;
 
     let bill2 = p
         .create_bill(
-            db,
+            w.db,
             &manager,
             COMPANY,
             &NewDocument {
@@ -568,7 +590,7 @@ async fn main() -> Result<()> {
                 description: None,
                 lines: vec![DocumentLineInput {
                     description: "Brass Nut billed for 10".into(),
-                    account_id: account("5000"),
+                    account_id: exp_acct,
                     amount: Money::parse("100.00", units)?,
                     tax_code_id: None,
                     external_order_line_id: None,
@@ -580,49 +602,20 @@ async fn main() -> Result<()> {
             },
         )
         .await?;
-    let bill2_approved = p.approve_document(db, &admin, COMPANY, bill2.id).await?;
+    let bill2_approved = p.approve_document(w.db, &admin, COMPANY, bill2.id).await?;
     let bill2_posted = if bill2_approved.status == "posted" {
         bill2_approved
     } else {
-        p.post_document(db, &manager, COMPANY, bill2.id).await?
+        p.post_document(w.db, &manager, COMPANY, bill2.id).await?
     };
     assert_eq!(bill2_posted.status, "posted");
     assert_eq!(bill2_posted.match_status.as_deref(), Some("matched"));
 
     // Return 4 on line 2 (PO stays partially_received because line 1 has 7 of 10).
-    let ret2 = write(
-        db,
-        services,
-        &manager,
-        "supply_chain.purchasing.return.save",
-        json!({
-            "company_id": COMPANY,
-            "order_id": po_id,
-            "reason": "4 returned after billing",
-            "lines": [{"order_line_id": line2_id, "quantity": "4"}]
-        }),
-    )
-    .await?;
-    let ret2_id = ret2["record"]["id"].as_i64().unwrap();
-    write(
-        db,
-        services,
-        &manager,
-        "supply_chain.purchasing.return.submit",
-        json!({"company_id": COMPANY, "return_id": ret2_id}),
-    )
-    .await?;
-    write(
-        db,
-        services,
-        &admin,
-        "supply_chain.purchasing.return.post",
-        json!({"company_id": COMPANY, "return_id": ret2_id}),
-    )
-    .await?;
-    drain_events(&pool, db, services, &admin).await?;
+    w.post_return(po_id, line2_id, "4", "4 returned after billing")
+        .await?;
 
-    let bill2_flagged = p.get_document(db, &manager, COMPANY, bill2.id).await?;
+    let bill2_flagged = p.get_document(w.db, &manager, COMPANY, bill2.id).await?;
     assert_eq!(
         bill2_flagged.match_status.as_deref(),
         Some("review_needed"),
@@ -630,35 +623,59 @@ async fn main() -> Result<()> {
     );
     assert_eq!(bill2_flagged.match_reviews.len(), 1);
     assert_eq!(bill2_flagged.match_reviews[0].status, "open");
-    let html = bill_page_html(db, services, &manager, bill2.id).await?;
+    let pinned = read_op(
+        w.db,
+        services,
+        &manager,
+        "finance.payables.document.get",
+        json!({"company_id": COMPANY, "document_id": bill2.id, "as_of": "2026-12-20"}),
+    )
+    .await?;
+    assert_eq!(pinned["match_reviews"], json!([]));
+    assert!(pinned["match_status"].is_null());
+    let html = bill_page_html(w.db, services, &manager, bill2.id).await?;
     assert!(
         html.contains("Matched bill needs review"),
         "bill detail page must display review banner"
     );
     println!("PASS already-matched bill flagged review_needed and rendered attention card");
 
-    // Post a debit note for the 4 returned units -> clears the review back to matched!
-    let dn = p
-        .create_debit_note(
-            db,
+    // Partial debit note for 1 of 4 returned units keeps review open without poisoning tx.mutate.
+    w.post_debit_note(bill2.id, line2_id, "DN-RET-1", 1, "10.00")
+        .await?;
+    w.assert_match(bill2.id, "review_needed").await?;
+
+    // Remaining 3 units clear the review back to matched.
+    w.post_debit_note(bill2.id, line2_id, "DN-RET-3", 3, "30.00")
+        .await?;
+    let bill2_cleared = p.get_document(w.db, &manager, COMPANY, bill2.id).await?;
+    assert_eq!(bill2_cleared.match_status.as_deref(), Some("matched"));
+    assert_eq!(bill2_cleared.match_reviews[0].status, "resolved");
+    println!("PASS debit note for returned quantity resolved match review back to matched");
+
+    // 8. Multi-bill order line: receive 3 more on line 1 (net = 10) and post bill_b for 4.
+    w.post_receipt(po_id, line1_id, "3").await?;
+
+    let bill_b = p
+        .create_bill(
+            w.db,
             &manager,
             COMPANY,
-            bill2.id,
             &NewDocument {
-                vendor_id: None,
-                party_document_number: Some("DN-RET-4".into()),
-                document_date: date(2026, 12, 21),
+                vendor_id: Some(vendor_id),
+                party_document_number: Some("BILL-B-4".into()),
+                document_date: date(2026, 12, 20),
                 due_date: None,
                 currency_code: None,
                 exchange_rate: None,
-                description: Some("Credit for 4 returned Brass Nuts".into()),
+                description: None,
                 lines: vec![DocumentLineInput {
-                    description: "Returned Brass Nut".into(),
-                    account_id: account("5000"),
-                    amount: Money::parse("40.00", units)?,
+                    description: "Steel Rod billed for 4".into(),
+                    account_id: exp_acct,
+                    amount: Money::parse("100.00", units)?,
                     tax_code_id: None,
                     external_order_line_id: None,
-                    order_line_id: Some(line2_id),
+                    order_line_id: Some(line1_id),
                     quantity: Some(Decimal::from(4)),
                     dimensions: Vec::new(),
                 }],
@@ -666,18 +683,42 @@ async fn main() -> Result<()> {
             },
         )
         .await?;
-    let dn_approved = p.approve_document(db, &admin, COMPANY, dn.id).await?;
-    let dn_posted = if dn_approved.status == "posted" {
-        dn_approved
+    let bill_b_app = p.approve_document(w.db, &admin, COMPANY, bill_b.id).await?;
+    let bill_b_post = if bill_b_app.status == "posted" {
+        bill_b_app
     } else {
-        p.post_document(db, &manager, COMPANY, dn.id).await?
+        p.post_document(w.db, &manager, COMPANY, bill_b.id).await?
     };
-    assert_eq!(dn_posted.status, "posted");
+    assert_eq!(bill_b_post.match_status.as_deref(), Some("matched"));
 
-    let bill2_cleared = p.get_document(db, &manager, COMPANY, bill2.id).await?;
-    assert_eq!(bill2_cleared.match_status.as_deref(), Some("matched"));
-    assert_eq!(bill2_cleared.match_reviews[0].status, "resolved");
-    println!("PASS debit note for returned quantity resolved match review back to matched");
+    // Return 2 (net = 8 < 10) flags both bill1 and bill_b; crediting 2 on bill_b resolves both.
+    w.post_return(po_id, line1_id, "2", "Multi-bill return 2")
+        .await?;
+    w.assert_match(bill1.id, "review_needed").await?;
+    w.assert_match(bill_b.id, "review_needed").await?;
+
+    w.post_debit_note(bill_b.id, line1_id, "DN-MB-2A", 2, "50.00")
+        .await?;
+    w.assert_match(bill1.id, "matched").await?;
+    w.assert_match(bill_b.id, "matched").await?;
+
+    // Return 3 (net = 5 < 8) flags both; crediting remaining 2 on bill_b (own net = 0, total = 6 > 5)
+    // resolves bill_b while bill1 stays review_needed even after another return drops net to 4.
+    w.post_return(po_id, line1_id, "3", "Multi-bill return 3")
+        .await?;
+    w.assert_match(bill1.id, "review_needed").await?;
+    w.assert_match(bill_b.id, "review_needed").await?;
+
+    w.post_debit_note(bill_b.id, line1_id, "DN-MB-2B", 2, "50.00")
+        .await?;
+    w.assert_match(bill_b.id, "matched").await?;
+    w.assert_match(bill1.id, "review_needed").await?;
+
+    w.post_return(po_id, line1_id, "1", "Multi-bill return 1")
+        .await?;
+    w.assert_match(bill_b.id, "matched").await?;
+    w.assert_match(bill1.id, "review_needed").await?;
+    println!("PASS multi-bill and full-credit debit note review resolution");
 
     Ok(())
 }

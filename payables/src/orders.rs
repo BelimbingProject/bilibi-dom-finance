@@ -214,6 +214,53 @@ async fn net_billed_on_line(
     Ok(row.get::<_, Decimal>(0).normalize())
 }
 
+async fn bill_net_billed_on_line(
+    c: &(impl tokio_postgres::GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    bill_id: i64,
+    order_line: i64,
+) -> DbResult<Decimal> {
+    let row = c
+        .query_one(
+            "SELECT COALESCE((\
+                 SELECT sum(l.quantity) FROM finance_payables_document_lines l \
+                 JOIN finance_payables_documents d ON d.id=l.document_id AND d.tenant_id=l.tenant_id \
+                 WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3 AND d.document_type='bill' AND d.status='posted' AND l.order_line_id=$4\
+             ), 0) - COALESCE((\
+                 SELECT sum(dl.quantity) FROM finance_payables_document_lines dl \
+                 JOIN finance_payables_documents dd ON dd.id=dl.document_id AND dd.tenant_id=dl.tenant_id \
+                 WHERE dd.tenant_id=$1 AND dd.company_id=$2 AND dd.corrects_document_id=$3 AND dd.status='posted' AND dl.order_line_id=$4\
+             ), 0)",
+            &[&tenant, &company, &bill_id, &order_line],
+        )
+        .await?;
+    Ok(row.get::<_, Decimal>(0).normalize())
+}
+
+async fn resolve_reviews(
+    sql: &(impl tokio_postgres::GenericClient + Sync),
+    rows: &[tokio_postgres::Row],
+    actor: Option<(i64, Option<i64>)>,
+    reason: &str,
+    changes: &mut Vec<Change>,
+) -> DbResult<()> {
+    let (user_id, imp_id) = actor.map_or((None, None), |(u, i)| (Some(u), i));
+    for row in rows {
+        let (id, before): (i64, Value) = (row.get(0), row.get(1));
+        let after: Value = sql
+            .query_one(
+                "UPDATE finance_payables_match_reviews SET status='resolved',resolved_by_user_id=$2,resolved_by_impersonator_id=$3,resolution_reason=$4,resolved_at=timezone('UTC',clock_timestamp()),updated_at=timezone('UTC',clock_timestamp()) \
+                 WHERE id=$1 RETURNING to_jsonb(finance_payables_match_reviews)",
+                &[&id, &user_id, &imp_id, &reason],
+            )
+            .await?
+            .get(0);
+        changes.push(store::update_change(Table::MatchReviews, id, before, after));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn sync_match_reviews(
     tx: &Transaction<'_>,
@@ -243,6 +290,15 @@ async fn sync_match_reviews(
                 &[&tenant, &company, &order_line],
             )
             .await?;
+        let active_bill_ids: Vec<i64> = bills.iter().map(|r| r.get(0)).collect();
+        let stale = tx
+            .query(
+                "SELECT id,to_jsonb(r) FROM finance_payables_match_reviews r \
+                 WHERE tenant_id=$1 AND company_id=$2 AND order_line_id=$3 AND status='open' AND NOT (document_id = ANY($4)) ORDER BY id",
+                &[&tenant, &company, &order_line, &active_bill_ids],
+            )
+            .await?;
+        resolve_reviews(tx, &stale, None, "Cleared by posted debit note", changes).await?;
         let reason = format!(
             "{} net billed on order line #{} against {} received{}",
             net_billed.normalize(),
@@ -254,8 +310,7 @@ async fn sync_match_reviews(
                 format!(" (tolerance {})", allowance.normalize())
             }
         );
-        for row in bills {
-            let document_id: i64 = row.get(0);
+        for document_id in active_bill_ids {
             let open = tx
                 .query_opt(
                     "SELECT id,event_key,billed_quantity,received_quantity,to_jsonb(r) FROM finance_payables_match_reviews r \
@@ -315,23 +370,20 @@ async fn sync_match_reviews(
             &[&tenant, &company, &order_line],
         )
         .await?;
-    for row in open {
-        let (id, before): (i64, Value) = (row.get(0), row.get(1));
-        let after: Value = tx
-            .query_one(
-                "UPDATE finance_payables_match_reviews SET status='resolved',resolution_reason='Received quantity covers net billed quantity',resolved_at=timezone('UTC',clock_timestamp()),updated_at=timezone('UTC',clock_timestamp()) \
-                 WHERE id=$1 RETURNING to_jsonb(finance_payables_match_reviews)",
-                &[&id],
-            )
-            .await?
-            .get(0);
-        changes.push(store::update_change(Table::MatchReviews, id, before, after));
-    }
+    resolve_reviews(
+        tx,
+        &open,
+        None,
+        "Received quantity covers net billed quantity",
+        changes,
+    )
+    .await?;
     Ok(())
 }
 
-/// Resolves open post-posting match reviews on `bill_id` once a posted debit
-/// note reduces net billed quantities within received quantity + tolerance.
+/// Resolves open post-posting match reviews on an order line once a posted
+/// debit note brings net billed within received quantity + tolerance, or
+/// clears `bill_id`'s own net billed quantity on that order line.
 pub(crate) async fn reconcile_debit_note(
     tx: &mut bilibi_database::MutationTransaction<'_>,
     s: &Scope,
@@ -353,46 +405,69 @@ pub(crate) async fn reconcile_debit_note(
     }
     let tenant = s.tenant();
     let actor = (s.user(), s.impersonator().map(|p| p.user()));
+    let mut review_ids: Vec<i64> = Vec::new();
+    {
+        let sql = tx.sql();
+        let tolerance = quantity_tolerance(sql, tenant, company).await?;
+        for order_line in &line_ids {
+            let Some(line_row) = sql
+                .query_opt(
+                    "SELECT quantity,received_quantity FROM finance_payables_order_lines WHERE tenant_id=$1 AND company_id=$2 AND order_line_id=$3 AND order_event_key IS NOT NULL",
+                    &[&tenant, &company, order_line],
+                )
+                .await?
+            else {
+                continue;
+            };
+            let ordered: Decimal = line_row.get(0);
+            let received: Decimal = line_row.get(1);
+            let net_billed = net_billed_on_line(sql, tenant, company, *order_line).await?;
+            let allowance = crate::matching::allowance(&tolerance, ordered);
+            let rows = if net_billed <= received + allowance {
+                sql.query(
+                    "SELECT id FROM finance_payables_match_reviews \
+                     WHERE tenant_id=$1 AND company_id=$2 AND order_line_id=$3 AND status='open' ORDER BY id",
+                    &[&tenant, &company, order_line],
+                )
+                .await?
+            } else if bill_net_billed_on_line(sql, tenant, company, bill_id, *order_line).await?
+                <= Decimal::ZERO
+            {
+                sql.query(
+                    "SELECT id FROM finance_payables_match_reviews \
+                     WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 AND order_line_id=$4 AND status='open' ORDER BY id",
+                    &[&tenant, &company, &bill_id, order_line],
+                )
+                .await?
+            } else {
+                continue;
+            };
+            review_ids.extend(rows.into_iter().map(|r| r.get::<_, i64>(0)));
+        }
+    }
+    review_ids.sort_unstable();
+    review_ids.dedup();
+    if review_ids.is_empty() {
+        return Ok(());
+    }
     tx.mutate(move |sql| {
         Box::pin(async move {
-            let tolerance = quantity_tolerance(sql, tenant, company).await?;
+            let open = sql
+                .query(
+                    "SELECT id,to_jsonb(r) FROM finance_payables_match_reviews r \
+                     WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3) AND status='open' ORDER BY id",
+                    &[&tenant, &company, &review_ids],
+                )
+                .await?;
             let mut changes = Vec::new();
-            for order_line in &line_ids {
-                let Some(line_row) = sql
-                    .query_opt(
-                        "SELECT quantity,received_quantity FROM finance_payables_order_lines WHERE tenant_id=$1 AND company_id=$2 AND order_line_id=$3 AND order_event_key IS NOT NULL",
-                        &[&tenant, &company, order_line],
-                    )
-                    .await?
-                else {
-                    continue;
-                };
-                let ordered: Decimal = line_row.get(0);
-                let received: Decimal = line_row.get(1);
-                let net_billed = net_billed_on_line(sql, tenant, company, *order_line).await?;
-                let allowance = crate::matching::allowance(&tolerance, ordered);
-                if net_billed <= received + allowance {
-                    let open = sql
-                        .query(
-                            "SELECT id,to_jsonb(r) FROM finance_payables_match_reviews r \
-                             WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 AND order_line_id=$4 AND status='open' ORDER BY id",
-                            &[&tenant, &company, &bill_id, order_line],
-                        )
-                        .await?;
-                    for row in open {
-                        let (id, before): (i64, Value) = (row.get(0), row.get(1));
-                        let after: Value = sql
-                            .query_one(
-                                "UPDATE finance_payables_match_reviews SET status='resolved',resolved_by_user_id=$2,resolved_by_impersonator_id=$3,resolution_reason='Cleared by posted debit note',resolved_at=timezone('UTC',clock_timestamp()),updated_at=timezone('UTC',clock_timestamp()) \
-                                 WHERE id=$1 RETURNING to_jsonb(finance_payables_match_reviews)",
-                                &[&id, &actor.0, &actor.1],
-                            )
-                            .await?
-                            .get(0);
-                        changes.push(store::update_change(Table::MatchReviews, id, before, after));
-                    }
-                }
-            }
+            resolve_reviews(
+                sql,
+                &open,
+                Some(actor),
+                "Cleared by posted debit note",
+                &mut changes,
+            )
+            .await?;
             Ok(((), changes))
         })
     })

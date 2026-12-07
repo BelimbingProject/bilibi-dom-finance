@@ -243,6 +243,7 @@ impl Payables {
             };
         }
         record.match_events.clear();
+        record.match_reviews.clear();
         record.match_status = None;
         record.settlements = events;
         record.contra_settlements = crate::store::contra_settlements_at(
