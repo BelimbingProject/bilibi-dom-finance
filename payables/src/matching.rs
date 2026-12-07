@@ -337,8 +337,8 @@ pub(crate) async fn within_billed(
     Ok(capacity)
 }
 
-/// Nil unless a bill names an order line; else what its latest match event
-/// says, or pending before any.
+/// Nil unless a bill names an order line; else `review_needed` when an open
+/// match review exists, or what its latest match event says (pending before any).
 pub(crate) fn status(document: &Document) -> Option<String> {
     if document.document_type != "bill"
         || document.status == "voided"

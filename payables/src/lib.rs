@@ -433,7 +433,8 @@ pub struct Document {
     #[serde(default, deserialize_with = "read_optional_money")]
     pub functional_outstanding: Option<Money>,
     /// None unless a bill (not voided) names an order line; else one of
-    /// [`MATCH_STATUSES`], read from its latest match event.
+    /// [`MATCH_STATUSES`] (`review_needed` when an open match review exists,
+    /// otherwise read from its latest match event).
     pub match_status: Option<String>,
     /// Every match attempt, oldest first.
     pub match_events: Vec<MatchEvent>,

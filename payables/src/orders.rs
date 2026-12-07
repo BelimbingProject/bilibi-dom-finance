@@ -499,8 +499,9 @@ struct ReceiptLine {
 }
 
 /// One goods receipt line, or its reversal, posted against an order line.
-/// A receipt adds its accepted quantity to what was received and a reversal
-/// takes it off; the event key makes a redelivery write nothing.
+/// Records the event in `finance_payables_order_receipts` (creating the
+/// order-line stub when absent); net `received_quantity` for matching comes
+/// from `PurchaseOrders`. The event key makes a redelivery write nothing.
 struct GoodsReceipts;
 impl Subscribe for GoodsReceipts {
     fn handle<'a>(

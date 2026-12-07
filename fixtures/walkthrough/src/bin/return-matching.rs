@@ -3,7 +3,7 @@
 //! `absent` proves Finance alone boots without Supply Chain.
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-    Handler, Registry,
+    Registry,
 };
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
@@ -56,24 +56,14 @@ impl PlanAuthority for FixtureAuthority {
 }
 
 async fn read_op(
-    db: &Db,
+    db: &mut Db,
     services: &Services,
     scope: &Scope,
     key: &str,
     input: Value,
 ) -> Result<Value> {
     let registry = services.get::<Registry>("base/agent_api.registry")?;
-    let Handler::Read(handler) = registry
-        .operations
-        .get(key)
-        .ok_or_else(|| format!("missing read operation {key}"))?
-        .definition
-        .handler
-    else {
-        return Err("expected read".into());
-    };
-    let client = db.get().await?;
-    Ok(handler.call(&**client, scope, &input).await?.envelope(key)["result"].clone())
+    Ok(registry.read(db, scope, key, &input).await?["result"].clone())
 }
 
 async fn write(
