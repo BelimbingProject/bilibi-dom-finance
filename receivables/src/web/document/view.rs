@@ -8,7 +8,7 @@ use super::{
     super::{
         account_html, documents::reference, format as f, fx, render, CUSTOMERS, INVOICES, RECEIPTS,
     },
-    Document,
+    Document, HEADER_ACTION_SLOT,
 };
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
@@ -16,7 +16,8 @@ use bilibi_finance_ledger::{DocumentLayout, DocumentTotals, Money, RecordAction,
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     BackLink, Button, ButtonVariant, Card, Cell, Combobox, EmptyState, Facts, FlexRow, Header,
-    Html, InlineChoice, InlineEdit, InlineLongText, PageVariant, SectionHeading,
+    Html, InlineChoice, InlineEdit, InlineLongText, LivePanelAnchor, LivePanelStack, PageVariant,
+    SectionHeading,
 };
 use serde_json::Value;
 
@@ -137,6 +138,18 @@ impl Document {
         if !self.balance_pins.is_object() {
             summary.push(&attachments_slot()?);
         }
+        let bottom_panels: Vec<&str> = self
+            .panels
+            .iter()
+            .filter(|panel| panel.slot != HEADER_ACTION_SLOT)
+            .map(|panel| panel.spec.id.as_str())
+            .collect();
+        if !bottom_panels.is_empty() {
+            document.push(&render(LivePanelStack {
+                parts: &[],
+                panel_ids: &bottom_panels,
+            })?);
+        }
         body.push(&DocumentLayout::render(
             "receivables-invoice-layout",
             document,
@@ -236,13 +249,22 @@ impl Document {
                 format!("{INVOICES}/{}/pdf", d.id),
             ));
         }
-        RecordActions::render(
+        let mut html = RecordActions::render(
             back,
             "receivables-invoice-actions",
             &reference(d),
             items,
-            primary,
-        )
+            None,
+        )?;
+        for panel in &self.panels {
+            if panel.slot == HEADER_ACTION_SLOT {
+                html.push(&render(LivePanelAnchor { id: &panel.spec.id })?);
+            }
+        }
+        if let Some(primary) = primary {
+            html.push(&primary);
+        }
+        Ok(html)
     }
 
     /// The document as the customer reads it: who, when, what for, and the

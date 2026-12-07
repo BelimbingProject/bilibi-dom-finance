@@ -48,7 +48,7 @@ impl LiveState<Scope, Error> for Document {
         if self.record.is_none() || self.balance_pins.is_object() {
             return vec![];
         }
-        vec![PanelSpec {
+        let mut specs = vec![PanelSpec {
             id: "receivables-invoice-attachments".into(),
             embed: bilibi_finance_attachments::PANEL_EMBED.into(),
             path: [
@@ -58,6 +58,8 @@ impl LiveState<Scope, Error> for Document {
             ]
             .into(),
             query: HashMap::new(),
-        }]
+        }];
+        specs.extend(self.panels.iter().map(|panel| panel.spec.clone()));
+        specs
     }
 }
