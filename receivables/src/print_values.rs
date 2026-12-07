@@ -228,6 +228,12 @@ pub(super) fn render(
                         .sales_delivery
                         .as_ref()
                         .map(|delivery| delivery.order_number.as_str())
+                        .or_else(|| {
+                            document
+                                .sales_return
+                                .as_ref()
+                                .map(|ret| ret.order_number.as_str())
+                        })
                 }),
         ),
         ("letterhead", Some(letterhead.lines)),

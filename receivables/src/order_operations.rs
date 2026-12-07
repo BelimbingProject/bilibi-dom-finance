@@ -1,4 +1,4 @@
-//! Reviewed AI and page contracts for copied Commerce orders and delivery invoicing.
+//! Reviewed AI and page contracts for copied Commerce orders, delivery invoicing, and return credit notes.
 use crate::{agent_operations::failure, Receivables, MANAGE_DOCUMENTS, MODULE, VIEW};
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
@@ -39,6 +39,20 @@ fn delivery_invoice_input() -> Value {
             "company_id":{"type":"integer","minimum":1},
             "sales_delivery_id":{"type":"integer","minimum":1},
             "series_id":{"type":"integer","minimum":1},
+            "exchange_rate":{"type":"string","maxLength":40},
+            "rate_type":{"type":"string","maxLength":32}
+        }
+    })
+}
+fn return_credit_input() -> Value {
+    json!({
+        "type":"object",
+        "required":["company_id","sales_return_id"],
+        "properties":{
+            "company_id":{"type":"integer","minimum":1},
+            "sales_return_id":{"type":"integer","minimum":1},
+            "series_id":{"type":"integer","minimum":1},
+            "credited_document_id":{"type":"integer","minimum":1},
             "exchange_rate":{"type":"string","maxLength":40},
             "rate_type":{"type":"string","maxLength":32}
         }
@@ -191,6 +205,122 @@ impl WriteHandler for DeliveryInvoice {
     }
 }
 
+struct ReturnsList;
+impl ReadHandler for ReturnsList {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let rows = owner()?
+                .sales_returns_on(
+                    client,
+                    scope,
+                    id(input, "company_id")?,
+                    input["after"].as_i64().unwrap_or(0),
+                    input["page_size"].as_i64().unwrap_or(100),
+                )
+                .await
+                .map_err(|e| failure(e, "lines"))?;
+            Ok(json!({"next_after_id": rows.last().map(|r| r.id), "records": rows}).into())
+        })
+    }
+}
+
+struct ReturnPage;
+impl ReadHandler for ReturnPage {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            Ok(owner()?
+                .sales_return_page(
+                    client,
+                    scope,
+                    id(input, "company_id")?,
+                    input["page"].as_i64().unwrap_or(1),
+                )
+                .await
+                .map_err(|e| failure(e, "lines"))?
+                .into())
+        })
+    }
+}
+
+struct ReturnCredit;
+impl WriteHandler for ReturnCredit {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let review = owner()?
+                .return_review(
+                    client,
+                    scope,
+                    id(input, "company_id")?,
+                    id(input, "sales_return_id")?,
+                    input,
+                )
+                .await
+                .map_err(|e| failure(e, "lines"))?;
+            crate::agent_operations::fence(
+                client,
+                &json!({"action":"credit_sales_return","input":input,"review":review}),
+                false,
+            )
+            .await?;
+            Ok(review.into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = id(input, "company_id")?;
+            let ret = id(input, "sales_return_id")?;
+            let review = owner()?
+                .return_review(tx.sql(), scope, company, ret, input)
+                .await
+                .map_err(|e| failure(e, "lines"))?;
+            crate::agent_operations::fence(
+                tx.sql(),
+                &json!({"action":"credit_sales_return","input":input,"review":review}),
+                true,
+            )
+            .await?;
+            let document = owner()?
+                .credit_return_on(tx, scope, company, ret, input)
+                .await
+                .map_err(|e| failure(e, "lines"))?;
+            Ok(json!({
+                "record": document,
+                "page": format!("/finance/receivables/invoices/{}", document.id)
+            })
+            .into())
+        })
+    }
+}
+
 inventory::submit! {
     Contribution::new(
         DEFINITIONS,
@@ -243,6 +373,42 @@ inventory::submit! {
                     input: delivery_invoice_input,
                     output,
                     handler: Handler::SafeWrite(&DeliveryInvoice),
+                    channels: Channels::Every,
+                    step_up: &[],
+                },
+                Operation {
+                    key: "finance.receivables.sales_return.page",
+                    title: "Read sales returns waiting for credit notes",
+                    summary: "Read a bounded page of held or incomplete sales returns without a credit note, with reasons.",
+                    keywords: &[],
+                    capability: VIEW,
+                    input: page_input,
+                    output,
+                    handler: Handler::Read(&ReturnPage),
+                    channels: Channels::Every,
+                    step_up: &[],
+                },
+                Operation {
+                    key: "finance.receivables.sales_return.list",
+                    title: "List sales returns for credit notes",
+                    summary: "Read copied sales returns, their order and credit note links, and held reasons. Commerce need not be mounted.",
+                    keywords: &[],
+                    capability: VIEW,
+                    input: list_input,
+                    output,
+                    handler: Handler::Read(&ReturnsList),
+                    channels: Channels::Every,
+                    step_up: &[],
+                },
+                Operation {
+                    key: "finance.receivables.sales_return.credit",
+                    title: "Prepare or retry a draft credit note from a sales return",
+                    summary: "Create a draft customer credit note against the original issued invoice for returned quantities at the return prices and currency. Repeating returns the same draft.",
+                    keywords: &[],
+                    capability: MANAGE_DOCUMENTS,
+                    input: return_credit_input,
+                    output,
+                    handler: Handler::SafeWrite(&ReturnCredit),
                     channels: Channels::Every,
                     step_up: &[],
                 },

@@ -229,6 +229,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("create_draft", "finance.receivables.draft.create"),
         ("create_draft", "finance.receivables.document.issue"),
         ("invoice_delivery", "finance.receivables.sales_delivery.invoice"),
+        ("credit_return", "finance.receivables.sales_return.credit"),
         ("save_draft", "finance.receivables.draft.update"),
         ("save_lines", "finance.receivables.draft.update"),
         ("discard", "finance.receivables.draft.discard"),

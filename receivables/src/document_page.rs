@@ -70,13 +70,17 @@ pub(crate) async fn page(
     {
         return Err(ReceivableError::InvalidOption);
     }
-    let filters_sql = format!(" FROM finance_receivables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND ($3::text IS NULL OR d.kind=$3) AND ($4::text IS NULL OR ($4 IN ('unpaid','overdue','paid') AND d.kind='invoice' AND d.status='issued' AND NOT {REPLACED} AND CASE $4 WHEN 'paid' THEN finance_receivables_outstanding(d.id)<=0 WHEN 'overdue' THEN finance_receivables_outstanding(d.id)>0 AND d.due_date<$7::text::date ELSE finance_receivables_outstanding(d.id)>0 END) OR ($4 NOT IN ('unpaid','overdue','paid') AND d.status=$4)) AND ($5::bigint IS NULL OR d.customer_id=$5) AND ($6::text IS NULL OR finance_receivables_document_source($1,$2,d.id)=$6)");
+    let filters_sql = format!(
+        " FROM finance_receivables_documents d WHERE d.tenant_id=$1 AND d.company_id=$2 AND ($3::text IS NULL OR d.kind=$3) AND ($4::text IS NULL OR ($4 IN ('unpaid','overdue','paid') AND d.kind='invoice' AND d.status='issued' AND NOT {REPLACED} AND CASE $4 WHEN 'paid' THEN finance_receivables_outstanding(d.id)<=0 WHEN 'overdue' THEN finance_receivables_outstanding(d.id)>0 AND d.due_date<$7::text::date ELSE finance_receivables_outstanding(d.id)>0 END) OR ($4 NOT IN ('unpaid','overdue','paid') AND d.status=$4)) AND ($5::bigint IS NULL OR d.customer_id=$5) AND ($6::text IS NULL OR finance_receivables_document_source($1,$2,d.id)=$6)"
+    );
     let filter_params: [&(dyn tokio_postgres::types::ToSql + Sync); 7] =
         [&tenant, &company, &kind, &status, &customer, &source, &day];
     let mut matching_customers = Vec::new();
     if !search.is_empty() {
         let needle = search.to_lowercase();
-        let candidates = format!("SELECT to_jsonb(c) FROM finance_receivables_customers c WHERE c.tenant_id=$1 AND c.company_id=$2 AND EXISTS (SELECT 1{filters_sql} AND d.status IN ('draft','discarded') AND d.party_name IS NULL AND d.customer_id=c.id AND strpos(lower(COALESCE(d.document_reference,'Draft #' || d.id::text)),lower($8))=0 AND strpos(lower(COALESCE(d.description,'')),lower($8))=0) ORDER BY c.id");
+        let candidates = format!(
+            "SELECT to_jsonb(c) FROM finance_receivables_customers c WHERE c.tenant_id=$1 AND c.company_id=$2 AND EXISTS (SELECT 1{filters_sql} AND d.status IN ('draft','discarded') AND d.party_name IS NULL AND d.customer_id=c.id AND strpos(lower(COALESCE(d.document_reference,'Draft #' || d.id::text)),lower($8))=0 AND strpos(lower(COALESCE(d.description,'')),lower($8))=0) ORDER BY c.id"
+        );
         let mut candidate_params = filter_params.to_vec();
         candidate_params.push(&search);
         for row in client.query(&candidates, &candidate_params).await? {
@@ -88,7 +92,9 @@ pub(crate) async fn page(
             }
         }
     }
-    let where_sql = format!("{filters_sql} AND ($8='' OR strpos(lower(COALESCE(d.document_reference,'Draft #' || d.id::text)),lower($8))>0 OR strpos(lower(COALESCE(d.party_code,'')),lower($8))>0 OR strpos(lower(COALESCE(d.party_name,'')),lower($8))>0 OR strpos(lower(COALESCE(d.description,'')),lower($8))>0 OR (d.party_name IS NULL AND d.customer_id=ANY($9::bigint[])))");
+    let where_sql = format!(
+        "{filters_sql} AND ($8='' OR strpos(lower(COALESCE(d.document_reference,'Draft #' || d.id::text)),lower($8))>0 OR strpos(lower(COALESCE(d.party_code,'')),lower($8))>0 OR strpos(lower(COALESCE(d.party_name,'')),lower($8))>0 OR strpos(lower(COALESCE(d.description,'')),lower($8))>0 OR (d.party_name IS NULL AND d.customer_id=ANY($9::bigint[])))"
+    );
     let params: [&(dyn tokio_postgres::types::ToSql + Sync); 9] = [
         &tenant,
         &company,
@@ -121,7 +127,9 @@ pub(crate) async fn page(
         ("number", "asc") => "d.id ASC",
         _ => "d.id DESC",
     };
-    let rows_sql = format!("SELECT jsonb_build_object('sales_order',(SELECT to_jsonb(o) FROM finance_receivables_sales_orders o WHERE o.tenant_id=$1 AND o.company_id=$2 AND o.document_id=d.id),'sales_delivery',(SELECT to_jsonb(sd) || jsonb_build_object('currency_code',o.facts->>'currency_code','order_status',o.status) FROM finance_receivables_sales_deliveries sd LEFT JOIN finance_receivables_sales_orders o ON o.tenant_id=sd.tenant_id AND o.company_id=sd.company_id AND o.order_id=sd.order_id WHERE sd.tenant_id=$1 AND sd.company_id=$2 AND sd.document_id=d.id),'opening',EXISTS (SELECT 1 FROM finance_receivables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id),'id',d.id,'kind',d.kind,'status',d.status,'customer_id',d.customer_id,'currency_code',d.currency_code,'currency_minor_units',d.currency_minor_units,'functional_currency_code',d.functional_currency_code,'exchange_rate',d.exchange_rate,'issue_date',d.issue_date,'due_date',d.due_date,'description',d.description,'total',d.total,'functional_total',d.functional_total,'outstanding',CASE WHEN {REPLACED} THEN 0 WHEN d.kind IN ('invoice','opening_credit') AND d.status='issued' THEN finance_receivables_outstanding(d.id) ELSE NULL END,'functional_outstanding',CASE WHEN {REPLACED} THEN 0 WHEN d.kind IN ('invoice','opening_credit') AND d.status='issued' THEN finance_receivables_functional_outstanding(d.id) ELSE NULL END,'replaced',{REPLACED},'document_reference',d.document_reference,'party_code',d.party_code,'party_name',d.party_name){where_sql} ORDER BY {order} LIMIT $10 OFFSET $11");
+    let rows_sql = format!(
+        "SELECT jsonb_build_object('sales_order',(SELECT to_jsonb(o) FROM finance_receivables_sales_orders o WHERE o.tenant_id=$1 AND o.company_id=$2 AND o.document_id=d.id),'sales_delivery',(SELECT to_jsonb(sd) || jsonb_build_object('currency_code',o.facts->>'currency_code','order_status',o.status) FROM finance_receivables_sales_deliveries sd LEFT JOIN finance_receivables_sales_orders o ON o.tenant_id=sd.tenant_id AND o.company_id=sd.company_id AND o.order_id=sd.order_id WHERE sd.tenant_id=$1 AND sd.company_id=$2 AND sd.document_id=d.id),'sales_return',(SELECT to_jsonb(sr) || jsonb_build_object('currency_code',sr.facts->>'currency_code','order_status',o.status) FROM finance_receivables_sales_returns sr LEFT JOIN finance_receivables_sales_orders o ON o.tenant_id=sr.tenant_id AND o.company_id=sr.company_id AND o.order_id=sr.order_id WHERE sr.tenant_id=$1 AND sr.company_id=$2 AND sr.document_id=d.id),'opening',EXISTS (SELECT 1 FROM finance_receivables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id),'id',d.id,'kind',d.kind,'status',d.status,'customer_id',d.customer_id,'currency_code',d.currency_code,'currency_minor_units',d.currency_minor_units,'functional_currency_code',d.functional_currency_code,'exchange_rate',d.exchange_rate,'issue_date',d.issue_date,'due_date',d.due_date,'description',d.description,'total',d.total,'functional_total',d.functional_total,'outstanding',CASE WHEN {REPLACED} THEN 0 WHEN d.kind IN ('invoice','opening_credit') AND d.status='issued' THEN finance_receivables_outstanding(d.id) ELSE NULL END,'functional_outstanding',CASE WHEN {REPLACED} THEN 0 WHEN d.kind IN ('invoice','opening_credit') AND d.status='issued' THEN finance_receivables_functional_outstanding(d.id) ELSE NULL END,'replaced',{REPLACED},'document_reference',d.document_reference,'party_code',d.party_code,'party_name',d.party_name){where_sql} ORDER BY {order} LIMIT $10 OFFSET $11"
+    );
     let mut row_params = params.to_vec();
     row_params.push(&page_size);
     row_params.push(&offset);

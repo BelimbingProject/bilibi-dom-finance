@@ -142,3 +142,7 @@ path = "src/bin/contra-settlements.rs"
 [[bin]]
 name = "return-matching"
 path = "src/bin/return-matching.rs"
+
+[[bin]]
+name = "return-credit-notes"
+path = "src/bin/return-credit-notes.rs"
