@@ -137,3 +137,8 @@ path = "src/bin/inventory-accounting.rs"
 [[bin]]
 name = "contra-settlements"
 path = "src/bin/contra-settlements.rs"
+
+# Supply Chain PO receipt + purchase return -> Payables 3-way match and post-posting review proof.
+[[bin]]
+name = "return-matching"
+path = "src/bin/return-matching.rs"

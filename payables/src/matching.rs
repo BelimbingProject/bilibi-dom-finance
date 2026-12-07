@@ -21,13 +21,15 @@ pub const MATCH_EXCEPTION_CODES: [&str; 8] = [
 ];
 /// `pending` until first posted, `held` with unapproved exceptions,
 /// `exception_approved` once approved, `matched` when it posted within
-/// tolerance and `posted_with_exceptions` when it posted over approved ones.
-pub const MATCH_STATUSES: [&str; 5] = [
+/// tolerance, `posted_with_exceptions` when it posted over approved ones, and
+/// `review_needed` when a posted bill exceeds a later net received quantity.
+pub const MATCH_STATUSES: [&str; 6] = [
     "pending",
     "held",
     "exception_approved",
     "matched",
     "posted_with_exceptions",
+    "review_needed",
 ];
 /// The order statuses a bill is matched against; any other order is not open
 /// to billing.
@@ -187,7 +189,7 @@ fn check_price(line: &mut MatchLine, order: &orders::OrderLine) {
 }
 /// A tolerance is a percentage of the ordered figure or an amount in its
 /// unit; none means an exact match.
-fn allowance(tolerance: &Option<Tolerance>, base: Decimal) -> Decimal {
+pub(crate) fn allowance(tolerance: &Option<Tolerance>, base: Decimal) -> Decimal {
     match tolerance {
         None => Decimal::ZERO,
         Some(Tolerance {
@@ -343,6 +345,9 @@ pub(crate) fn status(document: &Document) -> Option<String> {
         || document.lines.iter().all(|l| l.order_line_id.is_none())
     {
         return None;
+    }
+    if document.match_reviews.iter().any(|r| r.status == "open") {
+        return Some("review_needed".into());
     }
     Some(
         match document.match_events.last() {

@@ -696,9 +696,11 @@ struct Corrects {
 #[derive(Template)]
 #[template(path = "bill_attention.html")]
 struct Attention {
+    review_needed: bool,
     approved: bool,
     has_match: bool,
     exceptions: Vec<ExceptionView>,
+    reviews: Vec<String>,
 }
 struct ExceptionView {
     line: i32,

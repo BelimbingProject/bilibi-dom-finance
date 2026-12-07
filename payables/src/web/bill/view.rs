@@ -585,28 +585,41 @@ impl Bill {
         })?))
     }
 
-    /// The hold the three-way match put on the bill, above everything else.
+    /// The hold or post-posting review the three-way match put on the bill,
+    /// above everything else.
     fn attention(&self, d: &Document) -> Result<Option<Html>> {
         if !matches!(
             d.match_status.as_deref(),
-            Some("held" | "exception_approved")
+            Some("held" | "exception_approved" | "review_needed")
         ) {
             return Ok(None);
         }
+        let review_needed = d.match_status.as_deref() == Some("review_needed");
         let last_match = f::last_match(d);
         Ok(Some(render(Attention {
+            review_needed,
             approved: d.match_status.as_deref() == Some("exception_approved"),
-            has_match: last_match.is_some(),
-            exceptions: last_match
-                .into_iter()
-                .flat_map(|e| &e.lines)
-                .flat_map(|l| {
-                    l.exceptions.iter().map(move |e| ExceptionView {
-                        line: l.line_number,
-                        code: e.code.clone(),
-                        detail: e.detail.clone(),
+            has_match: !review_needed && last_match.is_some(),
+            exceptions: if review_needed {
+                Vec::new()
+            } else {
+                last_match
+                    .into_iter()
+                    .flat_map(|e| &e.lines)
+                    .flat_map(|l| {
+                        l.exceptions.iter().map(move |e| ExceptionView {
+                            line: l.line_number,
+                            code: e.code.clone(),
+                            detail: e.detail.clone(),
+                        })
                     })
-                })
+                    .collect()
+            },
+            reviews: d
+                .match_reviews
+                .iter()
+                .filter(|r| r.status == "open")
+                .map(|r| r.reason.clone())
                 .collect(),
         })?))
     }
