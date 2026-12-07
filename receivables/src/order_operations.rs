@@ -1,4 +1,4 @@
-//! Reviewed AI and page contracts for copied Commerce orders and delivery invoicing.
+//! Reviewed AI and page contracts for copied Commerce orders, delivery invoicing, and return credit notes.
 use crate::{agent_operations::failure, Receivables, MANAGE_DOCUMENTS, MODULE, VIEW};
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,

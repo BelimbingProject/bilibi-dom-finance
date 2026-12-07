@@ -35,6 +35,6 @@ Use `opening.context`, `opening.stage` and `opening.import` ([opening guide](ope
 
 Read `document.get` and `write_off.accounts`; use `write_off.submit`, `write_off.approve`, `write_off.reject` and `write_off.reverse` (independent reviewer required). See [README.md](README.md#bad-debt-journals).
 
-## Commerce sales deliveries
+## Commerce sales deliveries and returns
 
-Read expected orders with `sales_order.list`, copied deliveries with `sales_delivery.list`, and held deliveries waiting for invoicing with `sales_delivery.page`. Retry a held delivery with `sales_delivery.invoice` (`sales_delivery_id`, optional `series_id`, `exchange_rate`, `rate_type`). Toggle automatic issuance in `setup.configure` (`auto_issue_delivery_invoices`).
+Read expected orders with `sales_order.list`, copied deliveries with `sales_delivery.list`, and held deliveries waiting for invoicing with `sales_delivery.page`. Retry a held delivery with `sales_delivery.invoice` (`sales_delivery_id`, optional `series_id`, `exchange_rate`, `rate_type`). Toggle automatic issuance in `setup.configure` (`auto_issue_delivery_invoices`). Read copied sales returns with `sales_return.list` and waiting returns with `sales_return.page`. Retry a held return with `sales_return.credit` (`sales_return_id`, optional `series_id`, `credited_document_id`, `exchange_rate`, `rate_type`); return credit notes remain drafts for review and issue.

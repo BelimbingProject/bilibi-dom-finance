@@ -407,8 +407,7 @@ impl Receivables {
             .iter()
             .map(|r| store::decode(r.get(0)))
             .collect::<bilibi_database::Result<_>>()?;
-        // Offer issued invoices per waiting return's order (plus any issued
-        // invoices for that customer) so staff can pick an invoice on Retry.
+        // Offer issued invoices per waiting return's order so staff can pick an invoice on Retry.
         let order_ids: Vec<i64> = rows.iter().map(|r| r.order_id).collect();
         let invoices = if order_ids.is_empty() {
             Vec::new()
