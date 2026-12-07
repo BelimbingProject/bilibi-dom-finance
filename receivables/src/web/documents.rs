@@ -4,6 +4,7 @@
 mod invoice_form;
 mod new_draft;
 mod orders;
+mod returns;
 mod rows;
 
 use super::opening::Opening;
@@ -41,6 +42,16 @@ static DELIVERY_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     }
     .shared()
     .expect("delivery invoice list")
+});
+static RETURN_SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
+    ListSpec {
+        param_prefix: "return_".into(),
+        page_sizes: vec![25],
+        omit_defaults: true,
+        ..ListSpec::default()
+    }
+    .shared()
+    .expect("return credit list")
 });
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
@@ -106,6 +117,12 @@ pub(super) struct Documents {
     delivery_total: u64,
     delivery_columns: ListColumns,
     delivery_errors: BTreeMap<i64, Errors>,
+    returns: Vec<crate::SalesReturn>,
+    return_list: ListState,
+    return_total: u64,
+    return_columns: ListColumns,
+    return_errors: BTreeMap<i64, Errors>,
+    return_invoices: Vec<returns::ReturnCandidateInvoice>,
     customers: Vec<Customer>,
     series: Vec<Series>,
     figures: f::Figures,
@@ -179,6 +196,24 @@ impl Documents {
             )
             .map_err(|_| Error::Internal)?,
             delivery_errors: BTreeMap::new(),
+            returns: vec![],
+            return_list: ListState::parse(query, RETURN_SPEC.clone())
+                .map_err(|_| Error::Invalid)?,
+            return_total: 0,
+            return_columns: ListColumns::mount(
+                "receivables-return-credits",
+                vec![
+                    BuiltinColumn::new("return_doc", "Return"),
+                    BuiltinColumn::new("order", "Order"),
+                    BuiltinColumn::new("currency", "Currency"),
+                    BuiltinColumn::new("date", "Received"),
+                    BuiltinColumn::new("reason", "What needs attention"),
+                    BuiltinColumn::new("action", ""),
+                ],
+            )
+            .map_err(|_| Error::Internal)?,
+            return_errors: BTreeMap::new(),
+            return_invoices: vec![],
             customers: vec![],
             series: vec![],
             figures: f::Figures::default(),
@@ -218,6 +253,7 @@ impl Documents {
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.load_page(db, scope).await?;
         self.load_deliveries(db, scope).await?;
+        self.load_returns(db, scope).await?;
         self.load_choices(db, scope).await
     }
 
@@ -559,6 +595,7 @@ impl Documents {
         })?;
         body.push(&content);
         body.push(&self.delivery_table()?);
+        body.push(&self.return_table()?);
         let modal = if let Some(opening) = &mut self.opening {
             Some(opening.body(db, scope).await?)
         } else if let Some(issuing) = &self.issuing {
@@ -593,7 +630,7 @@ impl Documents {
         // person into the next dialog or the next action.
         if !matches!(
             kind,
-            "clear-flash" | "grid" | "delivery_grid" | "draft_change"
+            "clear-flash" | "grid" | "delivery_grid" | "return_grid" | "draft_change"
         ) {
             self.flash.0 = None;
         }
@@ -603,9 +640,16 @@ impl Documents {
                     .invoice_delivery_event(db, scope, credential, v)
                     .await?;
             }
+            "credit_return" => {
+                redirect = self.credit_return_event(db, scope, credential, v).await?;
+            }
             "delivery_page" => {
                 self.delivery_list.put_page(v["page"].as_str());
                 self.load_deliveries(db, scope).await?;
+            }
+            "return_page" => {
+                self.return_list.put_page(v["page"].as_str());
+                self.load_returns(db, scope).await?;
             }
             "delivery_filter" => {
                 self.delivery_list.apply_filters(
@@ -613,6 +657,13 @@ impl Documents {
                         .map_err(bilibi_database::Error::refused)?,
                 );
                 self.load_deliveries(db, scope).await?;
+            }
+            "return_filter" => {
+                self.return_list.apply_filters(
+                    &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?,
+                );
+                self.load_returns(db, scope).await?;
             }
             "clear-flash" => self.flash.dismiss(v),
             "filter" => {
@@ -628,6 +679,12 @@ impl Documents {
             }
             "delivery_grid" => {
                 self.delivery_columns.handle(
+                    &params::string_values_checked(v, params::FIELD_LIMIT)
+                        .map_err(bilibi_database::Error::refused)?,
+                );
+            }
+            "return_grid" => {
+                self.return_columns.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );
@@ -664,6 +721,7 @@ impl Documents {
             query: {
                 let mut query = self.list.to_params();
                 query.extend(self.delivery_list.to_params());
+                query.extend(self.return_list.to_params());
                 query
             },
             redirect,
@@ -718,8 +776,11 @@ impl LiveState<Scope, Error> for Documents {
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                     self.delivery_list = ListState::parse(values, DELIVERY_SPEC.clone())
                         .map_err(|_| Error::Invalid)?;
+                    self.return_list = ListState::parse(values, RETURN_SPEC.clone())
+                        .map_err(|_| Error::Invalid)?;
                     self.load_page(r.db, r.scope).await?;
                     self.load_deliveries(r.db, r.scope).await?;
+                    self.load_returns(r.db, r.scope).await?;
                 }
                 LiveInput::Event(_) => {}
             }

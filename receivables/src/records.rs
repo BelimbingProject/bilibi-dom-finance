@@ -104,6 +104,8 @@ pub struct Document {
     #[serde(default)]
     pub sales_delivery: Option<crate::SalesDelivery>,
     #[serde(default)]
+    pub sales_return: Option<crate::SalesReturn>,
+    #[serde(default)]
     pub settlements: Vec<serde_json::Value>,
     #[serde(default)]
     pub opening: Option<serde_json::Value>,
@@ -190,6 +192,8 @@ pub(crate) struct DocumentPageRow {
     pub sales_order: Option<crate::SalesOrder>,
     #[serde(default)]
     pub sales_delivery: Option<crate::SalesDelivery>,
+    #[serde(default)]
+    pub sales_return: Option<crate::SalesReturn>,
     pub opening: bool,
     pub id: i64,
     pub kind: String,

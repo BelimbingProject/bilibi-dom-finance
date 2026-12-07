@@ -279,6 +279,7 @@ impl Subscribe for Orders {
         changes: &[bilibi_database::Change],
     ) -> Option<bilibi_events::Handoff> {
         crate::deliveries::handoff_ready_delivery(changes)
+            .or_else(|| crate::returns::handoff_ready_return(changes))
     }
 }
 
@@ -468,6 +469,141 @@ impl InvoiceOrders {
                     store::save(
                         sql,
                         crate::deliveries::DELIVERIES,
+                        tenant,
+                        company,
+                        Some(old),
+                        after,
+                        &mut changes,
+                    )
+                    .await?;
+                    Ok(((), changes))
+                })
+            })
+            .await?;
+            tx.commit().await?;
+        }
+        let _ = client;
+        self.sweep_returns(db, execution, scope, capability).await?;
+        Ok(())
+    }
+}
+
+impl InvoiceOrders {
+    async fn sweep_returns(
+        &self,
+        db: &mut Db,
+        execution: &Execution,
+        scope: &Scope,
+        capability: &str,
+    ) -> Result<()> {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let owner = &self.receivables;
+        let rows = {
+            let fence = execution
+                .begin(&mut *client, "finance.receivables.order_return_sweep")
+                .await?;
+            let rows = fence
+                .sql()
+                .query(
+                    "SELECT r.id, r.company_id FROM finance_receivables_sales_returns r \
+                     JOIN companies c ON c.tenant_id=r.tenant_id AND c.id=r.company_id \
+                       AND c.deleted_at IS NULL AND c.status<>'archived' \
+                     WHERE r.tenant_id=$1 AND r.status='received' AND r.document_id IS NULL \
+                       AND r.waiting_reason <> 'Waiting for all return lines.' \
+                       AND (SELECT count(*) FROM finance_receivables_sales_return_parts p \
+                            WHERE p.tenant_id=r.tenant_id AND p.company_id=r.company_id \
+                              AND p.sales_return_id=r.id) = r.part_count \
+                     ORDER BY r.attempted_at NULLS FIRST, r.id LIMIT 100",
+                    &[&scope.tenant()],
+                )
+                .await
+                .map_err(Error::from)?;
+            fence.commit().await?;
+            rows
+        };
+        for row in rows {
+            let id: i64 = row.get(0);
+            let company: i64 = row.get(1);
+            let mut tx = match owner
+                .write(
+                    &mut *client,
+                    scope,
+                    company,
+                    capability,
+                    "finance.receivables.queue_return_credit",
+                )
+                .await
+            {
+                Ok(tx) => tx,
+                Err(R::CompanyArchived | R::CompanyNotFound | R::Unauthorized) => continue,
+                Err(e) => return Err(e),
+            };
+            execution.fence(tx.sql()).await?;
+            let old = store::find(
+                tx.sql(),
+                crate::returns::RETURNS,
+                scope.tenant(),
+                company,
+                Some(id),
+            )
+            .await?
+            .ok_or(Error::NotFound)?;
+            if old["document_id"].is_number()
+                || old["status"] != "received"
+                || old["waiting_reason"] == "Waiting for all return lines."
+            {
+                continue;
+            }
+            let part_count = old["part_count"].as_i64().ok_or(Error::Internal)?;
+            let arrived_parts: i64 = tx
+                .sql()
+                .query_one(
+                    "SELECT count(*) FROM finance_receivables_sales_return_parts \
+                     WHERE tenant_id=$1 AND company_id=$2 AND sales_return_id=$3",
+                    &[&scope.tenant(), &company, &id],
+                )
+                .await
+                .map_err(Error::from)?
+                .get(0);
+            if arrived_parts != part_count {
+                continue;
+            }
+            if let Some(job) = old["job_id"].as_i64() {
+                match bilibi_queue::lookup(tx.sql(), scope.tenant(), job).await {
+                    Ok(state) if !state.state.terminal() => continue,
+                    Ok(_) | Err(Error::NotFound) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let system = SystemScope::rehydrate(tx.sql(), scope.tenant(), Some(PRINCIPAL)).await?;
+            let job = self
+                .queue
+                .enqueue_system_within(
+                    &mut tx,
+                    &system,
+                    crate::returns::RETURN_WORKER,
+                    json!({"company_id": company, "sales_return_id": id}),
+                )
+                .await?;
+            let tenant = scope.tenant();
+            let stamp: String = tx
+                .sql()
+                .query_one(
+                    "SELECT to_char(timezone('UTC',clock_timestamp()),'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
+                    &[],
+                )
+                .await
+                .map_err(Error::from)?
+                .get(0);
+            tx.mutate(move |sql| {
+                Box::pin(async move {
+                    let mut after = old.clone();
+                    after["job_id"] = json!(job.id());
+                    after["attempted_at"] = json!(stamp);
+                    let mut changes = Vec::new();
+                    store::save(
+                        sql,
+                        crate::returns::RETURNS,
                         tenant,
                         company,
                         Some(old),

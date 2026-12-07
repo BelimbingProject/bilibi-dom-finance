@@ -123,8 +123,14 @@ impl Document {
         );
         let mut summary = self.summary_card(&d, status, owed, &display, &people)?;
         if let Some(status) = self.mail_status.as_deref() {
-            let words = match status { "queued" => "Invoice email is queued.", "sent" => "Invoice email was sent.",
-                "failed" => "The invoice email could not be sent. Try again.", _ => "Delivery could not be confirmed. Check with the recipient before sending again." };
+            let words = match status {
+                "queued" => "Invoice email is queued.",
+                "sent" => "Invoice email was sent.",
+                "failed" => "The invoice email could not be sent. Try again.",
+                _ => {
+                    "Delivery could not be confirmed. Check with the recipient before sending again."
+                }
+            };
             summary.push(&render(Card {
                 id: "invoice-mail-status",
                 body: Html::text(words),
@@ -458,6 +464,9 @@ impl Document {
             if delivery.order_status.as_deref() == Some("cancelled") {
                 items.push(f::fact("Order status", "Cancelled — review this invoice."));
             }
+        } else if let Some(ret) = &d.sales_return {
+            items.push(f::fact("Sales order", &ret.order_number));
+            items.push(f::fact("Sales return", &ret.return_number));
         }
         if self.draft() {
             let mut field = f::inline(
