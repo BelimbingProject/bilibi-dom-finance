@@ -6,6 +6,7 @@ use crate::periods::Cycle;
 use crate::store::{self, Table};
 use crate::*;
 use bilibi_database::Db;
+use bilibi_party_ids::OrganisationId;
 use serde_json::json;
 
 /// One version of the registration: its registration numbers (at least one,
@@ -140,6 +141,9 @@ pub(crate) async fn governing(
     .pop())
 }
 
+/// The numbers a document prints. They are public (every invoice carries
+/// them), so whoever works in the company reads them, with no permission over
+/// invoicing or the returns.
 struct PrintRegistration;
 
 impl bilibi_finance_ledger::SstRegistration for PrintRegistration {
@@ -151,13 +155,13 @@ impl bilibi_finance_ledger::SstRegistration for PrintRegistration {
         date: Date,
     ) -> bilibi_finance_ledger::FiscalFuture<'a, bilibi_finance_ledger::SstNumbers> {
         Box::pin(async move {
-            bilibi_company::authorize_work_target(
-                client,
-                scope,
-                company,
-                bilibi_finance_receivables::ISSUE,
-            )
-            .await?;
+            let organisation =
+                OrganisationId::new(company).map_err(|_| bilibi_database::Error::NotFound)?;
+            if scope.principal().is_none()
+                && !bilibi_tenancy::reaches_work_company(client, scope, organisation).await?
+            {
+                return Err(bilibi_database::Error::Forbidden);
+            }
             let registration = match client.transaction() {
                 Some(sql) => governing(sql, scope.tenant(), company, date).await?,
                 None => {
