@@ -1,7 +1,7 @@
 //! Agent contracts for consolidation groups. A page and an agent call the same
 //! operations: reads list or get a group, and writes preview their facts on the
 //! plan's transaction before committing there.
-use crate::groups::{clean_group, clean_share};
+use crate::groups::{clean_group, clean_terms};
 use crate::store;
 use crate::{
     invalid, Consolidation, ConsolidationError, MemberChange, MemberMethod, NewGroup, NewMember,
@@ -171,7 +171,7 @@ fn member_add_schema() -> Value {
         "group_id": {"type": "integer", "minimum": 1},
         "company_id": {"type": "integer", "minimum": 1},
         "method": {"type": "string", "enum": ["full", "equity"]},
-        "share": {"type": "string", "description": "Ownership percentage, above 0 and at most 100"},
+        "share": {"type": "string", "description": "Ownership percentage, above 0 and at most 100; exactly 100 for full"},
         "effective_from": {"type": "string", "format": "date"},
         "adjustment": {"type": "boolean"}
     }})
@@ -304,7 +304,8 @@ impl WriteHandler for AddMember {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let input = member_input(input).map_err(failure)?;
-            let share = clean_share(input.share).map_err(failure)?;
+            let share =
+                clean_terms(input.method, input.share, input.adjustment).map_err(failure)?;
             let conn = preview_connection(client).await?;
             authorize_manage(conn, scope).await?;
             if store::group(conn, scope.tenant(), input.group_id)
@@ -395,8 +396,10 @@ impl WriteHandler for ChangeMember {
                 .await
                 .map_err(failure)?
                 .ok_or_else(|| failure(ConsolidationError::NotFound))?;
-            let share = clean_share(change.share.unwrap_or(old.share)).map_err(failure)?;
+            let method = change.method.unwrap_or(old.method);
             let adjustment = change.adjustment.unwrap_or(old.adjustment);
+            let share = clean_terms(method, change.share.unwrap_or(old.share), adjustment)
+                .map_err(failure)?;
             if adjustment && !old.adjustment {
                 if let Some(company) =
                     store::adjustment_company(conn, old.group_id, Some(member_id))
@@ -413,7 +416,7 @@ impl WriteHandler for ChangeMember {
             }
             Ok(json!({"changes": {
                 "member_id": member_id,
-                "method": change.method.unwrap_or(old.method).as_str(),
+                "method": method.as_str(),
                 "share": store::share_text(share),
                 "effective_from": change.effective_from.map(|date| date.to_string())
                     .unwrap_or_else(|| old.effective_from.clone()),

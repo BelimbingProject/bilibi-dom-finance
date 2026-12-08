@@ -18,10 +18,10 @@ Module ID: `finance/consolidation`, crate `bilibi-finance-consolidation`. The mo
 | --- | --- |
 | Group | The reporting unit: `name` is the group's own name, `parent_label` is the top of its reporting tree (for example `SBG CONSO`). |
 | Member | A company of the tenant consolidated into the group. |
-| Method | `full` adds the company's figures at its share; `equity` brings an associate in through share of results. |
-| Share | A percentage above 0 and at most 100, stored to four decimal places. A wholly owned company is 100. |
+| Method | `full` adds all of the company's figures; `equity` brings an associate in through share of results. |
+| Share | A percentage stored to four decimal places: exactly 100 for `full`, above 0 and at most 100 for `equity`. |
 | Effective from | The date the company joins the group. Later slices use it to decide membership for a period. |
-| Adjustment company | One member at most, flagged as the company that holds eliminations and group adjustments. It is an ordinary member with its own share and method. |
+| Adjustment company | One member at most, flagged as the company that holds eliminations and group adjustments. It is always fully consolidated. |
 
 All member companies must belong to the group's tenant; the database enforces it with a foreign key to `companies (tenant_id, id)`, and one company appears once in a group. Removing a member deletes its row; the audit trail keeps the change.
 

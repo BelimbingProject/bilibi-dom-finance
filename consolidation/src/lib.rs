@@ -107,7 +107,7 @@ pub(crate) fn access(error: Error) -> ConsolidationError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberMethod {
-    /// Full consolidation: the member's figures are added at `share`.
+    /// Full consolidation: all of the member's figures are added; `share` is 100.
     Full,
     /// Equity accounting: an associate enters through share of results.
     Equity,

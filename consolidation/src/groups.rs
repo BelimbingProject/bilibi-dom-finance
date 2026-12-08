@@ -4,7 +4,7 @@
 use crate::store::{self, MemberRow};
 use crate::{
     date_text, invalid, CompanyChoice, Consolidation, ConsolidationError, Groups, Member,
-    MemberChange, NewGroup, NewMember, Result,
+    MemberChange, MemberMethod, NewGroup, NewMember, Result,
 };
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_finance_ledger::FieldError;
@@ -66,9 +66,26 @@ pub(crate) fn clean_group(input: &NewGroup) -> Result<NewGroup> {
     })
 }
 
-/// A share the database accepts, or its field refusal.
-pub(crate) fn clean_share(value: Decimal) -> Result<Decimal> {
-    share(value).map_err(|error| ConsolidationError::Invalid(vec![error]))
+/// The share of member terms the database accepts, or the field's refusal.
+pub(crate) fn clean_terms(
+    method: MemberMethod,
+    value: Decimal,
+    adjustment: bool,
+) -> Result<Decimal> {
+    let value = share(value).map_err(|error| ConsolidationError::Invalid(vec![error]))?;
+    if method == MemberMethod::Full && value != Decimal::ONE_HUNDRED {
+        return Err(invalid(
+            "share",
+            "Full consolidation needs a share of 100. Enter 100 as the share, or choose equity accounting.",
+        ));
+    }
+    if adjustment && method != MemberMethod::Full {
+        return Err(invalid(
+            "adjustment",
+            "The adjustment company must be fully consolidated. Choose full consolidation, or turn Adjustment company off.",
+        ));
+    }
+    Ok(value)
 }
 
 impl Consolidation {
@@ -228,7 +245,7 @@ impl Consolidation {
         {
             return Err(invalid("company_id", "Choose a company of this tenant."));
         }
-        let share = clean_share(input.share)?;
+        let share = clean_terms(input.method, input.share, input.adjustment)?;
         if store::member_company_taken(tx.sql(), input.group_id, input.company_id, None).await? {
             return Err(invalid(
                 "company_id",
@@ -328,12 +345,12 @@ impl Consolidation {
         // member the adjustment company.
         store::lock_group(tx.sql(), tenant, old.group_id).await?;
         let method = change.method.unwrap_or(old.method);
-        let share = clean_share(change.share.unwrap_or(old.share))?;
+        let adjustment = change.adjustment.unwrap_or(old.adjustment);
+        let share = clean_terms(method, change.share.unwrap_or(old.share), adjustment)?;
         let effective_from = change
             .effective_from
             .map(date_text)
             .unwrap_or_else(|| old.effective_from.clone());
-        let adjustment = change.adjustment.unwrap_or(old.adjustment);
         if adjustment && !old.adjustment {
             if let Some(company) =
                 store::adjustment_company(tx.sql(), old.group_id, Some(member_id)).await?

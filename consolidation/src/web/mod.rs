@@ -167,12 +167,8 @@ fn render(template: impl askama::Template) -> Result<Html, Error> {
     Html::render(&template).map_err(|_| Error::Internal)
 }
 
-fn posted<'a>(payload: &'a Value, form: &str, key: &str) -> Option<&'a Value> {
-    payload.get(format!("{form}[{key}]"))
-}
-
 fn posted_text(payload: &Value, form: &str, key: &str) -> Option<String> {
-    match posted(payload, form, key) {
+    match payload.get(format!("{form}[{key}]")) {
         Some(Value::String(text)) => Some(text.clone()),
         Some(Value::Bool(value)) => Some(value.to_string()),
         Some(Value::Array(items)) => items
@@ -270,10 +266,8 @@ impl Screen {
         if let Some(value) = posted_text(payload, "member", "effective_from") {
             self.draft.effective_from = value;
         }
-        if let Some(value) = posted(payload, "member", "adjustment") {
-            self.draft.adjustment = matches!(value, Value::Bool(true))
-                || value.as_str() == Some("true")
-                || value.as_str() == Some("on");
+        if let Some(value) = posted_text(payload, "member", "adjustment") {
+            self.draft.adjustment = value == "true" || value == "on";
         }
     }
 
@@ -474,7 +468,6 @@ impl Screen {
         else {
             return;
         };
-        let key = format!("member-{member_id}-adjustment");
         match self
             .pages
             .submit(
@@ -487,8 +480,15 @@ impl Screen {
             )
             .await
         {
-            Ok(_) => self.statuses.put(key, CommitStatus::Saved),
-            Err(error) => self.note_inline(key, error),
+            Ok(_) => {}
+            Err(ConsolidationError::Invalid(fields)) => {
+                self.alert = fields
+                    .into_iter()
+                    .map(|field| field.message)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+            }
+            Err(error) => self.note_dialog(error),
         }
     }
 

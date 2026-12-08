@@ -380,14 +380,14 @@ impl Screen {
                         .into_iter()
                         .collect(),
                 )
-                .hint("Full consolidation adds the company's figures at its share; equity accounting brings an associate in through share of results."),
+                .hint("Full consolidation adds all of the company's figures, so its share is 100; equity accounting brings an associate in through share of results."),
         )?);
         fields.push(&render(
             Field::in_form("member", "share")
                 .kind(InputKind::Number)
                 .label("Ownership share (%) *")
                 .value(&self.draft.share)
-                .hint("Above 0 and at most 100, with up to 4 decimal places. A wholly owned company is 100.")
+                .hint("100 for full consolidation. For an associate, above 0 and at most 100, with up to 4 decimal places.")
                 .errors(
                     self.field_errors
                         .get("share")
@@ -415,7 +415,7 @@ impl Screen {
                 .kind(InputKind::Switch)
                 .label("Adjustment company")
                 .value(if self.draft.adjustment { "true" } else { "false" })
-                .hint("The member that holds eliminations and group adjustments. A group has at most one.")
+                .hint("The fully consolidated member that holds eliminations and group adjustments. A group has at most one.")
                 .errors(
                     self.field_errors
                         .get("adjustment")

@@ -210,7 +210,32 @@ async fn main() -> Outcome<()> {
     .await?;
     assert_eq!(removed["result"]["removed"]["id"], extra["id"]);
 
-    println!("== 5. The page renders and opens its dialogs for that person");
+    println!("== 5. Full below 100 and an equity adjustment company are refused");
+    for (key, input) in [
+        (
+            ADD_MEMBER,
+            json!({"group_id": group, "company_id": 12, "method": "full", "share": "60",
+                "effective_from": "2026-10-01"}),
+        ),
+        (
+            ADD_MEMBER,
+            json!({"group_id": group, "company_id": 12, "method": "equity", "share": "30",
+                "effective_from": "2026-10-01", "adjustment": true}),
+        ),
+        (
+            CHANGE_MEMBER,
+            json!({"member_id": associate["id"], "method": "full"}),
+        ),
+        (
+            CHANGE_MEMBER,
+            json!({"member_id": adjustment["id"], "method": "equity"}),
+        ),
+    ] {
+        let refused = commit_write_operation(db, services, &member, key, &input).await;
+        assert!(refused.is_err(), "{key} {input} was accepted: {refused:?}");
+    }
+
+    println!("== 6. The page renders and opens its dialogs for that person");
     let pages = services.get::<PageService<Scope, Error>>(PAGES)?;
     let mut page = pages
         .0
