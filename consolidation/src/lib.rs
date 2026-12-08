@@ -10,11 +10,12 @@
 //! read `finance.consolidation.group.get` and `finance.consolidation.elimination.list`.
 //!
 //! Every call authorizes its capability for the scope's actor when it runs:
-//! `finance.consolidation.view` to read and `finance.consolidation.manage` to
-//! write. A write opens an audited [`MutationBoundary`] transaction carrying the
-//! scope's mutation context and locks the group or member row it changes. No
-//! company lock applies, because no company owns the record; member companies
-//! are proved to belong to the same tenant in that transaction.
+//! `finance.consolidation.view` to read, `finance.consolidation.manage` to
+//! write, and `finance.consolidation.approve` to post, discard or reverse an
+//! entry. A write opens an audited [`MutationBoundary`] transaction carrying the
+//! scope's mutation context and locks the rows it changes. No company lock
+//! applies, because no company owns the record; member companies are proved to
+//! belong to the same tenant in that transaction.
 mod agent_eliminations;
 mod agent_operations;
 mod contributions;
