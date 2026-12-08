@@ -156,7 +156,7 @@ pub struct Member {
     pub company_name: String,
     pub company_archived: bool,
     pub method: MemberMethod,
-    /// A percentage, 0 to 100, written as a decimal string ("100", "37.5").
+    /// A percentage above 0 and at most 100, as a decimal string ("100", "37.5").
     pub share: String,
     pub adjustment: bool,
 }
