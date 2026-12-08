@@ -126,7 +126,7 @@ pub struct Withdrawal {
 }
 
 /// What adds an adjustment: a `box_key` the form lets a preparer adjust,
-/// `taxable_amount` and `tax_amount` as written (non-negative, in the book's
+/// `taxable_amount` and `tax_amount` as written (signed, in the book's
 /// minor units; a column the box does not take left out or zero), a
 /// `description` and an optional `reference`.
 #[derive(Clone, Debug, Default)]
