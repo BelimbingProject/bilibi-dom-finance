@@ -235,6 +235,13 @@ they govern this code and are not copied here.
   so it reproduces. Tie a control account out with
   `account_totals_by_owner`: a row of another owner is a difference to show,
   never to net away.
+- Report comparatives (fiscal-year relative `BASE-n` columns, YTD, prior-year
+  totals and year-ends, difference, percent and months-elapsed average) go
+  through `reports/src/comparatives.rs` and the Comparatives view of the
+  Reports page, never a second report engine or fiscal math of a page's own:
+  a column is a `ColumnSpec`, saved layouts live in
+  `finance.reports.comparative_layouts`, and the built-in patterns are the
+  Management Reporter patterns SBG uses (`reports/README.md#fiscal-comparatives-and-saved-column-layouts`).
 - Show a profit and loss, balance sheet, cash position, overview or a
   figure's entries through `Reports` (`reports/src/lib.rs`), never by
   arranging `account_totals` yourself: the facade reads every column at one

@@ -109,6 +109,26 @@ Only dimensions tagged on the ledger's own lines are read; item, customer, worke
 
 `previous_year` compares corresponding dates in the previous calendar year, preserving full calendar months across leap years. `previous_period` gives a period of whole calendar months the same number of whole months before it (a quarter compares with the previous quarter, a year with the previous year) and any other period the same number of days before it.
 
+## Fiscal comparatives and saved column layouts
+
+The **Comparatives** view of Reports (`/finance/reports?view=comparatives`) lays the ordinary profit and loss or balance sheet out with a column layout instead of the two comparison columns. It is a column layer over the existing sections, not a second report engine: the same `finance.reports.sections` arrange the accounts, and every ledger column is one aggregate read at the page's entry cutoff.
+
+The period filter's **end date is the anchor**: its fiscal year is `BASE` and its month is the elapsed month. A column names a fiscal offset (`BASE`, `BASE-1`, ...), a period within that fiscal year (`1` to `12`, a range like `1-3`, `ytd` for months 1 to the anchor's month, or `full`), and a mode: `periodic` (the movement in those months) or `ytd` (the year-to-date figure through the last month; on a balance sheet a year-to-date column is the balance as of its last day). The fiscal year comes from the company's own fiscal years, so a July-June company gets July-June columns and a calendar-year company gets January-December ones. A column whose fiscal year is not defined is refused, naming the column.
+
+Calculated columns follow the columns they name (positions count from 1 and must be earlier):
+
+- `difference` (`left`, `right`): `left - right`.
+- `percent` (`left`, `right`): `(left - right) / right`, shown with a percent sign to two decimal places. A zero base shows zero.
+- `average` (`source`, optional `months` 1-12): `source / months`, where the months are the anchor's elapsed months when not given. It is how a year-to-date figure becomes a monthly average, and a prior-year total becomes its monthly average with `months: 12`.
+
+A layout holds 1 to 64 columns, at most 32 of them ledger columns. The built-in patterns reproduce the Management Reporter patterns SBG uses most: **Monthly P&L with prior year** (12 monthly columns, year to date, prior fiscal year total, difference and percent), **Month against the month before**, **Average month**, **Monthly balance sheet with prior year-end** (12 month-end balances, prior year-end, difference and percent) and **Balance sheet against the year before**. Choosing a pattern needs nothing saved.
+
+**Save column layout** keeps the current columns under a name for the company (1 to 100 characters; saving the same name replaces it, never duplicates it), so the same report runs each month. Saved layouts live in the `finance.reports.comparative_layouts` setting (Base Settings, tenant or company scope, at most 64 layouts), written only through `finance.reports.comparative_layout.save` with `finance.ledger.accounts.manage`; reading them needs `finance.ledger.view`. The shared contracts are `finance.reports.comparatives.get` (give `columns` or a saved `layout`), `finance.reports.comparative_layout.list` and `finance.reports.comparative_layout.save`.
+
+The column headings say what each column is: a month ("July 2026"), a year-to-date column ("YTD December 2026"), a prior-year column with its offset ("1 Jul 2025 – 30 Jun 2026 (BASE-1)"), a balance ("As of 30 Jun 2026 (BASE-1)") and a calculated column ("G − H", "G ÷ H − 1", "G ÷ 6"). Each ledger column's figure links to the entries behind it; a calculated column does not. Print, Save a copy and Export spreadsheet keep the same columns and headings. The issue-snapshot action is not offered on a comparative view.
+
+Not yet covered: a budget book column, ratio rows, consolidated group columns, quarterly comparison, a ten-year trend and a USD reporting-currency column. They are separate slices; see the module guide for the group and members already built.
+
 ## Live updates
 
 `subscribe` relays the ledger's posting notices, which PostgreSQL delivers only when the posting transaction commits. A notice carries no figures; the reader reads again through this facade, and on `PostingEvent::Refresh` (notices may have been missed) reads again as well.

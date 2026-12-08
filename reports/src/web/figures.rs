@@ -256,7 +256,7 @@ fn overview(
             .columns
             .iter()
             .enumerate()
-            .map(|(i, c)| (format!("v{i}"), column_label(c, &r.header, display))),
+            .map(|(i, c)| (format!("v{i}"), column_label(c, &r.header, display, i))),
     );
     labels.push(("change".into(), "Change".into()));
     let table = table(
@@ -322,8 +322,27 @@ fn sections(
                 })?,
             );
             for (i, value) in a.amounts.iter().enumerate() {
+                if let Column::Calculated(calculated) = h.columns[i] {
+                    let shown = if calculated.percent() {
+                        format!(
+                            "{}%",
+                            Money::display_decimal(
+                                value.amount(),
+                                bilibi_finance_ledger::MinorUnits::new(2),
+                            )
+                        )
+                    } else {
+                        amount(*value, h.minor_units)
+                    };
+                    row = row.slot(
+                        &format!("v{i}"),
+                        text(&format!("{dom_id}-{i}"), &shown, false)?,
+                    );
+                    continue;
+                }
                 let mut q = HashMap::from([("through".into(), h.through_entry_number.to_string())]);
                 match h.columns[i] {
+                    Column::Calculated(_) => {}
                     Column::Period { from, to } => {
                         q.insert("from".into(), from.to_string());
                         q.insert("to".into(), to.to_string());
@@ -472,7 +491,7 @@ pub(super) fn statement(
             h.columns
                 .iter()
                 .enumerate()
-                .map(|(i, c)| (format!("v{i}"), column_label(c, h, display))),
+                .map(|(i, c)| (format!("v{i}"), column_label(c, h, display, i))),
         );
         // A breakdown has a column per value, so its arrangement is its own.
         let key = h
@@ -614,7 +633,14 @@ pub(super) fn view_words(view: &bilibi_finance_ledger::ViewSummary) -> String {
     parts.join("; ")
 }
 
-fn column_label(c: &Column, h: &Header, display: &DisplayContext) -> String {
+fn column_label(c: &Column, h: &Header, display: &DisplayContext, index: usize) -> String {
+    if let Some(label) = h
+        .comparative
+        .as_ref()
+        .and_then(|note| note.labels.get(index))
+    {
+        return label.clone();
+    }
     if let Column::Period { .. } = c {
         // The first column of a breakdown is what the others add up to.
         if h.dimensions.as_ref().is_some_and(|d| !d.columns.is_empty()) {
@@ -640,6 +666,7 @@ fn column_label(c: &Column, h: &Header, display: &DisplayContext) -> String {
         Column::AsOf { as_of } => {
             format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
         }
+        Column::Calculated(calculated) => calculated.label(),
     }
 }
 pub(super) fn amount(m: Money, u: MinorUnits) -> String {

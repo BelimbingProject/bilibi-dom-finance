@@ -35,6 +35,8 @@ mod auditor_pack;
 mod cash_flow;
 mod cash_flow_engine;
 mod cash_flow_evidence;
+mod comparative_operations;
+mod comparatives;
 mod configuration;
 mod contributions;
 mod controls;
@@ -63,7 +65,12 @@ pub use cash_flow::{
     AccountCashFlowClassification, CashFlow, CashFlowAmbiguousEntry, CashFlowClassification,
     CashFlowDifference, CashFlowDirection, CashFlowRow,
 };
-pub use configuration::{CASH_FLOW_CLASSIFICATIONS, SECTIONS};
+pub use comparatives::{
+    default_layout, pattern, patterns, resolve_layout, AverageColumn, ColumnSpec, ComparativeKind,
+    ComparativeLayout, ComparativeNote, ComparativeRequest, ComparativeStatement, Mode,
+    ReferencePair,
+};
+pub use configuration::{CASH_FLOW_CLASSIFICATIONS, COMPARATIVE_LAYOUTS, SECTIONS};
 pub use contributions::{CAPABILITIES, EXPORT, ISSUE, SIGN_OFF};
 pub use equity::{ChangesInEquity, EquityAccountMovement, EquityClosingTie};
 pub use issued::{EvidencePage, IssuedReport};
@@ -132,7 +139,7 @@ inventory::submit! {
                 fixed_assets: services.get(bilibi_finance_fixed_assets::SERVICE)?,
                 revaluation: services.get(bilibi_finance_revaluation::SERVICE)?,
             },
-        }); agent_operations::bind(reports.clone())?; statement_operations::bind(reports.clone())?; Ok(reports) } }, Service { id: "finance/reports.pages", factory: |services| {
+        }); agent_operations::bind(reports.clone())?; statement_operations::bind(reports.clone())?; comparative_operations::bind(reports.clone())?; Ok(reports) } }, Service { id: "finance/reports.pages", factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
                 reports: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
@@ -275,6 +282,54 @@ pub enum Column {
         to: Date,
         slot: usize,
     },
+    /// A calculated column of a comparative report (a difference, a percent
+    /// change or an average): it has no date window of its own.
+    Calculated(CalculatedColumn),
+}
+
+/// A calculated column of a comparative layout, naming the columns it uses
+/// (0-based positions). Its label is derived, so the column stays `Copy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CalculatedColumn {
+    Difference { left: u8, right: u8 },
+    Percent { left: u8, right: u8 },
+    Average { source: u8, months: u8 },
+}
+
+impl CalculatedColumn {
+    /// The column's heading: `A − B`, `A ÷ B − 1` or `A ÷ 12`.
+    pub fn label(self) -> String {
+        match self {
+            Self::Difference { left, right } => {
+                format!("{} − {}", Self::letter(left), Self::letter(right))
+            }
+            Self::Percent { left, right } => {
+                format!("{} ÷ {} − 1", Self::letter(left), Self::letter(right))
+            }
+            Self::Average { source, months } => {
+                format!("{} ÷ {months}", Self::letter(source))
+            }
+        }
+    }
+    /// Whether its figures are percentages.
+    pub fn percent(self) -> bool {
+        matches!(self, Self::Percent { .. })
+    }
+    /// A column position as a spreadsheet letter (A, B, ..., Z, AA, ...).
+    pub fn letter(index: u8) -> String {
+        let mut index = usize::from(index);
+        let mut letters = Vec::new();
+        loop {
+            letters.push(b'A' + (index % 26) as u8);
+            if index < 26 {
+                break;
+            }
+            index = index / 26 - 1;
+        }
+        letters.reverse();
+        String::from_utf8(letters).unwrap_or_default()
+    }
 }
 
 /// What every report names: the company, its book's currency, the last entry
@@ -292,6 +347,10 @@ pub struct Header {
     /// Absent when no dimension was used, so such a report reads as before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<DimensionNote>,
+    /// The comparative layout's name and the heading of each column, when the
+    /// columns came from a comparative layout. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comparative: Option<ComparativeNote>,
 }
 
 /// The dimension view of a report: see [`Header::dimensions`].
@@ -442,6 +501,7 @@ impl Read {
             through_entry_number: self.through_entry_number,
             columns,
             dimensions: self.dimensions.clone(),
+            comparative: None,
         }
     }
     /// One report's sections, each account's section and the unmatched codes.

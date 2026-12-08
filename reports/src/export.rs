@@ -5,6 +5,7 @@ use bilibi_artifacts::{HtmlFuture, HtmlOwner, Operation, Owner, Reference};
 use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_datetime::DisplayContext;
+use bilibi_finance_ledger::MinorUnits;
 use bilibi_locale::Locales;
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{ProofFuture, Scope};
@@ -36,14 +37,28 @@ struct Sheet {
     headers: Vec<String>,
     rows: Vec<Vec<String>>,
     pdf_rows: Vec<Vec<String>>,
+    /// Which columns are percentages (a comparative layout's calculated ones).
+    percent: Vec<bool>,
     /// What the figures were narrowed to and split by, when they were.
     note: String,
 }
 impl Sheet {
     fn new(title: &str, h: &Header, display: &DisplayContext) -> Self {
         let mut headers = vec!["Account".into()];
+        let percent: Vec<bool> = h
+            .columns
+            .iter()
+            .map(|column| matches!(column, Column::Calculated(calculated) if calculated.percent()))
+            .collect();
         let split = h.dimensions.as_ref().is_some_and(|d| !d.columns.is_empty());
-        headers.extend(h.columns.iter().map(|c| {
+        headers.extend(h.columns.iter().enumerate().map(|(index, c)| {
+            if let Some(label) = h
+                .comparative
+                .as_ref()
+                .and_then(|note| note.labels.get(index))
+            {
+                return label.clone();
+            }
             match c {
                 Column::Period { .. } if split => "Total".to_owned(),
                 Column::Slice { slot, .. } => h
@@ -64,6 +79,7 @@ impl Sheet {
                 Column::AsOf { as_of } => {
                     format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
                 }
+                Column::Calculated(calculated) => calculated.label(),
             }
         }));
         Self {
@@ -72,6 +88,7 @@ impl Sheet {
             headers,
             rows: Vec::new(),
             pdf_rows: Vec::new(),
+            percent,
             note: h
                 .dimensions
                 .as_ref()
@@ -82,25 +99,57 @@ impl Sheet {
     }
     fn line(&mut self, name: &str, values: &[Money], h: &Header) {
         let mut row = vec![name.into()];
-        row.extend(values.iter().map(|v| v.shown(h.minor_units)));
+        row.extend(
+            values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| self.shown(i, *v, h.minor_units)),
+        );
         self.rows.push(row);
         let mut pdf_row = vec![name.into()];
-        pdf_row.extend(values.iter().map(|v| v.display(h.minor_units)));
+        pdf_row.extend(
+            values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| self.display(i, *v, h.minor_units)),
+        );
         self.pdf_rows.push(pdf_row);
+    }
+    fn shown(&self, index: usize, value: Money, units: MinorUnits) -> String {
+        if self.percent.get(index) == Some(&true) {
+            format!(
+                "{}%",
+                Money::display_decimal(value.amount(), MinorUnits::new(2))
+            )
+        } else {
+            value.shown(units)
+        }
+    }
+    fn display(&self, index: usize, value: Money, units: MinorUnits) -> String {
+        if self.percent.get(index) == Some(&true) {
+            format!(
+                "{}%",
+                Money::display_decimal(value.amount(), MinorUnits::new(2))
+            )
+        } else {
+            value.display(units)
+        }
     }
     fn line_optional(&mut self, name: &str, values: &[Option<Money>], h: &Header) {
         let mut row = vec![name.into()];
         row.extend(
             values
                 .iter()
-                .map(|v| v.map_or_else(String::new, |v| v.shown(h.minor_units))),
+                .enumerate()
+                .map(|(i, v)| v.map_or_else(String::new, |v| self.shown(i, v, h.minor_units))),
         );
         self.rows.push(row);
         let mut row = vec![name.into()];
         row.extend(
             values
                 .iter()
-                .map(|v| v.map_or_else(|| "—".into(), |v| v.display(h.minor_units))),
+                .enumerate()
+                .map(|(i, v)| v.map_or_else(|| "—".into(), |v| self.display(i, v, h.minor_units))),
         );
         self.pdf_rows.push(row);
     }
@@ -279,6 +328,7 @@ impl Downloads {
             headers,
             rows: Vec::new(),
             pdf_rows: Vec::new(),
+            percent: Vec::new(),
             note: if trial.view.filters.is_empty() && trial.view.breakdown.is_none() {
                 String::new()
             } else {
@@ -329,6 +379,84 @@ impl Downloads {
         Ok(sheet)
     }
 
+    /// The comparative profit and loss or balance sheet of the address's
+    /// column layout, anchored on the chosen period's end date.
+    async fn comparative_sheet(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+        company: i64,
+        display: &DisplayContext,
+        anchor: jiff::civil::Date,
+    ) -> Result<Sheet, Error> {
+        let report = query
+            .get("report")
+            .and_then(|text| crate::ComparativeKind::parse(text))
+            .unwrap_or(crate::ComparativeKind::ProfitAndLoss);
+        let layouts = self
+            .reports
+            .saved_layouts(db, scope, company)
+            .await
+            .map_err(download_error)?;
+        let token = query.get("columns").map(String::as_str).unwrap_or("");
+        let layout = crate::comparatives::resolve_layout(&layouts, report, token);
+        let request = crate::ComparativeRequest {
+            report,
+            anchor,
+            columns: layout.columns.clone(),
+            layout: Some(layout.name.clone()),
+        };
+        let through = query
+            .get("through")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|n| *n >= 0);
+        let statement = self
+            .reports
+            .comparative(db, scope, company, &request, through)
+            .await
+            .map_err(download_error)?;
+        let (title, header) = match &statement {
+            crate::ComparativeStatement::Profit(r) => ("Profit and loss", &r.header),
+            crate::ComparativeStatement::Balance(r) => ("Balance sheet", &r.header),
+        };
+        let mut sheet = Sheet::new(&format!("{title} · {}", layout.name), header, display);
+        match statement {
+            crate::ComparativeStatement::Profit(r) => {
+                sheet.groups(&r.groups, &r.header);
+                sheet.line("Net income", &r.net_income, &r.header);
+            }
+            crate::ComparativeStatement::Balance(r) => {
+                for group in &r.groups {
+                    sheet.sections(&group.sections, &r.header);
+                    if group.account_type == bilibi_finance_ledger::AccountType::Equity {
+                        sheet.line_optional(
+                            "Current year earnings",
+                            &r.current_year_earnings,
+                            &r.header,
+                        );
+                        sheet.line_optional(
+                            "Earlier years' earnings, not yet closed",
+                            &r.earlier_years_earnings,
+                            &r.header,
+                        );
+                    }
+                    sheet.line(
+                        &format!("Total {}", type_label(group.account_type)),
+                        &group.totals,
+                        &r.header,
+                    );
+                }
+                sheet.line(
+                    "Total liabilities and equity",
+                    &r.total_liabilities_and_equity,
+                    &r.header,
+                );
+            }
+        }
+        Ok(sheet)
+    }
+
     async fn sheet(
         &self,
         db: &Db,
@@ -373,6 +501,11 @@ impl Downloads {
         let periods: Vec<_> = std::iter::once(period).chain(comparison).collect();
         let dates: Vec<_> = periods.iter().map(|p| p.to).collect();
         let view = query.get("view").map(String::as_str).unwrap_or("overview");
+        if view == "comparatives" {
+            return self
+                .comparative_sheet(db, scope, query, company, &display, period.to)
+                .await;
+        }
         match view {
             "profit-and-loss" => {
                 let dims = bilibi_finance_ledger::DimensionControls::from_query(query);

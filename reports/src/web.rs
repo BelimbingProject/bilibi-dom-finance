@@ -3,6 +3,7 @@
 mod actions;
 mod activity;
 mod classifications;
+mod comparatives;
 mod figures;
 mod header;
 mod sections;
@@ -39,13 +40,14 @@ use std::{
 };
 use tokio::{sync::broadcast, task::JoinHandle};
 
-const VIEWS: [(&str, &str); 6] = [
+const VIEWS: [(&str, &str); 7] = [
     ("overview", "Overview"),
     ("profit-and-loss", "Profit and loss"),
     ("balance-sheet", "Balance sheet"),
     ("cash-position", "Cash position"),
     ("cash-flow", "Cash flow"),
     ("changes-in-equity", "Changes in equity"),
+    ("comparatives", "Comparatives"),
 ];
 const PATH: &str = "/finance/reports";
 
@@ -82,6 +84,8 @@ struct State {
     framed: bool,
     auditor_pack: Option<String>,
     can_issue: bool,
+    /// Whether the person may keep comparative column layouts.
+    can_save: bool,
     /// The dimension filter and breakdown of the profit and loss.
     dims: DimensionControls,
     dimensions: Vec<DimensionChoice>,
@@ -91,6 +95,8 @@ struct State {
     drill: Vec<DimensionSlice>,
     displayed_fingerprint: Option<String>,
     issue_confirm: Option<(i64, String)>,
+    /// The Comparatives view's column layout, when it is shown.
+    comparatives: Option<comparatives::View>,
     flash: Option<(StatusKind, String)>,
 }
 
@@ -149,12 +155,14 @@ impl State {
             framed: request.framed,
             auditor_pack: None,
             can_issue: false,
+            can_save: false,
             dims: DimensionControls::from_query(&query),
             dimensions: Vec::new(),
             dim_values: Vec::new(),
             drill: DimensionControls::drill_slices(&query),
             displayed_fingerprint: None,
             issue_confirm: None,
+            comparatives: None,
             flash: None,
         };
         state.canonicalize();
@@ -202,7 +210,13 @@ impl State {
         } else {
             query.extend(self.filter.period.params().map(|(k, v)| (k.into(), v)));
             query.insert("view".into(), self.view().into());
-            if let Some(value) = self.query.get("compare").filter(|v| {
+            if self.view() == "comparatives" {
+                for key in ["report", "columns"] {
+                    if let Some(value) = self.query.get(key) {
+                        query.insert(key.into(), value.clone());
+                    }
+                }
+            } else if let Some(value) = self.query.get("compare").filter(|v| {
                 v.as_str() == "previous" || (v.as_str() == "none" && self.view() != "overview")
             }) {
                 query.insert("compare".into(), value.clone());
@@ -223,11 +237,22 @@ impl State {
         // Clear before reading: a commit during the read schedules another pass.
         self.dirty.store(false, Ordering::SeqCst);
         self.can_issue = self.may(db, scope, crate::ISSUE).await?;
+        self.can_save = !self.activity
+            && self.view() == "comparatives"
+            && self
+                .may(db, scope, bilibi_finance_ledger::MANAGE_ACCOUNTS)
+                .await?;
         self.displayed_fingerprint = None;
         let mut loaded_fingerprint = None;
         let company = company(scope)?;
         let through = self.pinned();
         let reports = self.pages.reports.clone();
+        if !self.activity && self.view() == "comparatives" {
+            let result = self.load_comparative(db, scope, company, through).await;
+            self.loaded = Some(result);
+            self.displayed_fingerprint = loaded_fingerprint;
+            return Ok(());
+        }
         self.loaded = Some(if self.activity {
             let date = |k: &str| self.query.get(k).and_then(|v| v.parse().ok());
             let query = ActivityQuery {
@@ -345,6 +370,13 @@ impl State {
             return Ok(());
         }
         if self.activity {
+            return Ok(());
+        }
+        if self.view() == "comparatives"
+            && self
+                .handle_comparative_event(db, scope, credential, kind, value)
+                .await?
+        {
             return Ok(());
         }
         if kind == "dimensions" {
@@ -477,7 +509,9 @@ impl State {
             self.pinned().is_some(),
             &export_query,
             self.auditor_pack.as_deref(),
-            self.can_issue && !(self.view() == "profit-and-loss" && self.dims.is_active()),
+            self.can_issue
+                && self.view() != "comparatives"
+                && !(self.view() == "profit-and-loss" && self.dims.is_active()),
         )?);
         if !self.activity {
             let addresses = VIEWS.map(|(view, _)| self.address(view));
@@ -497,6 +531,15 @@ impl State {
             if let Some(toolbar) = self.render_dimension_toolbar()? {
                 after.push(toolbar);
             }
+            if self.view() == "comparatives" {
+                if let Some(view) = &self.comparatives {
+                    after.push(view.tabs(&self.query)?);
+                    after.push(view.toolbar()?);
+                    if self.can_save {
+                        after.push(view.actions()?);
+                    }
+                }
+            }
         }
         if let Some(Err(error)) = &self.loaded {
             after.push(header::refusal(error, self.activity)?);
@@ -513,6 +556,16 @@ impl State {
         }
         if let Some(dialog) = self.issue_confirm_dialog()? {
             after.push(dialog);
+        }
+        if let (Some(view), Some(report)) = (&self.comparatives, &self.loaded) {
+            let name = match report {
+                Ok(figures::Report::Profit(_)) => "profit and loss",
+                Ok(figures::Report::Balance(_)) => "balance sheet",
+                _ => "report",
+            };
+            if let Some(dialog) = view.dialog(name)? {
+                after.push(dialog);
+            }
         }
         let mut flash = NO_FLASH;
         if let Some((kind, text)) = &self.flash {
@@ -537,7 +590,7 @@ impl State {
             } else {
                 Some(Html::render(&self.filter).map_err(|_| Error::Internal)?)
             },
-            compare: if self.activity {
+            compare: if self.activity || self.view() == "comparatives" {
                 None
             } else {
                 let selected = self
@@ -558,6 +611,11 @@ impl State {
         query.insert("view".into(), view.into());
         if view != "profit-and-loss" {
             for key in ["dimension", "values", "untagged", "breakdown"] {
+                query.remove(key);
+            }
+        }
+        if view != "comparatives" {
+            for key in ["report", "columns"] {
                 query.remove(key);
             }
         }
