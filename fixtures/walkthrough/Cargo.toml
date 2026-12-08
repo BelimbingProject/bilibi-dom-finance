@@ -11,6 +11,10 @@ license.workspace = true
 publish = false
 
 [[bin]]
+name = "consolidation"
+path = "src/bin/consolidation.rs"
+
+[[bin]]
 name = "bilibi-finance-walkthrough-fixture"
 path = "src/main.rs"
 
@@ -31,6 +35,7 @@ bilibi-company.workspace = true
 bilibi-address.workspace = true
 bilibi-party.workspace = true
 bilibi-finance-attachments = { path = "../../attachments" }
+bilibi-finance-consolidation = { path = "../../consolidation" }
 bilibi-finance-payables = { path = "../../payables" }
 bilibi-finance-einvoice = { path = "../../einvoice" }
 bilibi-finance-fixed-assets = { path = "../../fixed_assets" }
