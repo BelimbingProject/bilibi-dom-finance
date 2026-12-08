@@ -25,6 +25,7 @@ Each module’s README explains its work, limits and detailed contract.
 | [E-invoice](einvoice/README.md) | MyInvois documents, clearance and cancellation. |
 | [Revaluation](revaluation/README.md) | Month-end unrealized foreign-currency gains and losses. |
 | [Reports](reports/README.md) | Management reports, snapshots and auditor evidence. |
+| [Consolidation](consolidation/README.md) | Groups of companies reported as one, with each member’s ownership share and method. |
 
 The ledger contributes agent operations through Bilibi's shared `/api/v1` and `/mcp`: reads and reviewed writes for books, accounts, account groups, starter charts, analytical dimensions and their account rules, journals, reversals, fiscal closing and the trial balance. The [ledger contract](ledger/README.md#agent-operations) and [agent guide](ledger/guide.md) describe their inputs and controls. Bilimbi's ledger has no pages. This port adds them, so a person without an AI agent can do the same work: the book, the chart of accounts and its account groups, the analytical dimension catalog, journals and reversals, fiscal years and periods, and the trial balance ([ledger pages](ledger/README.md#pages)). Each page calls the same operation as an agent does. Every contributed Finance operation serves every door (`channels: every`) and lists no step-up: Finance declares no Base Step-up operation, as Bilimbi has none.
 
