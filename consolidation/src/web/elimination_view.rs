@@ -410,14 +410,16 @@ impl Screen {
                 .options(self.currency_choices.clone())
                 .errors(self.errors("currency_code")),
         )?);
-        body.push(&render(
-            Field::in_form("book", "minor_units")
-                .kind(InputKind::Number)
-                .label("Decimal places")
-                .value(&self.draft.minor_units)
-                .hint("Only when the currency list is not installed: 0 to 4.")
-                .errors(self.errors("minor_units")),
-        )?);
+        if self.currency_choices.is_empty() {
+            body.push(&render(
+                Field::in_form("book", "minor_units")
+                    .kind(InputKind::Number)
+                    .label("Decimal places")
+                    .value(&self.draft.minor_units)
+                    .hint("The currency list is not installed, so give its decimal places, 0 to 4.")
+                    .errors(self.errors("minor_units")),
+            )?);
+        }
         let form = Form {
             id: "elimination-book-form",
             event: "open_book",
