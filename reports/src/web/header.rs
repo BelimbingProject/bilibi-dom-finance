@@ -6,6 +6,7 @@ use super::PATH;
 use crate::ReportsError;
 use askama::Template;
 use bilibi_database::Result;
+use bilibi_finance_ledger::LedgerError;
 use bilibi_ui::{params, Alert, BackLink, Button, EmptyState, Html, StatusKind};
 use std::collections::HashMap;
 
@@ -155,7 +156,15 @@ pub(super) fn live_warning() -> Result<Html> {
     })
 }
 
-pub(super) fn refusal(error: &ReportsError, activity: bool) -> Result<Html> {
+pub(super) fn refusal(error: &ReportsError, activity: bool, comparative: bool) -> Result<Html> {
+    let reasons = match error {
+        ReportsError::Ledger(LedgerError::Invalid(fields)) if comparative => fields
+            .iter()
+            .map(|field| field.message.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    };
     let state = match error {
         ReportsError::Unauthorized => EmptyState::forbidden("view the ledger"),
         _ if activity => EmptyState::missing(
@@ -166,6 +175,9 @@ pub(super) fn refusal(error: &ReportsError, activity: bool) -> Result<Html> {
             "The ledger is not open",
             "Reports read the company's book, which has not been opened yet.",
         ),
+        _ if !reasons.is_empty() => {
+            EmptyState::missing("These figures cannot be shown", &reasons)
+        }
         _ => EmptyState::missing(
             "These figures cannot be shown",
             "The company or the report options could not be read. Choose another period or reload the page.",

@@ -315,6 +315,11 @@ async fn main() -> Outcome<()> {
     let total = &balances["total_liabilities_and_equity"];
     assert_text(total[1].as_str().expect("a total"), "136000");
     assert_text(total[0].as_str().expect("a total"), "176000");
+    // 2025-26 closed nothing: 36,000 of earlier earnings, none a year before.
+    let earlier = &balances["earlier_years_earnings"];
+    assert_text(earlier[0].as_str().expect("earlier earnings"), "36000");
+    assert_text(earlier[1].as_str().expect("earlier earnings"), "0");
+    assert_text(earlier[3].as_str().expect("earlier percent"), "0");
 
     println!("== 4b. Every built-in pattern reads");
     for (kind, report) in [
@@ -462,6 +467,20 @@ async fn main() -> Outcome<()> {
             json!({"company_id":COMPANY,"report":"profit_and_loss","anchor":"2026-12-31","columns":[
                 {"kind":"actual","fiscal_offset":-5,"period":"full","mode":"periodic"}]}),
             "columns",
+        ),
+        (
+            json!({"company_id":COMPANY,"report":"balance_sheet","anchor":"2026-12-31","columns":[
+                {"kind":"actual","fiscal_offset":0,"period":"1","mode":"periodic"}]}),
+            "columns",
+        ),
+        (
+            json!({"company_id":COMPANY,"report":"profit_and_loss","anchor":"2026-12-31","columns":[
+                {"kind":"actual","fiscal_offset":0,"period":"13","mode":"periodic"}]}),
+            "columns",
+        ),
+        (
+            json!({"company_id":COMPANY,"report":"balance_sheet","anchor":"2026-12-31","layout":"Monthly P&L with prior year"}),
+            "layout",
         ),
         (
             json!({"company_id":COMPANY,"report":"profit_and_loss","anchor":"2026-12-31","layout":"no such layout"}),

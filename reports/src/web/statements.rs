@@ -205,7 +205,7 @@ pub(super) fn render_cash_flow(
             "cash-flow-non-cash-total",
             "Total non-cash adjustments",
             &r.non_cash_adjustments_totals,
-            h.minor_units,
+            h,
         )?);
     }
     if !r.working_capital_changes.is_empty() {
@@ -225,14 +225,14 @@ pub(super) fn render_cash_flow(
             "cash-flow-working-capital-total",
             "Total working capital changes",
             &r.working_capital_totals,
-            h.minor_units,
+            h,
         )?);
     }
     rows.push(total(
         "cash-flow-operating-total",
         "Net cash from operating activities",
         &r.operating_totals,
-        h.minor_units,
+        h,
     )?);
 
     rows.push(heading(
@@ -251,7 +251,7 @@ pub(super) fn render_cash_flow(
         "cash-flow-investing-total",
         "Net cash from investing activities",
         &r.investing_totals,
-        h.minor_units,
+        h,
     )?);
 
     rows.push(heading(
@@ -270,7 +270,7 @@ pub(super) fn render_cash_flow(
         "cash-flow-financing-total",
         "Net cash from financing activities",
         &r.financing_totals,
-        h.minor_units,
+        h,
     )?);
 
     rows.push(heading(
@@ -282,7 +282,7 @@ pub(super) fn render_cash_flow(
         "cash-flow-net-change",
         "Net change in cash and cash equivalents",
         &r.net_change_in_cash,
-        h.minor_units,
+        h,
     )?);
     rows.push(plain_line(
         "cash-flow-opening-cash",
@@ -294,14 +294,14 @@ pub(super) fn render_cash_flow(
         "cash-flow-closing-cash",
         "Closing cash and cash equivalents",
         &r.closing_cash,
-        h.minor_units,
+        h,
     )?);
     if has_diff {
         rows.push(total(
             "cash-flow-unexplained-difference",
             "Unexplained difference",
             &r.unexplained_difference,
-            h.minor_units,
+            h,
         )?);
         for diff in &r.unexplained_accounts {
             let mut label = render(AccountName {
@@ -404,14 +404,14 @@ pub(super) fn render_changes_in_equity(
         "changes-in-equity-opening-total",
         "Total opening equity",
         &r.opening_total_equity,
-        h.minor_units,
+        h,
     )?);
 
     rows.push(total(
         "changes-in-equity-profit-or-loss",
         "Profit or loss for the period",
         &r.profit_or_loss,
-        h.minor_units,
+        h,
     )?);
 
     if r.closing_entry_transfers.iter().any(|m| !m.is_zero())
@@ -520,7 +520,7 @@ pub(super) fn render_changes_in_equity(
         "changes-in-equity-other-total",
         "Total other movements",
         &r.total_other_movements,
-        h.minor_units,
+        h,
     )?);
 
     rows.push(heading(
@@ -568,7 +568,7 @@ pub(super) fn render_changes_in_equity(
         "changes-in-equity-closing-total",
         "Total closing equity",
         &r.closing_total_equity,
-        h.minor_units,
+        h,
     )?);
 
     let empty = r.accounts.is_empty()

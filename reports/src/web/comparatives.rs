@@ -45,7 +45,12 @@ impl View {
             .map_err(page_error)?;
         let token = query.get("columns").cloned().unwrap_or_default();
         let columns = crate::comparatives::resolve_layout(&layouts, report, &token);
-        let token = if token.starts_with("saved:") && columns.name == token[6..] {
+        let saved = token.strip_prefix("saved:").is_some_and(|name| {
+            layouts
+                .iter()
+                .any(|layout| layout.name == name && layout.report == report)
+        });
+        let token = if saved {
             token
         } else if let Some(pattern) = token.strip_prefix("pattern:") {
             patterns(report)
@@ -309,10 +314,6 @@ impl super::State {
             "comparative_columns" => {
                 let values = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(Error::refused)?;
-                if let Some(report) = values.get("filters[report]") {
-                    self.query.insert("report".into(), report.clone());
-                    self.query.remove("columns");
-                }
                 if let Some(columns) = values.get("filters[columns]") {
                     self.query.insert("columns".into(), columns.clone());
                 }

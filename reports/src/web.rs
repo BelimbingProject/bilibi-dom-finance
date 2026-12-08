@@ -542,7 +542,8 @@ impl State {
             }
         }
         if let Some(Err(error)) = &self.loaded {
-            after.push(header::refusal(error, self.activity)?);
+            let comparative = !self.activity && self.view() == "comparatives";
+            after.push(header::refusal(error, self.activity, comparative)?);
         }
         if let Some(Ok(report)) = &self.loaded {
             after.extend(report.render(

@@ -66,9 +66,9 @@ pub use cash_flow::{
     CashFlowDifference, CashFlowDirection, CashFlowRow,
 };
 pub use comparatives::{
-    default_layout, pattern, patterns, resolve_layout, AverageColumn, ColumnSpec, ComparativeKind,
-    ComparativeLayout, ComparativeNote, ComparativeRequest, ComparativeStatement, Mode,
-    ReferencePair,
+    default_layout, pattern, patterns, resolve_layout, ActualColumn, AverageColumn, ColumnSpec,
+    ComparativeKind, ComparativeLayout, ComparativeNote, ComparativeRequest, ComparativeStatement,
+    Mode, ReferencePair,
 };
 pub use configuration::{CASH_FLOW_CLASSIFICATIONS, COMPARATIVE_LAYOUTS, SECTIONS};
 pub use contributions::{CAPABILITIES, EXPORT, ISSUE, SIGN_OFF};

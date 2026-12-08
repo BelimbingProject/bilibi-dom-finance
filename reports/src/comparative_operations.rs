@@ -1,8 +1,8 @@
 //! Agent and page contracts for fiscal comparatives and saved column layouts
 //! (ADR 01).
 use crate::{
-    comparatives, configuration::COMPARATIVE_LAYOUTS, ColumnSpec, ComparativeKind,
-    ComparativeLayout, ComparativeRequest, Reports, MODULE, VIEW,
+    comparatives, configuration::COMPARATIVE_LAYOUTS, statement_operations::refusal, ColumnSpec,
+    ComparativeKind, ComparativeLayout, ComparativeRequest, Reports, MODULE, VIEW,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
@@ -70,7 +70,7 @@ fn through_entry(input: &Value) -> bilibi_agent_api::Result<Option<i64>> {
     }
 }
 
-fn columns(input: &Value) -> bilibi_agent_api::Result<Vec<ColumnSpec>> {
+fn columns(input: &Value, report: ComparativeKind) -> bilibi_agent_api::Result<Vec<ColumnSpec>> {
     let columns: Vec<ColumnSpec> =
         serde_json::from_value(input["columns"].clone()).map_err(|_| {
             bilibi_agent_api::invalid(
@@ -78,7 +78,7 @@ fn columns(input: &Value) -> bilibi_agent_api::Result<Vec<ColumnSpec>> {
                 "Give each column a kind: actual, difference, percent or average.",
             )
         })?;
-    comparatives::columns_refused(&columns)
+    comparatives::columns_refused(report, &columns)
         .map_err(|message| bilibi_agent_api::invalid("columns", message))?;
     Ok(columns)
 }
@@ -87,20 +87,21 @@ async fn resolved_columns(
     client: &dyn OperationClient,
     scope: &Scope,
     company: i64,
+    report: ComparativeKind,
     input: &Value,
 ) -> bilibi_agent_api::Result<Vec<ColumnSpec>> {
     if let Some(name) = input["layout"].as_str() {
         let saved = owner()?
             .saved_layouts_on(client.sql_client().await?, scope, company)
             .await
-            .map_err(|_| Error::Internal)?;
+            .map_err(refusal)?;
         return saved
             .into_iter()
-            .find(|layout| layout.name == name)
+            .find(|layout| layout.name == name && layout.report == report)
             .map(|layout| layout.columns)
             .ok_or_else(|| bilibi_agent_api::invalid("layout", "Choose a saved layout."));
     }
-    columns(input)
+    columns(input, report)
 }
 
 fn layout_input(input: &Value) -> bilibi_agent_api::Result<ComparativeLayout> {
@@ -111,10 +112,11 @@ fn layout_input(input: &Value) -> bilibi_agent_api::Result<ComparativeLayout> {
         .ok_or_else(|| {
             bilibi_agent_api::invalid("name", "Enter a layout name with 1 to 100 characters.")
         })?;
+    let report = report_kind(input)?;
     Ok(ComparativeLayout {
         name: name.to_owned(),
-        report: report_kind(input)?,
-        columns: columns(input)?,
+        report,
+        columns: columns(input, report)?,
     })
 }
 
@@ -126,7 +128,7 @@ async fn before(
     owner()?
         .saved_layouts_on(client.sql_client().await?, scope, company)
         .await
-        .map_err(|_| bilibi_agent_api::Error::Backend(Error::Internal))
+        .map_err(refusal)
 }
 
 struct ComparativeRead;
@@ -147,7 +149,7 @@ impl ReadHandler for ComparativeRead {
             let request = ComparativeRequest {
                 report,
                 anchor: anchor(input)?,
-                columns: resolved_columns(client, scope, company.get(), input).await?,
+                columns: resolved_columns(client, scope, company.get(), report, input).await?,
                 layout: input["layout"].as_str().map(str::to_owned),
             };
             let statement = owner()?
@@ -159,22 +161,7 @@ impl ReadHandler for ComparativeRead {
                     through_entry(input)?,
                 )
                 .await
-                .map_err(|error| match error {
-                    crate::ReportsError::Ledger(bilibi_finance_ledger::LedgerError::Invalid(
-                        fields,
-                    )) if !fields.is_empty() => {
-                        let mut errors = bilibi_agent_api::schema::FieldErrors::new();
-                        for field in fields {
-                            errors
-                                .entry(field.field.to_owned())
-                                .or_default()
-                                .push(field.message);
-                        }
-                        bilibi_agent_api::Error::InvalidInput(errors)
-                    }
-                    crate::ReportsError::Unauthorized => bilibi_agent_api::Error::Forbidden,
-                    _ => Error::Internal.into(),
-                })?;
+                .map_err(refusal)?;
             let statement = match statement {
                 crate::ComparativeStatement::Profit(report) => {
                     json!({"report": "profit_and_loss", "statement": report})
@@ -258,8 +245,11 @@ impl WriteHandler for LayoutSave {
             let mut layouts = owner()?
                 .saved_layouts_on(tx.sql(), scope, company.get())
                 .await
-                .map_err(|_| Error::Internal)?;
-            match layouts.iter_mut().find(|saved| saved.name == layout.name) {
+                .map_err(refusal)?;
+            match layouts
+                .iter_mut()
+                .find(|saved| saved.name == layout.name && saved.report == layout.report)
+            {
                 Some(saved) => *saved = layout.clone(),
                 None => {
                     if layouts.len() >= 64 {
@@ -298,7 +288,7 @@ fn columns_schema() -> Value {
         "left":{"type":"integer","minimum":1},
         "right":{"type":"integer","minimum":1},
         "source":{"type":"integer","minimum":1},
-        "months":{"type":"integer","minimum":1,"maximum":12,"nullable":true}}}})
+        "months":{"type":"integer","minimum":1,"maximum":24,"nullable":true}}}})
 }
 fn read_schema() -> Value {
     let mut schema = company_schema();
@@ -329,7 +319,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/reports.comparative
     operations: &[
         Operation { key: "finance.reports.comparatives.get", title: "Read a comparative report", summary: "Read the profit and loss or balance sheet with fiscal-year relative columns (BASE, BASE-1, ...), up to 12 monthly columns, year to date, prior fiscal year total or year-end, and calculated difference, percent and months-elapsed average columns. Give columns or a saved layout.", keywords: &["comparative", "prior year", "fiscal year", "column"], capability: VIEW, input: read_schema, output, handler: Handler::Read(&ComparativeRead), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.reports.comparative_layout.list", title: "List saved column layouts", summary: "List the company's saved comparative column layouts.", keywords: &["comparative", "layout"], capability: VIEW, input: company_schema, output, handler: Handler::Read(&LayoutList), channels: Channels::Every, step_up: &[] },
-        Operation { key: "finance.reports.comparative_layout.save", title: "Save a column layout", summary: "Keep a named comparative column layout for a report, replacing the layout of the same name.", keywords: &["comparative", "layout"], capability: MANAGE_ACCOUNTS, input: save_schema, output, handler: Handler::SafeWrite(&LayoutSave), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.reports.comparative_layout.save", title: "Save a column layout", summary: "Keep a named comparative column layout for a report, replacing that report's layout of the same name.", keywords: &["comparative", "layout"], capability: MANAGE_ACCOUNTS, input: save_schema, output, handler: Handler::SafeWrite(&LayoutSave), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[],
 }) }
