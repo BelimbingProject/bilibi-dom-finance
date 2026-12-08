@@ -524,22 +524,8 @@ impl Payables {
                 }
             };
             let amounts = split_by_base(code_tax, &bases, txn_units)?;
-            let functional_amounts = if currency_spec.is_foreign {
-                let converted = currency::convert_to_functional(
-                    code_tax.amount(),
-                    exchange_rate,
-                    book.minor_units,
-                    "tax_lines",
-                )?;
-                split_by_base(converted, &bases, book.minor_units)?
-            } else {
-                amounts.clone()
-            };
-            for (((_, tariff, base), amount), func_tax) in taxable
-                .iter()
-                .filter(|(k, _, _)| *k == id)
-                .zip(amounts)
-                .zip(functional_amounts)
+            for ((_, tariff, base), amount) in
+                taxable.iter().filter(|(k, _, _)| *k == id).zip(amounts)
             {
                 let func_base = if currency_spec.is_foreign {
                     currency::convert_to_functional(
@@ -550,6 +536,16 @@ impl Payables {
                     )?
                 } else {
                     *base
+                };
+                let func_tax = if currency_spec.is_foreign {
+                    currency::convert_to_functional(
+                        amount.amount(),
+                        exchange_rate,
+                        book.minor_units,
+                        "tax_lines",
+                    )?
+                } else {
+                    amount
                 };
                 tax_total = tax_total + amount;
                 functional_tax_total = functional_tax_total + func_tax;

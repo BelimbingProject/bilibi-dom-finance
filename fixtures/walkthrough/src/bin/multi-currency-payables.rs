@@ -738,6 +738,66 @@ async fn main() -> Outcome<()> {
     )
     .await?;
 
+    let tariff_bill = payables
+        .create_bill(
+            db,
+            &manager,
+            COMPANY,
+            &NewDocument {
+                vendor_id: Some(usd_vendor),
+                party_document_number: Some("USD-INV-TARIFF".into()),
+                document_date: date(2026, 3, 25),
+                due_date: Some(date(2026, 4, 24)),
+                currency_code: Some("USD".into()),
+                exchange_rate: Some(dec("4.2075")),
+                description: Some("One tax code over two tariff codes".into()),
+                lines: vec![
+                    DocumentLineInput {
+                        tariff_code: Some("8471".into()),
+                        description: "Tariff 8471".into(),
+                        account_id: expense,
+                        amount: usd("10.00"),
+                        tax_code_id: Some(tax_code.id),
+                        external_order_line_id: None,
+                        order_line_id: None,
+                        quantity: None,
+                        dimensions: Vec::new(),
+                    },
+                    DocumentLineInput {
+                        tariff_code: Some("8473".into()),
+                        description: "Tariff 8473".into(),
+                        account_id: expense,
+                        amount: usd("10.00"),
+                        tax_code_id: Some(tax_code.id),
+                        external_order_line_id: None,
+                        order_line_id: None,
+                        quantity: None,
+                        dimensions: Vec::new(),
+                    },
+                ],
+                tax_lines: None,
+            },
+        )
+        .await?;
+    let tariff_bill =
+        approve_and_post(db, &payables, &approver, &manager, COMPANY, tariff_bill.id).await?;
+    let stored: Vec<_> = tariff_bill
+        .tax_lines
+        .iter()
+        .map(|t| (t.tax_amount, t.functional_tax_amount))
+        .collect();
+    assert_eq!(stored, [(usd("0.60"), myr("2.52")); 2]);
+    assert_eq!(tariff_bill.functional_total_tax, myr("5.04"));
+    let posted_tax = ledger
+        .get_entry(db, &manager, COMPANY, tariff_bill.entry_id.unwrap())
+        .await?
+        .lines
+        .iter()
+        .filter(|l| l.account_id == tax_acct)
+        .fold(dec("0"), |sum, l| sum + l.debit.amount());
+    assert_eq!(posted_tax, tariff_bill.functional_total_tax.amount());
+    println!("PASS: a foreign bill with two tariff groups reconciles to the tax account");
+
     if serve {
         let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:4385".into());
         println!(

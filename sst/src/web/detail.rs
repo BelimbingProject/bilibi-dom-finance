@@ -38,12 +38,11 @@ use std::{
 use tokio::{sync::broadcast, task::JoinHandle};
 
 /// One line of the tariff-code breakdown: a tariff code and box with their
-/// document count and summed value and tax.
+/// summed value and tax.
 #[derive(Clone)]
 struct TariffRow {
     tariff_code: String,
     box_key: Option<String>,
-    documents: i64,
     taxable_amount: Decimal,
     tax_amount: Decimal,
 }
@@ -59,11 +58,9 @@ fn tariff_rows(sources: &[crate::SourceRow]) -> Vec<TariffRow> {
         let row = rows.entry(key).or_insert_with(|| TariffRow {
             tariff_code: s.tariff_code.clone(),
             box_key: s.box_key.clone(),
-            documents: 0,
             taxable_amount: Decimal::ZERO,
             tax_amount: Decimal::ZERO,
         });
-        row.documents += s.document_count;
         row.taxable_amount += s.taxable_amount;
         row.tax_amount += s.tax_amount;
     }
@@ -202,11 +199,10 @@ impl Return {
                 &[
                     ("tariff_code", "Tariff code"),
                     ("item", "Item"),
-                    ("documents", "Documents"),
                     ("value", "Value"),
                     ("tax", "Tax"),
                 ],
-                &["documents", "value", "tax"],
+                &["value", "tax"],
             )?,
             accounts: columns(
                 "sst-return-accounts-table",
@@ -703,7 +699,6 @@ impl Return {
                             "item",
                             Cell::text(f::box_name(tax_type, t.box_key.as_deref())),
                         )
-                        .cell("documents", Cell::text(t.documents.to_string()))
                         .cell("value", Cell::text(money(Some(t.taxable_amount))))
                         .cell("tax", Cell::text(money(Some(t.tax_amount)))),
                     );
