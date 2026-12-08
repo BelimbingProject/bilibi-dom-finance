@@ -259,10 +259,11 @@ impl Settings {
         self.accounts
             .iter()
             .filter(|a| {
+                let current = self.setup.as_ref().map(|s| s.receivable_account_id) == Some(a.id);
                 a.postable()
                     && a.account_type == "asset"
-                    && (!self.receipts_into.contains(&a.id)
-                        || self.setup.as_ref().map(|s| s.receivable_account_id) == Some(a.id))
+                    && (super::receivable_named(&self.accounts, a) || current)
+                    && (!self.receipts_into.contains(&a.id) || current)
             })
             .map(Account::choice)
             .collect()
@@ -593,8 +594,15 @@ impl Settings {
             .as_ref()
             .map(|s| s.invoice_layout.clone())
             .unwrap_or_default();
+        // An empty company name means the company's own name. The field shows
+        // that name; saving it records the override.
+        let company_name = if layout.company_name.trim().is_empty() {
+            self.company.clone()
+        } else {
+            layout.company_name.clone()
+        };
         for (key, label, value) in [
-            ("company_name", "Company name", &layout.company_name),
+            ("company_name", "Company name", &company_name),
             (
                 "registration_number",
                 "Registration number",

@@ -706,7 +706,7 @@ impl Setup {
         )?);
         body.push(&render(
             Combobox::new("payables-tax-account", "tax[account]")
-                .label("Account *")
+                .label("Account")
                 .aria_label("Account")
                 .value(t.account.clone())
                 .placeholder("Choose an account")

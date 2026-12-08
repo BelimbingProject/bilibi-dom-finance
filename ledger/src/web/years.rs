@@ -390,26 +390,60 @@ impl Years {
                     .iter()
                     .find(|c| c.id == opening.company)
                     .map_or("Company unavailable", |c| c.name.as_str());
+                let reviewing = opening.review.is_some();
+                let year_title = if reviewing {
+                    format!("Open fiscal year for {name}?")
+                } else {
+                    format!("Open a fiscal year for {name}")
+                };
+                let year_description = if reviewing {
+                    opening
+                        .review
+                        .as_ref()
+                        .map(review_detail)
+                        .unwrap_or_default()
+                } else {
+                    "Years run in whole calendar months and follow one another without gaps."
+                        .to_owned()
+                };
                 page.push(&render(Modal {
                     id: "ledger-year-modal",
-                    title: &format!("Open a fiscal year for {name}"),
-                    cancel_event: "close_dialog",
-                    description:
-                        "Years run in whole calendar months and follow one another without gaps.",
-                    body: self.open_form(scope, &companies, opening)?,
+                    title: &year_title,
+                    cancel_event: if reviewing {
+                        "cancel_open_review"
+                    } else {
+                        "close_dialog"
+                    },
+                    description: &year_description,
+                    body: if reviewing {
+                        let mut actions = render(Button {
+                            id: "ledger-year-review-cancel",
+                            button_type: "button",
+                            event: "cancel_open_review",
+                            body: Html::text("Cancel"),
+                            ..Button::default()
+                        })?;
+                        actions.push(&render(Button {
+                            id: "ledger-year-review-open",
+                            button_type: "button",
+                            event: "confirm_open_year",
+                            variant: ButtonVariant::Primary,
+                            working: "Opening…",
+                            body: Html::text("Open fiscal year"),
+                            ..Button::default()
+                        })?);
+                        render(Form {
+                            id: "ledger-year-review-form",
+                            event: "validate",
+                            class: "mt-4",
+                            body: Html::EMPTY,
+                            actions: dialog_actions(actions)?,
+                        })?
+                    } else {
+                        self.open_form(scope, &companies, opening)?
+                    },
                     ..Modal::default()
                 })?);
-                if let Some(review) = &opening.review {
-                    page.push(&render(ConfirmDialog {
-                        id: "ledger-year-confirm",
-                        consequence: &format!("Open fiscal year for {name}?"),
-                        detail: &review_detail(review),
-                        confirm: "Open fiscal year",
-                        working: "Opening…",
-                        confirm_event: "confirm_open_year",
-                        cancel_event: "cancel_open_review",
-                    })?);
-                }
             }
         }
         if let Some(choice) = &self.choice {
@@ -766,7 +800,7 @@ impl Years {
         // so the label carries it and the plain name goes to assistive text.
         body.push(&render(
             Combobox::new("ledger-year-company", "year[company]")
-                .label("Company *")
+                .label("Company")
                 .aria_label("Company")
                 .value(opening.company.to_string())
                 .options(options),

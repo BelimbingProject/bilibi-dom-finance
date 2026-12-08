@@ -254,6 +254,20 @@ impl Receivables {
     ) -> Result<Vec<Series>> {
         self.code_list(db, scope, company, SERIES).await
     }
+    /// Active and inactive numbering series, on the connection the caller holds.
+    pub async fn list_series_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<Series>> {
+        authorize(client, scope, company, VIEW).await?;
+        store::list(client, SERIES, scope.tenant(), company)
+            .await?
+            .into_iter()
+            .map(|v| store::decode(v).map_err(R::from))
+            .collect()
+    }
     pub async fn create_series(
         &self,
         db: &mut bilibi_database::Db,

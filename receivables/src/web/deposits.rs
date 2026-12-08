@@ -489,7 +489,7 @@ impl DepositsTab {
             .collect();
         fields.push(&render(
             Combobox::new("receivables-deposit-customer_id", "deposit[customer_id]")
-                .label("Customer *")
+                .label("Customer")
                 .aria_label("Customer")
                 .placeholder("Choose a customer")
                 .options(customer_choices)
@@ -538,9 +538,15 @@ impl DepositsTab {
                 .attr("inputmode", "decimal")
                 .errors(draft.errors.under("amount", "Amount")),
         )?);
+        let selected = val("deposit_account_id").parse::<i64>().ok();
         let mut deposit_accounts: Vec<&Account> = accounts
             .iter()
-            .filter(|a| a.postable() && a.account_type == "asset" && Some(a.id) != control)
+            .filter(|a| {
+                a.postable()
+                    && a.account_type == "asset"
+                    && Some(a.id) != control
+                    && (super::cash_or_bank(accounts, a) || selected == Some(a.id))
+            })
             .collect();
         deposit_accounts.sort_by_key(|a| (!a.bank_linked, a.code.as_str()));
         let deposit_choices: Vec<Choice> =
@@ -550,7 +556,7 @@ impl DepositsTab {
                 "receivables-deposit-deposit_account_id",
                 "deposit[deposit_account_id]",
             )
-            .label("Deposited to *")
+            .label("Deposited to")
             .aria_label("Deposited to")
             .placeholder("Choose a bank or cash account")
             .options(deposit_choices)
@@ -571,7 +577,7 @@ impl DepositsTab {
                 "receivables-deposit-prepayment_account_id",
                 "deposit[prepayment_account_id]",
             )
-            .label("Customer deposit account *")
+            .label("Customer deposit account")
             .aria_label("Customer deposit account")
             .placeholder("Choose a liability account")
             .options(liability_choices)

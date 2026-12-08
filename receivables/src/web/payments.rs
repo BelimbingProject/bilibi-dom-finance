@@ -336,13 +336,24 @@ impl Payments {
         Ok(())
     }
 
-    /// Where a receipt may be deposited: accounts linked to a bank account
-    /// first, then the other asset accounts, never the receivable control.
+    /// Where a receipt may be deposited: cash and bank accounts, never the
+    /// receivable control. The facade still accepts any other asset; this
+    /// list is the accounts a receipt is paid into.
     fn deposit_accounts(&self) -> Vec<&Account> {
+        let selected = self.draft.as_ref().and_then(|d| {
+            d.values
+                .get("deposit_account_id")
+                .and_then(|v| v.parse::<i64>().ok())
+        });
         let mut accounts: Vec<&Account> = self
             .accounts
             .iter()
-            .filter(|a| a.postable() && a.account_type == "asset" && Some(a.id) != self.control)
+            .filter(|a| {
+                a.postable()
+                    && a.account_type == "asset"
+                    && Some(a.id) != self.control
+                    && (super::cash_or_bank(&self.accounts, a) || selected == Some(a.id))
+            })
             .collect();
         accounts.sort_by_key(|a| !a.bank_linked);
         accounts

@@ -71,6 +71,10 @@ pub(super) struct Document {
     mailing: Option<Mailing>,
     /// The reviewed issue that waits for the person's confirmation.
     issuing: Option<Issue>,
+    /// Why this draft cannot be issued yet, shown on the invoice.
+    issue_block: Option<String>,
+    /// Bank details from the invoice layout, for an issued invoice.
+    bank_details: String,
     /// Where to go once this event is answered: the page itself after an
     /// issue, so the browser tab takes the document's new name.
     redirect: Option<String>,
@@ -120,6 +124,8 @@ impl Document {
             discarding: false,
             mailing: None,
             issuing: None,
+            issue_block: None,
+            bank_details: String::new(),
             redirect: None,
             editing: None,
             lines_cols: f::columns(
@@ -303,6 +309,21 @@ impl Document {
         let issued = d.status == "issued";
         let is_draft = d.status == "draft";
         self.figures = self.pages.figures(db, scope).await;
+        if issued {
+            self.bank_details = self
+                .pages
+                .read(db, scope, "finance.receivables.setup.get", json!({}))
+                .await
+                .ok()
+                .and_then(|v| {
+                    v["invoice_layout"]["bank_details"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+        }
         if is_draft {
             self.fx_catalog = fx::FxCatalog::load(db, &self.pages, scope, &self.figures).await;
         }
@@ -647,7 +668,7 @@ impl Document {
                         .await?
                     {
                         Asked::Ready(issuing) => self.issuing = Some(issuing),
-                        Asked::Refused(message) => self.flash.set(StatusKind::Error, message),
+                        Asked::Refused(message) => self.issue_block = Some(message),
                     }
                 } else {
                     self.flash.set(

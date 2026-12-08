@@ -560,6 +560,8 @@ pub(super) struct Account {
     pub active: bool,
     #[serde(default)]
     pub is_group: bool,
+    #[serde(default)]
+    pub parent_id: Option<i64>,
     /// Linked to an active bank account: listed first where money is paid in.
     #[serde(default)]
     pub bank_linked: bool,
@@ -586,6 +588,32 @@ impl Account {
     pub(super) fn choice(&self) -> Choice {
         Choice::new(&self.name, self.id.to_string()).detail(&self.code)
     }
+}
+
+/// Whether `account` or a group above it is named as cash or a bank account.
+pub(super) fn cash_or_bank(accounts: &[Account], account: &Account) -> bool {
+    named_above(accounts, account, &["cash", "bank"]) || account.bank_linked
+}
+
+/// Whether `account` or a group above it is a receivable account.
+pub(super) fn receivable_named(accounts: &[Account], account: &Account) -> bool {
+    named_above(accounts, account, &["receivable"])
+}
+
+fn named_above(accounts: &[Account], account: &Account, needles: &[&str]) -> bool {
+    let mut id = Some(account.id);
+    for _ in 0..12 {
+        let Some(current) = id else { break };
+        let Some(row) = accounts.iter().find(|a| a.id == current) else {
+            break;
+        };
+        let name = row.name.to_ascii_lowercase();
+        if needles.iter().any(|needle| name.contains(needle)) {
+            return true;
+        }
+        id = row.parent_id;
+    }
+    false
 }
 
 /// An account's label from a list, or a neutral label when unreadable.

@@ -139,7 +139,7 @@ impl Settings {
             let account = field("account_id", "Tax account");
             body.push(&render(
                 Combobox::new(account.id.clone(), account.name.clone())
-                    .label("Tax account *")
+                    .label("Tax account")
                     .aria_label("Tax account")
                     .value(account.value.clone())
                     .placeholder("Search liability accounts")

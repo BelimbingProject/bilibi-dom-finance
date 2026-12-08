@@ -762,7 +762,7 @@ impl BillForm {
         } else {
             Some(
                 Combobox::new("payables-record-vendor", format!("{PREFIX}[vendor]"))
-                    .label("Supplier *")
+                    .label("Supplier")
                     .aria_label("Supplier")
                     .attrs(bilibi_ui::Attrs {
                         required: true,

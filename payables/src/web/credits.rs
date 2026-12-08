@@ -347,9 +347,9 @@ impl Credits {
                     form_body.push(&render(
                         Combobox::new(format!("credit-{key}"), format!("credit[{key}]"))
                             .label(if d.action == "apply" {
-                                "Invoice or bill *"
+                                "Invoice or bill"
                             } else {
-                                "Cash or deposit account *"
+                                "Cash or deposit account"
                             })
                             .aria_label(if d.action == "apply" {
                                 "Invoice or bill"

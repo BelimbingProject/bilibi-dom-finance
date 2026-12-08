@@ -521,7 +521,11 @@ impl Customers {
         })?;
         f::modal(
             "receivables-customer-new-modal",
-            "Add customers",
+            if create.chooser.count() == 1 {
+                "Add customer"
+            } else {
+                "Add customers"
+            },
             "",
             "cancel_create",
             ModalWidth::Wide,

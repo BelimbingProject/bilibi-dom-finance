@@ -793,7 +793,7 @@ impl Return {
                 )
         };
         let item = Combobox::new("adjustment-box", "adjustment[box]")
-            .label("Item *")
+            .label("Item")
             .aria_label("Item")
             .placeholder("Search SST-02 items")
             .value(self.adjustment.get("box").map_or("", String::as_str))
