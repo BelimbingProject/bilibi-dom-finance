@@ -10,14 +10,17 @@ askama.workspace = true
 bilibi-agent-api.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true
+bilibi-currency.workspace = true
 bilibi-database.workspace = true
 bilibi-finance-ledger = { path = "../ledger" }
 bilibi-menu.workspace = true
 bilibi-module-registry.workspace = true
 bilibi-party-ids.workspace = true
+bilibi-principal-directory.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 inventory.workspace = true
+jiff.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true

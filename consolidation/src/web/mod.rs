@@ -11,16 +11,15 @@ use bilibi_module_registry::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::{
-        LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
-        PageFuture, PageRequest,
-    },
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     CommitStates, CommitStatus, FlashGroup, FlashMap, Html, PageVariant, StatusKind,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod elimination_view;
+mod eliminations;
 mod view;
 
 pub(crate) const PAGES: &str = "finance/consolidation.pages";
@@ -54,6 +53,12 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("save_member", "finance.consolidation.member.update"),
         ("save_adjustment", "finance.consolidation.member.update"),
         ("remove_member", "finance.consolidation.member.remove"),
+        ("open_book", "finance.consolidation.elimination.book.open"),
+        ("save_template", "finance.consolidation.template.update"),
+        ("submit_entry", "finance.consolidation.elimination.prepare"),
+        ("repeat_month", "finance.consolidation.elimination.repeat"),
+        ("post_entry", "finance.consolidation.elimination.post"),
+        ("reverse_entry", "finance.consolidation.elimination.reverse"),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
@@ -63,6 +68,8 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    pub currencies: Arc<bilibi_currency::Currencies>,
 }
 
 impl Pages {
@@ -108,15 +115,24 @@ impl Pages {
         Ok(result["result"].clone())
     }
 
-    /// Whether this person may change groups. The route already proved the
-    /// view capability; a missing manage key is a read-only page, not an error.
-    async fn can_manage(&self, db: &Db, scope: &Scope) -> Result<bool, Error> {
+    /// Whether this person holds a capability. The route already proved the
+    /// view capability; a missing key is a read-only page, not an error.
+    pub(super) async fn can(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        capability: &str,
+    ) -> Result<bool, Error> {
         let client = db.get().await?;
-        match bilibi_authz::authorize_key(&**client, scope, crate::MANAGE).await {
+        match bilibi_authz::authorize_key(&**client, scope, capability).await {
             Ok(()) => Ok(true),
             Err(Error::Forbidden | Error::Unauthorized) => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    async fn can_manage(&self, db: &Db, scope: &Scope) -> Result<bool, Error> {
+        self.can(db, scope, crate::MANAGE).await
     }
 }
 
@@ -230,7 +246,7 @@ struct Screen {
 }
 
 impl Screen {
-    fn new(pages: Pages) -> Self {
+    pub(super) fn new(pages: Pages) -> Self {
         Self {
             pages,
             dialog: None,
@@ -586,39 +602,6 @@ impl LiveState<Scope, Error> for Screen {
                 html: html.to_string(),
                 ..LiveBody::default()
             })
-        })
-    }
-}
-
-impl Page<Scope, Error> for Pages {
-    fn title(&self, _operation: &str) -> Option<&'static str> {
-        Some("Consolidation")
-    }
-    fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
-        Box::pin(async move {
-            let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let mut state = Screen::new(self.clone());
-            let html = state
-                .update(LiveRequest {
-                    db: request.db,
-                    scope,
-                    credential: "",
-                    input: LiveInput::Refresh,
-                })
-                .await?
-                .html;
-            Ok(PageBody {
-                html,
-                live: true,
-                title: None,
-            })
-        })
-    }
-    fn mount<'a>(&'a self, _request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
-        Box::pin(async move {
-            Ok(Some(
-                Box::new(Screen::new(self.clone())) as Box<dyn LiveState<Scope, Error>>
-            ))
         })
     }
 }

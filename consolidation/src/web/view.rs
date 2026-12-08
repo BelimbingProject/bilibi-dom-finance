@@ -132,6 +132,12 @@ impl Screen {
         }
         body.push(&bilibi_ui::status_badge(BadgeKind::Neutral, line.as_str()));
         body.push(&self.members_table(id, &members)?);
+        body.push(&render(bilibi_ui::ActionLink {
+            id: &format!("consolidation-eliminations-{id}"),
+            href: &format!("/finance/consolidation/{id}/eliminations"),
+            body: Html::text("Eliminations"),
+            ..bilibi_ui::ActionLink::default()
+        })?);
         if self.can_manage {
             let group_value = id.to_string();
             body.push(&render(Button {

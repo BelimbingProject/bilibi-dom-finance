@@ -7,12 +7,14 @@ use bilibi_module_registry::{Contribution, Provenance};
 
 pub const VIEW: &str = "finance.consolidation.view";
 pub const MANAGE: &str = "finance.consolidation.manage";
-pub const CAPABILITIES: [&str; 2] = [VIEW, MANAGE];
+/// Posts and reverses a prepared elimination entry, as a second person.
+pub const APPROVE: &str = "finance.consolidation.approve";
+pub const CAPABILITIES: [&str; 3] = [VIEW, MANAGE, APPROVE];
 
 inventory::submit! { Contribution::new(VOCABULARY, MODULE, Provenance { module: MODULE, source: file!(), line: line!() }, &VocabularyContribution {
     domains: &[],
     verbs: &[],
-    capabilities: &[C::tenant(VIEW), C::tenant(MANAGE)],
+    capabilities: &[C::tenant(VIEW), C::tenant(MANAGE), C::tenant(APPROVE)],
     roles: &[
         RoleDefinition::staff(&CAPABILITIES),
         RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES },
