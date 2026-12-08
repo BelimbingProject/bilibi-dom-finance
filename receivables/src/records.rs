@@ -111,6 +111,10 @@ pub struct Document {
     pub opening: Option<serde_json::Value>,
     pub id: i64,
     pub kind: String,
+    #[serde(default)]
+    pub source_kind: Option<String>,
+    #[serde(default)]
+    pub source_id: Option<i64>,
     pub status: String,
     pub series_id: i64,
     pub customer_id: i64,

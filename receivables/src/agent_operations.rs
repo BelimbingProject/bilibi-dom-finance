@@ -460,17 +460,51 @@ impl WriteHandler for Write {
                             }
                         }
                     }
-                    Self::Draft(update) => json!(
-                        service
-                            .save_draft_on(
-                                tx,
-                                scope,
-                                company,
-                                update.then(|| id(input, "document_id")).transpose()?,
-                                input
-                            )
-                            .await?
-                    ),
+                    Self::Draft(update) => {
+                        let mut filled = input.clone();
+                        if !update
+                            && filled.get("customer_id").and_then(Value::as_i64).is_none()
+                        {
+                            if let (Some(kind), Some(record_id)) = (
+                                filled.get("customer_record_kind").and_then(Value::as_str),
+                                filled.get("customer_record_id").and_then(Value::as_i64),
+                            ) {
+                                let existing = tx
+                                    .sql()
+                                    .query_opt(
+                                        "SELECT id FROM finance_receivables_customers WHERE tenant_id=$1 AND company_id=$2 AND record_kind=$3 AND record_id=$4",
+                                        &[&scope.tenant(), &company, &kind, &record_id.to_string()],
+                                    )
+                                    .await?;
+                                let customer_id = if let Some(row) = existing {
+                                    row.get(0)
+                                } else {
+                                    service
+                                        .save_customer_on(
+                                            tx,
+                                            scope,
+                                            company,
+                                            None,
+                                            &json!({"record_kind": kind, "record_id": record_id}),
+                                        )
+                                        .await?
+                                        .id
+                                };
+                                filled["customer_id"] = json!(customer_id);
+                            }
+                        }
+                        json!(
+                            service
+                                .save_draft_on(
+                                    tx,
+                                    scope,
+                                    company,
+                                    update.then(|| id(input, "document_id")).transpose()?,
+                                    &filled,
+                                )
+                                .await?
+                        )
+                    }
                     Self::Discard => json!(
                         service
                             .discard_draft_on(tx, scope, company, id(input, "document_id")?)
@@ -672,7 +706,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/receivables.operatio
         Operation {key:"finance.receivables.tax_code.update",title:"Change a tax code",summary:"Change name, account or active flag, preserving code and rate. Also requires ledger view.",keywords:&[],capability:MANAGE_SETUP,input:tax_update,output,handler:Handler::SafeWrite(&Write::Code(TAX,Some("tax_code_id"))),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.customer.create",title:"Create a customer",summary:"Add a Core Company or Person as a customer with payment terms and availability. Supply record_kind and record_id, new_company, or new_person. Use the Core party code everywhere. Party creation, permanent Finance link and customer relationship commit atomically.",keywords:&["company","party"],capability:MANAGE_CUSTOMERS,input:customer_create,output,handler:Handler::SafeWrite(&Write::Code(CUSTOMERS,None)),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.customer.update",title:"Change a customer",summary:"Change payment terms or availability; The linked Core party's facts are refused. Code, link and issued-document snapshots never change.",keywords:&[],capability:MANAGE_CUSTOMERS,input:customer_update,output,handler:Handler::SafeWrite(&Write::Code(CUSTOMERS,Some("customer_id"))),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.receivables.draft.create",title:"Create a receivables draft",summary:"Save an unnumbered invoice or credit note with derived amounts. Also requires ledger view and configured setup.",keywords:&[],capability:MANAGE_DOCUMENTS,input:draft_create,output,handler:Handler::SafeWrite(&Write::Draft(false)),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.receivables.draft.create",title:"Create a receivables draft",summary:"Save an unnumbered invoice or credit note with derived amounts. Also requires ledger view and configured setup. A Commerce source may send source_kind, source_id, the Core customer and tax code or rate; the default numbering series is used when series_id is omitted, and the new document id is returned.",keywords:&["quotation","sales order"],capability:MANAGE_DOCUMENTS,input:draft_create,output,handler:Handler::SafeWrite(&Write::Draft(false)),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.draft.update",title:"Change a receivables draft",summary:"Change header or atomically replace lines; omit lines to keep snapshots. Also requires ledger view.",keywords:&[],capability:MANAGE_DOCUMENTS,input:draft_update,output,handler:Handler::SafeWrite(&Write::Draft(true)),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.draft.discard",title:"Discard a receivables draft",summary:"Keep the draft and its lines permanently as discarded, without numbering or posting.",keywords:&[],capability:MANAGE_DOCUMENTS,input:document,output,handler:Handler::SafeWrite(&Write::Discard),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.send",title:"Send an invoice",summary:"Queue an email with the issued invoice PDF.",keywords:&[],capability:ISSUE,input:send_invoice,output,handler:Handler::SafeWrite(&Write::SendInvoice),channels:Channels::Every,step_up:&[]},

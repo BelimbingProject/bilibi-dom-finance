@@ -147,6 +147,8 @@ fn draft_fields() -> Value {
                 "unit_price": string(40),
                 "account_id": identifier(),
                 "tax_code_id": identifier(),
+                "tax_code": string(40),
+                "tax_rate": string(40),
                 "dimensions": {"type":"array","description":"Active analytical dimension values for this line. Checked against the account's requirement rules when the document posts.","items": object(&["dimension_id", "value_id"], json!({"dimension_id": identifier(), "value_id": identifier()}))}
             }))
         }
@@ -155,7 +157,13 @@ fn draft_fields() -> Value {
 pub(super) fn draft_create() -> Value {
     let mut p = draft_fields();
     p["kind"] = choice(Receivables::document_kinds());
-    schema(&["kind", "series_id", "customer_id"], p)
+    // series_id and customer_id stay accepted. A Commerce source may omit both:
+    // the default active series is used, and customer_record_* is the Core party.
+    p["source_kind"] = choice(&["commerce/quotation", "commerce/sales_order"]);
+    p["source_id"] = identifier();
+    p["customer_record_kind"] = choice(&["company", "person"]);
+    p["customer_record_id"] = identifier();
+    schema(&["kind"], p)
 }
 pub(super) fn draft_update() -> Value {
     let mut p = draft_fields();

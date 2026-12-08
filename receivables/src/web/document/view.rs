@@ -490,6 +490,28 @@ impl Document {
                 self.series.as_ref().map_or("—", |s| s.name.as_str()),
             ));
         }
+        if let (Some(kind), Some(source_id)) = (d.source_kind.as_deref(), d.source_id) {
+            let href = match kind {
+                "commerce/quotation" => format!("/commerce/quotations/{source_id}"),
+                "commerce/sales_order" => format!("/commerce/sales-orders/{source_id}"),
+                _ => String::new(),
+            };
+            if !href.is_empty() {
+                // TODO(copy): a quotation needs its own fact name. A sales order reuses "Sales order".
+                let title = if kind == "commerce/sales_order" {
+                    "Sales order".to_owned()
+                } else {
+                    source_id.to_string()
+                };
+                let link = render(Button {
+                    id: "receivables-invoice-source",
+                    href: &href,
+                    body: Html::text(&source_id.to_string()),
+                    ..Button::default()
+                })?;
+                items.push(f::fact_html(&title, link));
+            }
+        }
         if let Some(order) = &d.sales_order {
             items.push(f::fact("Sales order", &order.order_number));
             if order.status == "cancelled" {

@@ -83,6 +83,8 @@ pub(crate) const DOCUMENTS: Table = Table {
     columns: &[
         "kind",
         "status",
+        "source_kind",
+        "source_id",
         "series_id",
         "customer_id",
         "cash_discount_term_id",
