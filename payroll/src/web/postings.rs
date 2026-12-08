@@ -350,3 +350,201 @@ struct ReversalDialog {
     alert: Html,
     fields: Vec<Html>,
 }
+
+impl State {
+    /// The postings page's live events: the reversal dialog opened, changed
+    /// or confirmed, and a run or claim posted.
+    pub(super) async fn posting_event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        company: i64,
+        value: &Value,
+        event: &str,
+    ) -> Result<()> {
+        let payroll = self.pages.payroll.clone();
+        match event {
+            "reverse" => {
+                self.reversing = params::positive_id(value["id"].as_str());
+                self.reversal.clear();
+                self.errors.clear();
+                self.dialog_alert = None;
+                self.flash = None;
+            }
+            "change_reversal" | "confirm_reversal" => {
+                // A submit carries the fields; an event without them confirms
+                // the reason and date the page holds from typing.
+                let posted = value
+                    .as_object()
+                    .is_some_and(|o| o.keys().any(|k| k.starts_with("reversal[")));
+                if event == "change_reversal" || posted {
+                    self.reversal = match read_form(value, "reversal", &["reason", "entry_date"]) {
+                        Ok(form) => form,
+                        Err(error) => {
+                            self.refusal("reversal", error);
+                            return Ok(());
+                        }
+                    };
+                }
+                if event == "confirm_reversal" {
+                    self.errors.clear();
+                    self.dialog_alert = None;
+                    let Some(id) = self.reversing else {
+                        return Ok(());
+                    };
+                    // The dialog is the confirmation: it names the reason the
+                    // reversal is recorded with.
+                    let written = match reversal(&self.reversal) {
+                        Ok(r) => {
+                            let mut input = serde_json::json!({
+                                "company_id": company,
+                                "posting_id": id,
+                                "reason": r.reason,
+                            });
+                            if let Some(date) = r.entry_date {
+                                input["entry_date"] = serde_json::json!(date.to_string());
+                            }
+                            self.pages
+                                .write(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "confirm_reversal",
+                                    "finance.payroll.posting.reverse",
+                                    input,
+                                )
+                                .await?
+                        }
+                        Err(e) => {
+                            self.refusal("reversal", e);
+                            return Ok(());
+                        }
+                    };
+                    match written {
+                        Written::Done(result) => {
+                            let number = result["posting"]["reversal"]["entry_number"]
+                                .as_i64()
+                                .unwrap_or_default();
+                            self.reversing = None;
+                            self.reversal.clear();
+                            self.flash = Some((
+                                StatusKind::Success,
+                                format!("Reversed as journal {number}."),
+                            ));
+                        }
+                        other => self.written_refusal(
+                            "reversal",
+                            other,
+                            &PayrollError::PostingNotFound.to_string(),
+                        ),
+                    }
+                }
+            }
+            "post_run" | "post_claim" | "post_all_claims" => {
+                // Resolve the source and standing again for every write.
+                let id = params::positive_id(value["id"].as_str()).unwrap_or(0);
+                if event == "post_all_claims" {
+                    match payroll.list_claims(db, scope, company).await {
+                        Ok(claims) => {
+                            let ids = claims
+                                .iter()
+                                .filter(|c| c["posting"].is_null())
+                                .filter_map(|c| c["id"].as_i64())
+                                .collect::<Vec<_>>();
+                            if ids.is_empty() && !self.allowed(db, scope, POST_POSTINGS).await? {
+                                self.refusal("", PayrollError::Unauthorized);
+                                return Ok(());
+                            }
+                            let mut posted = 0usize;
+                            let mut failed = 0usize;
+                            for claim_id in ids {
+                                match self
+                                    .pages
+                                    .write(
+                                        db,
+                                        scope,
+                                        credential,
+                                        "post_all_claims",
+                                        "finance.payroll.claim.post",
+                                        serde_json::json!({
+                                            "company_id": company,
+                                            "claim_id": claim_id,
+                                        }),
+                                    )
+                                    .await?
+                                {
+                                    Written::Done(_) => posted += 1,
+                                    Written::Forbidden => {
+                                        self.refusal("", PayrollError::Unauthorized);
+                                        return Ok(());
+                                    }
+                                    _ => failed += 1,
+                                }
+                            }
+                            self.flash = Some((
+                                if failed == 0 {
+                                    StatusKind::Success
+                                } else {
+                                    StatusKind::Error
+                                },
+                                format!("{posted} claims posted, {failed} failed."),
+                            ));
+                        }
+                        Err(e) => self.refusal("", e),
+                    }
+                } else {
+                    if id <= 0 {
+                        if !self.allowed(db, scope, POST_POSTINGS).await? {
+                            self.refusal("", PayrollError::Unauthorized);
+                            return Ok(());
+                        }
+                        self.refusal(
+                            "",
+                            if !payroll.people_available() {
+                                PayrollError::PeopleUnavailable
+                            } else {
+                                PayrollError::SourceNotFound
+                            },
+                        );
+                        return Ok(());
+                    }
+                    let (contract, id_field, noun) = if event == "post_run" {
+                        ("finance.payroll.run.post", "run_id", "Payroll run")
+                    } else {
+                        ("finance.payroll.claim.post", "claim_id", "Claim")
+                    };
+                    let written = self
+                        .pages
+                        .write(
+                            db,
+                            scope,
+                            credential,
+                            event,
+                            contract,
+                            serde_json::json!({"company_id": company, id_field: id}),
+                        )
+                        .await?;
+                    match written {
+                        Written::Done(result) => {
+                            let number = result["posting"]["entry_number"]
+                                .as_i64()
+                                .unwrap_or_default();
+                            self.flash = Some((
+                                StatusKind::Success,
+                                format!("{noun} posted as journal {number}."),
+                            ));
+                        }
+                        other => self.written_refusal(
+                            "",
+                            other,
+                            &PayrollError::SourceNotFound.to_string(),
+                        ),
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
