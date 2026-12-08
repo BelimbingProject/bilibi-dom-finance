@@ -12,7 +12,8 @@ use bilibi_events::{
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{
-    Execution, Handler, HandlerBinding, HandlerFuture, Outcome, Worker, HANDLERS, WORKERS,
+    Ended, Ending, EndingBinding, EndingFuture, Execution, Handler, HandlerBinding, HandlerFuture,
+    Outcome, Worker, ENDINGS, HANDLERS, WORKERS,
 };
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -20,15 +21,29 @@ use std::sync::Arc;
 use tokio_postgres::Transaction;
 
 pub(crate) const INVOICE_DRAFT_CREATED: &str = "finance/receivables.invoice_draft_created";
+pub(crate) const INVOICE_DRAFT_FAILED: &str = "finance/receivables.invoice_draft_failed";
+/// Records a failed Commerce invoice job after the worker principal was refused.
+/// Standing, so a revocation of the worker cannot hide the failure.
+pub(crate) const FAILURE_PRINCIPAL: &str = "finance-receivables-invoice-failures";
+pub(crate) const RECORD_FAILURE: &str = "finance.receivables.invoice.record-failure";
 const REQUESTED: &str = "commerce/sales.invoice_requested";
 const SUBSCRIBER: &str = "finance/receivables.invoice_requested";
 const WORKER: &str = "finance/receivables-commerce-invoice";
 pub(crate) const JOB_SERVICE: &str = "finance/receivables.commerce_invoices";
+pub(crate) const ENDING_SERVICE: &str = "finance/receivables.commerce_invoice_ended";
 
 inventory::submit! {
     Contribution::new(
         EVENTS,
         INVOICE_DRAFT_CREATED,
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &EventType { version: 1 }
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        EVENTS,
+        INVOICE_DRAFT_FAILED,
         Provenance { module: MODULE, source: file!(), line: line!() },
         &EventType { version: 1 }
     )
@@ -55,6 +70,22 @@ inventory::submit! {
         WORKER,
         Provenance { module: MODULE, source: file!(), line: line!() },
         &HandlerBinding { service: JOB_SERVICE, capability: MANAGE_DOCUMENTS }
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        ENDINGS,
+        WORKER,
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &EndingBinding { service: ENDING_SERVICE, principal: FAILURE_PRINCIPAL, capability: RECORD_FAILURE }
+    )
+}
+inventory::submit! {
+    Contribution::new(
+        bilibi_authz::STANDING_GRANTS,
+        FAILURE_PRINCIPAL,
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &bilibi_authz::StandingGrant { principal: FAILURE_PRINCIPAL, capabilities: &[RECORD_FAILURE] }
     )
 }
 
@@ -91,6 +122,62 @@ impl Subscribe for Requested {
 
 pub(crate) struct CommerceInvoice {
     pub receivables: Arc<Receivables>,
+}
+
+pub(crate) struct CommerceInvoiceEnded {
+    pub receivables: Arc<Receivables>,
+}
+
+impl Ending for CommerceInvoiceEnded {
+    fn ended<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        _scope: &'a Scope,
+        job: &'a Ended,
+    ) -> EndingFuture<'a> {
+        Box::pin(async move {
+            let Some(company) = job.args["company_id"].as_i64() else {
+                return Ok(());
+            };
+            let Some(source_id) = job.args["id"].as_i64() else {
+                return Ok(());
+            };
+            let Some(kind) = source_kind(job.args["kind"].as_str().unwrap_or("")) else {
+                return Ok(());
+            };
+            // TODO(copy): Commerce shows this code. actor_refused means the
+            // invoice worker was not allowed; any other code means the draft
+            // was not created.
+            let reason = job
+                .failure_code
+                .clone()
+                .filter(|code| !code.is_empty())
+                .unwrap_or_else(|| "failed".to_owned());
+            let subject = format!("source:{kind}:{source_id}");
+            let key = format!(
+                "company:{company}:source:{kind}:{source_id}:invoice_draft_failed:{}",
+                job.job_id
+            );
+            self.receivables
+                .events
+                .record(
+                    tx,
+                    NewEvent {
+                        name: INVOICE_DRAFT_FAILED,
+                        subject: &subject,
+                        key: &key,
+                        payload: json!({
+                            "company_id": company,
+                            "source_kind": kind,
+                            "source_id": source_id,
+                            "reason": reason,
+                        }),
+                    },
+                )
+                .await?;
+            Ok(())
+        })
+    }
 }
 
 impl Handler for CommerceInvoice {
