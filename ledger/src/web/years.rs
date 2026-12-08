@@ -435,6 +435,7 @@ impl Years {
                         render(Form {
                             id: "ledger-year-review-form",
                             event: "validate",
+                            change: false,
                             class: "mt-4",
                             body: Html::EMPTY,
                             actions: dialog_actions(actions)?,
