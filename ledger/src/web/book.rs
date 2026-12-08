@@ -95,7 +95,7 @@ impl Book {
             company,
             currency: String::new(),
             units: "2".into(),
-            approver: "someone_else".into(),
+            approver: "one_person".into(),
             approval_reason: String::new(),
             refusal: Refusal::default(),
             notice: String::new(),
@@ -441,16 +441,6 @@ impl Book {
                 ])
                 .hint("For bills, payments and other Finance records. Manual journals follow their own approval rules."),
         )?);
-        if self.approver == "one_person" {
-            body.push(&render(
-                Field::in_form("book", "approval_reason")
-                    .id("ledger-book-approval-reason")
-                    .label("Why the preparer may approve")
-                    .value(&self.approval_reason)
-                    .required()
-                    .errors(errors("reason")),
-            )?);
-        }
         let actions = render(Button {
             id: "ledger-book-open",
             button_type: "button",
@@ -549,7 +539,7 @@ impl LiveState<Scope, Error> for Book {
                         self.approver = fields
                             .get("approver")
                             .cloned()
-                            .unwrap_or_else(|| "someone_else".into());
+                            .unwrap_or_else(|| "one_person".into());
                         if let Some(reason) = fields.get("approval_reason") {
                             self.approval_reason = reason.clone();
                         }

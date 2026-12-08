@@ -328,17 +328,14 @@ impl Reports {
                 "",
             )
         } else {
-            match &book {
-                Err(state) => area(
-                    "journals",
-                    "Journals",
-                    true,
-                    open_book.clone(),
-                    *state,
-                    failed(*state),
-                ),
-                _ => blocked("journals", "Journals"),
-            }
+            area(
+                "journals",
+                "Journals",
+                true,
+                "/finance/ledger/journals",
+                SetupState::NotTracked,
+                "Open the book first.",
+            )
         });
 
         // Controls start on for a new book: a measured fact, not a to-do.
@@ -459,25 +456,30 @@ impl Reports {
                 ),
             },
         );
-        if let Ok(series) = s
+        match s
             .receivables
             .list_series_on(client, scope, company_id)
             .await
         {
-            let active = |kind: &str| series.iter().any(|row| row.active && row.kind == kind);
-            if !active("payment") {
+            Ok(series) => {
+                let active = |kind: &str| series.iter().any(|row| row.active && row.kind == kind);
+                let receipts = active("payment");
                 let any = series.iter().any(|row| row.active);
                 areas.push(area(
                     "receivables-series",
                     "Numbering series",
                     false,
                     "/finance/receivables/settings",
-                    if any {
+                    if receipts {
+                        SetupState::SetUp
+                    } else if any {
                         SetupState::Incomplete
                     } else {
                         SetupState::NotSetUp
                     },
-                    if any {
+                    if receipts {
+                        String::new()
+                    } else if any {
                         "Add an active series for receipts.".to_owned()
                     } else {
                         "No numbering series yet. Invoices, credit notes and receipts each need one."
@@ -485,6 +487,22 @@ impl Reports {
                     },
                 ));
             }
+            Err(bilibi_finance_receivables::ReceivableError::Unauthorized) => areas.push(area(
+                "receivables-series",
+                "Numbering series",
+                false,
+                "/finance/receivables/settings",
+                SetupState::NoAccess,
+                NO_ACCESS,
+            )),
+            Err(_) => areas.push(area(
+                "receivables-series",
+                "Numbering series",
+                false,
+                "/finance/receivables/settings",
+                SetupState::Unavailable,
+                UNAVAILABLE,
+            )),
         }
 
         areas.push(

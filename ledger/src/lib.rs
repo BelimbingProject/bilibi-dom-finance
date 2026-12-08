@@ -44,8 +44,9 @@
 //! entry's owner from anywhere else reverses it without the owner's record, and
 //! the owner's control-account tie-out then shows the difference.
 //!
-//! A company requires separation of duties unless it turns it off: the person
-//! who approves a record, or whoever impersonated them, is not the person who
+//! A new book lets the preparer approve their own Finance records. A company
+//! that has recorded separation of duties keeps that setting: the person who
+//! approves a record, or whoever impersonated them, is not the person who
 //! prepared it, nor anyone they impersonated. [`Ledger::check_approval`] is how
 //! Finance approvals outside manual journals ask, inside the approving transaction, and it
 //! records what an independent reviewer reads: a same-person approval while
@@ -199,6 +200,7 @@ inventory::submit! {
             ("finance-ledger-021-batch-balance-triggers", include_str!("../migrations/021-batch-balance-triggers.sql")),
             ("finance-ledger-022-inventory-accounting", include_str!("../migrations/022-inventory-accounting.sql")),
             ("finance-ledger-023-contra-settlements", include_str!("../migrations/023-contra-settlements.sql")),
+            ("finance-ledger-024-self-approval-default", include_str!("../migrations/024-self-approval-default.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
@@ -1066,7 +1068,7 @@ pub struct DutySeparationChange {
     pub changed_at: Timestamp,
 }
 /// The company's separation of duties: the setting and its latest change. A
-/// company that never changed it requires separation.
+/// company that never changed it lets the preparer approve their own records.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DutySeparation {
     pub required: bool,
@@ -2598,8 +2600,8 @@ impl Ledger {
     // Separation of duties
 
     /// The company's separation of duties (`finance.ledger.view`): the
-    /// setting and its latest change. A company that never changed it
-    /// requires separation.
+    /// setting and its latest change. A company that never changed it lets
+    /// the preparer approve their own records.
     pub async fn get_duty_separation(
         &self,
         db: &Db,

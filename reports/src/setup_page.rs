@@ -17,9 +17,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Alert, Badge, BadgeKind, BuiltinColumn, Button, Card, EmptyState, FlashGroup, FlexRow,
+    params, Badge, BadgeKind, BuiltinColumn, Button, Card, EmptyState, FlashGroup, FlexRow,
     FlexTable, Header, Html, ListColumns, PageVariant, SectionHeading, StatItem, StatStrip,
-    StatusKind, TableEmpty, NO_FLASH,
+    TableEmpty, NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -153,7 +153,7 @@ impl Setup {
                             body: Html::text("Invite accountant"),
                             ..Button::default()
                         })?);
-                    } else if area.path.contains("/finance/ledger/books/")
+                    } else if area.id == "book"
                         && !matches!(area.state, SetupState::SetUp | SetupState::NoAccess)
                     {
                         let id = format!("setup-{}-open-book", area.id);
@@ -490,12 +490,6 @@ impl Setup {
                                     .to_owned()
                             }
                         };
-                            body.push(&render(Alert {
-                                id: "setup-summary",
-                                kind: StatusKind::Info,
-                                class: "mb-3",
-                                body: Html::text(&summary),
-                            })?);
                             let (optional, required): (Vec<SetupArea>, Vec<SetupArea>) =
                                 areas.into_iter().partition(|a| a.optional);
                             body.push(&self.table(
@@ -505,11 +499,7 @@ impl Setup {
                                 } else {
                                     "Start here"
                                 },
-                                if complete {
-                                    "Setup is complete."
-                                } else {
-                                    "Finish these three steps before you record anything."
-                                },
+                                &summary,
                                 &required,
                             )?);
                             body.push(&self.table(

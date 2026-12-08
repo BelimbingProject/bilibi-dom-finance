@@ -77,9 +77,10 @@ pub(crate) async fn changes(
         .collect()
 }
 
-/// Whether the latest change (or none) requires separation.
+/// Whether the latest change requires a second person to approve.
+/// No change means the preparer may approve their own records (Owner, 8 Dec 2026).
 pub(crate) fn required(latest: Option<&DutySeparationChange>) -> bool {
-    latest.is_none_or(|change| change.required)
+    latest.is_some_and(|change| change.required)
 }
 
 /// `DutySeparationChange.changeset/2`'s `reason`: trimmed, blank as none, at
