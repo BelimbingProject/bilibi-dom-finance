@@ -28,7 +28,7 @@ fn cash_flow_row_label(row: &crate::CashFlowRow) -> String {
 
 #[derive(Template)]
 #[template(
-    source = r#"<!doctype html><html><head><meta charset="utf-8"><title>{{ title }}</title></head><body><h1>{{ title }}</h1><p>Management reports, not audited statements. {{ currency }}</p>{% if !note.is_empty() %}<p>{{ note }}</p>{% endif %}<table width="100%" cellpadding="6"><thead><tr>{% for cell in headers %}<th align="{% if loop.first %}left{% else %}right{% endif %}">{{ cell }}</th>{% endfor %}</tr></thead><tbody>{% for row in pdf_rows %}<tr>{% for cell in row %}<td align="{% if loop.first %}left{% else %}right{% endif %}">{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></body></html>"#,
+    source = r#"<!doctype html><html><head><meta charset="utf-8"><title>{{ title }}</title>{% if headers.len() > 7 %}<style>@page{size:landscape}body{font-size:7px}th,td{padding:2px}</style>{% endif %}</head><body><h1>{{ title }}</h1><p>Management reports, not audited statements. {{ currency }}</p>{% if !note.is_empty() %}<p>{{ note }}</p>{% endif %}<table width="100%" cellpadding="6"><thead><tr>{% for cell in headers %}<th align="{% if loop.first %}left{% else %}right{% endif %}">{{ cell }}</th>{% endfor %}</tr></thead><tbody>{% for row in pdf_rows %}<tr>{% for cell in row %}<td align="{% if loop.first %}left{% else %}right{% endif %}">{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></body></html>"#,
     ext = "html"
 )]
 struct Sheet {
