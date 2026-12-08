@@ -314,6 +314,7 @@ async fn main() -> Outcome<()> {
                             description: None,
                             tax_lines: None,
                             lines: vec![DocumentLineInput {
+                                tariff_code: None,
                                 description: "H4 source".into(),
                                 account_id: accounts[3],
                                 amount: Money::parse("50.46", book.minor_units)?,

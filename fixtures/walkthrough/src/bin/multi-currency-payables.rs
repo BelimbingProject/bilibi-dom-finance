@@ -213,6 +213,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: Some("USD hardware with 6% input tax".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Server components".into(),
                     account_id: expense,
                     amount: usd("1000.00"),
@@ -259,6 +260,7 @@ async fn main() -> Outcome<()> {
                 description: Some("Explicit rate override with multi-line rounding".into()),
                 lines: vec![
                     DocumentLineInput {
+                        tariff_code: None,
                         description: "Batch A".into(),
                         account_id: expense,
                         amount: usd("33.33"),
@@ -270,6 +272,7 @@ async fn main() -> Outcome<()> {
                         dimensions: Vec::new(),
                     },
                     DocumentLineInput {
+                        tariff_code: None,
                         description: "Batch B".into(),
                         account_id: expense,
                         amount: usd("33.33"),
@@ -281,6 +284,7 @@ async fn main() -> Outcome<()> {
                         dimensions: Vec::new(),
                     },
                     DocumentLineInput {
+                        tariff_code: None,
                         description: "Batch C".into(),
                         account_id: expense,
                         amount: usd("33.34"),
@@ -316,6 +320,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: Some("Precision tools in JPY".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Machining parts".into(),
                     account_id: expense,
                     amount: jpy("150000"),
@@ -352,6 +357,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Mismatch".into(),
                     account_id: expense,
                     amount: usd("10.00"),
@@ -384,6 +390,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: Some("Damaged unit credit".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Return allowance".into(),
                     account_id: expense,
                     amount: usd("60.00"),
@@ -429,6 +436,7 @@ async fn main() -> Outcome<()> {
                     exchange_rate: None,
                     description: None,
                     lines: vec![DocumentLineInput {
+                        tariff_code: None,
                         description: "PO line".into(),
                         account_id: expense,
                         amount: usd("500.00"),
@@ -644,6 +652,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: Some("SGD hosting fee".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Cloud hosting".into(),
                     account_id: expense,
                     amount: usd("200.00"),

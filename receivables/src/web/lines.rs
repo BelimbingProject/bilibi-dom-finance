@@ -25,12 +25,13 @@ use std::collections::BTreeMap;
 /// The most lines one document takes from a page.
 const MAX_LINES: usize = 100;
 const FORM: &str = "line";
-const FIELDS: [(&str, &str); 5] = [
+const FIELDS: [(&str, &str); 6] = [
     ("description", "Description"),
     ("quantity", "Quantity"),
     ("unit_price", "Unit price"),
     ("account_id", "Account"),
     ("tax_code_id", "Tax code"),
+    ("tariff_code", "Tariff code"),
 ];
 /// The header words that name a pasted column, most specific first.
 const ROLES: [columns::Role; 4] = [
@@ -76,6 +77,7 @@ struct Row {
     unit_price: String,
     account: String,
     tax: String,
+    tariff: String,
     /// Chosen value id for each dimension, as the combobox posted it.
     tags: BTreeMap<i64, String>,
 }
@@ -141,6 +143,7 @@ impl Lines {
                     .tax_code_id
                     .map(|id| id.to_string())
                     .unwrap_or_default();
+                row.tariff = line.tariff_code.clone();
                 for tag in &line.dimensions {
                     row.tags.insert(tag.dimension_id, tag.value_id.to_string());
                 }
@@ -195,6 +198,7 @@ impl Lines {
                 "unit_price" => row.unit_price = text,
                 "account_id" => row.account = text,
                 "tax_code_id" => row.tax = text,
+                "tariff_code" => row.tariff = text,
                 field if field.starts_with("dim_") => {
                     if let Ok(id) = field.trim_start_matches("dim_").parse::<i64>() {
                         if text.trim().is_empty() {
@@ -256,6 +260,9 @@ impl Lines {
             }
             if let Ok(id) = row.tax.parse::<i64>() {
                 line["tax_code_id"] = json!(id);
+            }
+            if !row.tariff.trim().is_empty() {
+                line["tariff_code"] = json!(row.tariff.trim());
             }
             let tags: Vec<Value> = row
                 .tags
@@ -557,6 +564,9 @@ impl Lines {
                         .prompt("No tax")
                         .options(tax_choices.clone()),
                 )?,
+                tariff: render(
+                    field("tariff_code", "Tariff code", &row.tariff).attr("maxlength", "32"),
+                )?,
                 dimensions,
                 amount: amounts.map_or_else(|| "—".into(), |(amount, ..)| figures.decimal(amount)),
                 remove: render(IconButton {
@@ -742,7 +752,7 @@ pub(super) async fn dimension_offers(
 
 #[derive(Template)]
 #[template(
-    source = r#"<div id="receivables-line-{{ id }}" class="grid grid-cols-1 items-start gap-2 sm:grid-cols-4{% if !first %} mt-3 border-t border-line pt-3{% endif %}"><div class="sm:col-span-2">{{ description|safe }}</div>{{ quantity|safe }}{{ unit_price|safe }}<div class="sm:col-span-2">{{ account|safe }}</div>{{ tax|safe }}{% if !dimensions.is_empty() %}<div class="sm:col-span-4 grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ dimensions|safe }}</div>{% endif %}<div class="flex items-center justify-between gap-2 pt-2 text-sm sm:col-span-4"><span class="text-ink-muted">Amount</span><span class="flex items-center gap-2"><span id="receivables-line-amount-{{ id }}" class="font-medium tabular-nums">{{ amount }}</span>{{ remove|safe }}</span></div></div>"#,
+    source = r#"<div id="receivables-line-{{ id }}" class="grid grid-cols-1 items-start gap-2 sm:grid-cols-4{% if !first %} mt-3 border-t border-line pt-3{% endif %}"><div class="sm:col-span-2">{{ description|safe }}</div>{{ quantity|safe }}{{ unit_price|safe }}<div class="sm:col-span-2">{{ account|safe }}</div>{{ tax|safe }}<div class="sm:col-span-2">{{ tariff|safe }}</div>{% if !dimensions.is_empty() %}<div class="sm:col-span-4 grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ dimensions|safe }}</div>{% endif %}<div class="flex items-center justify-between gap-2 pt-2 text-sm sm:col-span-4"><span class="text-ink-muted">Amount</span><span class="flex items-center gap-2"><span id="receivables-line-amount-{{ id }}" class="font-medium tabular-nums">{{ amount }}</span>{{ remove|safe }}</span></div></div>"#,
     ext = "html"
 )]
 struct LineRow {
@@ -753,6 +763,7 @@ struct LineRow {
     unit_price: Html,
     account: Html,
     tax: Html,
+    tariff: Html,
     dimensions: Html,
     amount: String,
     remove: Html,

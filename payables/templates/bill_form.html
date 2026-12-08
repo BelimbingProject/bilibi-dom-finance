@@ -27,6 +27,7 @@
 {% call form::input(field=line.description) %}{% endcall %}
 {% call form::combobox(combo=line.account) %}{% endcall %}
 {% call form::input(field=line.tax) %}{% endcall %}
+{% call form::input(field=line.tariff) %}{% endcall %}
 {% call form::input(field=line.amount) %}{% endcall %}
 </div>
 {% if !line.dimensions.is_empty() %}

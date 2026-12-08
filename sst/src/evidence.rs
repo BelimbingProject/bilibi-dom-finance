@@ -160,6 +160,7 @@ const DATASETS: &[(&str, &str, &[&str])] = &[
             "prior_period",
             "tax_code_id",
             "tax_code",
+            "tariff_code",
             "rate",
             "account_id",
             "box",

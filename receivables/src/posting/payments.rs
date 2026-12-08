@@ -78,10 +78,30 @@ pub(crate) const PAYMENT_READ: &str = "SELECT to_jsonb(p) || jsonb_build_object(
 pub(crate) struct PreparedPayment {
     pub after: Value,
     pub allocations: Vec<Value>,
+    pub tax_lines: Vec<Value>,
     pub entry: NewEntry,
     pub options: PostOptions,
     pub facts: Value,
 }
+
+pub(super) const CASH_DISCOUNT_TAX: Table = Table {
+    name: "finance_receivables_cash_discount_tax_lines",
+    kind: "finance.receivables.cash_discount_tax_line",
+    columns: &[
+        "payment_id",
+        "document_id",
+        "tax_code_id",
+        "tax_code",
+        "tax_rate",
+        "account_id",
+        "direction",
+        "taxable_amount",
+        "tax_amount",
+        "entry_date",
+        "ledger_entry_number",
+    ],
+    timestamps: false,
+};
 
 struct DraftedAllocation {
     json: Value,
@@ -554,12 +574,22 @@ impl Receivables {
         let mut control_groups: BTreeMap<(i64, Decimal), (Money, Money)> = BTreeMap::new();
         let mut settlement_account_set = BTreeSet::new();
         let mut discount_debits = Vec::new();
+        let mut tax_lines = Vec::new();
         let mut fiscal_items = Vec::new();
 
         for (mut d, invoice) in drafted.into_iter().zip(&invoices) {
             if d.disc_txn.is_positive() {
                 fiscal_items.push((invoice, d.disc_txn, d.func_disc));
             }
+            let taxes = crate::cash_discounts::discount_taxes(
+                invoice,
+                d.disc_txn,
+                d.func_disc,
+                txn_units,
+                book.minor_units,
+            )?;
+            let tax_txn: Decimal = taxes.iter().map(|t| t.tax_txn.amount()).sum();
+            let tax_func: Decimal = taxes.iter().map(|t| t.tax_func.amount()).sum();
             let fx_diff = (d.func_cash + d.func_disc).amount() - d.func_settled.amount();
             let fx_money = Money::new(fx_diff, book.minor_units).map_err(|_| Error::Internal)?;
             if fx_diff > Decimal::ZERO {
@@ -576,7 +606,29 @@ impl Receivables {
             group_entry.0 = group_entry.0 + d.settled_txn;
             group_entry.1 = group_entry.1 + d.func_settled;
             if let Some(disc_acct) = d.disc_account {
-                discount_debits.push((disc_acct, d.disc_txn, d.func_disc));
+                discount_debits.push((
+                    disc_acct,
+                    d.disc_txn
+                        - Money::new(tax_txn, txn_units)
+                            .map_err(|e| invalid("discount_amount", e.to_string()))?,
+                    d.func_disc
+                        - Money::new(tax_func, book.minor_units)
+                            .map_err(|e| invalid("discount_amount", e.to_string()))?,
+                ));
+            }
+            for t in taxes {
+                discount_debits.push((t.account_id, t.tax_txn, t.tax_func));
+                tax_lines.push(json!({
+                    "document_id": invoice.id,
+                    "tax_code_id": t.tax_code_id,
+                    "tax_code": t.tax_code,
+                    "tax_rate": t.rate,
+                    "account_id": t.account_id,
+                    "direction": "reversal",
+                    "taxable_amount": t.taxable_func,
+                    "tax_amount": t.tax_func,
+                    "entry_date": date.to_string(),
+                }));
             }
             d.json["currency_code"] = json!(resolved_currency.code);
             d.json["invoice_exchange_rate"] = json!(d.inv_rate);
@@ -720,6 +772,7 @@ impl Receivables {
         Ok(PreparedPayment {
             after: data,
             allocations,
+            tax_lines,
             entry,
             options,
             facts,
@@ -736,6 +789,7 @@ impl Receivables {
         let PreparedPayment {
             after: mut data,
             allocations,
+            tax_lines,
             entry,
             mut options,
             ..
@@ -760,6 +814,14 @@ impl Receivables {
         data["id"] = json!(id);
         data["ledger_entry_id"] = json!(entry.id);
         data["ledger_entry_number"] = json!(entry.entry_number);
+        let tax_lines: Vec<Value> = tax_lines
+            .into_iter()
+            .map(|mut line| {
+                line["payment_id"] = json!(id);
+                line["ledger_entry_number"] = json!(entry.entry_number);
+                line
+            })
+            .collect();
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let mut changes = Vec::new();
@@ -773,6 +835,18 @@ impl Receivables {
                         company,
                         None,
                         allocation,
+                        &mut changes,
+                    )
+                    .await?;
+                }
+                for tax_line in tax_lines {
+                    store::save(
+                        sql,
+                        CASH_DISCOUNT_TAX,
+                        tenant,
+                        company,
+                        None,
+                        tax_line,
                         &mut changes,
                     )
                     .await?;

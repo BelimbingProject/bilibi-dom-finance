@@ -223,6 +223,7 @@ pub async fn post_supplier_bill(
                 exchange_rate: None,
                 description: Some("Batch proof bill".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Supplies".into(),
                     account_id: expense_account,
                     amount: amt,

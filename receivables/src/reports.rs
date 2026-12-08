@@ -132,6 +132,22 @@ pub struct TaxTotal {
     pub tax_code: String,
     pub tax_rate: Decimal,
     pub account_id: i64,
+    pub tariff_code: String,
+    pub document_count: i64,
+    pub taxable_amount: Decimal,
+    pub tax_amount: Decimal,
+}
+
+/// The SST share of cash discounts, per direction and tax code: a
+/// `reversal` takes back the tax an invoice charged, a `restoration` puts it
+/// back when the receipt is reversed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CashDiscountTaxTotal {
+    pub direction: String,
+    pub tax_code_id: i64,
+    pub tax_code: String,
+    pub tax_rate: Decimal,
+    pub account_id: i64,
     pub document_count: i64,
     pub taxable_amount: Decimal,
     pub tax_amount: Decimal,
@@ -422,11 +438,11 @@ impl Receivables {
         ) -> Result<Vec<TaxTotal>> {
             authorize(client, scope, company, VIEW).await?;
             window(options.from, options.to, options.through_entry_number)?;
-            let rows=client.query("SELECT d.kind,COALESCE(i.issue_date<$3::text::date,false) prior,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,count(DISTINCT d.id),sum(l.functional_taxable_amount),sum(l.functional_tax_amount)
+            let rows=client.query("SELECT d.kind,COALESCE(i.issue_date<$3::text::date,false) prior,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,l.tariff_code,count(DISTINCT d.id),sum(l.functional_taxable_amount),sum(l.functional_tax_amount)
  FROM finance_receivables_document_tax_lines l JOIN finance_receivables_documents d ON d.id=l.document_id AND d.tenant_id=$1 AND d.company_id=$2
  LEFT JOIN finance_receivables_documents i ON i.id=d.credited_document_id AND i.tenant_id=$1 AND i.company_id=$2
  WHERE l.tenant_id=$1 AND l.company_id=$2 AND d.status='issued' AND ($3::text IS NULL OR d.issue_date>=$3::text::date) AND ($4::text IS NULL OR d.issue_date<=$4::text::date) AND d.ledger_entry_number<=$5
- GROUP BY d.kind,prior,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id ORDER BY l.tax_code,d.kind,prior,l.tax_rate,l.account_id", &[&scope.tenant(),&company,&options.from.map(|d|d.to_string()),&options.to.map(|d|d.to_string()),&options.through_entry_number.unwrap_or(i64::MAX)]).await.map_err(Error::from)?;
+ GROUP BY d.kind,prior,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,l.tariff_code ORDER BY l.tax_code,d.kind,prior,l.tariff_code,l.tax_rate,l.account_id", &[&scope.tenant(),&company,&options.from.map(|d|d.to_string()),&options.to.map(|d|d.to_string()),&options.through_entry_number.unwrap_or(i64::MAX)]).await.map_err(Error::from)?;
             Ok(rows
                 .iter()
                 .map(|r| TaxTotal {
@@ -436,9 +452,61 @@ impl Receivables {
                     tax_code: r.get(3),
                     tax_rate: r.get(4),
                     account_id: r.get(5),
-                    document_count: r.get(6),
-                    taxable_amount: r.get(7),
-                    tax_amount: r.get(8),
+                    tariff_code: r.get(6),
+                    document_count: r.get(7),
+                    taxable_amount: r.get(8),
+                    tax_amount: r.get(9),
+                })
+                .collect())
+        }
+        if let Some(tx) = client.transaction() {
+            run(tx, scope, company, options).await
+        } else {
+            let c = client.sql_client().await?;
+            run(c, scope, company, options).await
+        }
+    }
+
+    pub async fn cash_discount_tax_totals(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        options: &TaxOptions,
+    ) -> Result<Vec<CashDiscountTaxTotal>> {
+        let client = db.get().await.map_err(Error::from)?;
+        self.cash_discount_tax_totals_on(&**client, scope, company, options)
+            .await
+    }
+
+    /// Authorized cash-discount SST totals on the caller's snapshot or write transaction.
+    pub async fn cash_discount_tax_totals_on(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &Scope,
+        company: i64,
+        options: &TaxOptions,
+    ) -> Result<Vec<CashDiscountTaxTotal>> {
+        async fn run(
+            client: &(impl GenericClient + Sync),
+            scope: &Scope,
+            company: i64,
+            options: &TaxOptions,
+        ) -> Result<Vec<CashDiscountTaxTotal>> {
+            authorize(client, scope, company, VIEW).await?;
+            window(options.from, options.to, options.through_entry_number)?;
+            let rows = client.query("SELECT direction,tax_code_id,tax_code,tax_rate,account_id,count(DISTINCT document_id),sum(taxable_amount),sum(tax_amount) FROM finance_receivables_cash_discount_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR entry_date>=$3::text::date) AND ($4::text IS NULL OR entry_date<=$4::text::date) AND ledger_entry_number<=$5 GROUP BY direction,tax_code_id,tax_code,tax_rate,account_id ORDER BY tax_code,direction", &[&scope.tenant(),&company,&options.from.map(|d|d.to_string()),&options.to.map(|d|d.to_string()),&options.through_entry_number.unwrap_or(i64::MAX)]).await.map_err(Error::from)?;
+            Ok(rows
+                .iter()
+                .map(|r| CashDiscountTaxTotal {
+                    direction: r.get(0),
+                    tax_code_id: r.get(1),
+                    tax_code: r.get(2),
+                    tax_rate: r.get(3),
+                    account_id: r.get(4),
+                    document_count: r.get(5),
+                    taxable_amount: r.get(6),
+                    tax_amount: r.get(7),
                 })
                 .collect())
         }
@@ -503,7 +571,7 @@ impl Receivables {
  SELECT 'received',d.id,-cs.amount,d.total FROM docs d JOIN finance_receivables_contra_settlements cs ON cs.document_id=d.id AND cs.tenant_id=$1 AND cs.company_id=$2 JOIN finance_receivables_contra_reversals cr ON cr.contra_settlement_id=cs.id AND cr.tenant_id=$1 AND cr.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND cs.ledger_entry_number<=$5 AND cr.ledger_entry_number<=$5 AND cs.contra_date<d.due AND cr.reversal_date<d.due AND cr.reversal_date BETWEEN $3::text::date AND $4::text::date
  UNION ALL
  SELECT 'credited_after_due',c.id,c.total,c.total FROM docs c JOIN docs d ON d.id=c.credited_document_id WHERE c.kind='credit_note' AND c.status='issued' AND c.ledger_entry_number<=$5 AND c.issue_date>=d.due AND c.issue_date BETWEEN $3::text::date AND $4::text::date)
- SELECT s.measure,s.id,s.amount,s.total,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,l.functional_taxable_amount,l.functional_tax_amount FROM shares s JOIN finance_receivables_document_tax_lines l ON l.document_id=s.id AND l.tenant_id=$1 AND l.company_id=$2";
+ SELECT s.measure,s.id,s.amount,s.total,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,l.functional_taxable_amount,l.functional_tax_amount FROM shares s JOIN (SELECT document_id,tax_code_id,tax_code,tax_rate,account_id,sum(functional_taxable_amount) functional_taxable_amount,sum(functional_tax_amount) functional_tax_amount FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 GROUP BY document_id,tax_code_id,tax_code,tax_rate,account_id) l ON l.document_id=s.id";
             let rows = client
                 .query(
                     sql,
@@ -550,7 +618,7 @@ impl Receivables {
                     if !ids.contains(&id) || amount <= Decimal::ZERO {
                         continue;
                     }
-                    for l in client.query("SELECT tax_code_id,tax_code,tax_rate,account_id,functional_taxable_amount,functional_tax_amount FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3",&[&scope.tenant(),&company,&id]).await.map_err(Error::from)? {
+                    for l in client.query("SELECT tax_code_id,tax_code,tax_rate,account_id,sum(functional_taxable_amount),sum(functional_tax_amount) FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 GROUP BY tax_code_id,tax_code,tax_rate,account_id",&[&scope.tenant(),&company,&id]).await.map_err(Error::from)? {
                         shares.push(("unpaid".into(),id,amount,d.get("total"),l.get(0),l.get(1),l.get(2),l.get(3),l.get(4),l.get(5)));
                     }
                 }

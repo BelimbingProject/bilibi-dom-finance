@@ -78,6 +78,9 @@ pub struct DocumentLine {
     pub tax_rate: Option<Decimal>,
     #[serde(deserialize_with = "money")]
     pub tax_amount: Money,
+    /// The product tariff (HS) code, empty when the line carries none.
+    #[serde(default)]
+    pub tariff_code: String,
     /// Active dimension values chosen for this line. Empty when it has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dimensions: Vec<LineDimensionTag>,
@@ -96,6 +99,9 @@ pub struct TaxLine {
     #[serde(deserialize_with = "money")]
     pub functional_tax_amount: Money,
     pub account_id: i64,
+    /// The tariff code the tax lines of this code were grouped under.
+    #[serde(default)]
+    pub tariff_code: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Document {

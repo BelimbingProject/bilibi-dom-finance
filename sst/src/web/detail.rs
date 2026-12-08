@@ -29,13 +29,46 @@ use bilibi_ui::{
 };
 use rust_decimal::Decimal;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
 };
 use tokio::{sync::broadcast, task::JoinHandle};
+
+/// One line of the tariff-code breakdown: a tariff code and box with their
+/// document count and summed value and tax.
+#[derive(Clone)]
+struct TariffRow {
+    tariff_code: String,
+    box_key: Option<String>,
+    documents: i64,
+    taxable_amount: Decimal,
+    tax_amount: Decimal,
+}
+
+/// The return's source rows grouped by tariff code and box.
+fn tariff_rows(sources: &[crate::SourceRow]) -> Vec<TariffRow> {
+    let mut rows: BTreeMap<(String, String), TariffRow> = BTreeMap::new();
+    for s in sources {
+        let key = (
+            s.tariff_code.clone(),
+            s.box_key.clone().unwrap_or_else(|| "-".to_owned()),
+        );
+        let row = rows.entry(key).or_insert_with(|| TariffRow {
+            tariff_code: s.tariff_code.clone(),
+            box_key: s.box_key.clone(),
+            documents: 0,
+            taxable_amount: Decimal::ZERO,
+            tax_amount: Decimal::ZERO,
+        });
+        row.documents += s.document_count;
+        row.taxable_amount += s.taxable_amount;
+        row.tax_amount += s.tax_amount;
+    }
+    rows.into_values().collect()
+}
 
 /// The reason dialog Bilimbi opens before a discard, an amendment or a
 /// withdrawal.
@@ -79,6 +112,7 @@ pub(super) struct Return {
     items: ListColumns,
     adjustments: ListColumns,
     sources: ListColumns,
+    tariffs: ListColumns,
     accounts: ListColumns,
     events: ListColumns,
     posting: Option<PostingSubscription>,
@@ -155,8 +189,20 @@ impl Return {
                 &[
                     ("source", "Source"),
                     ("tax_code", "Tax code"),
+                    ("tariff_code", "Tariff code"),
                     ("documents", "Documents"),
                     ("item", "Item"),
+                    ("value", "Value"),
+                    ("tax", "Tax"),
+                ],
+                &["documents", "value", "tax"],
+            )?,
+            tariffs: columns(
+                "sst-return-tariffs-table",
+                &[
+                    ("tariff_code", "Tariff code"),
+                    ("item", "Item"),
+                    ("documents", "Documents"),
                     ("value", "Value"),
                     ("tax", "Tax"),
                 ],
@@ -230,6 +276,10 @@ impl Return {
                     self.items.load(&figures.boxes, |b| b.key.to_owned());
                     self.sources
                         .load(&figures.sources, |s| s.line_number.to_string());
+                    let tariffs = tariff_rows(&figures.sources);
+                    self.tariffs.load(&tariffs, |t| {
+                        format!("{}:{}", t.tariff_code, t.box_key.as_deref().unwrap_or("-"))
+                    });
                     self.accounts
                         .load(&figures.accounts, |a| a.account_id.to_string());
                 }
@@ -574,7 +624,7 @@ impl Return {
         };
 
         // Where the figures come from, and the ledger reconciliation.
-        let (sources, accounts) = match &report.figures {
+        let (sources, tariffs, accounts) = match &report.figures {
             Some(figures) => {
                 let mut rows = Vec::new();
                 for s in &figures.sources {
@@ -604,6 +654,14 @@ impl Return {
                             "tax_code",
                             Cell::text(format!("{} ({}%)", s.tax_code, f::rate(s.rate))),
                         )
+                        .cell(
+                            "tariff_code",
+                            Cell::text(if s.tariff_code.is_empty() {
+                                "No tariff code".to_owned()
+                            } else {
+                                s.tariff_code.clone()
+                            }),
+                        )
                         .cell("documents", Cell::text(s.document_count.to_string()))
                         .cell(
                             "item",
@@ -621,6 +679,43 @@ impl Return {
                     Some((
                         "No documents",
                         "No posted document in the period carries a tax code of this return.",
+                    )),
+                    false,
+                )?;
+                let mut rows = Vec::new();
+                for (n, t) in tariff_rows(&figures.sources).iter().enumerate() {
+                    let mut row = FlexRow::new((n + 1).to_string());
+                    row.dom_id = Some(format!(
+                        "tariff-{}-{}",
+                        t.tariff_code,
+                        t.box_key.as_deref().unwrap_or("none")
+                    ));
+                    rows.push(
+                        row.cell(
+                            "tariff_code",
+                            Cell::text(if t.tariff_code.is_empty() {
+                                "No tariff code".to_owned()
+                            } else {
+                                t.tariff_code.clone()
+                            }),
+                        )
+                        .cell(
+                            "item",
+                            Cell::text(f::box_name(tax_type, t.box_key.as_deref())),
+                        )
+                        .cell("documents", Cell::text(t.documents.to_string()))
+                        .cell("value", Cell::text(money(Some(t.taxable_amount))))
+                        .cell("tax", Cell::text(money(Some(t.tax_amount)))),
+                    );
+                }
+                let tariffs = table(
+                    &self.tariffs,
+                    "tariffs_grid",
+                    "By tariff code",
+                    rows,
+                    Some((
+                        "No tariff codes",
+                        "No source row of this return names a tariff code.",
                     )),
                     false,
                 )?;
@@ -666,9 +761,9 @@ impl Return {
                     )),
                     false,
                 )?;
-                (Some(sources), Some(accounts))
+                (Some(sources), Some(tariffs), Some(accounts))
             }
-            None => (None, None),
+            None => (None, None, None),
         };
 
         // History.
@@ -766,6 +861,7 @@ impl Return {
                 items,
                 adjustments,
                 sources,
+                tariffs,
                 accounts,
                 events,
                 modal,
@@ -1241,6 +1337,7 @@ struct RecordView {
     items: Option<ItemsView>,
     adjustments: Option<AdjustmentsView>,
     sources: Option<Html>,
+    tariffs: Option<Html>,
     accounts: Option<Html>,
     events: Html,
     modal: Option<ModalView>,

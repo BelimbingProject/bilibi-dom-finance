@@ -55,6 +55,7 @@ fn bill_input(vendor: i64, number: &str, expense: i64, amount: Money) -> NewDocu
         exchange_rate: None,
         description: None,
         lines: vec![DocumentLineInput {
+            tariff_code: None,
             description: "Payment proof line".into(),
             account_id: expense,
             amount,

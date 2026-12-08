@@ -264,12 +264,12 @@ pub(crate) async fn document_record(
     let Some(row)=c.query_opt("SELECT to_jsonb(d) FROM finance_payables_documents d WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,&id]).await? else {return Ok(None)};
     let v: Value = row.get(0);
     let mut lines = Vec::new();
-    for r in c.query("SELECT id,line_number,description,account_id,amount,functional_amount,tax_code_id,external_order_line_id,order_line_id,quantity,dimensions FROM finance_payables_document_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await? {
-        lines.push(DocumentLine {id:r.get(0),line_number:r.get(1),description:r.get(2),account_id:r.get(3),amount:money(r.get(4))?,functional_amount:money(r.get(5))?,tax_code_id:r.get(6),external_order_line_id:r.get(7),order_line_id:r.get(8),quantity:r.get(9),dimensions:dimension_tags(r.get(10))?});
+    for r in c.query("SELECT id,line_number,description,account_id,amount,functional_amount,tax_code_id,external_order_line_id,order_line_id,quantity,tariff_code,dimensions FROM finance_payables_document_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await? {
+        lines.push(DocumentLine {id:r.get(0),line_number:r.get(1),description:r.get(2),account_id:r.get(3),amount:money(r.get(4))?,functional_amount:money(r.get(5))?,tax_code_id:r.get(6),external_order_line_id:r.get(7),order_line_id:r.get(8),quantity:r.get(9),tariff_code:r.get(10),dimensions:dimension_tags(r.get(11))?});
     }
     let mut tax_lines = Vec::new();
-    for r in c.query("SELECT id,line_number,tax_code_id,tax_code,rate,account_id,taxable_amount,tax_amount,functional_taxable_amount,functional_tax_amount FROM finance_payables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await? {
-        tax_lines.push(TaxLine {id:r.get(0),line_number:r.get(1),tax_code_id:r.get(2),tax_code:r.get(3),rate:r.get(4),account_id:r.get(5),taxable_amount:money(r.get(6))?,tax_amount:money(r.get(7))?,functional_taxable_amount:money(r.get(8))?,functional_tax_amount:money(r.get(9))?});
+    for r in c.query("SELECT id,line_number,tax_code_id,tax_code,rate,account_id,taxable_amount,tax_amount,functional_taxable_amount,functional_tax_amount,tariff_code FROM finance_payables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 ORDER BY line_number",&[&tenant,&company,&id]).await? {
+        tax_lines.push(TaxLine {id:r.get(0),line_number:r.get(1),tax_code_id:r.get(2),tax_code:r.get(3),rate:r.get(4),account_id:r.get(5),taxable_amount:money(r.get(6))?,tax_amount:money(r.get(7))?,functional_taxable_amount:money(r.get(8))?,functional_tax_amount:money(r.get(9))?,tariff_code:r.get(10)});
     }
     let status = text(&v, "status")?;
     let kind = text(&v, "document_type")?;

@@ -214,7 +214,7 @@ pub(super) async fn snapshot(
         .map(|r| Ok((r.get(0), (amount(r.get(1))?, amount(r.get(2))?))))
         .collect::<bilibi_database::Result<_>>()?;
     let sources = c
-        .query("SELECT line_number,source,document_kind,measure,prior_period,tax_code_id,tax_code,rate::text,account_id,box,mapping_number,document_count,taxable_amount::text,tax_amount::text FROM finance_sst_return_sources WHERE tenant_id=$1 AND company_id=$2 AND return_id=$3 ORDER BY line_number", &params)
+        .query("SELECT line_number,source,document_kind,measure,prior_period,tax_code_id,tax_code,tariff_code,rate::text,account_id,box,mapping_number,document_count,taxable_amount::text,tax_amount::text FROM finance_sst_return_sources WHERE tenant_id=$1 AND company_id=$2 AND return_id=$3 ORDER BY line_number", &params)
         .await?
         .iter()
         .map(|r| {
@@ -226,13 +226,14 @@ pub(super) async fn snapshot(
                 prior_period: r.get(4),
                 tax_code_id: r.get(5),
                 tax_code: r.get(6),
-                rate: store::decimal(r.get(7))?,
-                account_id: r.get(8),
-                box_key: r.get(9),
-                mapping_number: r.get(10),
-                document_count: i64::from(r.get::<_, i32>(11)),
-                taxable_amount: store::decimal(r.get(12))?,
-                tax_amount: store::decimal(r.get(13))?,
+                tariff_code: r.get(7),
+                rate: store::decimal(r.get(8))?,
+                account_id: r.get(9),
+                box_key: r.get(10),
+                mapping_number: r.get(11),
+                document_count: i64::from(r.get::<_, i32>(12)),
+                taxable_amount: store::decimal(r.get(13))?,
+                tax_amount: store::decimal(r.get(14))?,
                 rate_mismatch: false,
             })
         })
@@ -372,6 +373,7 @@ pub(super) fn same_amounts(a: &Figures, b: &Figures) -> bool {
                     r.document_kind.clone(),
                     r.measure.clone(),
                     r.tax_code_id,
+                    r.tariff_code.clone(),
                     r.box_key.clone(),
                     r.document_count,
                     r.taxable_amount,
@@ -402,7 +404,8 @@ pub(super) fn same_amounts(a: &Figures, b: &Figures) -> bool {
 const AMOUNT_LIMIT: Decimal = Decimal::from_parts(0x6FC1_0000, 0x0023_86F2, 0, false, 0);
 
 /// One adjustment amount as written: blank or left out is zero when the box
-/// does not take the column, and missing otherwise.
+/// does not take the column, and missing otherwise. It may be signed: a
+/// negative amount deducts from its box.
 pub(super) fn adjustment_amount(
     field: &'static str,
     text: Option<&str>,
@@ -423,9 +426,7 @@ pub(super) fn adjustment_amount(
     };
     let message = if !taken && !amount.is_zero() {
         "is not a column of this box".to_owned()
-    } else if amount.is_sign_negative() && !amount.is_zero() {
-        "must not be negative".to_owned()
-    } else if amount >= AMOUNT_LIMIT {
+    } else if amount.abs() >= AMOUNT_LIMIT {
         "is too large".to_owned()
     } else if amount.round_dp(minor_units) != amount {
         format!("has more than {minor_units} decimal places")

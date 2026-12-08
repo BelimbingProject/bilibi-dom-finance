@@ -21,9 +21,12 @@ use std::collections::HashMap;
 pub(crate) struct Fixture<'a> {
     pub services: &'a Services,
     pub invoice_series: i64,
+    pub payment_series: i64,
     pub customer: i64,
     pub codes: &'a HashMap<&'static str, i64>,
     pub sales_tax_account: i64,
+    pub income_account: i64,
+    pub bank_account: i64,
 }
 
 fn adjust(box_key: &str, taxable: Option<&str>, tax: Option<&str>, text: &str) -> AdjustmentInput {
@@ -150,12 +153,6 @@ pub(crate) async fn run(
             "is not a box of this return a preparer adjusts",
         ),
         (
-            "a negative tax",
-            adjust("13d", None, Some("-1"), "Relief"),
-            "tax_amount",
-            "must not be negative",
-        ),
-        (
             "a value on a tax-only box",
             adjust("13d", Some("5"), Some("1"), "Relief"),
             "taxable_amount",
@@ -238,16 +235,17 @@ pub(crate) async fn run(
             &manager,
             COMPANY,
             id,
-            &adjust("13b", None, Some("3"), "Sales tax deduction"),
+            &adjust("13b", None, Some("-3"), "Sales tax deduction corrected"),
         )
         .await?;
     assert_eq!(
         (
             relief.adjustment_number,
             own_use.adjustment_number,
-            deduction.adjustment_number
+            deduction.adjustment_number,
+            deduction.tax_amount,
         ),
-        (1, 2, 3)
+        (1, 2, 3, Some(d("-3")))
     );
     assert_eq!(
         (relief.taxable_amount, relief.tax_amount),
@@ -309,7 +307,7 @@ pub(crate) async fn run(
         report.registration_number.as_deref(),
         Some("X01-2601-00000001")
     );
-    println!("adjustments 1 (13(d) relief 4) and 2 (11(b) own use 50/5) stand, 3 (13(b) 3) is withdrawn: item 14 is 102");
+    println!("adjustments 1 (13(d) relief 4) and 2 (11(b) own use 50/5) stand, 3 (13(b) -3, a signed correction) is withdrawn: item 14 is 102");
 
     // What stops a return finalising.
     let new_code = ar
@@ -851,6 +849,139 @@ pub(crate) async fn run(
         (v5.id, date(2026, 6, 30))
     );
     println!("registration version {} varies the cycle to monthly from June: the open May-June return overlaps until it is discarded", v5.version);
+
+    // A cash discount on a taxable invoice: its SST comes off the box of the
+    // original invoice, and reversing the receipt puts it back.
+    let term = ar
+        .create_cash_discount_term(
+            db,
+            &admin,
+            COMPANY,
+            &json!({"code":"EARLY10","name":"10% in 10 days","discount_days":10,"rate":"10","account_id":f.income_account}),
+        )
+        .await?;
+    let discounted = {
+        let draft = ar
+            .create_draft(
+                db,
+                &admin,
+                COMPANY,
+                &json!({"kind":"invoice","series_id":f.invoice_series,"customer_id":f.customer,"issue_date":"2026-06-30","cash_discount_term_id":term.id,"lines":[{"description":"Discounted sale","quantity":"1","unit_price":"1000","tax_code_id":f.codes["ST10"]}]}),
+            )
+            .await?;
+        ar.issue_document(db, &admin, COMPANY, draft.id).await?
+    };
+    let discounted_payment = ar
+        .record_payment(
+            db,
+            &admin,
+            COMPANY,
+            &json!({"series_id":f.payment_series,"customer_id":f.customer,"payment_date":"2026-07-05","amount":"990","deposit_account_id":f.bank_account,"allocations":[{"document_id":discounted.id,"amount":"1100","apply_cash_discount":true}]}),
+        )
+        .await?;
+    assert_eq!(discounted_payment.discount_total.amount(), d("110"));
+    // Two lines of one tax code with different product tariff codes keep
+    // separate tax rows, which the SST return groups by tariff.
+    {
+        let draft = ar
+            .create_draft(
+                db,
+                &admin,
+                COMPANY,
+                &json!({"kind":"invoice","series_id":f.invoice_series,"customer_id":f.customer,"issue_date":"2026-06-25","lines":[
+                    {"description":"Split line A","quantity":"1","unit_price":"600","tax_code_id":f.codes["ST10"],"tariff_code":"8501.10"},
+                    {"description":"Split line B","quantity":"1","unit_price":"400","tax_code_id":f.codes["ST10"],"tariff_code":"8502.20"}
+                ]}),
+            )
+            .await?;
+        let split = ar.issue_document(db, &admin, COMPANY, draft.id).await?;
+        let by_tariff: Vec<_> = split
+            .tax_lines
+            .iter()
+            .map(|t| {
+                (
+                    t.tariff_code.as_str(),
+                    t.taxable_amount.amount(),
+                    t.tax_amount.amount(),
+                )
+            })
+            .collect();
+        assert!(by_tariff.contains(&("8501.10", d("600"), d("60"))));
+        assert!(by_tariff.contains(&("8502.20", d("400"), d("40"))));
+        let june_report = sst.get_return(db, &manager, COMPANY, june.id).await?;
+        let june_figures = june_report
+            .figures
+            .as_ref()
+            .expect("an open return's figures");
+        let st10: Vec<_> = june_figures
+            .sources
+            .iter()
+            .filter(|s| s.tax_code == "ST10" && s.box_key.as_deref() == Some("11b"))
+            .map(|s| (s.tariff_code.as_str(), s.tax_amount))
+            .collect();
+        assert!(st10.contains(&("8501.10", d("60"))));
+        assert!(st10.contains(&("8502.20", d("40"))));
+        println!("two lines of one tax code with tariffs 8501.10 and 8502.20 keep separate SST source rows: {by_tariff:?}");
+    }
+
+    let july = sst
+        .open_return(db, &manager, COMPANY, TaxType::SalesTax, date(2026, 7, 1))
+        .await?;
+    let july_report = sst.get_return(db, &manager, COMPANY, july.id).await?;
+    let july_figures = july_report
+        .figures
+        .as_ref()
+        .expect("an open return's figures");
+    show(
+        "July sales tax return with a cash-discount reversal",
+        july_figures,
+    );
+    assert_eq!(
+        amounts(july_figures, "11b"),
+        (Some(d("-100")), Some(d("-10")))
+    );
+    assert_eq!(july_figures.tax_payable, d("-10"));
+    assert!(july_figures.sources.iter().any(|s| {
+        s.document_kind == "cash_discount"
+            && s.measure == "cash_discount"
+            && s.box_key.as_deref() == Some("11b")
+            && s.tax_amount == d("-10")
+    }));
+    let july_final = sst.finalise_return(db, &manager, COMPANY, july.id).await?;
+    assert_eq!(july_final.tax_payable, Some(d("-10")));
+    ar.reverse_payment(
+        db,
+        &admin,
+        COMPANY,
+        discounted_payment.id,
+        &json!({"reversal_date":"2026-08-05","reason":"Customer paid in full"}),
+    )
+    .await?;
+    let august = sst
+        .open_return(db, &manager, COMPANY, TaxType::SalesTax, date(2026, 8, 1))
+        .await?;
+    let august_report = sst.get_return(db, &manager, COMPANY, august.id).await?;
+    let august_figures = august_report
+        .figures
+        .as_ref()
+        .expect("an open return's figures");
+    assert_eq!(
+        amounts(august_figures, "11b"),
+        (Some(d("100")), Some(d("10")))
+    );
+    assert!(august_figures
+        .sources
+        .iter()
+        .any(|s| { s.document_kind == "cash_discount_reversal" && s.tax_amount == d("10") }));
+    sst.discard_return(
+        db,
+        &manager,
+        COMPANY,
+        august.id,
+        Some("Cash-discount restoration proved"),
+    )
+    .await?;
+    println!("a 110 cash discount on a 1,100 taxable invoice reversed 10 of SST in box 11(b) (box total -10, finalised); reversing the receipt restored it in August (+10) and that return was discarded");
 
     // Listing.
     let all = sst

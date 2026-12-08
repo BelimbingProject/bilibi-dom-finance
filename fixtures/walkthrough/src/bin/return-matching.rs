@@ -267,6 +267,7 @@ impl Walkthrough<'_> {
                     exchange_rate: None,
                     description: Some(format!("Credit {num}")),
                     lines: vec![DocumentLineInput {
+                        tariff_code: None,
                         description: format!("Credit {num}"),
                         account_id: self.account_id,
                         amount: Money::parse(amt, self.units)?,
@@ -517,6 +518,7 @@ async fn main() -> Result<()> {
                 exchange_rate: None,
                 description: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Steel Rod billed for 6".into(),
                     account_id: exp_acct,
                     amount: Money::parse("150.00", units)?,
@@ -579,6 +581,7 @@ async fn main() -> Result<()> {
                 exchange_rate: None,
                 description: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Brass Nut billed for 10".into(),
                     account_id: exp_acct,
                     amount: Money::parse("100.00", units)?,
@@ -660,6 +663,7 @@ async fn main() -> Result<()> {
                 exchange_rate: None,
                 description: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Steel Rod billed for 4".into(),
                     account_id: exp_acct,
                     amount: Money::parse("100.00", units)?,
