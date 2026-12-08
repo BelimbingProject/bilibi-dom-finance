@@ -47,6 +47,8 @@ they govern this code and are not copied here.
 
 ## Facade rules
 
+- One `Definitions` and one `PageWrites` contribution per module: add a new operation or write event to the existing `inventory::submit!` in `agent_operations.rs` / `web/mod.rs`, never a second contribution for the same module (the registry refuses a duplicate at boot).
+
 - Authorize every facade call inside the facade with
   `bilibi_company::authorize_work_target` and the scope it was
   handed, and open every transaction it owns with `Ledger::write` (the capability, then the

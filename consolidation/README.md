@@ -1,16 +1,20 @@
 # Consolidation
 
-Keep the groups of companies that Finance reports as one, and each member company's ownership share and consolidation method.
+Keep the groups of companies that Finance reports as one, each member company's ownership share and consolidation method, and the elimination entries that the group's adjustment company holds.
 
 ## Start here
 
 Open **Consolidation** under Bookkeeping. Create a group with a name and the parent label its reporting tree starts from, then add the member companies. A group is the tenant's record, so every company of the tenant can be a member, and a person with a role but no company desk can still keep it.
 
+Flag one fully consolidated member as the group's **adjustment company** (the `SBCA` shape at SBG), open its adjustment book from the group, and keep the elimination templates and entries there. The group card links to **Eliminations**.
+
 ## Keep in mind
 
-This slice records the group only. It posts nothing and reads no company's ledger figures. Elimination entries, the intercompany check and the consolidated profit and loss and balance sheet are later slices; they read a group through `finance.consolidation.group.get`.
+A group and its elimination book are the tenant's records. Keeping them needs no company desk.
 
-Module ID: `finance/consolidation`, crate `bilibi-finance-consolidation`. The module owns `finance_consolidation_groups` and `finance_consolidation_members`, declared by the migration `finance-consolidation-001-groups`. A group has a name (unique in the tenant), a parent label, and members. A member names a company of the same tenant, one consolidation method and an ownership share. At most one member of a group is flagged as its adjustment company, the member that will hold eliminations and group adjustments.
+The intercompany check and the consolidated profit and loss and balance sheet are later slices; they read a group through `finance.consolidation.group.get` and its entries through `finance.consolidation.elimination.list`.
+
+Module ID: `finance/consolidation`, crate `bilibi-finance-consolidation`. The module owns the group and member tables, and the elimination book, template, template-line, entry and entry-line tables, declared by the migrations `finance-consolidation-001-groups` and `finance-consolidation-002-eliminations`. A group has a name (unique in the tenant), a parent label, and members. A member names a company of the same tenant, one consolidation method and an ownership share. At most one member of a group is flagged as its adjustment company, the member that holds eliminations and group adjustments.
 
 ## The group model
 
@@ -22,11 +26,45 @@ Module ID: `finance/consolidation`, crate `bilibi-finance-consolidation`. The mo
 | Share | A percentage stored to four decimal places: exactly 100 for `full`, above 0 and at most 100 for `equity`. |
 | Adjustment company | One member at most, flagged as the company that holds eliminations and group adjustments. It is always fully consolidated. |
 
-All member companies must belong to the group's tenant; the database enforces it with a foreign key to `companies (tenant_id, id)`, and one company appears once in a group. Removing a member deletes its row; the audit trail keeps the change.
+All member companies must belong to the group's tenant; the database enforces it with a foreign key to `companies (tenant_id, id)`, and one company appears once in a group. Removing a member deletes its row, unless elimination entries name it; the audit trail keeps the change.
+
+## The elimination book
+
+Opening a group's adjustment book records it once, owned by the group's adjustment company, and prefills nine elimination templates. Its currency comes from Core's currency list; when that list is not installed, the person gives a three-letter code and its decimal places. Every amount is held at the book's minor units with the ledger's `Money`, so an amount finer than the currency allows is refused, never rounded.
+
+An entry has lines. Each line carries an account code, a side (debit or credit), an amount above zero, and the **counterpart company**: a member of the same group, chosen from a list, never typed as free text. The entry must balance (its debits equal its credits), so a template that does not fit the month is corrected line by line, not saved unbalanced.
+
+### Templates
+
+A template is one elimination category with its account lines. Every group edits its own copy: the name, whether it is active, and each line's account code and side. Lines can be added and removed, so a group fixes its own account list.
+
+| Category | Account pairs |
+| --- | --- |
+| Intercompany rental | Debit 63301000, 63401000; credit 57102001, 73202001, 73102510 |
+| Intercompany land rental | Debit 63501000; credit 10121000 |
+| Intercompany accounting fee | Debit 63101000; credit 73803500 |
+| Intercompany dividend | Debit 65101000, 30501000; credit 95101000, 15801000 |
+| Investment in subsidiary against share capital | Debit 20101000; credit 10201000 |
+| Non-controlling interest | Debit 92101000; credit 25101000 |
+| Associate (equity method) | Debit 90001000; credit 10201010 |
+| Intercompany amount due from/(to) | Credit 15203000, 15204000, 15205000, 15202500; debit 15301500, 15302000, 15302100, 15302010 |
+| Intercompany sales and cost of sales/purchases | Debit 40102000; credit 40801000, 40802000, 51101010 |
+
+The codes are SBG's main-account numbers from the AX investigation, as a starting point; they are data, and a group changes them to its own chart. The categories come from what the SBG adjustment company posts and from the six standard elimination rules AX abandoned in 2020. AX wrote the counterpart only in the line text and had no approval; Bilibi stores it as a field and asks a second person.
+
+### A month's entries
+
+1. **Prepare entry** on a template: choose the month and a description, then add the lines. A line names one of the template's lines, a counterpart company and an amount; a template line may appear on several lines, each with its own counterpart and amount, or on none. Each line also picks its side, which starts as the template line's side. This is how a voucher of 7 to 20 lines across several companies is recorded.
+2. **Repeat a month** copies the latest earlier month's entries into a chosen month. It follows the current template's account codes and sides, and keeps last month's amounts and counterparts only where the template line still exists. A template that already has an entry in that month is skipped, so a month is never duplicated.
+3. A prepared entry waits. A second person with `finance.consolidation.approve` posts it; the preparer cannot post their own entry, and impersonation counts both ways.
+4. An approver can **Discard** a prepared entry with a reason. The entry is kept as discarded and its month is free for a corrected one.
+5. A posted entry is corrected by **Prepare reversal**, which creates the opposite entry as a prepared one; a different person posts it, as with any entry. The original is then reversed and links to it. Neither entry is ever edited or deleted.
 
 ## Pages
 
-`/finance/consolidation` (menu Finance, Bookkeeping) is one page for the tenant's groups. It needs `finance.consolidation.view`; the controls that change anything need `finance.consolidation.manage`. Each group is a card with its members as read-first facts: method, share and adjustment flag are edited in place, while **Add member** and **New group** open one dialog each and removal asks for confirmation. With no group yet it shows an empty state with the way to create one. The page needs no current company.
+`/finance/consolidation` (menu Finance, Bookkeeping) is one page for the tenant's groups. It needs `finance.consolidation.view`; the controls that change anything need `finance.consolidation.manage`. Each group is a card with its members as read-first facts: method, share and adjustment flag are edited in place, while **Add member** and **New group** open one dialog each and removal asks for confirmation. With no group yet it shows an empty state with the way to create one.
+
+`/finance/consolidation/{group}/eliminations` is the group's elimination page, reached from its card. It shows the adjustment book, the templates and the entries, with a month and counterpart filter. Opening the book, editing a template, preparing an entry, repeating a month and confirming a post, discard or reversal each open one dialog. With no book it says how to open one, and with no entry it says what to do next. Both pages need no current company.
 
 ## Public API
 
@@ -40,16 +78,25 @@ All member companies must belong to the group's tenant; the database enforces it
 | `add_member(db, scope, &NewMember)` | Adds a company with its method, share and adjustment flag. |
 | `change_member(db, scope, member_id, &MemberChange)` | Changes only the fields given. |
 | `remove_member(db, scope, member_id)` | Removes a member and answers what was removed. |
+| `book(db, scope, group_id)` | The adjustment book with its templates and members. |
+| `open_book(db, scope, &NewBook)` | Opens the adjustment book and prefills the nine templates. |
+| `change_template(db, scope, &TemplateChange)` | Changes a template's name, switches and account pairs. |
+| `prepare_entry(db, scope, &NewEntry)` | Prepares one template's entry for a month, filling or taking each line's amount. |
+| `repeat_month(db, scope, group_id, period)` | Copies the latest earlier month's entries into `period`, skipping templates that already have one. |
+| `post_entry(db, scope, entry_id)` | Posts a prepared entry as a second person. |
+| `reverse_entry(db, scope, entry_id)` | Prepares the reversing entry of a posted one. |
+| `reject_entry(db, scope, entry_id, reason)` | Discards a prepared entry with a reason, freeing its month. |
+| `list_entries(db, scope, &EntryFilter)` | Entries by group, month range, counterpart company and status, with lines and totals. |
 
-The shared contracts are `finance.consolidation.group.list`, `.get` and `.create`, and `finance.consolidation.member.add`, `.update` and `.remove`. Every operation serves every door. A write is a `SafeWrite` that previews its facts, and the write handler sets `requires_work_company` false because the record belongs to the tenant, not a workplace.
+The shared contracts are `finance.consolidation.group.list`, `.get` and `.create`, `finance.consolidation.member.add`, `.update` and `.remove`, `finance.consolidation.elimination.book.get` and `.open`, `finance.consolidation.template.update`, and `finance.consolidation.elimination.prepare`, `.repeat`, `.post`, `.reverse`, `.reject` and `.list`. Every operation serves every door. A write is a `SafeWrite` that previews its facts, and the write handler sets `requires_work_company` false because the record belongs to the tenant, not a workplace.
 
 ## Authorization and the write boundary
 
-`finance.consolidation.view` reads; `finance.consolidation.manage` writes. Both are tenant capabilities, granted to Staff and Tenant Owner. No company lock applies because no company owns the record. A write opens an audited `MutationBoundary` transaction with the scope's mutation context, asks the capability again inside it, and locks the group or member row it changes. The member company is checked against the tenant in that same transaction.
+`finance.consolidation.view` reads; `finance.consolidation.manage` writes the group, the book and the templates, and prepares or repeats entries; `finance.consolidation.approve` posts, discards and reverses an entry. All three are tenant capabilities, granted to Staff and Tenant Owner. No company lock applies because no company owns the record. A write opens an audited `MutationBoundary` transaction with the scope's mutation context, asks the capability again inside it, and locks the group, member, book, template or entry row it changes. The member company is checked against the tenant in that same transaction, and an entry line's counterpart must be a member of the entry's group.
 
 ## Proof
 
-`fixtures/walkthrough`'s `consolidation` binary sets up the SBG-shaped group on the walkthrough fixture companies: nine full members, one adjustment company and one equity-accounted associate, then reads it back through the operation contracts. It acts as a first-time Finance person with a role and no company desk. In the mounted Platform:
+`fixtures/walkthrough`'s `consolidation` binary sets up the SBG-shaped group on the walkthrough fixture companies: nine full members, one adjustment company and one equity-accounted associate. It then opens the adjustment book with nine templates, prepares and repeats a month, refuses a duplicate month, refuses a preparer posting their own entry, has a second person post it and prepare its reversal, posts the reversal as another person, repeats a template line on several lines with a changed side, adds and removes template lines, discards a prepared entry and prepares its month again, and reads entries back by month and counterpart through the contracts and the mounted page. It acts as a first-time Finance person with a role and no company desk. In the mounted Platform:
 
 ```sh
 DATABASE_URL=postgres://…/disposable cargo run -p bilibi-finance-walkthrough-fixture --bin consolidation
@@ -57,6 +104,5 @@ DATABASE_URL=postgres://…/disposable cargo run -p bilibi-finance-walkthrough-f
 
 ## What later slices add
 
-- Elimination entries: an adjustment book whose lines carry the counterpart company, templates for the elimination categories, a monthly repeat and an approval step.
 - The intercompany check: group income and expense, and receivable and payable, by company pair with their differences, before an elimination posts.
 - Consolidated reports: the existing statement sections over the group sum, with one column per member, the adjustment column and the group total, and drill-down to a member's entries.

@@ -4,18 +4,25 @@
 //! company. The records belong to the tenant, not to one company, because a
 //! group spans several companies of the same tenant.
 //!
-//! This slice records the group only. Elimination entries, the intercompany
-//! check and the consolidated reports are later slices; they read this
-//! module's `finance.consolidation.group.get` operation.
+//! It also keeps the group's elimination book: the adjustment company's
+//! entries, their templates and the second-person approval that posts them.
+//! The intercompany check and the consolidated reports are later slices; they
+//! read `finance.consolidation.group.get` and `finance.consolidation.elimination.list`.
 //!
 //! Every call authorizes its capability for the scope's actor when it runs:
-//! `finance.consolidation.view` to read and `finance.consolidation.manage` to
-//! write. A write opens an audited [`MutationBoundary`] transaction carrying the
-//! scope's mutation context and locks the group or member row it changes. No
-//! company lock applies, because no company owns the record; member companies
-//! are proved to belong to the same tenant in that transaction.
+//! `finance.consolidation.view` to read, `finance.consolidation.manage` to
+//! write, and `finance.consolidation.approve` to post, discard or reverse an
+//! entry. A write opens an audited [`MutationBoundary`] transaction carrying the
+//! scope's mutation context and locks the rows it changes. No company lock
+//! applies, because no company owns the record; member companies are proved to
+//! belong to the same tenant in that transaction.
+mod agent_eliminations;
 mod agent_operations;
 mod contributions;
+mod elimination_defaults;
+mod elimination_store;
+mod elimination_types;
+mod eliminations;
 mod groups;
 mod store;
 mod web;
@@ -24,7 +31,8 @@ use bilibi_database::{Error, MutationBoundary};
 use bilibi_finance_ledger::FieldError;
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_tenancy::{PartyProofs, Scope};
-pub use contributions::{CAPABILITIES, MANAGE, VIEW};
+pub use contributions::{APPROVE, CAPABILITIES, MANAGE, VIEW};
+pub use elimination_types::*;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -38,18 +46,24 @@ pub const PAGES: &str = web::PAGES;
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
     dependencies: &[
-        "base/agent_api", "base/authz", "base/database", "base/menu", "base/party_ids", "base/tenancy", "base/ui", "core/company", "finance/ledger",
+        "base/agent_api", "base/authz", "base/database", "base/menu", "base/party_ids", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "core/currency", "finance/ledger",
     ],
-    migrations: &[("finance-consolidation-001-groups", include_str!("../migrations/001-groups.sql"))],
+    migrations: &[
+        ("finance-consolidation-001-groups", include_str!("../migrations/001-groups.sql")),
+        ("finance-consolidation-002-eliminations", include_str!("../migrations/002-eliminations.sql")),
+    ],
     services: &[Service { id: SERVICE, factory: |s| {
         let consolidation = Arc::new(Consolidation {
             mutations: s.get("base/database.mutations")?,
             parties: s.get("base/tenancy.parties")?,
+            currencies: s.get("core/currency.currencies")?,
         });
         agent_operations::bind(consolidation.clone())?;
         Ok(consolidation)
     } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
+        directory: s.get("base/principal_directory.directory")?,
+        currencies: s.get("core/currency.currencies")?,
     })))) }],
 } }
 
@@ -57,6 +71,7 @@ inventory::submit! { Module {
 pub struct Consolidation {
     mutations: Arc<MutationBoundary>,
     parties: Arc<PartyProofs>,
+    currencies: Arc<bilibi_currency::Currencies>,
 }
 
 pub type Result<T> = std::result::Result<T, ConsolidationError>;

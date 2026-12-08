@@ -1,12 +1,13 @@
 //! Disposable walkthrough proof for `finance/consolidation`: the SBG-shaped
 //! group (nine full members, one adjustment company and one equity-accounted
 //! associate) set up on the walkthrough fixture companies by a first-time
-//! Finance person who has a role but no company desk, then read back through
-//! the operation contracts and the mounted page.
+//! Finance person who has a role but no company desk, then its adjustment
+//! book, templates, monthly entries, second-person approval and reversal,
+//! read back through the operation contracts and the mounted page.
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_authz::Reach;
 use bilibi_database::Error;
-use bilibi_finance_consolidation::{MANAGE, PAGES, VIEW};
+use bilibi_finance_consolidation::{APPROVE, MANAGE, PAGES, VIEW};
 use bilibi_finance_walkthrough_fixture::{
     commit_write_operation, install, preview_write_operation, session_token, sign_in,
     without_step_up,
@@ -27,6 +28,15 @@ const ADD_MEMBER: &str = "finance.consolidation.member.add";
 const CHANGE_MEMBER: &str = "finance.consolidation.member.update";
 const REMOVE_MEMBER: &str = "finance.consolidation.member.remove";
 const GET_GROUP: &str = "finance.consolidation.group.get";
+const BOOK_GET: &str = "finance.consolidation.elimination.book.get";
+const BOOK_OPEN: &str = "finance.consolidation.elimination.book.open";
+const TEMPLATE_UPDATE: &str = "finance.consolidation.template.update";
+const ENTRY_PREPARE: &str = "finance.consolidation.elimination.prepare";
+const ENTRY_REPEAT: &str = "finance.consolidation.elimination.repeat";
+const ENTRY_POST: &str = "finance.consolidation.elimination.post";
+const ENTRY_REVERSE: &str = "finance.consolidation.elimination.reverse";
+const ENTRY_REJECT: &str = "finance.consolidation.elimination.reject";
+const ENTRY_LIST: &str = "finance.consolidation.elimination.list";
 
 fn record(committed: &Value) -> &Value {
     let record = &committed["result"]["record"];
@@ -57,6 +67,37 @@ async fn add(
     Ok(record(&committed).clone())
 }
 
+async fn commit(
+    db: &mut bilibi_database::Db,
+    services: &bilibi_module_registry::Services,
+    scope: &Scope,
+    key: &'static str,
+    input: &Value,
+) -> Outcome<Value> {
+    let preview = preview_write_operation(db, services, scope, key, input).await?;
+    assert_eq!(preview["valid"], true, "{key} preview: {preview}");
+    commit_write_operation(db, services, scope, key, input).await
+}
+
+fn member_id(book: &Value, company: i64) -> i64 {
+    book["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .find(|member| member["company_id"].as_i64() == Some(company))
+        .and_then(|member| member["member_id"].as_i64())
+        .expect("member of the group")
+}
+
+fn template<'a>(book: &'a Value, code: &str) -> &'a Value {
+    book["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["code"] == code)
+        .expect("template")
+}
+
 #[tokio::main]
 async fn main() -> Outcome<()> {
     bilibi_base::link();
@@ -77,7 +118,7 @@ async fn main() -> Outcome<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     // The first-time Finance person: a tenant role but no company desk. The
     // consolidation records are the tenant's, so the desk is not needed.
-    for capability in [VIEW, MANAGE] {
+    for capability in [VIEW, MANAGE, APPROVE] {
         grants
             .set_direct(db, &admin, 3, capability, Some(Direct::Allow(Reach::All)))
             .await?;
@@ -239,21 +280,352 @@ async fn main() -> Outcome<()> {
     let message = format!("{refused:?}");
     assert!(message.contains(&adjustment_name), "{message}");
 
-    println!("== 6. The page renders and opens its dialogs for that person");
+    println!("== 6. The adjustment book opens with the nine elimination templates");
+    let opened = commit(
+        db,
+        services,
+        &member,
+        BOOK_OPEN,
+        &json!({"group_id": group, "name": "SBG Consolidation Adjustment",
+            "currency_code": "MYR", "minor_units": 2}),
+    )
+    .await?;
+    let book = record(&opened).clone();
+    assert_eq!(book["company_id"], 10);
+    assert_eq!(book["currency_code"], "MYR");
+    assert_eq!(
+        book["templates"].as_array().expect("templates").len(),
+        9,
+        "nine elimination categories"
+    );
+    let counterpart = member_id(&book, 1);
+
+    println!("== 7. A month is prepared and repeated, never duplicated");
+    let investment = template(&book, "investment_capital").clone();
+    let investment_lines: Vec<Value> = investment["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .map(|line| {
+            json!({
+                "template_line_id": line["id"],
+                "counterpart_member_id": counterpart,
+                "amount": "100",
+            })
+        })
+        .collect();
+    let prepared = commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": investment["id"],
+            "period": "2026-11",
+            "description": "Investment against share capital",
+            "lines": investment_lines,
+        }),
+    )
+    .await?;
+    let investment_entry = record(&prepared)["id"].as_i64().expect("entry id");
+    let repeated = commit(
+        db,
+        services,
+        &member,
+        ENTRY_REPEAT,
+        &json!({"group_id": group, "period": "2026-12"}),
+    )
+    .await?;
+    assert_eq!(
+        repeated["result"]["records"]
+            .as_array()
+            .expect("records")
+            .len(),
+        1
+    );
+    let refused = commit_write_operation(
+        db,
+        services,
+        &member,
+        ENTRY_REPEAT,
+        &json!({"group_id": group, "period": "2026-12"}),
+    )
+    .await
+    .expect_err("a month is not repeated twice");
+    assert!(format!("{refused:?}").to_lowercase().contains("already"));
+
+    println!("== 8. The preparer cannot post; a second person posts, then prepares the reversal");
+    let refused = commit_write_operation(
+        db,
+        services,
+        &member,
+        ENTRY_POST,
+        &json!({"entry_id": investment_entry}),
+    )
+    .await
+    .expect_err("the preparer must not post");
+    assert!(format!("{refused:?}")
+        .to_lowercase()
+        .contains("second person"));
+    for capability in [VIEW, APPROVE] {
+        grants
+            .set_direct(db, &admin, 4, capability, Some(Direct::Allow(Reach::All)))
+            .await?;
+    }
+    let approver = sign_in(db, services, 1, 4).await?;
+    let posted = commit(
+        db,
+        services,
+        &approver,
+        ENTRY_POST,
+        &json!({"entry_id": investment_entry}),
+    )
+    .await?;
+    assert_eq!(record(&posted)["status"], "posted");
+    assert_eq!(record(&posted)["posted_by"], 4);
+    let prepared_reversal = commit(
+        db,
+        services,
+        &approver,
+        ENTRY_REVERSE,
+        &json!({"entry_id": investment_entry}),
+    )
+    .await?;
+    let reversal = record(&prepared_reversal).clone();
+    assert_eq!(reversal["reversal_of_entry_id"], investment_entry);
+    assert_eq!(reversal["status"], "prepared");
+    for line in reversal["lines"].as_array().expect("lines") {
+        assert_eq!(line["amount_display"], "100.00", "reversal line: {line}");
+    }
+    let reversal_posted = commit(
+        db,
+        services,
+        &member,
+        ENTRY_POST,
+        &json!({"entry_id": reversal["id"]}),
+    )
+    .await?;
+    assert_eq!(record(&reversal_posted)["status"], "posted");
+    let original = contracts
+        .read(
+            db,
+            &member,
+            ENTRY_LIST,
+            &json!({"group_id": group, "from": "2026-11", "to": "2026-11"}),
+        )
+        .await?;
+    let original = original["result"]["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|entry| entry["id"].as_i64() == Some(investment_entry))
+        .expect("the original entry");
+    assert_eq!(original["status"], "reversed");
+    assert_eq!(
+        original["reversed_by_entry_id"].as_i64(),
+        reversal["id"].as_i64()
+    );
+
+    println!("== 9. Lines repeat, a side changes, and a template gains and loses a line");
+    let book_read = contracts
+        .read(db, &member, BOOK_GET, &json!({"group_id": group}))
+        .await?;
+    let book = book_read["result"]["book"].clone();
+    let fee = template(&book, "accounting_fee").clone();
+    let fee_lines = fee["lines"].as_array().expect("lines");
+    let first = fee_lines[0]["id"].as_i64().expect("line id");
+    let second = fee_lines[1]["id"].as_i64().expect("line id");
+    commit(
+        db,
+        services,
+        &member,
+        TEMPLATE_UPDATE,
+        &json!({
+            "template_id": fee["id"],
+            "name": fee["name"],
+            "active": true,
+            "lines": [
+                {"line_id": first, "account_code": "4000", "side": "debit"},
+                {"line_id": second, "account_code": "5000", "side": "credit"},
+                {"account_code": "6000", "side": "credit"},
+            ],
+        }),
+    )
+    .await?;
+    let split = commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": fee["id"],
+            "period": "2026-11",
+            "description": "Split accounting fee",
+            "lines": [
+                {"template_line_id": first, "counterpart_member_id": counterpart, "amount": "100"},
+                {"template_line_id": first, "counterpart_member_id": member_id(&book, 2), "side": "credit", "amount": "100"},
+                {"template_line_id": second, "counterpart_member_id": counterpart, "amount": "100"},
+                {"template_line_id": second, "counterpart_member_id": member_id(&book, 2), "side": "debit", "amount": "100"},
+            ],
+        }),
+    )
+    .await?;
+    let split_entry = record(&split).clone();
+    assert_eq!(
+        split_entry["lines"].as_array().expect("lines").len(),
+        4,
+        "four lines from two template lines"
+    );
+    let split_posted = commit(
+        db,
+        services,
+        &approver,
+        ENTRY_POST,
+        &json!({"entry_id": split_entry["id"]}),
+    )
+    .await?;
+    assert_eq!(record(&split_posted)["status"], "posted");
+
+    let land = template(&book, "land_rental").clone();
+    let land_first = land["lines"][0]["id"].as_i64().expect("line id");
+    commit(
+        db,
+        services,
+        &member,
+        TEMPLATE_UPDATE,
+        &json!({
+            "template_id": land["id"],
+            "name": land["name"],
+            "active": true,
+            "lines": [
+                {"line_id": land_first, "account_code": "6000", "side": "debit"},
+                {"account_code": "1000", "side": "credit"},
+            ],
+        }),
+    )
+    .await?;
+    let changed = contracts
+        .read(db, &member, BOOK_GET, &json!({"group_id": group}))
+        .await?;
+    let land = template(&changed["result"]["book"], "land_rental").clone();
+    assert_eq!(
+        land["lines"].as_array().expect("lines").len(),
+        2,
+        "one line removed and one added"
+    );
+    let land_lines = land["lines"].as_array().expect("lines");
+    let prepared = commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": land["id"],
+            "period": "2026-11",
+            "description": "Land rental to discard",
+            "lines": [
+                {"template_line_id": land_lines[0]["id"], "counterpart_member_id": counterpart, "amount": "10"},
+                {"template_line_id": land_lines[1]["id"], "counterpart_member_id": counterpart, "amount": "10"},
+            ],
+        }),
+    )
+    .await?;
+    let discarded_id = record(&prepared)["id"].as_i64().expect("entry id");
+    let discarded = commit(
+        db,
+        services,
+        &approver,
+        ENTRY_REJECT,
+        &json!({"entry_id": discarded_id, "reason": "Wrong company"}),
+    )
+    .await?;
+    assert_eq!(record(&discarded)["status"], "discarded");
+    assert_eq!(record(&discarded)["reject_reason"], "Wrong company");
+    let again = commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": land["id"],
+            "period": "2026-11",
+            "description": "Land rental corrected",
+            "lines": [
+                {"template_line_id": land_lines[0]["id"], "counterpart_member_id": counterpart, "amount": "10"},
+                {"template_line_id": land_lines[1]["id"], "counterpart_member_id": counterpart, "amount": "10"},
+            ],
+        }),
+    )
+    .await?;
+    assert_eq!(record(&again)["status"], "prepared");
+
+    println!("== 10. The read API lists entries by month and counterpart");
+    let november = contracts
+        .read(
+            db,
+            &member,
+            ENTRY_LIST,
+            &json!({"group_id": group, "from": "2026-11", "to": "2026-11",
+                "counterpart_company_id": 1}),
+        )
+        .await?;
+    let november = november["result"]["entries"].as_array().expect("entries");
+    assert!(
+        november
+            .iter()
+            .any(|entry| entry["id"].as_i64() == Some(investment_entry)
+                && entry["status"] == "reversed"),
+        "the reversed original: {november:?}"
+    );
+    assert!(
+        november
+            .iter()
+            .any(|entry| entry["reversal_of_entry_id"].as_i64() == Some(investment_entry)),
+        "the reversal: {november:?}"
+    );
+    assert!(november.iter().any(|entry| entry["id"].as_i64()
+        == Some(split_entry["id"].as_i64().unwrap())
+        && entry["status"] == "posted"));
+    assert!(november
+        .iter()
+        .any(|entry| entry["id"].as_i64() == Some(discarded_id) && entry["status"] == "discarded"));
+    let december = contracts
+        .read(
+            db,
+            &member,
+            ENTRY_LIST,
+            &json!({"group_id": group, "from": "2026-12", "to": "2026-12"}),
+        )
+        .await?;
+    assert_eq!(
+        december["result"]["entries"]
+            .as_array()
+            .expect("entries")
+            .len(),
+        1,
+        "the repeated month: {december}"
+    );
+
+    println!("== 11. The page renders and opens its dialogs for that person");
     let pages = services.get::<PageService<Scope, Error>>(PAGES)?;
+    let path = HashMap::from([("id".to_string(), group.to_string())]);
     let mut page = pages
         .0
         .mount(PageRequest {
             db,
             scope: Some(&member),
-            operation: "groups",
-            path: &HashMap::new(),
+            operation: "eliminations",
+            path: &path,
             query: &HashMap::new(),
             body: &[],
             framed: false,
         })
         .await?
-        .expect("consolidation live state");
+        .expect("elimination live state");
     let html = page
         .update(LiveRequest {
             db,
@@ -262,41 +634,83 @@ async fn main() -> Outcome<()> {
             input: LiveInput::Refresh,
         })
         .await?;
-    assert!(html.html.contains("SBG Group"), "{}", html.html);
-    assert!(html.html.contains("SBG CONSO"));
-    assert!(html.html.contains("Add member"));
+    assert!(html.html.contains("Eliminations"), "{}", html.html);
+    assert!(html.html.contains("SBG Consolidation Adjustment"));
+    assert!(html.html.contains("Templates"));
+    assert!(
+        html.html.contains("Intercompany accounting fee"),
+        "{}",
+        html.html
+    );
+    assert!(html.html.contains("Entries"));
     let opened = page
         .update(LiveRequest {
             db,
             scope: &member,
             credential: &token,
-            input: LiveInput::Event(&json!({"type": "add_member", "group": group.to_string()})),
+            input: LiveInput::Event(&json!({
+                "type": "prepare_entry",
+                "template": fee["id"].to_string(),
+            })),
         })
         .await?;
     assert!(
-        opened.html.contains("Add a group member"),
+        opened.html.contains("Prepare an elimination entry"),
         "{}",
         opened.html
     );
-    assert!(opened.html.contains("Company *"));
-    let removing = page
+    assert!(opened.html.contains("Counterpart company *"));
+    let refused = page
+        .update(LiveRequest {
+            db,
+            scope: &member,
+            credential: &token,
+            input: LiveInput::Event(&json!({"type": "submit_entry", "entry[period]": "2027-03"})),
+        })
+        .await?;
+    assert!(
+        refused
+            .html
+            .contains("Choose another member company of the group."),
+        "{}",
+        refused.html
+    );
+
+    println!("== 12. The page adds a line to a template");
+    for event in [
+        json!({"type": "edit_template", "template": fee["id"].to_string()}),
+        json!({"type": "add_template_line"}),
+    ] {
+        page.update(LiveRequest {
+            db,
+            scope: &member,
+            credential: &token,
+            input: LiveInput::Event(&event),
+        })
+        .await?;
+    }
+    let saved = page
         .update(LiveRequest {
             db,
             scope: &member,
             credential: &token,
             input: LiveInput::Event(&json!({
-                "type": "ask_remove_member",
-                "member": associate["id"].to_string(),
+                "type": "save_template",
+                "template[line.3.account_code]": "1000",
+                "template[line.3.side]": "debit",
             })),
         })
         .await?;
     assert!(
-        removing
-            .html
-            .contains("Remove this company from the group?"),
+        saved.html.contains("The template is changed."),
         "{}",
-        removing.html
+        saved.html
     );
+    let after = contracts
+        .read(db, &member, BOOK_GET, &json!({"group_id": group}))
+        .await?;
+    let lines = template(&after["result"]["book"], "accounting_fee")["lines"].clone();
+    assert_eq!(lines.as_array().expect("lines").len(), 4, "{lines}");
 
     println!("Consolidation walkthrough proof passed.");
     Ok(())

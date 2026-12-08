@@ -1,11 +1,12 @@
 //! Agent contracts for consolidation groups. A page and an agent call the same
 //! operations: reads list or get a group, and writes preview their facts on the
 //! plan's transaction before committing there.
+use crate::agent_eliminations::*;
 use crate::groups::{clean_group, clean_terms};
 use crate::store;
 use crate::{
     invalid, Consolidation, ConsolidationError, MemberChange, MemberMethod, NewGroup, NewMember,
-    MODULE,
+    APPROVE, MANAGE, MODULE, VIEW,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
@@ -19,7 +20,7 @@ use serde_json::{json, Value};
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
-static OWNER: OnceLock<Arc<Consolidation>> = OnceLock::new();
+pub(crate) static OWNER: OnceLock<Arc<Consolidation>> = OnceLock::new();
 
 pub(crate) fn bind(owner: Arc<Consolidation>) -> bilibi_module_registry::Result<()> {
     OWNER
@@ -27,14 +28,14 @@ pub(crate) fn bind(owner: Arc<Consolidation>) -> bilibi_module_registry::Result<
         .map_err(|_| RegistryError::Service("duplicate consolidation binding".into()))
 }
 
-fn owner() -> crate::Result<&'static Consolidation> {
+pub(crate) fn owner() -> crate::Result<&'static Consolidation> {
     OWNER
         .get()
         .map(Arc::as_ref)
         .ok_or_else(|| ConsolidationError::Failed(Error::Internal))
 }
 
-fn failure(error: impl Into<ConsolidationError>) -> bilibi_agent_api::Error {
+pub(crate) fn failure(error: impl Into<ConsolidationError>) -> bilibi_agent_api::Error {
     use bilibi_agent_api::Error as AgentError;
     let error = error.into();
     match error {
@@ -50,21 +51,21 @@ fn failure(error: impl Into<ConsolidationError>) -> bilibi_agent_api::Error {
     }
 }
 
-fn text(input: &Value, key: &'static str) -> crate::Result<String> {
+pub(crate) fn text(input: &Value, key: &'static str) -> crate::Result<String> {
     input[key]
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| invalid(key, "Enter a value."))
 }
 
-fn id(input: &Value, key: &'static str) -> crate::Result<i64> {
+pub(crate) fn id(input: &Value, key: &'static str) -> crate::Result<i64> {
     input[key]
         .as_i64()
         .filter(|id| *id > 0)
         .ok_or_else(|| invalid(key, "Choose a record."))
 }
 
-fn decimal(input: &Value, key: &'static str) -> crate::Result<Decimal> {
+pub(crate) fn decimal(input: &Value, key: &'static str) -> crate::Result<Decimal> {
     match &input[key] {
         Value::String(text) => Decimal::from_str(text.trim()),
         Value::Number(number) => Decimal::from_str(&number.to_string()),
@@ -79,7 +80,7 @@ fn method(input: &Value) -> crate::Result<MemberMethod> {
         .ok_or_else(|| invalid("method", "Choose full consolidation or equity accounting."))
 }
 
-fn flag(input: &Value, key: &str) -> bool {
+pub(crate) fn flag(input: &Value, key: &str) -> bool {
     input[key].as_bool().unwrap_or(false)
 }
 
@@ -116,7 +117,7 @@ fn member_change(input: &Value) -> crate::Result<(i64, MemberChange)> {
     Ok((member_id, change))
 }
 
-async fn preview_connection(
+pub(crate) async fn preview_connection(
     client: &dyn OperationClient,
 ) -> bilibi_agent_api::Result<&tokio_postgres::Client> {
     Ok(client.sql_client().await?)
@@ -131,7 +132,7 @@ async fn authorize_manage(
         .map_err(|error| failure(crate::access(error)))
 }
 
-fn output() -> Value {
+pub(crate) fn output() -> Value {
     json!({"type": "object"})
 }
 
@@ -471,4 +472,14 @@ inventory::submit! { Contribution::new(DEFINITIONS, MODULE, Provenance { module:
     Operation { key: "finance.consolidation.member.add", title: "Add a group member", summary: "Add a company of the tenant to a group with its consolidation method and ownership share, or flag it as the adjustment company.", keywords: &["consolidation", "member", "subsidiary", "associate"], capability: crate::MANAGE, input: member_add_schema, output, handler: Handler::SafeWrite(&AddMember), channels: Channels::Every, step_up: &[] },
     Operation { key: "finance.consolidation.member.update", title: "Change a group member", summary: "Change a member's method, ownership share or adjustment flag; fields you leave out keep their value.", keywords: &["consolidation", "member", "share", "method"], capability: crate::MANAGE, input: member_change_schema, output, handler: Handler::SafeWrite(&ChangeMember), channels: Channels::Every, step_up: &[] },
     Operation { key: "finance.consolidation.member.remove", title: "Remove a group member", summary: "Take a company out of a consolidation group. Its group history stays in the audit trail.", keywords: &["consolidation", "member", "remove"], capability: crate::MANAGE, input: member_remove_schema, output, handler: Handler::SafeWrite(&RemoveMember), channels: Channels::Every, step_up: &[] },
+
+    Operation { key: "finance.consolidation.elimination.book.get", title: "Elimination book", summary: "Read a group's adjustment book, its elimination templates and the member companies a counterpart may choose.", keywords: &["consolidation", "elimination", "adjustment", "template"], capability: VIEW, input: group_id_schema, output, handler: Handler::Read(&BookRead), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.consolidation.elimination.list", title: "Elimination entries", summary: "List a group's elimination entries by month, counterpart company and status, with their lines and totals.", keywords: &["consolidation", "elimination", "entries", "counterpart"], capability: VIEW, input: entry_list_schema, output, handler: Handler::Read(&EntryList), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.consolidation.elimination.book.open", title: "Open an elimination book", summary: "Open the group's adjustment book, owned by its adjustment company, and prefill the nine elimination templates.", keywords: &["consolidation", "elimination", "book", "open"], capability: MANAGE, input: book_open_schema, output, handler: Handler::SafeWrite(&OpenBook), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.consolidation.template.update", title: "Change an elimination template", summary: "Change a template's name, whether it is active, whether a blank amount takes a member's balance, and its account pairs.", keywords: &["consolidation", "elimination", "template", "account"], capability: MANAGE, input: template_update_schema, output, handler: Handler::SafeWrite(&UpdateTemplate), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.consolidation.elimination.prepare", title: "Prepare an elimination entry", summary: "Prepare one entry from a template for a month: each line names a counterpart member and an amount, or takes the member's balance. A second person posts it.", keywords: &["consolidation", "elimination", "prepare", "entry"], capability: MANAGE, input: prepare_schema, output, handler: Handler::SafeWrite(&PrepareEntry), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.consolidation.elimination.repeat", title: "Repeat a month of eliminations", summary: "Create a month's elimination entries from the latest earlier month's entries, skipping a template that already has one in the month.", keywords: &["consolidation", "elimination", "repeat", "month"], capability: MANAGE, input: repeat_schema, output, handler: Handler::SafeWrite(&RepeatMonth), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.consolidation.elimination.post", title: "Post an elimination entry", summary: "Post a prepared elimination entry. The person posting must not be the person who prepared it.", keywords: &["consolidation", "elimination", "post", "approve"], capability: APPROVE, input: entry_schema, output, handler: Handler::SafeWrite(&PostEntry), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.consolidation.elimination.reverse", title: "Prepare an elimination reversal", summary: "Prepare the reversal of a posted elimination entry; a second person posts it. Neither entry is deleted.", keywords: &["consolidation", "elimination", "reverse", "correct"], capability: APPROVE, input: entry_schema, output, handler: Handler::SafeWrite(&ReverseEntry), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.consolidation.elimination.reject", title: "Discard an elimination entry", summary: "Discard a prepared elimination entry with a reason, freeing its month for a corrected entry. The entry is kept for the record.", keywords: &["consolidation", "elimination", "reject", "discard"], capability: APPROVE, input: reject_schema, output, handler: Handler::SafeWrite(&RejectEntry), channels: Channels::Every, step_up: &[] },
 ], guides: &[] }) }

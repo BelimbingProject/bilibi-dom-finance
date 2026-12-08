@@ -13,7 +13,7 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use tokio_postgres::GenericClient;
 
-async fn authorize(
+pub(crate) async fn authorize(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     capability: &str,
@@ -23,7 +23,7 @@ async fn authorize(
         .map_err(crate::access)
 }
 
-fn actor(scope: &Scope) -> (i64, Option<i64>) {
+pub(crate) fn actor(scope: &Scope) -> (i64, Option<i64>) {
     (
         scope.user(),
         scope.impersonator().map(|person| person.user()),
@@ -417,6 +417,12 @@ impl Consolidation {
         let old = store::lock_member(tx.sql(), tenant, member_id)
             .await?
             .ok_or(ConsolidationError::NotFound)?;
+        if crate::elimination_store::member_used(tx.sql(), tenant, member_id).await? {
+            return Err(invalid(
+                "member_id",
+                "This company has elimination entries, so it cannot leave the group.",
+            ));
+        }
         let removed = old.member();
         let before = old.snapshot();
         tx.mutate(|sql| {
