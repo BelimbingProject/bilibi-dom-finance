@@ -128,6 +128,17 @@ impl FiscalAdjustmentKind {
     }
 }
 
+/// The tax one rate and tariff code of the original invoice gives up (or, on a
+/// debit note, takes back) in a settlement adjustment, in its currency. What
+/// the adjustment's `amount` holds beyond these is untaxed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FiscalAdjustmentTax {
+    pub tax_rate: Decimal,
+    pub tariff_code: String,
+    pub taxable_amount: Decimal,
+    pub tax_amount: Decimal,
+}
+
 /// One posted settlement adjustment (such as an early-payment cash discount or
 /// its reversal) that may need a fiscal credit or debit note referencing the
 /// original invoice's validated fiscal document.
@@ -152,6 +163,7 @@ pub struct FiscalAdjustment {
     pub adjustment_date: String,
     pub currency_code: String,
     pub amount: Decimal,
+    pub taxes: Vec<FiscalAdjustmentTax>,
     pub exchange_rate: Decimal,
     pub functional_amount: Decimal,
     pub functional_currency_code: String,

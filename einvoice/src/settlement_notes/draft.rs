@@ -10,7 +10,8 @@ use crate::Einvoice;
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Error;
 use bilibi_finance_ledger::{
-    FiscalAdjustment, FiscalAdjustmentKind, FiscalStanding, FISCAL_ADJUSTMENT_PAGE,
+    FiscalAdjustment, FiscalAdjustmentKind, FiscalAdjustmentTax, FiscalStanding,
+    FISCAL_ADJUSTMENT_PAGE,
 };
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -37,6 +38,8 @@ pub(super) struct OriginalLine {
     classification_code: String,
     tax_type: String,
     tax_exemption_reason: Option<String>,
+    tariff_code: Option<String>,
+    tax_rate: Option<Decimal>,
 }
 
 pub(super) struct OriginalDocument {
@@ -155,6 +158,95 @@ fn choose_tax(
         authority.tax_type_for(None).unwrap_or("06").to_owned(),
         None,
     )
+}
+
+/// The tax type of the original invoice's line at `tax`'s rate, preferring one
+/// of its tariff code. A zero rate falls back to the untaxed choice.
+fn taxed_type(
+    original: &OriginalDocument,
+    tax: &FiscalAdjustmentTax,
+    codes: &BTreeMap<String, Codes>,
+    authority: &impl Authority,
+) -> Option<(String, Option<String>)> {
+    let at_rate = || {
+        original
+            .lines
+            .iter()
+            .filter(|line| line.tax_rate.unwrap_or_default() == tax.tax_rate)
+    };
+    at_rate()
+        .find(|line| line.tariff_code.as_deref().unwrap_or_default() == tax.tariff_code)
+        .or_else(|| at_rate().next())
+        .map(|line| (line.tax_type.clone(), line.tax_exemption_reason.clone()))
+        .or_else(|| {
+            tax.tax_rate
+                .is_zero()
+                .then(|| choose_tax(original, codes, authority))
+        })
+}
+
+/// One line per tax the receipt gave up, then one for the untaxed rest, so the
+/// note's total is the discount and its tax is what the books reversed.
+fn note_lines(
+    adjustment: &FiscalAdjustment,
+    original: &OriginalDocument,
+    codes: &BTreeMap<String, Codes>,
+    authority: &impl Authority,
+) -> std::result::Result<Vec<DraftLine>, String> {
+    let classification_code = choose_classification(original, codes, authority);
+    let unit_code = codes
+        .get("unit")
+        .is_some_and(|list| list.contains_key("C62"))
+        .then(|| "C62".to_owned());
+    let description: String = adjustment.description.chars().take(300).collect();
+    let line = |amount: Decimal,
+                tax: Decimal,
+                rate: Decimal,
+                tariff: &str,
+                (tax_type, reason): (String, Option<String>)| DraftLine {
+        description: Some(description.clone()),
+        classification_code: Some(classification_code.clone()),
+        tariff_code: (!tariff.is_empty()).then(|| tariff.to_owned()),
+        quantity: Some(Decimal::ONE),
+        unit_code: unit_code.clone(),
+        unit_price: Some(amount),
+        tax_type: Some(tax_type),
+        tax_rate: Some(rate),
+        tax_exemption_reason: reason,
+        tax_amount: Some(tax),
+        ..DraftLine::default()
+    };
+    let mut rest = adjustment.amount;
+    let mut lines = Vec::new();
+    for tax in &adjustment.taxes {
+        if tax.taxable_amount.is_zero() && tax.tax_amount.is_zero() {
+            continue;
+        }
+        let chosen = taxed_type(original, tax, codes, authority).ok_or_else(|| {
+            format!(
+                "Original e-invoice has no line taxed at {}%",
+                tax.tax_rate.normalize()
+            )
+        })?;
+        rest -= tax.taxable_amount + tax.tax_amount;
+        lines.push(line(
+            tax.taxable_amount.normalize(),
+            tax.tax_amount.normalize(),
+            tax.tax_rate.normalize(),
+            &tax.tariff_code,
+            chosen,
+        ));
+    }
+    if !rest.is_zero() {
+        lines.push(line(
+            rest.normalize(),
+            Decimal::ZERO,
+            Decimal::ZERO,
+            "",
+            choose_tax(original, codes, authority),
+        ));
+    }
+    Ok(lines)
 }
 
 fn base_code_number(adjustment: &FiscalAdjustment) -> String {
@@ -297,7 +389,8 @@ async fn load_validated_original_chunk(
     let doc_ids: Vec<i64> = doc_ids.into_iter().collect();
     let line_rows = client
         .query(
-            "SELECT document_id, classification_code, tax_type, tax_exemption_reason \
+            "SELECT document_id, classification_code, tax_type, tax_exemption_reason, \
+                    tariff_code, tax_rate \
              FROM finance_einvoice_document_lines \
              WHERE tenant_id = $1 AND company_id = $2 AND document_id = ANY($3) \
              ORDER BY document_id, line_number",
@@ -313,6 +406,8 @@ async fn load_validated_original_chunk(
                 classification_code: row.get("classification_code"),
                 tax_type: row.get("tax_type"),
                 tax_exemption_reason: row.get("tax_exemption_reason"),
+                tariff_code: row.get("tariff_code"),
+                tax_rate: row.get("tax_rate"),
             });
     }
 
@@ -534,13 +629,15 @@ impl Einvoice {
         let code_number =
             next_free_code_number(client, company_id, environment, adjustment, reserved_codes)
                 .await?;
-        let classification_code = choose_classification(original, codes, &authority);
-        let (tax_type, tax_exemption_reason) = choose_tax(original, codes, &authority);
-        let unit_code = codes
-            .get("unit")
-            .is_some_and(|list| list.contains_key("C62"))
-            .then(|| "C62".to_owned());
-        let description: String = adjustment.description.chars().take(300).collect();
+        let lines = match note_lines(adjustment, original, codes, &authority) {
+            Ok(lines) => lines,
+            Err(reason) => {
+                return Ok(Evaluated::Skipped {
+                    original: Some(orig_pair),
+                    reason,
+                });
+            }
+        };
         let issued_at = Timestamp::from_second(now.as_second()).unwrap_or(now);
 
         let draft = Draft {
@@ -551,17 +648,7 @@ impl Einvoice {
             exchange_rate,
             original_document_id: Some(original.id),
             buyer: Some(party_from_snapshot(&original.buyer)),
-            lines: vec![DraftLine {
-                description: Some(description),
-                classification_code: Some(classification_code),
-                quantity: Some(Decimal::ONE),
-                unit_code,
-                unit_price: Some(adjustment.amount),
-                tax_type: Some(tax_type),
-                tax_rate: Some(Decimal::ZERO),
-                tax_exemption_reason,
-                ..DraftLine::default()
-            }],
+            lines,
             ..Draft::default()
         };
         let original_rules = Original {
@@ -576,7 +663,7 @@ impl Einvoice {
             original: Some(&original_rules),
             consolidated: false,
         };
-        let valid = match draft.validate(issued_at, &authority, &context) {
+        let valid = match draft.validate_taxed(issued_at, &authority, &context, true) {
             Ok(valid) => valid,
             Err(errors) => {
                 let message = errors

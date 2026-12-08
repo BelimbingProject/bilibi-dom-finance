@@ -1,12 +1,12 @@
 //! The SST share of an allocation's early-payment cash discount: the tax an
-//! invoice charged is split over the tax codes of its tax lines in proportion
-//! to the discount, so the payment posting can reverse it and the SST return
+//! invoice charged is split over its tax lines (one per tax code and tariff
+//! code) in proportion to the discount, so the payment posting can reverse it and the SST return
 //! can route it to the box of the original invoice.
-use crate::{invalid, Document, Result};
+use crate::{invalid, Document, Result, TaxLine};
 use bilibi_finance_ledger::{MinorUnits, Money};
 use rust_decimal::{Decimal, RoundingStrategy};
 
-/// The SST share of one allocation's cash discount, per tax code of the
+/// The SST share of one allocation's cash discount, per tax line of the
 /// discounted invoice: the tax the invoice charged comes back off its tax
 /// account, so the SST return can route it to the box of the original
 /// invoice. Amounts are positive magnitudes at each currency's minor units.
@@ -15,6 +15,8 @@ pub(crate) struct DiscountTax {
     pub tax_code: String,
     pub rate: Decimal,
     pub account_id: i64,
+    pub tariff_code: String,
+    pub taxable_txn: Money,
     pub tax_txn: Money,
     pub taxable_func: Money,
     pub tax_func: Money,
@@ -31,10 +33,10 @@ fn down_at_units(value: Decimal, units: MinorUnits) -> Decimal {
     value.round_dp_with_strategy(u32::from(units.get()), RoundingStrategy::ToZero)
 }
 
-/// Splits an allocation's cash discount over the invoice's tax codes in
-/// proportion to each tax line, keeping the discount and tax in each
-/// currency at its minor units. The returned tax never exceeds the
-/// discount, so the discount account keeps the rest.
+/// Splits an allocation's cash discount over the invoice's tax lines in
+/// proportion to each, keeping the taxable value and tax in each currency at
+/// its minor units. Together they never exceed the discount, so the discount
+/// account keeps the rest; a line whose share rounds to nothing is left out.
 pub(crate) fn discount_taxes(
     invoice: &Document,
     discount_txn: Money,
@@ -55,94 +57,80 @@ pub(crate) fn discount_taxes(
     }
     let share_txn = discount_txn.amount() / total_txn;
     let share_func = discount_func.amount() / total_func;
-    let mut tax_txn: Vec<Decimal> = invoice
-        .tax_lines
-        .iter()
-        .map(|t| at_units(t.tax_amount.amount() * share_txn, txn_units))
-        .collect();
-    let mut tax_func: Vec<Decimal> = invoice
-        .tax_lines
-        .iter()
-        .map(|t| at_units(t.functional_tax_amount.amount() * share_func, book_units))
-        .collect();
-    let exact_tax_txn: Vec<Decimal> = invoice
-        .tax_lines
-        .iter()
-        .map(|t| t.tax_amount.amount() * share_txn)
-        .collect();
-    let exact_tax_func: Vec<Decimal> = invoice
-        .tax_lines
-        .iter()
-        .map(|t| t.functional_tax_amount.amount() * share_func)
-        .collect();
-    let target_txn = down_at_units(
-        discount_txn.amount() * invoice.tax_total.amount() / total_txn,
+    let split = |values: Vec<Decimal>, share: Decimal, target: Decimal, units: MinorUnits| {
+        let exact: Vec<Decimal> = values.iter().map(|v| v * share).collect();
+        let mut parts: Vec<Decimal> = exact.iter().map(|v| at_units(*v, units)).collect();
+        crate::fx::distribute_rounding_residual(
+            &mut parts,
+            &exact,
+            target,
+            Decimal::ZERO,
+            units,
+            "discount_amount",
+            "the tax share of the discount converts below zero",
+        )?;
+        Result::Ok(parts)
+    };
+    let column = |value: fn(&TaxLine) -> Money| -> Vec<Decimal> {
+        invoice
+            .tax_lines
+            .iter()
+            .map(|t| value(t).amount())
+            .collect()
+    };
+    // The tax and the taxed value (taxable plus tax) are each rounded down
+    // from the discount's share; the taxable value is what is left between.
+    let shares = |taxable: Vec<Decimal>,
+                  tax: Vec<Decimal>,
+                  discount: Decimal,
+                  total: Decimal,
+                  share: Decimal,
+                  units: MinorUnits|
+     -> Result<(Vec<Decimal>, Vec<Decimal>)> {
+        let tax_sum: Decimal = tax.iter().copied().sum();
+        let taxed_sum: Decimal = tax_sum + taxable.iter().copied().sum::<Decimal>();
+        let tax_target = down_at_units(discount * tax_sum / total, units);
+        let taxed_target = down_at_units(discount * taxed_sum / total, units);
+        Ok((
+            split(taxable, share, taxed_target - tax_target, units)?,
+            split(tax, share, tax_target, units)?,
+        ))
+    };
+    let (taxable_txn, tax_txn) = shares(
+        column(|t| t.taxable_amount),
+        column(|t| t.tax_amount),
+        discount_txn.amount(),
+        total_txn,
+        share_txn,
         txn_units,
-    );
-    let target_func = down_at_units(
-        discount_func.amount() * invoice.functional_tax_total.amount() / total_func,
-        book_units,
-    );
-    crate::fx::distribute_rounding_residual(
-        &mut tax_txn,
-        &exact_tax_txn,
-        target_txn,
-        Decimal::ZERO,
-        txn_units,
-        "discount_amount",
-        "the tax share of the discount converts below zero",
     )?;
-    crate::fx::distribute_rounding_residual(
-        &mut tax_func,
-        &exact_tax_func,
-        target_func,
-        Decimal::ZERO,
+    let (taxable_func, tax_func) = shares(
+        column(|t| t.functional_taxable_amount),
+        column(|t| t.functional_tax_amount),
+        discount_func.amount(),
+        total_func,
+        share_func,
         book_units,
-        "discount_amount",
-        "the tax share of the discount converts below zero",
     )?;
-    let tax_func_total: Decimal = tax_func.iter().copied().sum();
-    let taxable_func_target = discount_func.amount() - tax_func_total;
-    let mut taxable_func: Vec<Decimal> = invoice
-        .tax_lines
-        .iter()
-        .map(|t| {
-            at_units(
-                t.functional_taxable_amount.amount() * share_func,
-                book_units,
-            )
-        })
-        .collect();
-    let exact_taxable_func: Vec<Decimal> = invoice
-        .tax_lines
-        .iter()
-        .map(|t| t.functional_taxable_amount.amount() * share_func)
-        .collect();
-    crate::fx::distribute_rounding_residual(
-        &mut taxable_func,
-        &exact_taxable_func,
-        taxable_func_target,
-        Decimal::ZERO,
-        book_units,
-        "discount_amount",
-        "the taxable share of the discount converts below zero",
-    )?;
+    let money = |value: Decimal, units: MinorUnits| {
+        Money::new(value, units).map_err(|e| invalid("discount_amount", e.to_string()))
+    };
     invoice
         .tax_lines
         .iter()
         .enumerate()
+        .filter(|(i, _)| !taxable_func[*i].is_zero() || !tax_func[*i].is_zero())
         .map(|(i, t)| {
             Ok(DiscountTax {
                 tax_code_id: t.tax_code_id,
                 tax_code: t.tax_code.clone(),
                 rate: t.tax_rate,
                 account_id: t.account_id,
-                tax_txn: Money::new(tax_txn[i], txn_units)
-                    .map_err(|e| invalid("discount_amount", e.to_string()))?,
-                taxable_func: Money::new(taxable_func[i], book_units)
-                    .map_err(|e| invalid("discount_amount", e.to_string()))?,
-                tax_func: Money::new(tax_func[i], book_units)
-                    .map_err(|e| invalid("discount_amount", e.to_string()))?,
+                tariff_code: t.tariff_code.clone(),
+                taxable_txn: money(taxable_txn[i], txn_units)?,
+                tax_txn: money(tax_txn[i], txn_units)?,
+                taxable_func: money(taxable_func[i], book_units)?,
+                tax_func: money(tax_func[i], book_units)?,
             })
         })
         .collect()

@@ -8,9 +8,9 @@
 use crate::{documents, Document, Payment, ReceivableError, Receivables, Result, MODULE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_finance_ledger::{
-    FiscalAdjustment, FiscalAdjustmentKind, FiscalChoice, FiscalFuture, FiscalLine, FiscalParty,
-    FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources, FiscalSourcesDefinition,
-    FiscalStanding, FiscalStart, FISCAL_ADJUSTMENT_PAGE, FISCAL_SOURCES,
+    FiscalAdjustment, FiscalAdjustmentKind, FiscalAdjustmentTax, FiscalChoice, FiscalFuture,
+    FiscalLine, FiscalParty, FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources,
+    FiscalSourcesDefinition, FiscalStanding, FiscalStart, FISCAL_ADJUSTMENT_PAGE, FISCAL_SOURCES,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
@@ -67,6 +67,38 @@ pub(crate) fn cash_discount_description(
 /// note that posted its own entry (an opening balance did not).
 fn eligible(kind: &str, status: &str, opening: bool) -> bool {
     status == "issued" && !opening && matches!(kind, "invoice" | "credit_note")
+}
+
+/// The tax each receipt's cash discounts gave up, by payment and invoice, as
+/// the receipt posted it; a reversal takes back the same.
+async fn discount_note_taxes(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    payments: &[i64],
+) -> std::result::Result<HashMap<(i64, i64), Vec<FiscalAdjustmentTax>>, bilibi_database::Error> {
+    let rows = client
+        .query(
+            "SELECT payment_id,document_id,tax_rate,tariff_code,txn_taxable_amount,txn_tax_amount \
+             FROM finance_receivables_cash_discount_tax_lines \
+             WHERE tenant_id=$1 AND company_id=$2 AND payment_id=ANY($3) AND direction='reversal' \
+             ORDER BY id",
+            &[&tenant, &company, &payments],
+        )
+        .await?;
+    let mut taxes: HashMap<(i64, i64), Vec<FiscalAdjustmentTax>> = HashMap::new();
+    for row in rows {
+        taxes
+            .entry((row.get(0), row.get(1)))
+            .or_default()
+            .push(FiscalAdjustmentTax {
+                tax_rate: row.get(2),
+                tariff_code: row.get(3),
+                taxable_amount: row.get(4),
+                tax_amount: row.get(5),
+            });
+    }
+    Ok(taxes)
 }
 
 impl Receivables {
@@ -205,6 +237,7 @@ impl Receivables {
         } else {
             (payment.payment_date.clone(), payment.ledger_entry_id)
         };
+        let taxes = discount_note_taxes(client, tenant, company, &[payment.id]).await?;
         let mut adjustments = Vec::new();
         for a in &payment.allocations {
             if !a.discount_amount.is_positive() {
@@ -237,6 +270,10 @@ impl Receivables {
                 adjustment_date: adjustment_date.clone(),
                 currency_code: payment.currency_code.clone(),
                 amount: a.discount_amount.amount(),
+                taxes: taxes
+                    .get(&(payment.id, a.document_id))
+                    .cloned()
+                    .unwrap_or_default(),
                 exchange_rate: payment.exchange_rate,
                 functional_amount: a.functional_discount_amount.amount(),
                 functional_currency_code: payment.functional_currency_code.clone(),
@@ -268,10 +305,11 @@ impl Receivables {
             &Document,
             bilibi_finance_ledger::Money,
             bilibi_finance_ledger::Money,
+            Vec<FiscalAdjustmentTax>,
         )],
     ) -> Result<Vec<bilibi_finance_ledger::FiscalAdjustmentPreview>> {
         let mut adjustments = Vec::new();
-        for (invoice, disc_txn, func_disc) in items {
+        for (invoice, disc_txn, func_disc, taxes) in items {
             if !disc_txn.is_positive() || invoice.opening.is_some() {
                 continue;
             }
@@ -289,6 +327,7 @@ impl Receivables {
                 adjustment_date: payment_date.to_owned(),
                 currency_code: currency_code.to_owned(),
                 amount: disc_txn.amount(),
+                taxes: taxes.clone(),
                 exchange_rate,
                 functional_amount: func_disc.amount(),
                 functional_currency_code: functional_currency_code.to_owned(),
@@ -580,7 +619,7 @@ impl FiscalSources for Issued {
                             p.payment_reference, p.payment_date::text, p.currency_code, \
                             a.discount_amount, p.exchange_rate, a.functional_discount_amount, \
                             p.functional_currency_code, p.ledger_entry_id, \
-                            r.reversal_date::text, r.ledger_entry_id \
+                            r.reversal_date::text, r.ledger_entry_id, p.id \
                      FROM finance_receivables_allocations a \
                      JOIN finance_receivables_payments p \
                        ON p.id = a.payment_id AND p.tenant_id = $1 AND p.company_id = $2 \
@@ -605,6 +644,8 @@ impl FiscalSources for Issued {
                     ],
                 )
                 .await?;
+            let payments: Vec<i64> = rows.iter().map(|r| r.get(13)).collect();
+            let taxes = discount_note_taxes(client, scope.tenant(), company_id, &payments).await?;
             let mut credits = Vec::new();
             let mut debits = Vec::new();
             for row in rows {
@@ -621,6 +662,10 @@ impl FiscalSources for Issued {
                 let pay_entry_id: i64 = row.get(10);
                 let rev_date: Option<String> = row.get(11);
                 let rev_entry_id: Option<i64> = row.get(12);
+                let note_taxes = taxes
+                    .get(&(row.get(13), doc_id))
+                    .cloned()
+                    .unwrap_or_default();
                 if only_kind.is_none() || only_kind == Some(FiscalAdjustmentKind::CreditNote) {
                     credits.push(FiscalAdjustment {
                         module: MODULE.to_owned(),
@@ -633,6 +678,7 @@ impl FiscalSources for Issued {
                         adjustment_date: pay_date,
                         currency_code: currency_code.clone(),
                         amount,
+                        taxes: note_taxes.clone(),
                         exchange_rate,
                         functional_amount,
                         functional_currency_code: functional_currency_code.clone(),
@@ -654,6 +700,7 @@ impl FiscalSources for Issued {
                             adjustment_date: reversal_date,
                             currency_code,
                             amount,
+                            taxes: note_taxes,
                             exchange_rate,
                             functional_amount,
                             functional_currency_code,

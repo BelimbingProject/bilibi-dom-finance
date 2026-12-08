@@ -87,6 +87,8 @@ pub struct DocumentLine {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaxLine {
+    #[serde(default)]
+    pub id: i64,
     pub tax_code_id: i64,
     pub tax_code: String,
     pub tax_rate: Decimal,

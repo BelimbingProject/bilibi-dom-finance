@@ -118,8 +118,15 @@ async fn issue_and_validate_invoice_einvoice(
                 quantity: Some(l.quantity),
                 unit_code: Some("C62".into()),
                 unit_price: Some(l.unit_price),
-                tax_type: Some("06".into()),
-                tax_rate: Some(Decimal::ZERO),
+                tax_type: Some(
+                    if l.tax_rate.is_some_and(|r| !r.is_zero()) {
+                        "02"
+                    } else {
+                        "06"
+                    }
+                    .into(),
+                ),
+                tax_rate: Some(l.tax_rate.unwrap_or_default()),
                 ..DraftLine::default()
             })
             .collect(),
@@ -348,6 +355,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "cash_discount_account_id": disc_id,
                 "realized_fx_gain_account_id": fx_gain_id,
                 "realized_fx_loss_account_id": fx_loss_id,
+                "invoice_layout": {"address": "12 Market Way, Kuala Lumpur"},
             }),
         )
         .await?;
@@ -1212,6 +1220,100 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .any(|r| r["source_record"] == json!(format!("cash_discount:{}", pay1.allocations[0].id))));
     assert!(links_ev.rows.iter().any(|r| r["source_record"]
         == json!(format!("cash_discount_reversal:{}", pay1.allocations[0].id))));
+
+    println!("Taxed invoice: the notes carry the SST the receipt reversed");
+    let tax_account = ledger
+        .create_account(
+            db,
+            &manager,
+            company,
+            &NewAccount::new("2150", "Service tax payable", AccountType::Liability),
+        )
+        .await?;
+    let st8 = receivables
+        .create_tax_code(
+            db,
+            &manager,
+            company,
+            &json!({"code": "ST8", "name": "Service tax 8%", "rate": "8", "account_id": tax_account.id}),
+        )
+        .await?;
+    let draft = receivables
+        .create_draft(
+            db,
+            &manager,
+            company,
+            &json!({
+                "kind": "invoice",
+                "series_id": inv_series.id,
+                "customer_id": customer.id,
+                "issue_date": "2026-02-02",
+                "cash_discount_term_id": term_2_10.id,
+                "lines": [
+                    {"description": "Taxed service", "quantity": "1", "unit_price": "1000.00", "account_id": sales_id, "tax_code_id": st8.id, "tariff_code": "9901"},
+                    {"description": "Untaxed disbursement", "quantity": "1", "unit_price": "500.00", "account_id": sales_id},
+                ],
+            }),
+        )
+        .await?;
+    let taxed = receivables
+        .issue_document(db, &manager, company, draft.id)
+        .await?;
+    issue_and_validate_invoice_einvoice(db, &einvoice, &manager, company, &taxed, None).await?;
+    let taxed_payment = receivables
+        .record_payment(
+            db,
+            &manager,
+            company,
+            &json!({
+                "series_id": rcp_series.id,
+                "customer_id": customer.id,
+                "payment_date": "2026-02-05",
+                "amount": "1548.40",
+                "deposit_account_id": bank_id,
+                "allocations": [{"document_id": taxed.id, "amount": "1580.00", "apply_cash_discount": true}],
+            }),
+        )
+        .await?;
+    let reversed = receivables
+        .reverse_payment(
+            db,
+            &manager,
+            company,
+            taxed_payment.id,
+            &json!({"reversal_date": "2026-02-06", "reason": "Cheque returned"}),
+        )
+        .await?;
+    for standing in [
+        &reversed.allocations[0].fiscal_credit_note,
+        &reversed.allocations[0].fiscal_debit_note,
+    ] {
+        let standing = standing.as_ref().expect("staged note");
+        let id: i64 = standing.href.rsplit('/').next().unwrap().parse()?;
+        let note = einvoice.get_document(db, &manager, company, id).await?;
+        assert_eq!(note.document.payable_amount, dec("31.60"));
+        let lines: Vec<(&str, Decimal, Decimal, Decimal, Option<&str>)> = note
+            .document
+            .lines
+            .iter()
+            .map(|l| {
+                (
+                    l.tax_type.as_str(),
+                    l.tax_rate.unwrap_or_default(),
+                    l.line_extension_amount,
+                    l.tax_amount,
+                    l.tariff_code.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("02", dec("8"), dec("20.00"), dec("1.60"), Some("9901")),
+                ("06", dec("0"), dec("10.00"), dec("0.00"), None),
+            ]
+        );
+    }
 
     let _ = stop_tx.send(true);
     let _ = worker.await;

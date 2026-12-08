@@ -154,7 +154,7 @@ impl Receivables {
         let restoration: Vec<Value> = tx
             .sql()
             .query(
-                "SELECT document_id,tax_code_id,tax_code,tax_rate,account_id,taxable_amount,tax_amount FROM finance_receivables_cash_discount_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND payment_id=$3 AND direction='reversal' ORDER BY id",
+                "SELECT document_id,tax_code_id,tax_code,tax_rate,account_id,taxable_amount,tax_amount,tariff_code,txn_taxable_amount,txn_tax_amount FROM finance_receivables_cash_discount_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND payment_id=$3 AND direction='reversal' ORDER BY id",
                 &[&tenant, &company, &id],
             )
             .await
@@ -171,6 +171,9 @@ impl Receivables {
                     "direction": "restoration",
                     "taxable_amount": r.get::<_, Decimal>(5),
                     "tax_amount": r.get::<_, Decimal>(6),
+                    "tariff_code": r.get::<_, String>(7),
+                    "txn_taxable_amount": r.get::<_, Decimal>(8),
+                    "txn_tax_amount": r.get::<_, Decimal>(9),
                     "entry_date": data["reversal_date"].clone(),
                     "ledger_entry_number": entry.entry_number,
                 })

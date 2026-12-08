@@ -454,6 +454,7 @@ impl Sst {
                     to: Some(to),
                     through_entry_number: Some(through),
                 },
+                UNPAID_MONTHS,
             )
             .await?;
         let chart = self.ledger.list_accounts_on(client, s, company).await?;
@@ -508,7 +509,7 @@ impl Sst {
                     prior_period: credited,
                     tax_code_id: r.tax_code_id,
                     tax_code: r.tax_code,
-                    tariff_code: String::new(),
+                    tariff_code: r.tariff_code,
                     rate: r.tax_rate,
                     account_id: r.account_id,
                     document_count: r.document_count,
@@ -520,11 +521,11 @@ impl Sst {
             .collect();
         // The SST share of a cash discount comes off the box of the original
         // invoice's tax code; reversing the receipt puts it back.
-        let cash: Vec<Row> = cash_discount
+        let (cash, after_due): (Vec<Row>, Vec<bool>) = cash_discount
             .into_iter()
             .map(|r| {
                 let restored = r.direction == "restoration";
-                Row {
+                let row = Row {
                     source: TaxSource::Receivables,
                     document_kind: if restored {
                         "cash_discount_reversal"
@@ -536,25 +537,33 @@ impl Sst {
                     prior_period: false,
                     tax_code_id: r.tax_code_id,
                     tax_code: r.tax_code,
-                    tariff_code: String::new(),
+                    tariff_code: r.tariff_code,
                     rate: r.tax_rate,
                     account_id: r.account_id,
                     document_count: r.document_count,
                     carried_taxable: r.taxable_amount,
                     carried_tax: r.tax_amount,
                     sign: if restored { 1 } else { -1 },
-                }
+                };
+                (row, r.after_unpaid_due)
             })
-            .collect();
+            .unzip();
 
         // On the payment basis, receivables' codes mapped to service tax
-        // boxes count what was received instead of what was invoiced.
+        // boxes count what was received instead of what was invoiced. A receipt
+        // already excludes its discount, so a discount's share counts only
+        // once the invoice's tax had fallen due unpaid.
         let read: Vec<&Row> = if payment_basis {
             accrual
                 .iter()
                 .filter(|r| !(r.source == TaxSource::Receivables && service(r, &mappings)))
                 .chain(received.iter().filter(|r| service(r, &mappings)))
-                .chain(cash.iter())
+                .chain(
+                    cash.iter()
+                        .zip(&after_due)
+                        .filter(|(r, after)| **after || !service(r, &mappings))
+                        .map(|(r, _)| r),
+                )
                 .collect()
         } else {
             accrual.iter().chain(cash.iter()).collect()

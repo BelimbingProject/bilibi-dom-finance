@@ -15,42 +15,38 @@ use serde_json::json;
 pub(super) const REPLACED: &str = "Replaced by a corrected draft.";
 
 /// Splits one tax code's amount over its tariff-code groups by each group's
-/// taxable base, at the currency's minor units; the last group takes the
-/// remainder so the parts add up to `total`.
+/// taxable base, at the currency's minor units: each part is rounded down and
+/// the units left go to the largest remainders, so the parts add up to
+/// `total` and none is negative.
 fn split_by_base(total: Money, bases: &[Money], units: MinorUnits) -> Result<Vec<Money>> {
-    if bases.is_empty() {
-        return Ok(Vec::new());
-    }
     let sum: Decimal = bases.iter().map(|b| b.amount()).sum();
     if sum <= Decimal::ZERO {
         return Err(invalid("tax_lines", "has no taxable base to split"));
     }
-    let mut parts = Vec::with_capacity(bases.len());
-    let mut assigned = Money::ZERO;
-    for (i, base) in bases.iter().enumerate() {
-        let part = if i + 1 == bases.len() {
-            total - assigned
-        } else {
-            let raw = total.amount() * base.amount() / sum;
-            Money::new(
-                raw.round_dp_with_strategy(
-                    u32::from(units.get()),
-                    RoundingStrategy::MidpointAwayFromZero,
-                ),
-                units,
-            )
-            .map_err(|e| invalid("tax_lines", e.to_string()))?
-        };
-        if part.amount() < Decimal::ZERO {
-            return Err(invalid(
-                "tax_lines",
-                "splits below zero over its tariff codes",
-            ));
+    let places = u32::from(units.get());
+    let exact: Vec<Decimal> = bases
+        .iter()
+        .map(|base| total.amount() * base.amount() / sum)
+        .collect();
+    let mut parts: Vec<Decimal> = exact
+        .iter()
+        .map(|v| v.round_dp_with_strategy(places, RoundingStrategy::ToZero))
+        .collect();
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(exact[i] - parts[i]));
+    let step = Decimal::new(1, places);
+    let mut left = total.amount() - parts.iter().copied().sum::<Decimal>();
+    for i in order {
+        if left <= Decimal::ZERO {
+            break;
         }
-        assigned = assigned + part;
-        parts.push(part);
+        parts[i] += step;
+        left -= step;
     }
-    Ok(parts)
+    parts
+        .into_iter()
+        .map(|part| Money::new(part, units).map_err(|e| invalid("tax_lines", e.to_string())))
+        .collect()
 }
 
 /// Why approving a document did not also post it.
@@ -515,40 +511,45 @@ impl Payables {
                 .filter(|(k, _, _)| *k == id)
                 .map(|(_, _, amount)| *amount)
                 .collect();
-            let amounts = match stated.get(&id) {
-                Some(total) => split_by_base(*total, &bases, txn_units)?,
-                None => bases
-                    .iter()
-                    .map(|base| {
-                        let computed = (base.amount() * code.rate / Decimal::from(100))
-                            .round_dp_with_strategy(
-                                u32::from(txn_units.get()),
-                                RoundingStrategy::MidpointAwayFromZero,
-                            );
-                        Money::new(computed, txn_units)
-                            .map_err(|e| invalid("tax_lines", e.to_string()))
-                    })
-                    .collect::<Result<Vec<_>>>()?,
+            let code_tax = match stated.get(&id) {
+                Some(total) => *total,
+                None => {
+                    let base: Decimal = bases.iter().map(|b| b.amount()).sum();
+                    let computed = (base * code.rate / Decimal::from(100)).round_dp_with_strategy(
+                        u32::from(txn_units.get()),
+                        RoundingStrategy::MidpointAwayFromZero,
+                    );
+                    Money::new(computed, txn_units)
+                        .map_err(|e| invalid("tax_lines", e.to_string()))?
+                }
             };
-            for ((_, tariff, base), amount) in
-                taxable.iter().filter(|(k, _, _)| *k == id).zip(amounts)
+            let amounts = split_by_base(code_tax, &bases, txn_units)?;
+            let functional_amounts = if currency_spec.is_foreign {
+                let converted = currency::convert_to_functional(
+                    code_tax.amount(),
+                    exchange_rate,
+                    book.minor_units,
+                    "tax_lines",
+                )?;
+                split_by_base(converted, &bases, book.minor_units)?
+            } else {
+                amounts.clone()
+            };
+            for (((_, tariff, base), amount), func_tax) in taxable
+                .iter()
+                .filter(|(k, _, _)| *k == id)
+                .zip(amounts)
+                .zip(functional_amounts)
             {
-                let (func_base, func_tax) = if currency_spec.is_foreign {
-                    let fb = currency::convert_to_functional(
+                let func_base = if currency_spec.is_foreign {
+                    currency::convert_to_functional(
                         base.amount(),
                         exchange_rate,
                         book.minor_units,
                         "tax_lines",
-                    )?;
-                    let ft = currency::convert_to_functional(
-                        amount.amount(),
-                        exchange_rate,
-                        book.minor_units,
-                        "tax_lines",
-                    )?;
-                    (fb, ft)
+                    )?
                 } else {
-                    (*base, amount)
+                    *base
                 };
                 tax_total = tax_total + amount;
                 functional_tax_total = functional_tax_total + func_tax;

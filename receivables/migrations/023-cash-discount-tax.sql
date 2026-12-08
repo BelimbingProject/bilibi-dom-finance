@@ -1,6 +1,7 @@
 -- The SST reversed when a customer takes an early-payment cash discount, one
--- row per tax code of the discounted invoice, kept for the SST return to
--- route to the box of the original invoice. A receipt records `reversal`
+-- row per tax code and tariff code of the discounted invoice, kept for the SST
+-- return to route to the box of the original invoice, and in the receipt's
+-- currency too for the fiscal note. A receipt records `reversal`
 -- rows (the tax its invoice charged is taken back); reversing the receipt
 -- records `restoration` rows in the reversal's period. Each row is a positive
 -- magnitude with its direction; the SST return gives a reversal its negative
@@ -19,6 +20,9 @@ CREATE TABLE finance_receivables_cash_discount_tax_lines (
   tax_code varchar(50) NOT NULL,
   tax_rate numeric(9, 4) NOT NULL,
   account_id bigint NOT NULL,
+  tariff_code varchar(32) NOT NULL DEFAULT '',
+  txn_taxable_amount numeric(20, 4) NOT NULL,
+  txn_tax_amount numeric(20, 4) NOT NULL,
   direction varchar(16) NOT NULL,
   taxable_amount numeric(20, 4) NOT NULL,
   tax_amount numeric(20, 4) NOT NULL,

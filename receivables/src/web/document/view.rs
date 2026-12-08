@@ -610,8 +610,7 @@ impl Document {
         let is_foreign = fx::is_foreign_code(&d.currency_code, &self.figures.currency);
         self.lines_cols
             .load(&d.lines, |l| l.line_number.to_string());
-        self.tax_cols
-            .load(&d.tax_lines, |t| t.tax_code_id.to_string());
+        self.tax_cols.load(&d.tax_lines, |t| t.id.to_string());
         let mut line_rows = Vec::new();
         for l in &d.lines {
             let mut row = FlexRow::new(l.line_number.to_string());
@@ -641,8 +640,8 @@ impl Document {
         }
         let mut tax_rows = Vec::new();
         for t in &d.tax_lines {
-            let mut row = FlexRow::new(t.tax_code_id.to_string());
-            row.dom_id = Some(format!("receivables-invoice-tax-{}", t.tax_code_id));
+            let mut row = FlexRow::new(t.id.to_string());
+            row.dom_id = Some(format!("receivables-invoice-tax-{}", t.id));
             tax_rows.push(
                 row.cell("code", Cell::text(&t.tax_code))
                     .slot("rate", f::tabular(&format!("{}%", f::decimal(t.tax_rate)))?)

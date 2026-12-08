@@ -94,6 +94,9 @@ pub(super) const CASH_DISCOUNT_TAX: Table = Table {
         "tax_code",
         "tax_rate",
         "account_id",
+        "tariff_code",
+        "txn_taxable_amount",
+        "txn_tax_amount",
         "direction",
         "taxable_amount",
         "tax_amount",
@@ -578,9 +581,6 @@ impl Receivables {
         let mut fiscal_items = Vec::new();
 
         for (mut d, invoice) in drafted.into_iter().zip(&invoices) {
-            if d.disc_txn.is_positive() {
-                fiscal_items.push((invoice, d.disc_txn, d.func_disc));
-            }
             let taxes = crate::cash_discounts::discount_taxes(
                 invoice,
                 d.disc_txn,
@@ -588,6 +588,18 @@ impl Receivables {
                 txn_units,
                 book.minor_units,
             )?;
+            if d.disc_txn.is_positive() {
+                let note_taxes = taxes
+                    .iter()
+                    .map(|t| bilibi_finance_ledger::FiscalAdjustmentTax {
+                        tax_rate: t.rate,
+                        tariff_code: t.tariff_code.clone(),
+                        taxable_amount: t.taxable_txn.amount(),
+                        tax_amount: t.tax_txn.amount(),
+                    })
+                    .collect();
+                fiscal_items.push((invoice, d.disc_txn, d.func_disc, note_taxes));
+            }
             let tax_txn: Decimal = taxes.iter().map(|t| t.tax_txn.amount()).sum();
             let tax_func: Decimal = taxes.iter().map(|t| t.tax_func.amount()).sum();
             let fx_diff = (d.func_cash + d.func_disc).amount() - d.func_settled.amount();
@@ -624,6 +636,9 @@ impl Receivables {
                     "tax_code": t.tax_code,
                     "tax_rate": t.rate,
                     "account_id": t.account_id,
+                    "tariff_code": t.tariff_code,
+                    "txn_taxable_amount": t.taxable_txn,
+                    "txn_tax_amount": t.tax_txn,
                     "direction": "reversal",
                     "taxable_amount": t.taxable_func,
                     "tax_amount": t.tax_func,

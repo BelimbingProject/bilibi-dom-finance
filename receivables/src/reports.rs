@@ -21,8 +21,9 @@ type TaxShare = (
     i64,
     Decimal,
     Decimal,
+    String,
 );
-type TaxGroupKey = (String, i64, String, Decimal, i64);
+type TaxGroupKey = (String, i64, String, Decimal, i64, String);
 type TaxGroups = BTreeMap<TaxGroupKey, (ReceivedTaxTotal, BTreeSet<i64>)>;
 
 /// All three boundaries are required to replay entryless imports and applications.
@@ -151,6 +152,10 @@ pub struct CashDiscountTaxTotal {
     pub document_count: i64,
     pub taxable_amount: Decimal,
     pub tax_amount: Decimal,
+    pub tariff_code: String,
+    /// Posted after the invoice's tax had fallen due unpaid, so no received
+    /// share nets it on the payment basis.
+    pub after_unpaid_due: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct ReceivedTaxTotal {
@@ -162,6 +167,7 @@ pub struct ReceivedTaxTotal {
     pub document_count: i64,
     pub taxable_amount: Decimal,
     pub tax_amount: Decimal,
+    pub tariff_code: String,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct OtherPosting {
@@ -473,9 +479,10 @@ impl Receivables {
         scope: &Scope,
         company: i64,
         options: &TaxOptions,
+        unpaid_months: i32,
     ) -> Result<Vec<CashDiscountTaxTotal>> {
         let client = db.get().await.map_err(Error::from)?;
-        self.cash_discount_tax_totals_on(&**client, scope, company, options)
+        self.cash_discount_tax_totals_on(&**client, scope, company, options, unpaid_months)
             .await
     }
 
@@ -486,16 +493,18 @@ impl Receivables {
         scope: &Scope,
         company: i64,
         options: &TaxOptions,
+        unpaid_months: i32,
     ) -> Result<Vec<CashDiscountTaxTotal>> {
         async fn run(
             client: &(impl GenericClient + Sync),
             scope: &Scope,
             company: i64,
             options: &TaxOptions,
+            unpaid_months: i32,
         ) -> Result<Vec<CashDiscountTaxTotal>> {
             authorize(client, scope, company, VIEW).await?;
             window(options.from, options.to, options.through_entry_number)?;
-            let rows = client.query("SELECT direction,tax_code_id,tax_code,tax_rate,account_id,count(DISTINCT document_id),sum(taxable_amount),sum(tax_amount) FROM finance_receivables_cash_discount_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR entry_date>=$3::text::date) AND ($4::text IS NULL OR entry_date<=$4::text::date) AND ledger_entry_number<=$5 GROUP BY direction,tax_code_id,tax_code,tax_rate,account_id ORDER BY tax_code,direction", &[&scope.tenant(),&company,&options.from.map(|d|d.to_string()),&options.to.map(|d|d.to_string()),&options.through_entry_number.unwrap_or(i64::MAX)]).await.map_err(Error::from)?;
+            let rows = client.query("SELECT l.direction,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,count(DISTINCT l.document_id),sum(l.taxable_amount),sum(l.tax_amount),l.tariff_code,l.entry_date>=((d.issue_date+make_interval(months=>$6::integer))::date+1) after_due FROM finance_receivables_cash_discount_tax_lines l JOIN finance_receivables_documents d ON d.id=l.document_id AND d.tenant_id=$1 AND d.company_id=$2 WHERE l.tenant_id=$1 AND l.company_id=$2 AND ($3::text IS NULL OR l.entry_date>=$3::text::date) AND ($4::text IS NULL OR l.entry_date<=$4::text::date) AND l.ledger_entry_number<=$5 GROUP BY l.direction,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,l.tariff_code,after_due ORDER BY l.tax_code,l.direction,l.tariff_code,l.tax_rate,l.account_id,after_due", &[&scope.tenant(),&company,&options.from.map(|d|d.to_string()),&options.to.map(|d|d.to_string()),&options.through_entry_number.unwrap_or(i64::MAX),&unpaid_months]).await.map_err(Error::from)?;
             Ok(rows
                 .iter()
                 .map(|r| CashDiscountTaxTotal {
@@ -507,14 +516,16 @@ impl Receivables {
                     document_count: r.get(5),
                     taxable_amount: r.get(6),
                     tax_amount: r.get(7),
+                    tariff_code: r.get(8),
+                    after_unpaid_due: r.get(9),
                 })
                 .collect())
         }
         if let Some(tx) = client.transaction() {
-            run(tx, scope, company, options).await
+            run(tx, scope, company, options, unpaid_months).await
         } else {
             let c = client.sql_client().await?;
-            run(c, scope, company, options).await
+            run(c, scope, company, options, unpaid_months).await
         }
     }
 
@@ -571,7 +582,7 @@ impl Receivables {
  SELECT 'received',d.id,-cs.amount,d.total FROM docs d JOIN finance_receivables_contra_settlements cs ON cs.document_id=d.id AND cs.tenant_id=$1 AND cs.company_id=$2 JOIN finance_receivables_contra_reversals cr ON cr.contra_settlement_id=cs.id AND cr.tenant_id=$1 AND cr.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND cs.ledger_entry_number<=$5 AND cr.ledger_entry_number<=$5 AND cs.contra_date<d.due AND cr.reversal_date<d.due AND cr.reversal_date BETWEEN $3::text::date AND $4::text::date
  UNION ALL
  SELECT 'credited_after_due',c.id,c.total,c.total FROM docs c JOIN docs d ON d.id=c.credited_document_id WHERE c.kind='credit_note' AND c.status='issued' AND c.ledger_entry_number<=$5 AND c.issue_date>=d.due AND c.issue_date BETWEEN $3::text::date AND $4::text::date)
- SELECT s.measure,s.id,s.amount,s.total,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,l.functional_taxable_amount,l.functional_tax_amount FROM shares s JOIN (SELECT document_id,tax_code_id,tax_code,tax_rate,account_id,sum(functional_taxable_amount) functional_taxable_amount,sum(functional_tax_amount) functional_tax_amount FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 GROUP BY document_id,tax_code_id,tax_code,tax_rate,account_id) l ON l.document_id=s.id";
+ SELECT s.measure,s.id,s.amount,s.total,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,l.functional_taxable_amount,l.functional_tax_amount,l.tariff_code FROM shares s JOIN (SELECT document_id,tax_code_id,tax_code,tax_rate,account_id,tariff_code,sum(functional_taxable_amount) functional_taxable_amount,sum(functional_tax_amount) functional_tax_amount FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 GROUP BY document_id,tax_code_id,tax_code,tax_rate,account_id,tariff_code) l ON l.document_id=s.id";
             let rows = client
                 .query(
                     sql,
@@ -600,6 +611,7 @@ impl Receivables {
                         r.get(7),
                         r.get(8),
                         r.get(9),
+                        r.get(10),
                     )
                 })
                 .collect();
@@ -618,8 +630,8 @@ impl Receivables {
                     if !ids.contains(&id) || amount <= Decimal::ZERO {
                         continue;
                     }
-                    for l in client.query("SELECT tax_code_id,tax_code,tax_rate,account_id,sum(functional_taxable_amount),sum(functional_tax_amount) FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 GROUP BY tax_code_id,tax_code,tax_rate,account_id",&[&scope.tenant(),&company,&id]).await.map_err(Error::from)? {
-                        shares.push(("unpaid".into(),id,amount,d.get("total"),l.get(0),l.get(1),l.get(2),l.get(3),l.get(4),l.get(5)));
+                    for l in client.query("SELECT tax_code_id,tax_code,tax_rate,account_id,sum(functional_taxable_amount),sum(functional_tax_amount),tariff_code FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 GROUP BY tax_code_id,tax_code,tax_rate,account_id,tariff_code",&[&scope.tenant(),&company,&id]).await.map_err(Error::from)? {
+                        shares.push(("unpaid".into(),id,amount,d.get("total"),l.get(0),l.get(1),l.get(2),l.get(3),l.get(4),l.get(5),l.get(6)));
                     }
                 }
             }
@@ -635,6 +647,7 @@ impl Receivables {
                 account_id,
                 taxable,
                 tax,
+                tariff_code,
             ) in shares
             {
                 let (row, ids) = groups
@@ -644,6 +657,7 @@ impl Receivables {
                         tax_code.clone(),
                         tax_rate,
                         account_id,
+                        tariff_code.clone(),
                     ))
                     .or_insert_with(|| {
                         (
@@ -653,6 +667,7 @@ impl Receivables {
                                 tax_code,
                                 tax_rate,
                                 account_id,
+                                tariff_code,
                                 document_count: 0,
                                 taxable_amount: Decimal::ZERO,
                                 tax_amount: Decimal::ZERO,
@@ -678,6 +693,7 @@ impl Receivables {
                     r.measure.clone(),
                     r.tax_rate.to_string(),
                     r.account_id,
+                    r.tariff_code.clone(),
                 )
             });
             Ok(rows)

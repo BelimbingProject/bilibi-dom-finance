@@ -35,16 +35,13 @@ pub(super) fn read_receipt_form(v: &Value) -> HashMap<String, String> {
 }
 
 /// Eligible active agreed term for `invoice`: ordinary invoices use only their
-/// own issued term, opening invoices may fall back to the customer's default,
-/// and taxable invoices are not eligible for receipt cash discounts.
+/// own issued term, and opening invoices may fall back to the customer's
+/// default.
 pub(super) fn default_term<'a>(
     invoice: &Document,
     customer: Option<&Customer>,
     terms: &'a [CashDiscountTerm],
 ) -> Option<&'a CashDiscountTerm> {
-    if !invoice.tax_lines.is_empty() || invoice.tax_total.is_positive() {
-        return None;
-    }
     let id = if invoice.opening.is_some() {
         invoice
             .cash_discount_term_id
