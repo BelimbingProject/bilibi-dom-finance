@@ -154,6 +154,7 @@ impl Settings {
             working: "Changing…",
             confirm_event: "confirm_receivable",
             cancel_event: "cancel_receivable",
+            destructive: false,
         })
         .map(Some)
     }

@@ -349,6 +349,7 @@ impl Detail {
                 working: "Voiding…",
                 confirm_event: "confirm_void",
                 cancel_event: "cancel_void",
+                destructive: true,
             })?);
         }
         View {

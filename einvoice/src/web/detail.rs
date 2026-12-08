@@ -944,6 +944,7 @@ impl Detail {
                 working: "Cancelling…",
                 confirm_event: "cancel",
                 cancel_event: "close_cancel",
+                destructive: true,
             })?
         } else if self.cancelling {
             render(Modal {
