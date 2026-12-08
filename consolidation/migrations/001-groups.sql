@@ -10,7 +10,7 @@ CREATE TABLE finance_consolidation_groups (
   parent_label varchar(120) NOT NULL CHECK (btrim(parent_label) <> ''),
   created_by_user_id bigint NOT NULL CHECK (created_by_user_id > 0),
   created_by_impersonator_id bigint,
-  created_at timestamp(6) NOT NULL,
+  created_at timestamptz NOT NULL,
   UNIQUE (tenant_id, id)
 );
 
@@ -29,10 +29,10 @@ CREATE TABLE finance_consolidation_members (
   adjustment boolean NOT NULL DEFAULT false,
   created_by_user_id bigint NOT NULL CHECK (created_by_user_id > 0),
   created_by_impersonator_id bigint,
-  created_at timestamp(6) NOT NULL,
+  created_at timestamptz NOT NULL,
   updated_by_user_id bigint NOT NULL CHECK (updated_by_user_id > 0),
   updated_by_impersonator_id bigint,
-  updated_at timestamp(6) NOT NULL,
+  updated_at timestamptz NOT NULL,
   UNIQUE (tenant_id, id),
   UNIQUE (group_id, company_id),
   CHECK (method <> 'full' OR share = 100),

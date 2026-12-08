@@ -269,7 +269,7 @@ pub(crate) async fn insert_group(
             "INSERT INTO finance_consolidation_groups \
                (tenant_id, name, parent_label, created_by_user_id, \
                 created_by_impersonator_id, created_at) \
-             VALUES ($1, $2, $3, $4, $5, clock_timestamp() AT TIME ZONE 'UTC') \
+             VALUES ($1, $2, $3, $4, $5, clock_timestamp()) \
              RETURNING id",
             &[
                 &tenant,
@@ -303,7 +303,7 @@ pub(crate) async fn insert_member(
                 created_by_user_id, created_by_impersonator_id, created_at, \
                 updated_by_user_id, updated_by_impersonator_id, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6::text::date, $7, $8, $9, \
-                clock_timestamp() AT TIME ZONE 'UTC', $8, $9, clock_timestamp() AT TIME ZONE 'UTC') \
+                clock_timestamp(), $8, $9, clock_timestamp()) \
              RETURNING id",
             &[
                 &tenant,
@@ -337,7 +337,7 @@ pub(crate) async fn update_member(
             "UPDATE finance_consolidation_members \
              SET method = $3, share = $4, effective_from = $5::text::date, adjustment = $6, \
                updated_by_user_id = $7, updated_by_impersonator_id = $8, \
-               updated_at = clock_timestamp() AT TIME ZONE 'UTC' \
+               updated_at = clock_timestamp() \
              WHERE tenant_id = $1 AND id = $2",
             &[
                 &tenant,

@@ -4,7 +4,9 @@
 //! company and works for a person with a role but no desk.
 use crate::{ConsolidationError, MemberMethod, MODULE};
 use bilibi_database::{Db, Error};
+use bilibi_datetime::{Clock, DisplayPolicy};
 use bilibi_finance_ledger::FieldError;
+use bilibi_locale::Locales;
 use bilibi_module_registry::{
     contributions::{Access, CompanyScope, Method, PageWrites, Route, PAGE_WRITES, ROUTES},
     Contribution, Provenance,
@@ -58,11 +60,13 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 
-/// The page service: it holds the shared contracts only. The group records are
-/// read and written through them, never through the facade.
+/// The page service. The group records are read and written through the shared
+/// contracts, never through the facade.
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    pub display: Arc<DisplayPolicy>,
+    pub locales: Arc<Locales>,
 }
 
 impl Pages {
@@ -106,6 +110,16 @@ impl Pages {
             .await
             .map_err(contract_error)?;
         Ok(result["result"].clone())
+    }
+
+    /// Today on the reader's clock, for a date field's starting value.
+    async fn today(&self, db: &Db, scope: &Scope) -> Result<String, Error> {
+        let client = db.get().await?;
+        let locale = self.locales.resolve(&**client, scope, None).await?.locale;
+        let display = self.display.display(&**client, scope, None, locale).await?;
+        Ok(Clock::resolve(&display, None, jiff::Timestamp::now())
+            .today
+            .to_string())
     }
 
     /// Whether this person may change groups. The route already proved the
@@ -330,7 +344,7 @@ impl Screen {
                 self.draft.company_id.clear();
                 self.draft.method = MemberMethod::Full.as_str().into();
                 self.draft.share = "100".into();
-                self.draft.effective_from = jiff::Zoned::now().date().to_string();
+                self.draft.effective_from = self.pages.today(db, scope).await?;
                 self.draft.adjustment = false;
             }
             "ask_remove_member" => {

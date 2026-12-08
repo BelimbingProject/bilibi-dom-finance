@@ -39,8 +39,8 @@ pub const PAGES: &str = web::PAGES;
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
     dependencies: &[
-        "base/agent_api", "base/authz", "base/database", "base/menu",
-        "base/party_ids", "base/tenancy", "base/ui", "core/company", "finance/ledger",
+        "base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale",
+        "base/menu", "base/party_ids", "base/tenancy", "base/ui", "core/company", "finance/ledger",
     ],
     migrations: &[("finance-consolidation-001-groups", include_str!("../migrations/001-groups.sql"))],
     services: &[Service { id: SERVICE, factory: |s| {
@@ -52,6 +52,8 @@ inventory::submit! { Module {
         Ok(consolidation)
     } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
+        display: s.get("base/datetime.display")?,
+        locales: s.get("base/locale.locales")?,
     })))) }],
 } }
 
