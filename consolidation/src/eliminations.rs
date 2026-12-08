@@ -1,9 +1,10 @@
 //! The elimination book facade: opening the adjustment book, keeping its
-//! templates, preparing a month's entries, posting them by a second person
-//! and reversing a posted entry. Every write is audited and authorized; an
-//! entry is never edited or deleted.
+//! templates, preparing a month's entries, posting them by a second person,
+//! rejecting a prepared one with a reason, and reversing a posted entry with
+//! a prepared reversal. Every write is audited and authorized; an entry is
+//! never edited or deleted.
 use crate::elimination_defaults::TEMPLATES;
-use crate::elimination_store::{self as store, BookRow, EntryRow, TemplateRow};
+use crate::elimination_store::{self as store, BookRow, EntryRow, MemberRow, TemplateRow};
 use crate::elimination_types::{
     month_start, period_key, EliminationBook, EliminationEntry, EliminationEntryLine,
     EliminationMember, EliminationTemplate, EntryFilter, EntryStatus, LineSide, NewBook, NewEntry,
@@ -11,14 +12,24 @@ use crate::elimination_types::{
 };
 use crate::groups::{actor, authorize};
 use crate::{invalid, Consolidation, ConsolidationError, Result, APPROVE, MANAGE, VIEW};
-use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Error, MutationTransaction};
-use bilibi_finance_ledger::{dates, LedgerError, MinorUnits, Money, TotalsQuery};
+use bilibi_finance_ledger::{dates, MinorUnits, Money};
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, ToSpan};
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use tokio_postgres::GenericClient;
+
+/// One line of an entry ready to write: the template line it came from, its
+/// account and side, its amount and the member it eliminates against.
+struct PreparedLine {
+    template_line_id: Option<i64>,
+    account_code: String,
+    side: LineSide,
+    amount: Money,
+    counterpart: MemberRow,
+}
 
 impl Consolidation {
     fn units(minor_units: i64) -> Result<MinorUnits> {
@@ -26,7 +37,7 @@ impl Consolidation {
     }
 
     fn money(amount: Decimal, units: MinorUnits) -> Result<Money> {
-        Money::new(amount, units).map_err(|_| ConsolidationError::Failed(Error::Internal))
+        Money::new(amount, units).map_err(|error| invalid("amount", error.to_string()))
     }
 
     /// The group's adjustment book with its templates and members.
@@ -125,7 +136,7 @@ impl Consolidation {
                 "Flag one member as the adjustment company before opening its adjustment book.",
             )
         })?;
-        let name = text("name", &input.name, "book name")?;
+        let name = text("name", &input.name, "book name", 120)?;
         let checked = self
             .currencies
             .check(tx, scope, &input.currency_code)
@@ -164,7 +175,6 @@ impl Consolidation {
         };
         let (user, impersonator) = actor(scope);
         let book_name = name.clone();
-
         tx.mutate(|sql| {
             Box::pin(async move {
                 let book_id = store::insert_book(
@@ -196,7 +206,6 @@ impl Consolidation {
                         book_id,
                         seed.code,
                         seed.name,
-                        seed.pull_balances,
                         user,
                         impersonator,
                     )
@@ -222,8 +231,7 @@ impl Consolidation {
                         old: Value::Null,
                         new: json!({
                             "id": template_id, "book_id": book_id, "code": seed.code,
-                            "name": seed.name, "pull_balances": seed.pull_balances,
-                            "lines": lines,
+                            "name": seed.name, "lines": lines,
                         }),
                     });
                 }
@@ -234,7 +242,7 @@ impl Consolidation {
         self.read_book(tx.sql(), tenant, group.id).await
     }
 
-    /// Change one template's name, switches and account pairs.
+    /// Change one template's name, active switch and whole line set.
     pub async fn change_template(
         &self,
         db: &mut bilibi_database::Db,
@@ -262,48 +270,74 @@ impl Consolidation {
             .await?
             .ok_or(ConsolidationError::NotFound)?;
         store::lock_book_by_id(tx.sql(), tenant, old.book_id).await?;
-        let name = text("name", &input.name, "template name")?;
+        let name = text("name", &input.name, "template name", 120)?;
         if input.lines.is_empty() {
             return Err(invalid("lines", "Keep at least one account line."));
         }
+        let mut seen = HashSet::new();
+        for change in &input.lines {
+            if let Some(id) = change.line_id {
+                if !old.lines.iter().any(|line| line.id == id) {
+                    return Err(ConsolidationError::NotFound);
+                }
+                if !seen.insert(id) {
+                    return Err(invalid("lines", "A template line appears twice."));
+                }
+            }
+        }
         let mut lines = Vec::new();
         for change in &input.lines {
-            let current = old
-                .lines
-                .iter()
-                .find(|line| line.id == change.line_id)
-                .ok_or(ConsolidationError::NotFound)?;
-            let account = text("account_code", &change.account_code, "account code")?;
-            lines.push((current.clone(), account, change.side));
+            let account = text("account_code", &change.account_code, "account code", 40)?;
+            lines.push((change.line_id, account, change.side));
         }
-        let (user, impersonator) = actor(scope);
         let active = input.active;
-        let pull_balances = input.pull_balances;
+        let (user, impersonator) = actor(scope);
         let before = template_snapshot(&old);
         let after = json!({
             "id": old.id, "book_id": old.book_id, "code": old.code, "name": name,
-            "active": input.active, "pull_balances": input.pull_balances,
-            "lines": lines.iter().map(|(line, account, side)| json!({
-                "id": line.id, "account_code": account, "side": side.as_str(),
+            "active": active,
+            "lines": lines.iter().enumerate().map(|(index, (id, account, side))| json!({
+                "id": id, "position": index + 1, "account_code": account, "side": side.as_str(),
             })).collect::<Vec<_>>(),
         });
         let template_id = old.id;
+        let kept: HashSet<i64> = seen;
         tx.mutate(|sql| {
             Box::pin(async move {
-                store::update_template(
-                    sql,
-                    tenant,
-                    template_id,
-                    &name,
-                    active,
-                    pull_balances,
-                    user,
-                    impersonator,
-                )
-                .await?;
-                for (line, account, side) in &lines {
-                    store::update_template_line(sql, tenant, line.id, account, *side).await?;
+                store::shift_template_lines(sql, tenant, template_id).await?;
+                for (index, (id, account, side)) in lines.iter().enumerate() {
+                    match id {
+                        Some(id) => {
+                            store::update_template_line(
+                                sql,
+                                tenant,
+                                *id,
+                                index as i32 + 1,
+                                account,
+                                *side,
+                            )
+                            .await?;
+                        }
+                        None => {
+                            store::insert_template_line(
+                                sql,
+                                tenant,
+                                template_id,
+                                index as i32 + 1,
+                                account,
+                                *side,
+                            )
+                            .await?;
+                        }
+                    }
                 }
+                for line in &old.lines {
+                    if !kept.contains(&line.id) {
+                        store::delete_template_line(sql, tenant, line.id).await?;
+                    }
+                }
+                store::update_template(sql, tenant, template_id, &name, active, user, impersonator)
+                    .await?;
                 let change = Change {
                     kind: "finance.consolidation.template".into(),
                     id: template_id,
@@ -362,21 +396,26 @@ impl Consolidation {
             return Err(invalid(
                 "period",
                 format!(
-                    "{} already has an entry from this template. Reverse it to correct it.",
+                    "{} already has an entry from this template.",
                     dates::month(period)
                 ),
             ));
         }
-        let description = text("description", &input.description, "description")?;
+        let description = text("description", &input.description, "description", 240)?;
         let units = Self::units(book.minor_units)?;
         let mut prepared = Vec::new();
-        for line in &template.lines {
-            let given = input
+        for line in &input.lines {
+            let template_line = template
                 .lines
                 .iter()
-                .find(|given| given.template_line_id == line.id)
-                .ok_or_else(|| invalid("lines", "Fill every line of the template."))?;
-            let member = store::member(tx.sql(), tenant, given.counterpart_member_id)
+                .find(|template_line| template_line.id == line.template_line_id)
+                .ok_or_else(|| {
+                    invalid(
+                        "lines",
+                        format!("Unknown template line {}.", line.template_line_id),
+                    )
+                })?;
+            let member = store::member(tx.sql(), tenant, line.counterpart_member_id)
                 .await?
                 .filter(|member| {
                     member.group_id == book.group_id && member.company_id != book.company_id
@@ -384,41 +423,35 @@ impl Consolidation {
                 .ok_or_else(|| {
                     invalid("counterpart", "Choose another member company of the group.")
                 })?;
-            let amount = match given.amount {
-                Some(amount) => Self::money(amount, units)?,
-                None if template.pull_balances => {
-                    self.balance_of(
-                        tx.sql(),
-                        scope,
-                        &member.company_name,
-                        member.company_id,
-                        &line.account_code,
-                        line.side,
-                        period,
-                        units,
+            let amount = match &line.amount {
+                Some(text) => Money::parse(text, units).map_err(|error| {
+                    invalid(
+                        "amount",
+                        format!("Account {} {error}.", template_line.account_code),
                     )
-                    .await?
-                }
+                })?,
                 None => {
                     return Err(invalid(
                         "amount",
-                        format!("Enter the amount for account {}.", line.account_code),
+                        format!(
+                            "Enter the amount for account {}.",
+                            template_line.account_code
+                        ),
                     ))
                 }
             };
             if !amount.is_positive() {
                 return Err(invalid("amount", "Enter an amount above zero."));
             }
-            prepared.push((
-                TemplateLineView {
-                    account_code: line.account_code.clone(),
-                    side: line.side,
-                },
-                member,
+            prepared.push(PreparedLine {
+                template_line_id: Some(template_line.id),
+                account_code: template_line.account_code.clone(),
+                side: line.side.unwrap_or(template_line.side),
                 amount,
-            ));
+                counterpart: member,
+            });
         }
-        balanced(&prepared, units)?;
+        balanced(&prepared)?;
         let entry_id = self
             .insert_entry(
                 tx,
@@ -429,14 +462,15 @@ impl Consolidation {
                 &description,
                 "prepared",
                 None,
+                None,
                 &prepared,
             )
             .await?;
         self.read_entry(tx.sql(), tenant, entry_id).await
     }
 
-    /// Repeat the latest earlier month's entries into `period`, skipping a
-    /// template that already has one there.
+    /// Repeat the latest earlier month's entries into `period`, following the
+    /// current templates and skipping a template that already has one there.
     pub async fn repeat_month(
         &self,
         db: &mut bilibi_database::Db,
@@ -492,40 +526,39 @@ impl Consolidation {
             }
             let mut prepared = Vec::new();
             for line in &entry.lines {
+                let Some(template_line_id) = line.template_line_id else {
+                    continue;
+                };
+                let Some(template_line) = template
+                    .lines
+                    .iter()
+                    .find(|template_line| template_line.id == template_line_id)
+                else {
+                    continue;
+                };
                 let member = store::member(tx.sql(), tenant, line.counterpart_member_id)
                     .await?
                     .ok_or(ConsolidationError::NotFound)?;
-                let amount = if template.pull_balances {
-                    self.balance_of(
-                        tx.sql(),
-                        scope,
-                        &member.company_name,
-                        member.company_id,
-                        &line.account_code,
-                        line.side,
-                        period,
-                        units,
-                    )
-                    .await?
-                } else {
-                    Self::money(line.amount, units)?
-                };
-                if !amount.is_positive() {
-                    continue;
-                }
-                prepared.push((
-                    TemplateLineView {
-                        account_code: line.account_code.clone(),
-                        side: line.side,
-                    },
-                    member,
-                    amount,
-                ));
+                prepared.push(PreparedLine {
+                    template_line_id: Some(template_line.id),
+                    account_code: template_line.account_code.clone(),
+                    side: template_line.side,
+                    amount: Self::money(line.amount, units)?,
+                    counterpart: member,
+                });
             }
             if prepared.is_empty() {
                 continue;
             }
-            balanced(&prepared, units)?;
+            if let Err(error) = balanced(&prepared) {
+                return Err(invalid(
+                    "lines",
+                    format!(
+                        "Repeating “{}” does not balance after the template changed. Prepare the entry instead. {error}",
+                        entry.description
+                    ),
+                ));
+            }
             let id = self
                 .insert_entry(
                     tx,
@@ -535,6 +568,7 @@ impl Consolidation {
                     period,
                     &entry.description,
                     "prepared",
+                    None,
                     None,
                     &prepared,
                 )
@@ -553,7 +587,7 @@ impl Consolidation {
         Ok(created)
     }
 
-    /// Post a prepared entry as a second person.
+    /// Post a prepared entry, or a prepared reversal, as a second person.
     pub async fn post_entry(
         &self,
         db: &mut bilibi_database::Db,
@@ -583,10 +617,11 @@ impl Consolidation {
         if entry.status != "prepared" {
             return Err(invalid(
                 "base",
-                if entry.status == "posted" {
-                    "This entry is already posted."
-                } else {
-                    "This entry was reversed, so it cannot be posted."
+                match entry.status.as_str() {
+                    "posted" => "This entry is already posted.",
+                    "reversed" => "This entry was reversed, so it cannot be posted.",
+                    "discarded" => "This entry was discarded, so it cannot be posted.",
+                    _ => "Only a prepared entry can be posted.",
                 },
             ));
         }
@@ -607,23 +642,34 @@ impl Consolidation {
             "id": entry.id, "status": "posted", "posted_by_user_id": user,
             "posted_by_impersonator_id": impersonator,
         });
+        let original = entry.reversal_of_entry_id;
         tx.mutate(|sql| {
             Box::pin(async move {
                 store::mark_posted(sql, tenant, entry_id, user, impersonator).await?;
-                let change = Change {
+                let mut changes = vec![Change {
                     kind: "finance.consolidation.entry".into(),
                     id: entry_id,
                     old: before,
                     new: after,
-                };
-                Ok(((), vec![change]))
+                }];
+                if let Some(original) = original {
+                    store::mark_reversed(sql, tenant, original, entry_id).await?;
+                    changes.push(Change {
+                        kind: "finance.consolidation.entry".into(),
+                        id: original,
+                        old: json!({"id": original, "status": "posted"}),
+                        new: json!({"id": original, "status": "reversed",
+                            "reversed_by_entry_id": entry_id}),
+                    });
+                }
+                Ok(((), changes))
             })
         })
         .await?;
         self.read_entry(tx.sql(), tenant, entry_id).await
     }
 
-    /// Reverse a posted entry with an entry of its own; neither is deleted.
+    /// Prepare the reversal of a posted entry; a second person posts it.
     pub async fn reverse_entry(
         &self,
         db: &mut bilibi_database::Db,
@@ -632,7 +678,7 @@ impl Consolidation {
     ) -> Result<EliminationEntry> {
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .write_as(client, scope, APPROVE, "Reverse an elimination entry")
+            .write_as(client, scope, APPROVE, "Prepare an elimination reversal")
             .await?;
         let entry = self.reverse_entry_on(&mut tx, scope, entry_id).await?;
         tx.commit().await?;
@@ -655,95 +701,113 @@ impl Consolidation {
                 "base",
                 if entry.status == "reversed" {
                     "This entry is already reversed."
+                } else if entry.status == "discarded" {
+                    "This entry was discarded, so it cannot be reversed."
                 } else {
                     "Only a posted entry can be reversed."
                 },
             ));
         }
-        let (user, impersonator) = actor(scope);
+        if store::open_reversal(tx.sql(), tenant, entry_id)
+            .await?
+            .is_some()
+        {
+            return Err(invalid(
+                "base",
+                "A reversal of this entry is already prepared or posted.",
+            ));
+        }
         let book = store::book_by_id(tx.sql(), tenant, entry.book_id)
             .await?
             .ok_or(ConsolidationError::NotFound)?;
         let units = Self::units(book.minor_units)?;
-        let mirrored: Vec<_> = entry
-            .lines
-            .iter()
-            .map(|line| {
-                let member = crate::elimination_store::MemberRow {
-                    id: line.counterpart_member_id,
-                    group_id: book.group_id,
-                    company_id: line.counterpart_company_id,
-                    company_name: line.counterpart_company_name.clone(),
-                    adjustment: false,
-                };
-                let template_line = TemplateLineView {
-                    account_code: line.account_code.clone(),
-                    side: line.side.opposite(),
-                };
-                Ok((template_line, member, Self::money(line.amount, units)?))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let description = format!("Reversal of #{}: {}", entry.id, entry.description);
-        let description: String = description.chars().take(240).collect();
-        let before = entry_snapshot(&entry);
-        let period = entry.period;
-        let book_id = entry.book_id;
-        let before_for_new = before.clone();
-        let reversal_id = tx
-            .mutate(|sql| {
-                Box::pin(async move {
-                    let reversal_id = store::insert_entry(
-                        sql,
-                        tenant,
-                        book_id,
-                        None,
-                        period,
-                        &description,
-                        "posted",
-                        Some(entry_id),
-                        user,
-                        impersonator,
-                        Some(user),
-                        impersonator,
-                    )
-                    .await?;
-                    for (index, (line, member, amount)) in mirrored.iter().enumerate() {
-                        store::insert_entry_line(
-                            sql,
-                            tenant,
-                            reversal_id,
-                            index as i32 + 1,
-                            &line.account_code,
-                            line.side,
-                            amount.amount(),
-                            member.id,
-                        )
-                        .await?;
-                    }
-                    store::mark_reversed(sql, tenant, entry_id, reversal_id).await?;
-                    let changes = vec![
-                        Change {
-                            kind: "finance.consolidation.entry".into(),
-                            id: reversal_id,
-                            old: Value::Null,
-                            new: json!({
-                                "id": reversal_id, "book_id": book_id, "period": period_key(period),
-                                "description": description, "status": "posted",
-                                "reversal_of_entry_id": entry_id,
-                            }),
-                        },
-                        Change {
-                            kind: "finance.consolidation.entry".into(),
-                            id: entry_id,
-                            old: before_for_new,
-                            new: json!({"id": entry_id, "status": "reversed", "reversed_by_entry_id": reversal_id}),
-                        },
-                    ];
-                    Ok((reversal_id, changes))
-                })
-            })
+        let mut prepared = Vec::new();
+        for line in &entry.lines {
+            let member = store::member(tx.sql(), tenant, line.counterpart_member_id)
+                .await?
+                .ok_or(ConsolidationError::NotFound)?;
+            prepared.push(PreparedLine {
+                template_line_id: line.template_line_id,
+                account_code: line.account_code.clone(),
+                side: line.side.opposite(),
+                amount: Self::money(line.amount, units)?,
+                counterpart: member,
+            });
+        }
+        balanced(&prepared)?;
+        let description: String = format!("Reversal of #{}: {}", entry.id, entry.description)
+            .chars()
+            .take(240)
+            .collect();
+        let reversal_id = self
+            .insert_entry(
+                tx,
+                scope,
+                &book,
+                None,
+                entry.period,
+                &description,
+                "prepared",
+                Some(entry_id),
+                None,
+                &prepared,
+            )
             .await?;
         self.read_entry(tx.sql(), tenant, reversal_id).await
+    }
+
+    /// Discard a prepared entry with a reason, freeing its month.
+    pub async fn reject_entry(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        entry_id: i64,
+        reason: &str,
+    ) -> Result<EliminationEntry> {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write_as(client, scope, APPROVE, "Discard an elimination entry")
+            .await?;
+        let entry = self
+            .reject_entry_on(&mut tx, scope, entry_id, reason)
+            .await?;
+        tx.commit().await?;
+        Ok(entry)
+    }
+
+    pub(crate) async fn reject_entry_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        entry_id: i64,
+        reason: &str,
+    ) -> Result<EliminationEntry> {
+        authorize(tx.sql(), scope, APPROVE).await?;
+        let tenant = scope.tenant();
+        let entry = store::lock_entry(tx.sql(), tenant, entry_id)
+            .await?
+            .ok_or(ConsolidationError::NotFound)?;
+        if entry.status != "prepared" {
+            return Err(invalid("base", "Only a prepared entry can be discarded."));
+        }
+        let reason = text("reject_reason", reason, "reason", 240)?;
+        let (user, impersonator) = actor(scope);
+        let before = entry_snapshot(&entry);
+        let after = json!({"id": entry.id, "status": "discarded", "reject_reason": reason});
+        tx.mutate(|sql| {
+            Box::pin(async move {
+                store::mark_discarded(sql, tenant, entry_id, &reason, user, impersonator).await?;
+                let change = Change {
+                    kind: "finance.consolidation.entry".into(),
+                    id: entry_id,
+                    old: before,
+                    new: after,
+                };
+                Ok(((), vec![change]))
+            })
+        })
+        .await?;
+        self.read_entry(tx.sql(), tenant, entry_id).await
     }
 
     /// Entries of a group, newest month first, narrowed by period, counterpart
@@ -781,72 +845,6 @@ impl Consolidation {
             .and_then(entry_view)
     }
 
-    /// One line's amount from a member's balance on the account for the month,
-    /// on the side the elimination needs.
-    #[allow(clippy::too_many_arguments)]
-    async fn balance_of(
-        &self,
-        client: &dyn OperationClient,
-        scope: &Scope,
-        company_name: &str,
-        company_id: i64,
-        account_code: &str,
-        side: LineSide,
-        period: Date,
-        units: MinorUnits,
-    ) -> Result<Money> {
-        let end = period
-            .checked_add(1.months())
-            .ok()
-            .and_then(|next| next.yesterday().ok())
-            .ok_or_else(|| ConsolidationError::Failed(Error::Internal))?;
-        let ledger = self.ledger()?;
-        let totals = ledger
-            .account_totals_on(
-                client,
-                scope,
-                company_id,
-                &TotalsQuery {
-                    from: Some(period),
-                    to: Some(end),
-                    ..TotalsQuery::default()
-                },
-            )
-            .await
-            .map_err(|error| match error {
-                LedgerError::Unauthorized | LedgerError::CompanyNotFound => invalid(
-                    "amount",
-                    format!("Enter the amount: you cannot read {company_name}'s ledger."),
-                ),
-                LedgerError::BookNotOpen => invalid(
-                    "amount",
-                    format!("Open {company_name}'s ledger book first, or enter the amount."),
-                ),
-                _ => ConsolidationError::Failed(Error::Internal),
-            })?;
-        let net = totals
-            .rows
-            .iter()
-            .find(|row| row.account.code == account_code)
-            .map(|row| row.debits.amount() - row.credits.amount())
-            .unwrap_or(Decimal::ZERO);
-        let amount = match side {
-            LineSide::Debit => -net,
-            LineSide::Credit => net,
-        };
-        if amount <= Decimal::ZERO {
-            return Err(invalid(
-                "amount",
-                format!(
-                    "{company_name} has no {} balance on account {account_code} in {}. Enter the amount.",
-                    side.label().to_lowercase(),
-                    dates::month(period)
-                ),
-            ));
-        }
-        Self::money(amount, units)
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn insert_entry(
         &self,
@@ -858,21 +856,24 @@ impl Consolidation {
         description: &str,
         status: &str,
         reversal_of: Option<i64>,
-        lines: &[(TemplateLineView, crate::elimination_store::MemberRow, Money)],
+        posted_by: Option<i64>,
+        lines: &[PreparedLine],
     ) -> Result<i64> {
         let tenant = scope.tenant();
         let (user, impersonator) = actor(scope);
         let book_id = book.id;
         let description = description.to_owned();
         let status = status.to_owned();
+        let posted_impersonator = posted_by.and(impersonator);
         let lines: Vec<_> = lines
             .iter()
-            .map(|(line, member, amount)| {
+            .map(|line| {
                 (
                     line.account_code.clone(),
                     line.side,
-                    amount.amount(),
-                    member.id,
+                    line.amount.amount(),
+                    line.template_line_id,
+                    line.counterpart.id,
                 )
             })
             .collect();
@@ -889,12 +890,14 @@ impl Consolidation {
                     reversal_of,
                     user,
                     impersonator,
-                    None,
-                    None,
+                    posted_by,
+                    posted_impersonator,
                 )
                 .await?;
                 let mut saved = Vec::new();
-                for (index, (account, side, amount, member)) in lines.iter().enumerate() {
+                for (index, (account, side, amount, template_line, member)) in
+                    lines.iter().enumerate()
+                {
                     let line_id = store::insert_entry_line(
                         sql,
                         tenant,
@@ -903,12 +906,14 @@ impl Consolidation {
                         account,
                         *side,
                         *amount,
+                        *template_line,
                         *member,
                     )
                     .await?;
                     saved.push(json!({
                         "id": line_id, "account_code": account, "side": side.as_str(),
                         "amount": amount.normalize().to_string(),
+                        "template_line_id": template_line,
                         "counterpart_member_id": member,
                     }));
                 }
@@ -927,10 +932,6 @@ impl Consolidation {
         })
         .await
         .map_err(ConsolidationError::from)
-    }
-
-    fn ledger(&self) -> Result<&bilibi_finance_ledger::Ledger> {
-        Ok(&self.ledger)
     }
 
     pub(crate) fn currencies(&self) -> &bilibi_currency::Currencies {
@@ -954,20 +955,12 @@ impl Consolidation {
     }
 }
 
-/// A template line's account and side, as an entry needs them.
-#[derive(Clone, Debug)]
-pub(crate) struct TemplateLineView {
-    pub account_code: String,
-    pub side: LineSide,
-}
-
 fn template_view(template: TemplateRow) -> EliminationTemplate {
     EliminationTemplate {
         id: template.id,
         code: template.code,
         name: template.name,
         active: template.active,
-        pull_balances: template.pull_balances,
         lines: template
             .lines
             .into_iter()
@@ -986,7 +979,6 @@ fn template_snapshot(template: &TemplateRow) -> Value {
     json!({
         "id": template.id, "book_id": template.book_id, "code": template.code,
         "name": template.name, "active": template.active,
-        "pull_balances": template.pull_balances,
         "lines": template.lines.iter().map(|line| json!({
             "id": line.id, "account_code": line.account_code, "side": line.side.as_str(),
         })).collect::<Vec<_>>(),
@@ -1018,6 +1010,7 @@ fn entry_view(entry: EntryRow) -> Result<EliminationEntry> {
             side_label: line.side.label().into(),
             amount: money.shown(units),
             amount_display: money.display(units),
+            template_line_id: line.template_line_id,
             counterpart_member_id: line.counterpart_member_id,
             counterpart_company_id: line.counterpart_company_id,
             counterpart_company_name: line.counterpart_company_name.clone(),
@@ -1043,6 +1036,9 @@ fn entry_view(entry: EntryRow) -> Result<EliminationEntry> {
         prepared_by_impersonator: entry.prepared_by_impersonator,
         posted_by: entry.posted_by,
         posted_by_impersonator: entry.posted_by_impersonator,
+        reject_reason: entry.reject_reason,
+        rejected_by: entry.rejected_by,
+        rejected_by_impersonator: entry.rejected_by_impersonator,
         currency_code: entry.currency_code,
         minor_units: entry.minor_units,
         lines,
@@ -1052,16 +1048,13 @@ fn entry_view(entry: EntryRow) -> Result<EliminationEntry> {
 }
 
 /// The debits and credits must be equal and above zero.
-fn balanced(
-    lines: &[(TemplateLineView, crate::elimination_store::MemberRow, Money)],
-    _units: MinorUnits,
-) -> Result<()> {
+fn balanced(lines: &[PreparedLine]) -> Result<()> {
     let mut debits = Decimal::ZERO;
     let mut credits = Decimal::ZERO;
-    for (line, _, amount) in lines {
+    for line in lines {
         match line.side {
-            LineSide::Debit => debits += amount.amount(),
-            LineSide::Credit => credits += amount.amount(),
+            LineSide::Debit => debits += line.amount.amount(),
+            LineSide::Credit => credits += line.amount.amount(),
         }
     }
     if debits != credits {
@@ -1095,12 +1088,11 @@ fn same_person(
 }
 
 /// A trimmed text field within its length, or the field's refusal.
-fn text(field: &'static str, value: &str, noun: &str) -> Result<String> {
+fn text(field: &'static str, value: &str, noun: &str, limit: usize) -> Result<String> {
     let value = value.trim();
     if value.is_empty() {
         return Err(invalid(field, format!("Enter the {noun}.")));
     }
-    let limit = if field == "account_code" { 40 } else { 240 };
     if value.chars().count() > limit {
         return Err(invalid(
             field,

@@ -32,7 +32,6 @@ pub(crate) struct TemplateRow {
     pub code: String,
     pub name: String,
     pub active: bool,
-    pub pull_balances: bool,
     pub lines: Vec<TemplateLineRow>,
 }
 
@@ -43,6 +42,7 @@ pub(crate) struct EntryLineRow {
     pub account_code: String,
     pub side: LineSide,
     pub amount: Decimal,
+    pub template_line_id: Option<i64>,
     pub counterpart_member_id: i64,
     pub counterpart_company_id: i64,
     pub counterpart_company_name: String,
@@ -64,19 +64,16 @@ pub(crate) struct EntryRow {
     pub prepared_by_impersonator: Option<i64>,
     pub posted_by: Option<i64>,
     pub posted_by_impersonator: Option<i64>,
+    pub reject_reason: Option<String>,
+    pub rejected_by: Option<i64>,
+    pub rejected_by_impersonator: Option<i64>,
     pub currency_code: String,
     pub minor_units: i64,
     pub lines: Vec<EntryLineRow>,
 }
 
-/// A member of the group, as the counterpart list names it.
-#[derive(Clone, Debug)]
-pub(crate) struct MemberRow {
-    pub id: i64,
-    pub group_id: i64,
-    pub company_id: i64,
-    pub company_name: String,
-    pub adjustment: bool,
+fn internal() -> crate::ConsolidationError {
+    crate::ConsolidationError::Failed(bilibi_database::Error::Internal)
 }
 
 pub(crate) async fn book(
@@ -84,28 +81,7 @@ pub(crate) async fn book(
     tenant: i64,
     group_id: i64,
 ) -> Result<Option<BookRow>> {
-    let row = client
-        .query_opt(
-            "SELECT b.id, b.group_id, g.name, b.company_id, \
-               COALESCE(c.name, 'Company unavailable'), b.name, b.currency_code, b.minor_units \
-             FROM finance_consolidation_books b \
-             JOIN finance_consolidation_groups g \
-               ON g.tenant_id = b.tenant_id AND g.id = b.group_id \
-             LEFT JOIN companies c ON c.tenant_id = b.tenant_id AND c.id = b.company_id \
-             WHERE b.tenant_id = $1 AND b.group_id = $2",
-            &[&tenant, &group_id],
-        )
-        .await?;
-    Ok(row.map(|row| BookRow {
-        id: row.get(0),
-        group_id: row.get(1),
-        group_name: row.get(2),
-        company_id: row.get(3),
-        company_name: row.get(4),
-        name: row.get(5),
-        currency_code: row.get(6),
-        minor_units: i64::from(row.get::<_, i16>(7)),
-    }))
+    book_where(client, tenant, "b.group_id = $2", group_id).await
 }
 
 pub(crate) async fn book_by_id(
@@ -113,28 +89,39 @@ pub(crate) async fn book_by_id(
     tenant: i64,
     id: i64,
 ) -> Result<Option<BookRow>> {
-    let row = client
+    book_where(client, tenant, "b.id = $2", id).await
+}
+
+async fn book_where(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    condition: &str,
+    id: i64,
+) -> Result<Option<BookRow>> {
+    Ok(client
         .query_opt(
-            "SELECT b.id, b.group_id, g.name, b.company_id, \
-               COALESCE(c.name, 'Company unavailable'), b.name, b.currency_code, b.minor_units \
-             FROM finance_consolidation_books b \
-             JOIN finance_consolidation_groups g \
-               ON g.tenant_id = b.tenant_id AND g.id = b.group_id \
-             LEFT JOIN companies c ON c.tenant_id = b.tenant_id AND c.id = b.company_id \
-             WHERE b.tenant_id = $1 AND b.id = $2",
+            &format!(
+                "SELECT b.id, b.group_id, g.name, b.company_id, \
+                   COALESCE(c.name, 'Company unavailable'), b.name, b.currency_code, b.minor_units \
+                 FROM finance_consolidation_books b \
+                 JOIN finance_consolidation_groups g \
+                   ON g.tenant_id = b.tenant_id AND g.id = b.group_id \
+                 LEFT JOIN companies c ON c.tenant_id = b.tenant_id AND c.id = b.company_id \
+                 WHERE b.tenant_id = $1 AND {condition}"
+            ),
             &[&tenant, &id],
         )
-        .await?;
-    Ok(row.map(|row| BookRow {
-        id: row.get(0),
-        group_id: row.get(1),
-        group_name: row.get(2),
-        company_id: row.get(3),
-        company_name: row.get(4),
-        name: row.get(5),
-        currency_code: row.get(6),
-        minor_units: i64::from(row.get::<_, i16>(7)),
-    }))
+        .await?
+        .map(|row| BookRow {
+            id: row.get(0),
+            group_id: row.get(1),
+            group_name: row.get(2),
+            company_id: row.get(3),
+            company_name: row.get(4),
+            name: row.get(5),
+            currency_code: row.get(6),
+            minor_units: i64::from(row.get::<_, i16>(7)),
+        }))
 }
 
 /// Lock the group's book for a change of its templates or entries.
@@ -143,15 +130,15 @@ pub(crate) async fn lock_book(
     tenant: i64,
     group_id: i64,
 ) -> Result<Option<BookRow>> {
-    let exists = client
-        .query_opt(
-            "SELECT 1 FROM finance_consolidation_books \
-             WHERE tenant_id = $1 AND group_id = $2 FOR UPDATE",
-            &[&tenant, &group_id],
-        )
-        .await?
-        .is_some();
-    if !exists {
+    if !lock(
+        client,
+        tenant,
+        "finance_consolidation_books",
+        "group_id",
+        group_id,
+    )
+    .await?
+    {
         return Ok(None);
     }
     book(client, tenant, group_id).await
@@ -162,18 +149,26 @@ pub(crate) async fn lock_book_by_id(
     tenant: i64,
     id: i64,
 ) -> Result<Option<BookRow>> {
-    let locked = client
-        .query_opt(
-            "SELECT 1 FROM finance_consolidation_books \
-             WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
-            &[&tenant, &id],
-        )
-        .await?
-        .is_some();
-    if !locked {
+    if !lock(client, tenant, "finance_consolidation_books", "id", id).await? {
         return Ok(None);
     }
     book_by_id(client, tenant, id).await
+}
+
+async fn lock(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    table: &str,
+    column: &str,
+    id: i64,
+) -> Result<bool> {
+    Ok(client
+        .query_opt(
+            &format!("SELECT 1 FROM {table} WHERE tenant_id = $1 AND {column} = $2 FOR UPDATE"),
+            &[&tenant, &id],
+        )
+        .await?
+        .is_some())
 }
 
 pub(crate) async fn templates(
@@ -183,7 +178,7 @@ pub(crate) async fn templates(
 ) -> Result<Vec<TemplateRow>> {
     let rows = client
         .query(
-            "SELECT t.id, t.book_id, t.code, t.name, t.active, t.pull_balances, \
+            "SELECT t.id, t.book_id, t.code, t.name, t.active, \
                l.id, l.position, l.account_code, l.side \
              FROM finance_consolidation_templates t \
              LEFT JOIN finance_consolidation_template_lines l \
@@ -203,24 +198,21 @@ pub(crate) async fn templates(
                 code: row.get(2),
                 name: row.get(3),
                 active: row.get(4),
-                pull_balances: row.get(5),
                 lines: Vec::new(),
             });
         }
-        let Some(line_id) = row.get::<_, Option<i64>>(6) else {
+        let Some(line_id) = row.get::<_, Option<i64>>(5) else {
             continue;
         };
-        let side: String = row.get(9);
+        let side: String = row.get(8);
         let template = templates
             .last_mut()
             .expect("the template row was just pushed");
         template.lines.push(TemplateLineRow {
             id: line_id,
-            position: row.get(7),
-            account_code: row.get(8),
-            side: side
-                .parse()
-                .map_err(|_| crate::ConsolidationError::Failed(bilibi_database::Error::Internal))?,
+            position: row.get(6),
+            account_code: row.get(7),
+            side: side.parse().map_err(|_| internal())?,
         });
     }
     Ok(templates)
@@ -253,15 +245,7 @@ pub(crate) async fn lock_template(
     tenant: i64,
     id: i64,
 ) -> Result<Option<TemplateRow>> {
-    let locked = client
-        .query_opt(
-            "SELECT 1 FROM finance_consolidation_templates \
-             WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
-            &[&tenant, &id],
-        )
-        .await?
-        .is_some();
-    if !locked {
+    if !lock(client, tenant, "finance_consolidation_templates", "id", id).await? {
         return Ok(None);
     }
     template(client, tenant, id).await
@@ -292,6 +276,16 @@ pub(crate) async fn members(
             adjustment: row.get(4),
         })
         .collect())
+}
+
+/// A member of the group, as a counterpart or the adjustment company.
+#[derive(Clone, Debug)]
+pub(crate) struct MemberRow {
+    pub id: i64,
+    pub group_id: i64,
+    pub company_id: i64,
+    pub company_name: String,
+    pub adjustment: bool,
 }
 
 pub(crate) async fn member(
@@ -339,8 +333,10 @@ const ENTRY_COLUMNS: &str = "e.id, e.book_id, b.group_id, e.template_id, t.name,
     to_char(e.period, 'YYYY-MM-DD'), \
     e.prepared_by_user_id, e.prepared_by_impersonator_id, \
     e.posted_by_user_id, e.posted_by_impersonator_id, \
-    l.id, l.position, l.account_code, l.side, l.amount, l.counterpart_member_id, \
-    m.company_id, COALESCE(c.name, 'Company unavailable'), b.currency_code, b.minor_units";
+    e.reject_reason, e.rejected_by_user_id, e.rejected_by_impersonator_id, \
+    l.id, l.position, l.account_code, l.side, l.amount, l.template_line_id, \
+    l.counterpart_member_id, m.company_id, COALESCE(c.name, 'Company unavailable'), \
+    b.currency_code, b.minor_units";
 
 const ENTRY_FROM: &str = "finance_consolidation_entries e \
     JOIN finance_consolidation_books b ON b.tenant_id = e.tenant_id AND b.id = e.book_id \
@@ -354,18 +350,13 @@ const ENTRY_FROM: &str = "finance_consolidation_entries e \
 
 fn entry_of(row: &tokio_postgres::Row) -> Result<EntryRow> {
     let status: String = row.get(7);
-    let currency_code: String = row.get(23);
-    let minor_units: i16 = row.get(24);
     Ok(EntryRow {
         id: row.get(0),
         book_id: row.get(1),
         group_id: row.get(2),
         template_id: row.get(3),
         template_name: row.get(4),
-        period: row
-            .get::<_, String>(10)
-            .parse()
-            .map_err(|_| crate::ConsolidationError::Failed(bilibi_database::Error::Internal))?,
+        period: row.get::<_, String>(10).parse().map_err(|_| internal())?,
         description: row.get(6),
         status,
         reversal_of_entry_id: row.get(8),
@@ -374,8 +365,11 @@ fn entry_of(row: &tokio_postgres::Row) -> Result<EntryRow> {
         prepared_by_impersonator: row.get(12),
         posted_by: row.get(13),
         posted_by_impersonator: row.get(14),
-        currency_code,
-        minor_units: i64::from(minor_units),
+        reject_reason: row.get(15),
+        rejected_by: row.get(16),
+        rejected_by_impersonator: row.get(17),
+        currency_code: row.get(27),
+        minor_units: i64::from(row.get::<_, i16>(28)),
         lines: Vec::new(),
     })
 }
@@ -425,22 +419,21 @@ fn collect_entries(rows: Vec<tokio_postgres::Row>) -> Result<Vec<EntryRow>> {
         if entries.last().map(|entry| entry.id) != Some(id) {
             entries.push(entry_of(row)?);
         }
-        let Some(line_id) = row.get::<_, Option<i64>>(15) else {
+        let Some(line_id) = row.get::<_, Option<i64>>(18) else {
             continue;
         };
-        let side: String = row.get(18);
+        let side: String = row.get(21);
         let entry = entries.last_mut().expect("the entry row was just pushed");
         entry.lines.push(EntryLineRow {
             id: line_id,
-            position: row.get(16),
-            account_code: row.get(17),
-            side: side
-                .parse()
-                .map_err(|_| crate::ConsolidationError::Failed(bilibi_database::Error::Internal))?,
-            amount: row.get(19),
-            counterpart_member_id: row.get(20),
-            counterpart_company_id: row.get(21),
-            counterpart_company_name: row.get(22),
+            position: row.get(19),
+            account_code: row.get(20),
+            side: side.parse().map_err(|_| internal())?,
+            amount: row.get(22),
+            template_line_id: row.get(23),
+            counterpart_member_id: row.get(24),
+            counterpart_company_id: row.get(25),
+            counterpart_company_name: row.get(26),
         });
     }
     Ok(entries)
@@ -468,21 +461,14 @@ pub(crate) async fn lock_entry(
     tenant: i64,
     id: i64,
 ) -> Result<Option<EntryRow>> {
-    let locked = client
-        .query_opt(
-            "SELECT 1 FROM finance_consolidation_entries \
-             WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
-            &[&tenant, &id],
-        )
-        .await?
-        .is_some();
-    if !locked {
+    if !lock(client, tenant, "finance_consolidation_entries", "id", id).await? {
         return Ok(None);
     }
     entry(client, tenant, id).await
 }
 
-/// The entry a template already made for a month, if any.
+/// The entry a template already made for a month, if any: a discarded or
+/// reversed original no longer occupies it.
 pub(crate) async fn entry_of_month(
     client: &(impl GenericClient + Sync),
     book_id: i64,
@@ -493,14 +479,14 @@ pub(crate) async fn entry_of_month(
         .query_opt(
             "SELECT id FROM finance_consolidation_entries \
              WHERE book_id = $1 AND template_id = $2 AND period = $3::text::date \
-               AND reversal_of_entry_id IS NULL",
+               AND reversal_of_entry_id IS NULL AND status NOT IN ('reversed', 'discarded')",
             &[&book_id, &template_id, &period.to_string()],
         )
         .await?
         .map(|row| row.get(0)))
 }
 
-/// The latest month before `period` that has original entries, if any.
+/// The latest month before `period` that has original entries to repeat.
 pub(crate) async fn latest_period_before(
     client: &(impl GenericClient + Sync),
     book_id: i64,
@@ -509,7 +495,8 @@ pub(crate) async fn latest_period_before(
     Ok(client
         .query_opt(
             "SELECT to_char(max(period), 'YYYY-MM-DD') FROM finance_consolidation_entries \
-             WHERE book_id = $1 AND period < $2::text::date AND reversal_of_entry_id IS NULL",
+             WHERE book_id = $1 AND period < $2::text::date \
+               AND reversal_of_entry_id IS NULL AND status NOT IN ('reversed', 'discarded')",
             &[&book_id, &period.to_string()],
         )
         .await?
@@ -517,7 +504,7 @@ pub(crate) async fn latest_period_before(
         .and_then(|text| text.parse().ok()))
 }
 
-/// Every original entry of one month.
+/// Every original entry of one month that a repeat may copy.
 pub(crate) async fn entries_of_month(
     client: &(impl GenericClient + Sync),
     tenant: i64,
@@ -529,13 +516,30 @@ pub(crate) async fn entries_of_month(
             &format!(
                 "SELECT {ENTRY_COLUMNS} FROM {ENTRY_FROM} \
                  WHERE e.tenant_id = $1 AND e.book_id = $2 AND e.period = $3::text::date \
-                   AND e.reversal_of_entry_id IS NULL \
+                   AND e.reversal_of_entry_id IS NULL AND e.status NOT IN ('reversed', 'discarded') \
                  ORDER BY e.id, l.position"
             ),
             &[&tenant, &book_id, &period.to_string()],
         )
         .await?;
     collect_entries(rows)
+}
+
+/// A reversal of this entry already prepared or posted, if any.
+pub(crate) async fn open_reversal(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    entry_id: i64,
+) -> Result<Option<i64>> {
+    Ok(client
+        .query_opt(
+            "SELECT id FROM finance_consolidation_entries \
+             WHERE tenant_id = $1 AND reversal_of_entry_id = $2 \
+               AND status IN ('prepared', 'posted') ORDER BY id LIMIT 1",
+            &[&tenant, &entry_id],
+        )
+        .await?
+        .map(|row| row.get(0)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -579,27 +583,18 @@ pub(crate) async fn insert_template(
     book_id: i64,
     code: &str,
     name: &str,
-    pull_balances: bool,
     user: i64,
     impersonator: Option<i64>,
 ) -> bilibi_database::Result<i64> {
     Ok(client
         .query_one(
             "INSERT INTO finance_consolidation_templates \
-               (tenant_id, book_id, code, name, pull_balances, \
+               (tenant_id, book_id, code, name, \
                 created_by_user_id, created_by_impersonator_id, created_at, \
                 updated_by_user_id, updated_by_impersonator_id, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp(), $6, $7, clock_timestamp()) \
+             VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), $5, $6, clock_timestamp()) \
              RETURNING id",
-            &[
-                &tenant,
-                &book_id,
-                &code,
-                &name,
-                &pull_balances,
-                &user,
-                &impersonator,
-            ],
+            &[&tenant, &book_id, &code, &name, &user, &impersonator],
         )
         .await?
         .get(0))
@@ -637,26 +632,17 @@ pub(crate) async fn update_template(
     id: i64,
     name: &str,
     active: bool,
-    pull_balances: bool,
     user: i64,
     impersonator: Option<i64>,
 ) -> bilibi_database::Result<()> {
     client
         .execute(
             "UPDATE finance_consolidation_templates \
-             SET name = $3, active = $4, pull_balances = $5, \
-               updated_by_user_id = $6, updated_by_impersonator_id = $7, \
+             SET name = $3, active = $4, \
+               updated_by_user_id = $5, updated_by_impersonator_id = $6, \
                updated_at = clock_timestamp() \
              WHERE tenant_id = $1 AND id = $2",
-            &[
-                &tenant,
-                &id,
-                &name,
-                &active,
-                &pull_balances,
-                &user,
-                &impersonator,
-            ],
+            &[&tenant, &id, &name, &active, &user, &impersonator],
         )
         .await?;
     Ok(())
@@ -666,14 +652,47 @@ pub(crate) async fn update_template_line(
     client: &tokio_postgres::Transaction<'_>,
     tenant: i64,
     id: i64,
+    position: i32,
     account_code: &str,
     side: LineSide,
 ) -> bilibi_database::Result<()> {
     client
         .execute(
             "UPDATE finance_consolidation_template_lines \
-             SET account_code = $3, side = $4 WHERE tenant_id = $1 AND id = $2",
-            &[&tenant, &id, &account_code, &side.as_str()],
+             SET position = $3, account_code = $4, side = $5 \
+             WHERE tenant_id = $1 AND id = $2",
+            &[&tenant, &id, &position, &account_code, &side.as_str()],
+        )
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn delete_template_line(
+    client: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+    id: i64,
+) -> bilibi_database::Result<()> {
+    client
+        .execute(
+            "DELETE FROM finance_consolidation_template_lines \
+             WHERE tenant_id = $1 AND id = $2",
+            &[&tenant, &id],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Move existing lines out of the way of new positions.
+pub(crate) async fn shift_template_lines(
+    client: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+    template_id: i64,
+) -> bilibi_database::Result<()> {
+    client
+        .execute(
+            "UPDATE finance_consolidation_template_lines \
+             SET position = position + 1000 WHERE tenant_id = $1 AND template_id = $2",
+            &[&tenant, &template_id],
         )
         .await?;
     Ok(())
@@ -731,14 +750,15 @@ pub(crate) async fn insert_entry_line(
     account_code: &str,
     side: LineSide,
     amount: Decimal,
+    template_line_id: Option<i64>,
     counterpart_member_id: i64,
 ) -> bilibi_database::Result<i64> {
     Ok(client
         .query_one(
             "INSERT INTO finance_consolidation_entry_lines \
                (tenant_id, entry_id, position, account_code, side, amount, \
-                counterpart_member_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+                template_line_id, counterpart_member_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
             &[
                 &tenant,
                 &entry_id,
@@ -746,6 +766,7 @@ pub(crate) async fn insert_entry_line(
                 &account_code,
                 &side.as_str(),
                 &amount,
+                &template_line_id,
                 &counterpart_member_id,
             ],
         )
@@ -784,6 +805,26 @@ pub(crate) async fn mark_reversed(
              SET status = 'reversed', reversed_by_entry_id = $3 \
              WHERE tenant_id = $1 AND id = $2",
             &[&tenant, &id, &reversal],
+        )
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn mark_discarded(
+    client: &tokio_postgres::Transaction<'_>,
+    tenant: i64,
+    id: i64,
+    reason: &str,
+    user: i64,
+    impersonator: Option<i64>,
+) -> bilibi_database::Result<()> {
+    client
+        .execute(
+            "UPDATE finance_consolidation_entries \
+             SET status = 'discarded', reject_reason = $3, rejected_by_user_id = $4, \
+               rejected_by_impersonator_id = $5, rejected_at = clock_timestamp() \
+             WHERE tenant_id = $1 AND id = $2",
+            &[&tenant, &id, &reason, &user, &impersonator],
         )
         .await?;
     Ok(())

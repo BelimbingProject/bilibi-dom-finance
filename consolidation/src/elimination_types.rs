@@ -2,7 +2,6 @@
 //! the group members a counterpart may choose, one template's account pairs,
 //! and an entry with its lines.
 use jiff::civil::Date;
-use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -63,6 +62,7 @@ pub enum EntryStatus {
     Prepared,
     Posted,
     Reversed,
+    Discarded,
 }
 
 impl EntryStatus {
@@ -71,6 +71,7 @@ impl EntryStatus {
             Self::Prepared => "prepared",
             Self::Posted => "posted",
             Self::Reversed => "reversed",
+            Self::Discarded => "discarded",
         }
     }
     pub fn label(self) -> &'static str {
@@ -78,6 +79,7 @@ impl EntryStatus {
             Self::Prepared => "Prepared",
             Self::Posted => "Posted",
             Self::Reversed => "Reversed",
+            Self::Discarded => "Discarded",
         }
     }
     pub fn parse(text: &str) -> Option<Self> {
@@ -85,6 +87,7 @@ impl EntryStatus {
             "prepared" => Some(Self::Prepared),
             "posted" => Some(Self::Posted),
             "reversed" => Some(Self::Reversed),
+            "discarded" => Some(Self::Discarded),
             _ => None,
         }
     }
@@ -122,7 +125,6 @@ pub struct EliminationTemplate {
     pub code: String,
     pub name: String,
     pub active: bool,
-    pub pull_balances: bool,
     pub lines: Vec<TemplateLine>,
 }
 
@@ -151,6 +153,7 @@ pub struct EliminationEntryLine {
     pub side_label: String,
     pub amount: String,
     pub amount_display: String,
+    pub template_line_id: Option<i64>,
     pub counterpart_member_id: i64,
     pub counterpart_company_id: i64,
     pub counterpart_company_name: String,
@@ -176,6 +179,9 @@ pub struct EliminationEntry {
     pub prepared_by_impersonator: Option<i64>,
     pub posted_by: Option<i64>,
     pub posted_by_impersonator: Option<i64>,
+    pub reject_reason: Option<String>,
+    pub rejected_by: Option<i64>,
+    pub rejected_by_impersonator: Option<i64>,
     pub currency_code: String,
     pub minor_units: i64,
     pub lines: Vec<EliminationEntryLine>,
@@ -197,7 +203,8 @@ pub struct NewBook {
 /// One template line as the editor changes it.
 #[derive(Clone, Debug)]
 pub struct TemplateLineChange {
-    pub line_id: i64,
+    /// An existing line of the template, or `None` for a new one.
+    pub line_id: Option<i64>,
     pub account_code: String,
     pub side: LineSide,
 }
@@ -208,7 +215,7 @@ pub struct TemplateChange {
     pub template_id: i64,
     pub name: String,
     pub active: bool,
-    pub pull_balances: bool,
+    /// The template's whole new line set: a line left out is removed.
     pub lines: Vec<TemplateLineChange>,
 }
 
@@ -218,7 +225,10 @@ pub struct TemplateChange {
 pub struct NewEntryLine {
     pub template_line_id: i64,
     pub counterpart_member_id: i64,
-    pub amount: Option<Decimal>,
+    /// As typed: thousands commas allowed; parsed at the book's minor units.
+    pub amount: Option<String>,
+    /// Overrides the template line's side for this line.
+    pub side: Option<LineSide>,
 }
 
 /// A prepared entry from one template for one month.

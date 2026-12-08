@@ -99,7 +99,6 @@ impl Screen {
                 BuiltinColumn::new("category", "Category"),
                 BuiltinColumn::new("pairs", "Account pairs"),
                 BuiltinColumn::new("active", "Active"),
-                BuiltinColumn::new("balances", "Fill from balances"),
             ],
         )
         .map_err(|_| Error::Internal)?;
@@ -116,12 +115,7 @@ impl Screen {
         table.empty = Some(TableEmpty::Content(Html::text(
             "No template is kept for this book.",
         )));
-        let mut body = render(table)?;
-        if self.can_manage {
-            body.push(&Html::text(
-                " A template with Fill from balances lets a line leave its amount blank and take the counterpart company's balance for the month.",
-            ));
-        }
+        let body = render(table)?;
         render(Card {
             id: "eliminations-templates-card",
             title: "Templates",
@@ -155,7 +149,6 @@ impl Screen {
             })?,
         );
         let active = template["active"].as_bool().unwrap_or(true);
-        let pull = template["pull_balances"].as_bool().unwrap_or(false);
         row.slots.insert(
             "active".into(),
             render(Toggle {
@@ -165,18 +158,6 @@ impl Screen {
                 event: "save_template",
                 name: "toggle",
                 value: &format!("{id}:active:{}", !active),
-                disabled: !self.can_manage,
-            })?,
-        );
-        row.slots.insert(
-            "balances".into(),
-            render(Toggle {
-                on: pull,
-                label: "Fill amounts from member balances",
-                id: &format!("elimination-{id}-pull"),
-                event: "save_template",
-                name: "toggle",
-                value: &format!("{id}:pull_balances:{}", !pull),
                 disabled: !self.can_manage,
             })?,
         );
@@ -301,6 +282,9 @@ impl Screen {
         if let Some(reversal) = entry["reversal_of_entry_id"].as_i64() {
             lines.push(format!("Reversal of entry #{reversal}"));
         }
+        if let Some(reason) = entry["reject_reason"].as_str() {
+            lines.push(format!("Discarded: {reason}"));
+        }
         row.slots
             .insert("lines".into(), render(LineList { lines })?);
         row.slots.insert(
@@ -308,7 +292,7 @@ impl Screen {
             bilibi_ui::status_badge(
                 match status.as_str() {
                     "posted" => BadgeKind::Success,
-                    "reversed" => BadgeKind::Warning,
+                    "reversed" | "discarded" => BadgeKind::Warning,
                     _ => BadgeKind::Neutral,
                 },
                 status_label(&status),
@@ -331,24 +315,37 @@ impl Screen {
         let mut actions = Html::EMPTY;
         if self.can_approve {
             match status.as_str() {
-                "prepared" => actions.push(&render(Button {
-                    id: &format!("elimination-{id}-post"),
-                    button_type: "button",
-                    event: "ask_post",
-                    name: "entry",
-                    value: &id.to_string(),
-                    body: Html::text("Post"),
-                    ..Button::default()
-                })?),
-                "posted" => actions.push(&render(Button {
-                    id: &format!("elimination-{id}-reverse"),
-                    button_type: "button",
-                    event: "ask_reverse",
-                    name: "entry",
-                    value: &id.to_string(),
-                    body: Html::text("Reverse"),
-                    ..Button::default()
-                })?),
+                "prepared" => {
+                    actions.push(&render(Button {
+                        id: &format!("elimination-{id}-post"),
+                        button_type: "button",
+                        event: "ask_post",
+                        name: "entry",
+                        value: &id.to_string(),
+                        body: Html::text("Post"),
+                        ..Button::default()
+                    })?);
+                    actions.push(&render(Button {
+                        id: &format!("elimination-{id}-reject"),
+                        button_type: "button",
+                        event: "ask_reject",
+                        name: "entry",
+                        value: &id.to_string(),
+                        body: Html::text("Discard"),
+                        ..Button::default()
+                    })?);
+                }
+                "posted" if entry["reversed_by_entry_id"].is_null() => {
+                    actions.push(&render(Button {
+                        id: &format!("elimination-{id}-reverse"),
+                        button_type: "button",
+                        event: "ask_reverse",
+                        name: "entry",
+                        value: &id.to_string(),
+                        body: Html::text("Prepare reversal"),
+                        ..Button::default()
+                    })?);
+                }
                 _ => {}
             }
         }
@@ -367,30 +364,74 @@ impl Screen {
             }
             EliminationDialog::Prepare { template_id } => self.prepare_dialog(*template_id),
             EliminationDialog::Repeat => self.repeat_dialog(),
-            EliminationDialog::Post { entry_id: _, label } => render(ConfirmDialog {
-                id: "elimination-post-modal",
-                consequence: "Post this elimination entry?",
-                detail: label,
-                confirm: "Post",
-                working: "Posting…",
-                confirm_event: "post_entry",
-                cancel_event: "cancel_dialog",
-            })
-            .map_err(|_| Error::Internal),
-            EliminationDialog::Reverse { entry_id, label } => {
-                let _ = entry_id;
-                render(ConfirmDialog {
-                    id: "elimination-reverse-modal",
-                    consequence: "Reverse this posted entry?",
-                    detail: label,
-                    confirm: "Reverse",
-                    working: "Reversing…",
-                    confirm_event: "reverse_entry",
-                    cancel_event: "cancel_dialog",
-                })
-                .map_err(|_| Error::Internal)
-            }
+            EliminationDialog::Post { entry_id: _, label } => self.confirm_dialog(
+                "elimination-post-modal",
+                "Post this elimination entry?",
+                label,
+                "Post",
+                "Posting…",
+                "post_entry",
+            ),
+            EliminationDialog::Reverse { entry_id: _, label } => self.confirm_dialog(
+                "elimination-reverse-modal",
+                "Prepare a reversal of this posted entry?",
+                label,
+                "Prepare reversal",
+                "Preparing…",
+                "reverse_entry",
+            ),
+            EliminationDialog::Reject { entry_id: _, label } => self.reject_dialog(label),
         }
+    }
+
+    fn confirm_dialog(
+        &self,
+        id: &'static str,
+        consequence: &'static str,
+        detail: &str,
+        confirm: &'static str,
+        working: &'static str,
+        event: &'static str,
+    ) -> Result<Html, Error> {
+        let mut body = alert_html(&format!("{id}-alert"), &self.alert)?;
+        body.push(&render(ConfirmDialog {
+            id,
+            consequence,
+            detail,
+            confirm,
+            working,
+            confirm_event: event,
+            cancel_event: "cancel_dialog",
+        })?);
+        Ok(body)
+    }
+
+    fn reject_dialog(&self, label: &str) -> Result<Html, Error> {
+        let mut body = alert_html("elimination-reject-alert", &self.alert)?;
+        body.push(&Html::text(label));
+        body.push(&render(
+            Field::in_form("reject", "reason")
+                .label("Reason *")
+                .value(&self.draft.reject_reason)
+                .hint("Kept with the discarded entry.")
+                .errors(self.errors("reject_reason")),
+        )?);
+        let form = Form {
+            id: "elimination-reject-form",
+            event: "reject_entry",
+            change: false,
+            class: "mt-4",
+            body,
+            actions: self.dialog_actions("elimination-reject-cancel", "Discard entry")?,
+        };
+        render(Modal {
+            id: "elimination-reject-modal",
+            title: "Discard this prepared entry?",
+            description: "The entry is kept for the record. Its month is free for a corrected one.",
+            cancel_event: "cancel_dialog",
+            body: render(form)?,
+            ..Modal::default()
+        })
     }
 
     fn open_book_dialog(&self) -> Result<Html, Error> {
@@ -453,25 +494,17 @@ impl Screen {
                 .value(if self.draft.template_active { "true" } else { "false" })
                 .hint("A turned-off template is left out of a repeated month and cannot prepare an entry."),
         )?);
-        body.push(&render(
-            Field::in_form("template", "pull_balances")
-                .kind(InputKind::Switch)
-                .label("Fill amounts from member balances")
-                .value(if self.draft.template_pull { "true" } else { "false" })
-                .hint("A line may then leave its amount blank and take the counterpart company's balance on its account for the month."),
-        )?);
-        for line in &self.draft.template_lines {
-            let id = line.line_id;
+        for (index, line) in self.draft.template_lines.iter().enumerate() {
             body.push(&render(
-                Field::in_form("template", &format!("line.{id}.account_code"))
+                Field::in_form("template", &format!("line.{index}.account_code"))
                     .label("Account code")
                     .value(&line.account_code)
                     .errors(self.errors("account_code")),
             )?);
             body.push(&render(
                 Combobox::new(
-                    format!("elimination-template-{id}-side"),
-                    format!("template[line.{id}.side]"),
+                    format!("elimination-template-{index}-side"),
+                    format!("template[line.{index}.side]"),
                 )
                 .label("Side")
                 .aria_label("Side")
@@ -481,11 +514,27 @@ impl Screen {
                     Choice::new("Credit", "credit"),
                 ]),
             )?);
+            body.push(&render(Button {
+                id: &format!("elimination-template-{index}-remove"),
+                button_type: "button",
+                event: "remove_template_line",
+                name: "index",
+                value: &index.to_string(),
+                body: Html::text("Remove line"),
+                ..Button::default()
+            })?);
         }
+        body.push(&render(Button {
+            id: "elimination-template-add",
+            button_type: "button",
+            event: "add_template_line",
+            body: Html::text("Add line"),
+            ..Button::default()
+        })?);
         let form = Form {
             id: "elimination-template-form",
             event: "save_template",
-            change: false,
+            change: true,
             class: "mt-4",
             body,
             actions: self.dialog_actions("elimination-template-cancel", "Save template")?,
@@ -505,9 +554,10 @@ impl Screen {
             .templates
             .iter()
             .find(|t| id_of(t, "id") == template_id);
-        let pull = template
-            .map(|t| t["pull_balances"].as_bool().unwrap_or(false))
-            .unwrap_or(false);
+        let template_lines: Vec<&Value> = template
+            .and_then(|t| t["lines"].as_array())
+            .map(|lines| lines.iter().collect())
+            .unwrap_or_default();
         let mut body = alert_html("elimination-entry-alert", &self.alert)?;
         body.push(&render(
             Field::in_form("entry", "period")
@@ -523,17 +573,12 @@ impl Screen {
                 .value(&self.draft.description)
                 .errors(self.errors("description")),
         )?);
-        for line in &self.draft.entry_lines {
-            let id = line.template_line_id;
-            body.push(&Html::text(&format!(
-                "{} {}",
-                side_label(&line.side),
-                line.account_code
-            )));
+        for (index, line) in self.draft.entry_lines.iter().enumerate() {
+            body.push(&Html::text(&format!("Account {}", line.account_code)));
             body.push(&render(
                 Combobox::new(
-                    format!("elimination-entry-{id}-counterpart"),
-                    format!("entry[line.{id}.counterpart]"),
+                    format!("elimination-entry-{index}-counterpart"),
+                    format!("entry[line.{index}.counterpart]"),
                 )
                 .label("Counterpart company *")
                 .aria_label("Counterpart company")
@@ -542,22 +587,52 @@ impl Screen {
                 .errors(self.errors("counterpart")),
             )?);
             body.push(&render(
-                Field::in_form("entry", &format!("line.{id}.amount"))
+                Combobox::new(
+                    format!("elimination-entry-{index}-side"),
+                    format!("entry[line.{index}.side]"),
+                )
+                .label("Side")
+                .aria_label("Side")
+                .value(&line.side)
+                .options(vec![
+                    Choice::new("Debit", "debit"),
+                    Choice::new("Credit", "credit"),
+                ]),
+            )?);
+            body.push(&render(
+                Field::in_form("entry", &format!("line.{index}.amount"))
                     .kind(InputKind::Number)
                     .label("Amount")
                     .value(&line.amount)
-                    .hint(if pull {
-                        "Leave blank to take the counterpart company's balance for the month."
-                    } else {
-                        "Above zero, in the book's currency."
-                    })
+                    .hint("Above zero, in the book's currency. Thousands commas are accepted.")
                     .errors(self.errors("amount")),
             )?);
+            body.push(&render(Button {
+                id: &format!("elimination-entry-{index}-remove"),
+                button_type: "button",
+                event: "remove_entry_line",
+                name: "index",
+                value: &index.to_string(),
+                body: Html::text("Remove line"),
+                ..Button::default()
+            })?);
+        }
+        for line in &template_lines {
+            let id = id_of(line, "id");
+            body.push(&render(Button {
+                id: &format!("elimination-entry-add-{id}"),
+                button_type: "button",
+                event: "add_entry_line",
+                name: "template_line",
+                value: &id.to_string(),
+                body: Html::text(&format!("Add a {} line", text(line, "account_code"))),
+                ..Button::default()
+            })?);
         }
         let form = Form {
             id: "elimination-entry-form",
             event: "submit_entry",
-            change: false,
+            change: true,
             class: "mt-4",
             body,
             actions: self.dialog_actions("elimination-entry-cancel", "Prepare entry")?,

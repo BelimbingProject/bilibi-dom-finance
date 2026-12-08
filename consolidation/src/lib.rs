@@ -4,9 +4,10 @@
 //! company. The records belong to the tenant, not to one company, because a
 //! group spans several companies of the same tenant.
 //!
-//! This slice records the group only. Elimination entries, the intercompany
-//! check and the consolidated reports are later slices; they read this
-//! module's `finance.consolidation.group.get` operation.
+//! It also keeps the group's elimination book: the adjustment company's
+//! entries, their templates and the second-person approval that posts them.
+//! The intercompany check and the consolidated reports are later slices; they
+//! read `finance.consolidation.group.get` and `finance.consolidation.elimination.list`.
 //!
 //! Every call authorizes its capability for the scope's actor when it runs:
 //! `finance.consolidation.view` to read and `finance.consolidation.manage` to
@@ -54,7 +55,6 @@ inventory::submit! { Module {
         let consolidation = Arc::new(Consolidation {
             mutations: s.get("base/database.mutations")?,
             parties: s.get("base/tenancy.parties")?,
-            ledger: s.get("finance/ledger.ledger")?,
             currencies: s.get("core/currency.currencies")?,
         });
         agent_operations::bind(consolidation.clone())?;
@@ -70,7 +70,6 @@ inventory::submit! { Module {
 pub struct Consolidation {
     mutations: Arc<MutationBoundary>,
     parties: Arc<PartyProofs>,
-    ledger: Arc<bilibi_finance_ledger::Ledger>,
     currencies: Arc<bilibi_currency::Currencies>,
 }
 

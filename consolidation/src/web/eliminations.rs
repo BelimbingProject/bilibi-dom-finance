@@ -28,6 +28,7 @@ const ENTRY_PREPARE: &str = "finance.consolidation.elimination.prepare";
 const ENTRY_REPEAT: &str = "finance.consolidation.elimination.repeat";
 const ENTRY_POST: &str = "finance.consolidation.elimination.post";
 const ENTRY_REVERSE: &str = "finance.consolidation.elimination.reverse";
+const ENTRY_REJECT: &str = "finance.consolidation.elimination.reject";
 
 inventory::submit! { Contribution::new(ROUTES, "finance/consolidation.eliminations", Provenance { module: crate::MODULE, source: file!(), line: line!() }, &Route {
     company_scope: CompanyScope::Tenant,
@@ -61,11 +62,11 @@ pub(super) struct Draft {
     pub minor_units: String,
     pub template_name: String,
     pub template_active: bool,
-    pub template_pull: bool,
     pub template_lines: Vec<TemplateLineDraft>,
     pub period: String,
     pub description: String,
     pub entry_lines: Vec<EntryLineDraft>,
+    pub reject_reason: String,
     pub filter_month: String,
     pub filter_counterpart: String,
 }
@@ -78,6 +79,7 @@ pub(super) enum EliminationDialog {
     Repeat,
     Post { entry_id: i64, label: String },
     Reverse { entry_id: i64, label: String },
+    Reject { entry_id: i64, label: String },
 }
 
 pub(super) struct Screen {
@@ -175,15 +177,9 @@ impl Screen {
             match key.as_str() {
                 "name" => self.draft.template_name = value,
                 "active" => self.draft.template_active = on(&value),
-                "pull_balances" => self.draft.template_pull = on(&value),
                 other => {
-                    if let Some((id, field)) = line_field(other) {
-                        if let Some(line) = self
-                            .draft
-                            .template_lines
-                            .iter_mut()
-                            .find(|line| line.line_id == id)
-                        {
+                    if let Some((index, field)) = line_field(other) {
+                        if let Some(line) = self.draft.template_lines.get_mut(index as usize) {
                             match field {
                                 "account_code" => line.account_code = value,
                                 "side" => line.side = value,
@@ -199,21 +195,22 @@ impl Screen {
                 "period" => self.draft.period = value,
                 "description" => self.draft.description = value,
                 other => {
-                    if let Some((id, field)) = line_field(other) {
-                        if let Some(line) = self
-                            .draft
-                            .entry_lines
-                            .iter_mut()
-                            .find(|line| line.template_line_id == id)
-                        {
+                    if let Some((index, field)) = line_field(other) {
+                        if let Some(line) = self.draft.entry_lines.get_mut(index as usize) {
                             match field {
                                 "counterpart" => line.counterpart = value,
                                 "amount" => line.amount = value,
+                                "side" => line.side = value,
                                 _ => {}
                             }
                         }
                     }
                 }
+            }
+        }
+        for (key, value) in fields(payload, "reject") {
+            if key == "reason" {
+                self.draft.reject_reason = value;
             }
         }
         for (key, value) in fields(payload, "filters") {
@@ -320,7 +317,6 @@ impl Screen {
                 };
                 self.draft.template_name = text(&template, "name");
                 self.draft.template_active = template["active"].as_bool().unwrap_or(true);
-                self.draft.template_pull = template["pull_balances"].as_bool().unwrap_or(false);
                 self.draft.template_lines = template["lines"]
                     .as_array()
                     .map(|lines| {
@@ -337,6 +333,52 @@ impl Screen {
                 self.dialog = Some(EliminationDialog::EditTemplate { template_id: id });
             }
             "save_template" => self.save_template(db, scope, credential, payload).await,
+            "add_template_line" => {
+                self.draft.template_lines.push(TemplateLineDraft {
+                    line_id: 0,
+                    account_code: String::new(),
+                    side: LineSide::Debit.as_str().into(),
+                });
+            }
+            "remove_template_line" => {
+                if let Some(index) = payload_index(payload) {
+                    if index < self.draft.template_lines.len() {
+                        self.draft.template_lines.remove(index);
+                    }
+                }
+            }
+            "add_entry_line" => {
+                let Some(template_line_id) = payload_id(payload, "template_line") else {
+                    return Err(Error::Invalid);
+                };
+                let Some(EliminationDialog::Prepare { template_id }) = self.dialog else {
+                    return Err(Error::Invalid);
+                };
+                let Some(template) = self.template(template_id) else {
+                    return Err(Error::Invalid);
+                };
+                let Some(line) = template["lines"].as_array().and_then(|lines| {
+                    lines
+                        .iter()
+                        .find(|line| line["id"].as_i64() == Some(template_line_id))
+                }) else {
+                    return Err(Error::Invalid);
+                };
+                self.draft.entry_lines.push(EntryLineDraft {
+                    template_line_id,
+                    account_code: text(line, "account_code"),
+                    side: text(line, "side"),
+                    counterpart: String::new(),
+                    amount: String::new(),
+                });
+            }
+            "remove_entry_line" => {
+                if let Some(index) = payload_index(payload) {
+                    if index < self.draft.entry_lines.len() {
+                        self.draft.entry_lines.remove(index);
+                    }
+                }
+            }
             "prepare_entry" => {
                 let Some(id) = payload_id(payload, "template") else {
                     return Err(Error::Invalid);
@@ -395,6 +437,18 @@ impl Screen {
                 });
             }
             "reverse_entry" => self.reverse_entry(db, scope, credential).await,
+            "ask_reject" => {
+                let Some(id) = payload_id(payload, "entry") else {
+                    return Err(Error::Invalid);
+                };
+                let label = self.entry(id).map(entry_label).unwrap_or_default();
+                self.draft.reject_reason.clear();
+                self.dialog = Some(EliminationDialog::Reject {
+                    entry_id: id,
+                    label,
+                });
+            }
+            "reject_entry" => self.reject_entry(db, scope, credential).await,
             "filter" => {}
             "clear_filter" => {
                 self.draft.filter_month.clear();
@@ -448,14 +502,12 @@ impl Screen {
                 self.alert = "That template could not be found. Reload the page.".into();
                 return;
             };
-            let mut active = template["active"].as_bool().unwrap_or(true);
-            let mut pull = template["pull_balances"].as_bool().unwrap_or(false);
-            match field {
-                "active" => active = value,
-                "pull_balances" => pull = value,
-                _ => return,
-            }
-            let input = template_input(&template, active, pull);
+            let active = if field == "active" {
+                value
+            } else {
+                return;
+            };
+            let input = template_input(&template, active);
             match self
                 .pages
                 .submit(
@@ -480,9 +532,9 @@ impl Screen {
             "template_id": template_id,
             "name": self.draft.template_name,
             "active": self.draft.template_active,
-            "pull_balances": self.draft.template_pull,
             "lines": self.draft.template_lines.iter().map(|line| json!({
-                "line_id": line.line_id, "account_code": line.account_code, "side": line.side,
+                "line_id": (line.line_id > 0).then_some(line.line_id),
+                "account_code": line.account_code, "side": line.side,
             })).collect::<Vec<_>>(),
         });
         match self
@@ -514,15 +566,12 @@ impl Screen {
             .entry_lines
             .iter()
             .map(|line| {
-                let amount = line.amount.trim();
-                let mut value = json!({
+                json!({
                     "template_line_id": line.template_line_id,
                     "counterpart_member_id": line.counterpart.parse::<i64>().unwrap_or(0),
-                });
-                if !amount.is_empty() {
-                    value["amount"] = json!(amount);
-                }
-                value
+                    "side": line.side,
+                    "amount": line.amount.trim(),
+                })
             })
             .collect();
         let input = json!({
@@ -606,7 +655,32 @@ impl Screen {
             .await
         {
             Ok(_) => {
-                self.success = "The entry is reversed by a reversing entry.".into();
+                self.success = "The reversal is prepared. A second person posts it.".into();
+                self.dialog = None;
+            }
+            Err(error) => self.note_dialog(error),
+        }
+    }
+
+    async fn reject_entry(&mut self, db: &mut Db, scope: &Scope, credential: &str) {
+        let Some(EliminationDialog::Reject { entry_id, .. }) = self.dialog else {
+            return;
+        };
+        match self
+            .pages
+            .submit(
+                db,
+                scope,
+                credential,
+                "reject_entry",
+                ENTRY_REJECT,
+                json!({"entry_id": entry_id, "reason": self.draft.reject_reason}),
+            )
+            .await
+        {
+            Ok(_) => {
+                self.success =
+                    "The entry is discarded. Its month is free for a corrected entry.".into();
                 self.dialog = None;
             }
             Err(error) => self.note_dialog(error),
@@ -616,14 +690,15 @@ impl Screen {
     fn note_dialog(&mut self, error: ConsolidationError) {
         match error {
             ConsolidationError::Invalid(fields) => {
+                let mut messages = Vec::new();
                 for field in fields {
-                    if field.field == "base" {
-                        if self.alert.is_empty() {
-                            self.alert = field.message;
-                        }
-                    } else {
+                    messages.push(field.message.clone());
+                    if field.field != "base" {
                         self.field_errors.insert(field.field.into(), field.message);
                     }
+                }
+                if !messages.is_empty() {
+                    self.alert = messages.join(" ");
                 }
                 if self.alert.is_empty() && self.field_errors.is_empty() {
                     self.alert = "Nothing was changed. Reload the page and try again.".into();
@@ -780,6 +855,10 @@ fn line_field(key: &str) -> Option<(i64, &str)> {
     Some((id.parse().ok()?, field))
 }
 
+fn payload_index(payload: &Value) -> Option<usize> {
+    payload["index"].as_str()?.parse().ok()
+}
+
 fn payload_id(payload: &Value, key: &str) -> Option<i64> {
     payload[key]
         .as_str()
@@ -821,12 +900,11 @@ pub(super) fn entry_label(entry: &Value) -> String {
     )
 }
 
-fn template_input(template: &Value, active: bool, pull: bool) -> Value {
+fn template_input(template: &Value, active: bool) -> Value {
     json!({
         "template_id": id_of(template, "id"),
         "name": text(template, "name"),
         "active": active,
-        "pull_balances": pull,
         "lines": template["lines"].as_array().map(|lines| lines.iter().map(|line| json!({
             "line_id": id_of(line, "id"),
             "account_code": text(line, "account_code"),

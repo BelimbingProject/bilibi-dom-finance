@@ -11,9 +11,7 @@ use crate::{ConsolidationError, APPROVE, MANAGE, MODULE};
 use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler, WriteHandler};
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
-use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::str::FromStr;
 
 async fn authorize_for(
     client: &(impl tokio_postgres::GenericClient + Sync),
@@ -37,20 +35,6 @@ fn side(input: &Value) -> crate::Result<LineSide> {
     LineSide::parse(&text).ok_or_else(|| crate::invalid("side", "Choose debit or credit."))
 }
 
-fn optional_decimal(value: Option<&Value>) -> crate::Result<Option<Decimal>> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if text.trim().is_empty() => Ok(None),
-        Some(Value::String(text)) => Decimal::from_str(text.trim())
-            .map(Some)
-            .map_err(|_| crate::invalid("amount", "Enter a number.")),
-        Some(Value::Number(number)) => Decimal::from_str(&number.to_string())
-            .map(Some)
-            .map_err(|_| crate::invalid("amount", "Enter a number.")),
-        Some(_) => Err(crate::invalid("amount", "Enter a number.")),
-    }
-}
-
 fn template_change(input: &Value) -> crate::Result<TemplateChange> {
     let lines = input["lines"]
         .as_array()
@@ -58,7 +42,10 @@ fn template_change(input: &Value) -> crate::Result<TemplateChange> {
         .iter()
         .map(|line| {
             Ok(TemplateLineChange {
-                line_id: id(line, "line_id")?,
+                line_id: line
+                    .get("line_id")
+                    .and_then(Value::as_i64)
+                    .filter(|id| *id > 0),
                 account_code: text(line, "account_code")?,
                 side: side(line)?,
             })
@@ -68,7 +55,6 @@ fn template_change(input: &Value) -> crate::Result<TemplateChange> {
         template_id: id(input, "template_id")?,
         name: text(input, "name")?,
         active: flag(input, "active"),
-        pull_balances: flag(input, "pull_balances"),
         lines,
     })
 }
@@ -82,7 +68,13 @@ fn new_entry(input: &Value) -> crate::Result<NewEntry> {
             Ok(NewEntryLine {
                 template_line_id: id(line, "template_line_id")?,
                 counterpart_member_id: id(line, "counterpart_member_id")?,
-                amount: optional_decimal(line.get("amount"))?,
+                amount: line.get("amount").and_then(|amount| {
+                    amount
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| amount.as_number().map(|n| n.to_string()))
+                }),
+                side: line.get("side").map(|_| side(line)).transpose()?,
             })
         })
         .collect::<crate::Result<Vec<_>>>()?;
@@ -148,13 +140,12 @@ pub(crate) fn book_open_schema() -> Value {
 }
 
 pub(crate) fn template_update_schema() -> Value {
-    json!({"type": "object", "required": ["template_id", "name", "active", "pull_balances", "lines"], "properties": {
+    json!({"type": "object", "required": ["template_id", "name", "active", "lines"], "properties": {
         "template_id": {"type": "integer", "minimum": 1},
         "name": {"type": "string", "maxLength": 120},
         "active": {"type": "boolean"},
-        "pull_balances": {"type": "boolean", "description": "Let a blank line amount come from the counterpart member's balance"},
-        "lines": {"type": "array", "items": {"type": "object", "required": ["line_id", "account_code", "side"], "properties": {
-            "line_id": {"type": "integer", "minimum": 1},
+        "lines": {"type": "array", "items": {"type": "object", "required": ["account_code", "side"], "properties": {
+            "line_id": {"type": "integer", "minimum": 1, "description": "An existing line; leave out for a new one"},
             "account_code": {"type": "string", "maxLength": 40},
             "side": {"type": "string", "enum": ["debit", "credit"]}
         }}}
@@ -170,7 +161,8 @@ pub(crate) fn prepare_schema() -> Value {
         "lines": {"type": "array", "items": {"type": "object", "required": ["template_line_id", "counterpart_member_id"], "properties": {
             "template_line_id": {"type": "integer", "minimum": 1},
             "counterpart_member_id": {"type": "integer", "minimum": 1},
-            "amount": {"type": "string", "description": "Leave blank to take the member's balance when the template pulls balances"}
+            "amount": {"type": "string", "description": "As typed, with thousands commas allowed"},
+            "side": {"type": "string", "enum": ["debit", "credit"], "description": "Overrides the template line's side"}
         }}}
     }})
 }
@@ -184,6 +176,13 @@ pub(crate) fn repeat_schema() -> Value {
 
 pub(crate) fn entry_schema() -> Value {
     json!({"type": "object", "required": ["entry_id"], "properties": {"entry_id": {"type": "integer", "minimum": 1}}})
+}
+
+pub(crate) fn reject_schema() -> Value {
+    json!({"type": "object", "required": ["entry_id", "reason"], "properties": {
+        "entry_id": {"type": "integer", "minimum": 1},
+        "reason": {"type": "string", "maxLength": 240}
+    }})
 }
 
 pub(crate) struct BookRead;
@@ -375,7 +374,7 @@ impl WriteHandler for UpdateTemplate {
                 .ok_or_else(|| failure(ConsolidationError::NotFound))?;
             Ok(json!({"changes": {
                 "template_id": template.id, "name": change.name, "active": change.active,
-                "pull_balances": change.pull_balances, "lines": change.lines.len(),
+                "lines": change.lines.len(),
             }})
             .into())
         })
@@ -627,6 +626,64 @@ impl WriteHandler for ReverseEntry {
             let entry = owner()
                 .map_err(failure)?
                 .reverse_entry_on(tx, scope, id(input, "entry_id").map_err(failure)?)
+                .await
+                .map_err(failure)?;
+            Ok(json!({"record": entry}).into())
+        })
+    }
+}
+
+pub(crate) struct RejectEntry;
+impl WriteHandler for RejectEntry {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn requires_work_company(&self) -> bool {
+        false
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let entry_id = id(input, "entry_id").map_err(failure)?;
+            let reason = text(input, "reason").map_err(failure)?;
+            let conn = preview_connection(client).await?;
+            authorize_for(conn, scope, APPROVE).await?;
+            let entry = store::entry(conn, scope.tenant(), entry_id)
+                .await
+                .map_err(failure)?
+                .ok_or_else(|| failure(ConsolidationError::NotFound))?;
+            if entry.status != "prepared" {
+                return Err(failure(crate::invalid(
+                    "base",
+                    "Only a prepared entry can be discarded.",
+                )));
+            }
+            Ok(
+                json!({"changes": {"entry_id": entry_id, "status": "discarded",
+                "reason": reason}})
+                .into(),
+            )
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let entry = owner()
+                .map_err(failure)?
+                .reject_entry_on(
+                    tx,
+                    scope,
+                    id(input, "entry_id").map_err(failure)?,
+                    &text(input, "reason").map_err(failure)?,
+                )
                 .await
                 .map_err(failure)?;
             Ok(json!({"record": entry}).into())

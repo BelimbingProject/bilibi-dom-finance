@@ -59,6 +59,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("repeat_month", "finance.consolidation.elimination.repeat"),
         ("post_entry", "finance.consolidation.elimination.post"),
         ("reverse_entry", "finance.consolidation.elimination.reverse"),
+        ("reject_entry", "finance.consolidation.elimination.reject"),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

@@ -34,7 +34,6 @@ CREATE TABLE finance_consolidation_templates (
   code varchar(40) NOT NULL CHECK (btrim(code) <> ''),
   name varchar(120) NOT NULL CHECK (btrim(name) <> ''),
   active boolean NOT NULL DEFAULT true,
-  pull_balances boolean NOT NULL DEFAULT false,
   created_by_user_id bigint NOT NULL CHECK (created_by_user_id > 0),
   created_by_impersonator_id bigint,
   created_at timestamptz NOT NULL,
@@ -62,9 +61,9 @@ CREATE TABLE finance_consolidation_template_lines (
     REFERENCES finance_consolidation_templates (tenant_id, id) ON DELETE CASCADE
 );
 
--- One elimination entry: prepared by one person, posted by another, or
--- reversed by a reversing entry. A reversal is an entry of its own, so the
--- original is never changed but its status and the link.
+-- One elimination entry: prepared by one person, posted by another, then
+-- either discarded by an approver with a reason or reversed by a reversing
+-- entry of its own. The original is never deleted.
 CREATE TABLE finance_consolidation_entries (
   id bigserial PRIMARY KEY,
   tenant_id bigint NOT NULL,
@@ -72,9 +71,13 @@ CREATE TABLE finance_consolidation_entries (
   template_id bigint,
   period date NOT NULL CHECK (period = date_trunc('month', period)::date),
   description varchar(240) NOT NULL CHECK (btrim(description) <> ''),
-  status varchar(10) NOT NULL CHECK (status IN ('prepared', 'posted', 'reversed')),
+  status varchar(10) NOT NULL CHECK (status IN ('prepared', 'posted', 'reversed', 'discarded')),
   reversal_of_entry_id bigint,
   reversed_by_entry_id bigint,
+  reject_reason varchar(240),
+  rejected_by_user_id bigint,
+  rejected_by_impersonator_id bigint,
+  rejected_at timestamptz,
   prepared_by_user_id bigint NOT NULL CHECK (prepared_by_user_id > 0),
   prepared_by_impersonator_id bigint,
   prepared_at timestamptz NOT NULL,
@@ -90,19 +93,23 @@ CREATE TABLE finance_consolidation_entries (
     REFERENCES finance_consolidation_entries (tenant_id, id) ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, reversed_by_entry_id)
     REFERENCES finance_consolidation_entries (tenant_id, id) ON DELETE RESTRICT,
-  CHECK (status = 'prepared' OR posted_by_user_id IS NOT NULL),
-  CHECK (status = 'prepared' OR posted_at IS NOT NULL),
+  CHECK (status IN ('prepared', 'discarded') OR posted_by_user_id IS NOT NULL),
+  CHECK (status IN ('prepared', 'discarded') OR posted_at IS NOT NULL),
   CHECK ((status = 'reversed') = (reversed_by_entry_id IS NOT NULL)),
+  CHECK ((status = 'discarded') = (reject_reason IS NOT NULL)),
+  CHECK (status <> 'discarded' OR (rejected_by_user_id IS NOT NULL AND rejected_at IS NOT NULL)),
   CHECK ((reversal_of_entry_id IS NULL) OR (template_id IS NULL)),
   CHECK (reversal_of_entry_id IS NULL OR reversal_of_entry_id <> id),
   CHECK (reversed_by_entry_id IS NULL OR reversed_by_entry_id <> id)
 );
 
--- A template runs at most once per month in a book; its correction is the
--- reversing entry, which carries no template.
+-- A template runs at most once per month in a book. A discarded entry frees
+-- the month for a corrected one, and a reversed original is kept but no
+-- longer occupies it; the reversing entry carries no template.
 CREATE UNIQUE INDEX finance_consolidation_entry_month
   ON finance_consolidation_entries (book_id, template_id, period)
-  WHERE template_id IS NOT NULL AND reversal_of_entry_id IS NULL;
+  WHERE template_id IS NOT NULL AND reversal_of_entry_id IS NULL
+    AND status NOT IN ('reversed', 'discarded');
 
 CREATE INDEX finance_consolidation_entries_period
   ON finance_consolidation_entries (tenant_id, book_id, period, id);
@@ -118,12 +125,17 @@ CREATE TABLE finance_consolidation_entry_lines (
   side varchar(6) NOT NULL CHECK (side IN ('debit', 'credit')),
   amount numeric(20, 4) NOT NULL CHECK (amount > 0),
   counterpart_member_id bigint NOT NULL,
+  -- The template line this line came from, kept for a repeat to follow the
+  -- current template; null once that line is removed.
+  template_line_id bigint,
   UNIQUE (tenant_id, id),
   UNIQUE (entry_id, position),
   FOREIGN KEY (tenant_id, entry_id)
     REFERENCES finance_consolidation_entries (tenant_id, id) ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, counterpart_member_id)
-    REFERENCES finance_consolidation_members (tenant_id, id) ON DELETE RESTRICT
+    REFERENCES finance_consolidation_members (tenant_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (template_line_id)
+    REFERENCES finance_consolidation_template_lines (id) ON DELETE SET NULL
 );
 
 CREATE INDEX finance_consolidation_entry_lines_counterpart

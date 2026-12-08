@@ -8,16 +8,12 @@ use bilibi_authz::grants::{Direct, Grants};
 use bilibi_authz::Reach;
 use bilibi_database::Error;
 use bilibi_finance_consolidation::{APPROVE, MANAGE, PAGES, VIEW};
-use bilibi_finance_ledger::{
-    Ledger, MinorUnits, Money, NewEntry as NewLedgerEntry, NewLine, PostOptions, SERVICE as LEDGER,
-};
 use bilibi_finance_walkthrough_fixture::{
     commit_write_operation, install, preview_write_operation, session_token, sign_in,
     without_step_up,
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
-use jiff::civil::date;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -39,6 +35,7 @@ const ENTRY_PREPARE: &str = "finance.consolidation.elimination.prepare";
 const ENTRY_REPEAT: &str = "finance.consolidation.elimination.repeat";
 const ENTRY_POST: &str = "finance.consolidation.elimination.post";
 const ENTRY_REVERSE: &str = "finance.consolidation.elimination.reverse";
+const ENTRY_REJECT: &str = "finance.consolidation.elimination.reject";
 const ENTRY_LIST: &str = "finance.consolidation.elimination.list";
 
 fn record(committed: &Value) -> &Value {
@@ -82,10 +79,6 @@ async fn commit(
     commit_write_operation(db, services, scope, key, input).await
 }
 
-fn money(text: &str) -> Money {
-    Money::parse(text, MinorUnits::new(2).expect("two places")).expect("money")
-}
-
 fn member_id(book: &Value, company: i64) -> i64 {
     book["members"]
         .as_array()
@@ -119,7 +112,7 @@ async fn main() -> Outcome<()> {
     let app = bilibi_web::App::new(&pool, &origin)?;
     without_step_up(&app.services)?;
     let services = &app.services;
-    let installed = install(db, services).await?;
+    install(db, services).await?;
 
     let admin = sign_in(db, services, 1, 4).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
@@ -362,7 +355,7 @@ async fn main() -> Outcome<()> {
     .expect_err("a month is not repeated twice");
     assert!(format!("{refused:?}").to_lowercase().contains("already"));
 
-    println!("== 8. The preparer cannot post; a second person posts, then reverses");
+    println!("== 8. The preparer cannot post; a second person posts, then prepares the reversal");
     let refused = commit_write_operation(
         db,
         services,
@@ -391,7 +384,7 @@ async fn main() -> Outcome<()> {
     .await?;
     assert_eq!(record(&posted)["status"], "posted");
     assert_eq!(record(&posted)["posted_by"], 4);
-    let reversed = commit(
+    let prepared_reversal = commit(
         db,
         services,
         &approver,
@@ -399,36 +392,50 @@ async fn main() -> Outcome<()> {
         &json!({"entry_id": investment_entry}),
     )
     .await?;
-    let reversal = record(&reversed).clone();
+    let reversal = record(&prepared_reversal).clone();
     assert_eq!(reversal["reversal_of_entry_id"], investment_entry);
-    assert_eq!(reversal["status"], "posted");
+    assert_eq!(reversal["status"], "prepared");
     for line in reversal["lines"].as_array().expect("lines") {
         assert_eq!(line["amount_display"], "100.00", "reversal line: {line}");
     }
-
-    println!("== 9. A template pulls a member's balance for the month");
-    grants
-        .set_direct(db, &admin, 1, MANAGE, Some(Direct::Allow(Reach::All)))
+    let reversal_posted = commit(
+        db,
+        services,
+        &member,
+        ENTRY_POST,
+        &json!({"entry_id": reversal["id"]}),
+    )
+    .await?;
+    assert_eq!(record(&reversal_posted)["status"], "posted");
+    let original = contracts
+        .read(
+            db,
+            &member,
+            ENTRY_LIST,
+            &json!({"group_id": group, "from": "2026-11", "to": "2026-11"}),
+        )
         .await?;
-    let manager = sign_in(db, services, 1, 1).await?;
+    let original = original["result"]["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|entry| entry["id"].as_i64() == Some(investment_entry))
+        .expect("the original entry");
+    assert_eq!(original["status"], "reversed");
+    assert_eq!(
+        original["reversed_by_entry_id"].as_i64(),
+        reversal["id"].as_i64()
+    );
+
+    println!("== 9. Lines repeat, a side changes, and a template gains and loses a line");
     let book_read = contracts
         .read(db, &member, BOOK_GET, &json!({"group_id": group}))
         .await?;
     let book = book_read["result"]["book"].clone();
     let fee = template(&book, "accounting_fee").clone();
-    let fee_lines: Vec<Value> = fee["lines"]
-        .as_array()
-        .expect("lines")
-        .iter()
-        .enumerate()
-        .map(|(index, line)| {
-            json!({
-                "line_id": line["id"],
-                "account_code": if index == 0 { "4000" } else { "5000" },
-                "side": line["side"],
-            })
-        })
-        .collect();
+    let fee_lines = fee["lines"].as_array().expect("lines");
+    let first = fee_lines[0]["id"].as_i64().expect("line id");
+    let second = fee_lines[1]["id"].as_i64().expect("line id");
     commit(
         db,
         services,
@@ -438,67 +445,15 @@ async fn main() -> Outcome<()> {
             "template_id": fee["id"],
             "name": fee["name"],
             "active": true,
-            "pull_balances": true,
-            "lines": fee_lines,
+            "lines": [
+                {"line_id": first, "account_code": "4000", "side": "debit"},
+                {"line_id": second, "account_code": "5000", "side": "credit"},
+                {"account_code": "6000", "side": "credit"},
+            ],
         }),
     )
     .await?;
-    let ledger = services.get::<Ledger>(LEDGER)?;
-    let sales = installed
-        .accounts
-        .iter()
-        .find(|account| account.code == "4000")
-        .expect("sales account")
-        .id;
-    let cost = installed
-        .accounts
-        .iter()
-        .find(|account| account.code == "5000")
-        .expect("cost account")
-        .id;
-    ledger
-        .post_entry(
-            db,
-            &manager,
-            1,
-            &NewLedgerEntry {
-                entry_date: date(2026, 11, 15),
-                description: "Rental income and cost".into(),
-                reference: None,
-                lines: vec![
-                    NewLine::debit(cost, money("100.00")),
-                    NewLine::credit(sales, money("100.00")),
-                ],
-            },
-            &PostOptions::default(),
-        )
-        .await?;
-    let fee_lines: Vec<Value> = fee["lines"]
-        .as_array()
-        .expect("lines")
-        .iter()
-        .map(|line| json!({"template_line_id": line["id"], "counterpart_member_id": counterpart}))
-        .collect();
-    let pulled = commit(
-        db,
-        services,
-        &manager,
-        ENTRY_PREPARE,
-        &json!({
-            "group_id": group,
-            "template_id": fee["id"],
-            "period": "2026-11",
-            "description": "Accounting fee",
-            "lines": fee_lines,
-        }),
-    )
-    .await?;
-    let fee_entry = record(&pulled).clone();
-    let fee_id = fee_entry["id"].as_i64().expect("entry id");
-    for line in fee_entry["lines"].as_array().expect("lines") {
-        assert_eq!(line["amount_display"], "100.00", "pulled line: {line}");
-    }
-    let refused = commit_write_operation(
+    let split = commit(
         db,
         services,
         &member,
@@ -507,34 +462,106 @@ async fn main() -> Outcome<()> {
             "group_id": group,
             "template_id": fee["id"],
             "period": "2026-11",
-            "description": "Again",
-            "lines": fee["lines"].as_array().expect("lines").iter().map(|line| json!({
-                "template_line_id": line["id"], "counterpart_member_id": counterpart,
-                "amount": "100",
-            })).collect::<Vec<_>>(),
+            "description": "Split accounting fee",
+            "lines": [
+                {"template_line_id": first, "counterpart_member_id": counterpart, "amount": "100"},
+                {"template_line_id": first, "counterpart_member_id": member_id(&book, 2), "side": "credit", "amount": "100"},
+                {"template_line_id": second, "counterpart_member_id": counterpart, "amount": "100"},
+                {"template_line_id": second, "counterpart_member_id": member_id(&book, 2), "side": "debit", "amount": "100"},
+            ],
         }),
     )
-    .await
-    .expect_err("the same template and month is not prepared twice");
-    assert!(format!("{refused:?}").to_lowercase().contains("reverse"));
-    let fee_posted = commit(
-        db,
-        services,
-        &member,
-        ENTRY_POST,
-        &json!({"entry_id": fee_id}),
-    )
     .await?;
-    assert_eq!(record(&fee_posted)["status"], "posted");
-    let fee_reversed = commit(
+    let split_entry = record(&split).clone();
+    assert_eq!(
+        split_entry["lines"].as_array().expect("lines").len(),
+        4,
+        "four lines from two template lines"
+    );
+    let split_posted = commit(
         db,
         services,
         &approver,
-        ENTRY_REVERSE,
-        &json!({"entry_id": fee_id}),
+        ENTRY_POST,
+        &json!({"entry_id": split_entry["id"]}),
     )
     .await?;
-    assert_eq!(record(&fee_reversed)["reversal_of_entry_id"], fee_id);
+    assert_eq!(record(&split_posted)["status"], "posted");
+
+    let land = template(&book, "land_rental").clone();
+    let land_first = land["lines"][0]["id"].as_i64().expect("line id");
+    commit(
+        db,
+        services,
+        &member,
+        TEMPLATE_UPDATE,
+        &json!({
+            "template_id": land["id"],
+            "name": land["name"],
+            "active": true,
+            "lines": [
+                {"line_id": land_first, "account_code": "6000", "side": "debit"},
+                {"account_code": "1000", "side": "credit"},
+            ],
+        }),
+    )
+    .await?;
+    let changed = contracts
+        .read(db, &member, BOOK_GET, &json!({"group_id": group}))
+        .await?;
+    let land = template(&changed["result"]["book"], "land_rental").clone();
+    assert_eq!(
+        land["lines"].as_array().expect("lines").len(),
+        2,
+        "one line removed and one added"
+    );
+    let land_lines = land["lines"].as_array().expect("lines");
+    let prepared = commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": land["id"],
+            "period": "2026-11",
+            "description": "Land rental to discard",
+            "lines": [
+                {"template_line_id": land_lines[0]["id"], "counterpart_member_id": counterpart, "amount": "10"},
+                {"template_line_id": land_lines[1]["id"], "counterpart_member_id": counterpart, "amount": "10"},
+            ],
+        }),
+    )
+    .await?;
+    let discarded_id = record(&prepared)["id"].as_i64().expect("entry id");
+    let discarded = commit(
+        db,
+        services,
+        &approver,
+        ENTRY_REJECT,
+        &json!({"entry_id": discarded_id, "reason": "Wrong company"}),
+    )
+    .await?;
+    assert_eq!(record(&discarded)["status"], "discarded");
+    assert_eq!(record(&discarded)["reject_reason"], "Wrong company");
+    let again = commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": land["id"],
+            "period": "2026-11",
+            "description": "Land rental corrected",
+            "lines": [
+                {"template_line_id": land_lines[0]["id"], "counterpart_member_id": counterpart, "amount": "10"},
+                {"template_line_id": land_lines[1]["id"], "counterpart_member_id": counterpart, "amount": "10"},
+            ],
+        }),
+    )
+    .await?;
+    assert_eq!(record(&again)["status"], "prepared");
 
     println!("== 10. The read API lists entries by month and counterpart");
     let november = contracts
@@ -550,18 +577,22 @@ async fn main() -> Outcome<()> {
     assert!(
         november
             .iter()
-            .any(|entry| entry["id"].as_i64() == Some(fee_id) && entry["status"] == "reversed"),
+            .any(|entry| entry["id"].as_i64() == Some(investment_entry)
+                && entry["status"] == "reversed"),
         "the reversed original: {november:?}"
     );
     assert!(
         november
             .iter()
-            .any(|entry| entry["reversal_of_entry_id"].as_i64() == Some(fee_id)),
+            .any(|entry| entry["reversal_of_entry_id"].as_i64() == Some(investment_entry)),
         "the reversal: {november:?}"
     );
+    assert!(november.iter().any(|entry| entry["id"].as_i64()
+        == Some(split_entry["id"].as_i64().unwrap())
+        && entry["status"] == "posted"));
     assert!(november
         .iter()
-        .any(|entry| entry["id"].as_i64() == Some(investment_entry)));
+        .any(|entry| entry["id"].as_i64() == Some(discarded_id) && entry["status"] == "discarded"));
     let december = contracts
         .read(
             db,
