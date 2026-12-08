@@ -229,7 +229,7 @@ pub(super) fn issued(record: &Value) -> String {
 
 #[derive(askama::Template)]
 #[template(
-    source = r#"{% import "dialog.html" as ui %}{% call ui::confirm_dialog(id="receivables-invoice-issue-confirm", consequence=consequence, detail=detail, confirm="Issue", working="Issuing…", confirm_event=confirm_event, cancel_event=cancel_event, body=body) %}{% endcall %}"#,
+    source = r#"{% import "dialog.html" as ui %}{% call ui::confirm_dialog(id="receivables-invoice-issue-confirm", consequence=consequence, detail=detail, confirm="Issue", working="Issuing…", confirm_event=confirm_event, cancel_event=cancel_event, body=body, destructive=false) %}{% endcall %}"#,
     ext = "html"
 )]
 struct Confirmation {

@@ -164,6 +164,7 @@ impl Document {
             working: "Discarding…",
             confirm_event: "discard",
             cancel_event: "cancel_dialog",
+            destructive: true,
         })?))
     }
 }

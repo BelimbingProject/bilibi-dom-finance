@@ -503,6 +503,7 @@ impl Journal {
                 working: "Recording…",
                 confirm_event: "approve",
                 cancel_event: "cancel_approve",
+                destructive: false,
             })?);
         }
         if let Some(rejecting) = &self.rejecting {

@@ -1220,6 +1220,7 @@ impl Accounts {
                 working: "Applying…",
                 confirm_event: "apply_template",
                 cancel_event: "cancel_apply",
+                destructive: true,
             })?);
         }
         Ok(html)

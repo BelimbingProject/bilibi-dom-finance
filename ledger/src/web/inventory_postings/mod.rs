@@ -614,6 +614,7 @@ impl InventoryPage {
                 working: "Removing…",
                 confirm_event: "confirm_remove",
                 cancel_event: "cancel_remove",
+                destructive: true,
             })?);
         }
         if let Some(post) = &self.post_review {
@@ -626,6 +627,7 @@ impl InventoryPage {
                 working: "Posting…",
                 confirm_event: "confirm_post",
                 cancel_event: "close_post",
+                destructive: false,
             })?);
         }
 

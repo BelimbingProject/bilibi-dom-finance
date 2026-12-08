@@ -934,12 +934,13 @@ impl Years {
                 ..Modal::default()
             });
         }
-        let (consequence, detail, confirm, working) = match choice.kind {
+        let (consequence, detail, confirm, working, destructive) = match choice.kind {
             Kind::ClosePeriod => (
                 format!("Close {}?", choice.label),
                 close_period_detail(&choice.month, choice.review.as_ref()),
                 format!("Close {}", choice.month),
                 "Closing…",
+                false,
             ),
             Kind::LockPeriod => (
                 format!("Lock {} for good?", choice.label),
@@ -949,12 +950,14 @@ impl Years {
                 ),
                 format!("Lock {}", choice.month),
                 "Locking…",
+                true,
             ),
             Kind::CloseYear => (
                 format!("Close the fiscal year {}?", choice.label),
                 close_year_detail(choice.review.as_ref()),
                 "Close year".to_owned(),
                 "Closing…",
+                false,
             ),
             _ => (
                 format!("Lock the fiscal year {} for good?", choice.label),
@@ -962,6 +965,7 @@ impl Years {
                     .to_owned(),
                 "Lock year".to_owned(),
                 "Locking…",
+                true,
             ),
         };
         // One company needs no name in the question; among several it does.
@@ -978,6 +982,7 @@ impl Years {
             working,
             confirm_event: "do_confirm",
             cancel_event: "cancel_choice",
+            destructive,
         })
     }
 

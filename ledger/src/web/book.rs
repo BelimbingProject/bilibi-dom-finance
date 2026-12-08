@@ -513,6 +513,7 @@ impl Book {
                 working: "Opening…",
                 confirm_event: "open_book",
                 cancel_event: "cancel_open",
+                destructive: false,
             })?);
         }
         Ok(html)

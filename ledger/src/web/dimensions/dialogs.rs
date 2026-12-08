@@ -525,5 +525,6 @@ pub(super) fn delete_rule_confirm(
         working: "Deleting…",
         confirm_event: "delete_dimension_rule",
         cancel_event: "close_modal",
+        destructive: true,
     })
 }
