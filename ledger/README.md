@@ -572,7 +572,7 @@ APP_ORIGIN=http://127.0.0.1:43171 BIND_ADDR=127.0.0.1:43171 \
 cargo run -p bilibi-finance-walkthrough-fixture --bin approval-journals -- --serve
 ```
 
-The proof exercises direct, impersonated and live OAuth agent self-approval refusals, an independent approval, replay with one posting, a permitted preparer exception and independent review, recall and atomic correction, a closed period, and a stale real reviewed plan. It leaves a waiting journal and an unreviewed exception for the shared waiting list and Finance page browser proof. No import is provided: Finance is under development with no users or production data. Existing development databases are disposable.
+The proof exercises direct, impersonated and live OAuth agent self-approval refusals, an independent approval, replay with one posting, a permitted preparer exception and independent review, recall and atomic correction, a closed period, and a stale real reviewed plan. It leaves a waiting journal and an unreviewed exception for the shared waiting list and Finance page browser proof. No import is provided. Existing development databases are disposable.
 
 ## Inventory-to-ledger accounting
 
