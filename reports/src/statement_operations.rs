@@ -35,7 +35,7 @@ fn owner() -> bilibi_agent_api::Result<&'static Reports> {
     Ok(OWNER.get().ok_or(Error::Internal)?)
 }
 
-fn refusal(error: ReportsError) -> bilibi_agent_api::Error {
+pub(crate) fn refusal(error: ReportsError) -> bilibi_agent_api::Error {
     match error {
         ReportsError::Unauthorized => bilibi_agent_api::Error::Forbidden,
         ReportsError::CompanyNotFound

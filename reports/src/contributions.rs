@@ -127,7 +127,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::DO
 
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/reports.pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "finance/reports.pages",
-    contracts: &[("confirm_issue_snapshot", "finance.reports.issue")],
+    contracts: &[("confirm_issue_snapshot", "finance.reports.issue"), ("save_layout", "finance.reports.comparative_layout.save")],
     pending: bilibi_module_registry::contributions::Pending::Temporary { events: &["export_auditor_pack"], reason: "The auditor pack is a generated zip stored through Artifacts, outside one operation input.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/reports.control-pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {

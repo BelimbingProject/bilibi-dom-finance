@@ -92,7 +92,7 @@ impl Report {
                     "profit-and-loss-net-income",
                     "Net income",
                     &r.net_income,
-                    r.header.minor_units,
+                    &r.header,
                 )?);
                 let empty = r.groups.iter().all(|g| g.sections.is_empty());
                 parts.push(statement(
@@ -120,13 +120,13 @@ impl Report {
                             "balance-sheet-current-earnings",
                             "Current year earnings",
                             &r.current_year_earnings,
-                            r.header.minor_units,
+                            &r.header,
                         )?);
                         grouped.push(extra_optional(
                             "balance-sheet-earlier-earnings",
                             "Earlier years’ earnings, not yet closed",
                             &r.earlier_years_earnings,
-                            r.header.minor_units,
+                            &r.header,
                         )?);
                         if r.current_year_earnings.iter().any(Option::is_none) {
                             let unassigned: Vec<_> = r
@@ -139,7 +139,7 @@ impl Report {
                                 "balance-sheet-earnings",
                                 "Unclosed earnings (financial year not defined)",
                                 &unassigned,
-                                r.header.minor_units,
+                                &r.header,
                             )?);
                         }
                         grouped.push(last);
@@ -150,7 +150,7 @@ impl Report {
                     "balance-sheet-total-liabilities-and-equity",
                     "Total liabilities and equity",
                     &r.total_liabilities_and_equity,
-                    r.header.minor_units,
+                    &r.header,
                 )?);
                 parts.push(statement(
                     "balance-sheet",
@@ -176,7 +176,7 @@ impl Report {
                     "cash-position-cash-total",
                     "Total cash",
                     &r.totals,
-                    r.header.minor_units,
+                    &r.header,
                 )?);
                 parts.push(statement("cash-position",&r.header,rows,r.sections.is_empty().then_some(("No cash accounts configured","Add a bank account in Bank reconciliation, or choose accounts in Report sections.")),columns,list,display)?);
             }
@@ -256,7 +256,7 @@ fn overview(
             .columns
             .iter()
             .enumerate()
-            .map(|(i, c)| (format!("v{i}"), column_label(c, &r.header, display))),
+            .map(|(i, c)| (format!("v{i}"), column_label(c, &r.header, display, i))),
     );
     labels.push(("change".into(), "Change".into()));
     let table = table(
@@ -292,7 +292,7 @@ fn group(rows: &mut Vec<FlexRow>, id: &str, g: &Group, h: &Header, framed: bool)
         &format!("{id}-{key}-total"),
         &format!("Total {}", type_label(g.account_type).to_lowercase()),
         &g.totals,
-        h.minor_units,
+        h,
     )?);
     Ok(())
 }
@@ -322,8 +322,16 @@ fn sections(
                 })?,
             );
             for (i, value) in a.amounts.iter().enumerate() {
+                if let Column::Calculated(_) = h.columns[i] {
+                    row = row.slot(
+                        &format!("v{i}"),
+                        text(&format!("{dom_id}-{i}"), &figure(h, i, *value), false)?,
+                    );
+                    continue;
+                }
                 let mut q = HashMap::from([("through".into(), h.through_entry_number.to_string())]);
                 match h.columns[i] {
+                    Column::Calculated(_) => {}
                     Column::Period { from, to } => {
                         q.insert("from".into(), from.to_string());
                         q.insert("to".into(), to.to_string());
@@ -393,7 +401,7 @@ fn sections(
                 &format!("{id}-{group}-section-{index}-total"),
                 &format!("Total {name}"),
                 &section.totals,
-                h.minor_units,
+                h,
             )?);
         }
     }
@@ -411,29 +419,24 @@ pub(super) fn heading(id: &str, label: &str, n: usize) -> Result<FlexRow> {
     }
     Ok(row)
 }
-pub(super) fn total(id: &str, label: &str, values: &[Money], units: MinorUnits) -> Result<FlexRow> {
+pub(super) fn total(id: &str, label: &str, values: &[Money], h: &Header) -> Result<FlexRow> {
     let mut row = row(id).slot("account", text("", label, true)?);
     for (i, value) in values.iter().enumerate() {
-        row = row.slot(&format!("v{i}"), text("", &amount(*value, units), true)?);
+        row = row.slot(&format!("v{i}"), text("", &figure(h, i, *value), true)?);
     }
     Ok(row)
 }
 
 /// A group's extra line (Bilimbi `group.extras`): an italic label and plain
 /// amounts, not a bold total.
-fn extra_optional(
-    id: &str,
-    label: &str,
-    values: &[Option<Money>],
-    units: MinorUnits,
-) -> Result<FlexRow> {
+fn extra_optional(id: &str, label: &str, values: &[Option<Money>], h: &Header) -> Result<FlexRow> {
     let mut row = row(id).slot("account", render(Italic { text: label })?);
     for (i, value) in values.iter().enumerate() {
         row = row.slot(
             &format!("v{i}"),
             text(
                 "",
-                &value.map_or_else(|| "—".into(), |v| amount(v, units)),
+                &value.map_or_else(|| "—".into(), |v| figure(h, i, v)),
                 false,
             )?,
         );
@@ -472,21 +475,22 @@ pub(super) fn statement(
             h.columns
                 .iter()
                 .enumerate()
-                .map(|(i, c)| (format!("v{i}"), column_label(c, h, display))),
+                .map(|(i, c)| (format!("v{i}"), column_label(c, h, display, i))),
         );
-        // A breakdown has a column per value, so its arrangement is its own.
-        let key = h
-            .dimensions
-            .as_ref()
-            .filter(|note| !note.columns.is_empty())
-            .map(|_| {
-                let cols = labels
-                    .iter()
-                    .map(|(key, label)| format!("{key}={label}"))
-                    .collect::<Vec<_>>()
-                    .join("|");
-                format!("{id}:{cols}")
-            });
+        // A breakdown has a column per value and a comparative layout its own
+        // column set, so each arrangement is its own.
+        let own = h.comparative.is_some()
+            || h.dimensions
+                .as_ref()
+                .is_some_and(|note| !note.columns.is_empty());
+        let key = own.then(|| {
+            let cols = labels
+                .iter()
+                .map(|(key, label)| format!("{key}={label}"))
+                .collect::<Vec<_>>()
+                .join("|");
+            format!("{id}:{cols}")
+        });
         body.push(&table_keyed(
             id, key, &labels, rows, title, None, columns, list,
         )?);
@@ -614,7 +618,14 @@ pub(super) fn view_words(view: &bilibi_finance_ledger::ViewSummary) -> String {
     parts.join("; ")
 }
 
-fn column_label(c: &Column, h: &Header, display: &DisplayContext) -> String {
+fn column_label(c: &Column, h: &Header, display: &DisplayContext, index: usize) -> String {
+    if let Some(label) = h
+        .comparative
+        .as_ref()
+        .and_then(|note| note.labels.get(index))
+    {
+        return label.clone();
+    }
     if let Column::Period { .. } = c {
         // The first column of a breakdown is what the others add up to.
         if h.dimensions.as_ref().is_some_and(|d| !d.columns.is_empty()) {
@@ -640,10 +651,22 @@ fn column_label(c: &Column, h: &Header, display: &DisplayContext) -> String {
         Column::AsOf { as_of } => {
             format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
         }
+        Column::Calculated(calculated) => calculated.label(),
     }
 }
 pub(super) fn amount(m: Money, u: MinorUnits) -> String {
     m.display(u)
+}
+
+/// One statement cell as its column shows it: a percentage or an amount.
+fn figure(h: &Header, index: usize, value: Money) -> String {
+    match h.columns.get(index) {
+        Some(Column::Calculated(calculated)) if calculated.percent() => format!(
+            "{}%",
+            Money::display_decimal(value.amount(), MinorUnits::new(2))
+        ),
+        _ => amount(value, h.minor_units),
+    }
 }
 
 pub(super) fn render(template: impl Template) -> Result<Html> {

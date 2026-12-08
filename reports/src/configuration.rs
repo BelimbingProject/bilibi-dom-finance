@@ -4,7 +4,7 @@
 //! Stored headings, account codes and cash flow classifications are the
 //! company's data.
 use crate::contributions::provenance;
-use crate::{cash_flow, layout, MODULE};
+use crate::{cash_flow, comparatives, layout, MODULE};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
 use serde_json::Value;
@@ -13,6 +13,8 @@ use serde_json::Value;
 pub const SECTIONS: &str = "finance.reports.sections";
 /// The setting that holds a company's cash flow account classifications.
 pub const CASH_FLOW_CLASSIFICATIONS: &str = "finance.reports.cash_flow_classifications";
+/// The setting that holds a company's saved comparative column layouts.
+pub const COMPARATIVE_LAYOUTS: &str = "finance.reports.comparative_layouts";
 
 inventory::submit! { Contribution::new(DEFINITIONS, SECTIONS, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: &[ScopeKind::Tenant, ScopeKind::Company],
@@ -35,5 +37,16 @@ inventory::submit! { Contribution::new(DEFINITIONS, CASH_FLOW_CLASSIFICATIONS, p
         message: "must be a list of unique account classifications, each with only an account code and a classification",
     }),
     // The company form calls the same reviewed contract as agents.
+    editor: None,
+})) }
+
+inventory::submit! { Contribution::new(DEFINITIONS, COMPARATIVE_LAYOUTS, provenance!(), &Setting::Definition(Definition {
+    value_type: ValueType::Array, scopes: &[ScopeKind::Tenant, ScopeKind::Company],
+    default: || Value::Array(Vec::new()),
+    nullable: false, encrypted: false, minimum: None, maximum: None,
+    validator: Some(Validator {
+        accepts: comparatives::valid_layouts,
+        message: "must be a list of named column layouts, each for a report with valid columns",
+    }),
     editor: None,
 })) }
