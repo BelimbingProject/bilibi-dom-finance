@@ -134,101 +134,6 @@ impl State {
 
     /// A mapping's expense or liability account chosen in place on its row;
     /// its kind, code and direction stay as they were saved.
-    pub(super) async fn save_mapping_account(
-        &mut self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-        credential: &str,
-        company: i64,
-        value: &Value,
-    ) -> Result<()> {
-        let id = params::positive_id(value["id"].as_str()).ok_or(Error::Invalid)?;
-        let field = value["field"].as_str().ok_or(Error::Invalid)?;
-        let label = match field {
-            "expense_account_id" => "Expense account",
-            "liability_account_id" => "Liability account",
-            _ => return Err(Error::Invalid),
-        };
-        let key = inline_key(value);
-        let submitted = value["value"]
-            .as_str()
-            .ok_or(Error::Invalid)?
-            .trim()
-            .to_owned();
-        let Some(account) = params::positive_id(Some(&submitted)) else {
-            self.statuses.put(
-                key,
-                CommitStatus::refusal(label, &submitted, &["choose an account"]),
-            );
-            return Ok(());
-        };
-        let payroll = self.pages.payroll.clone();
-        let mapping = match payroll.list_mappings(db, scope, company).await {
-            Ok(mappings) => mappings.into_iter().find(|m| m.id == id),
-            Err(e) => {
-                self.statuses.put(key, CommitStatus::Error(e.to_string()));
-                return Ok(());
-            }
-        };
-        let Some(m) = mapping else {
-            self.statuses.put(
-                key,
-                CommitStatus::Error("This mapping is no longer here.".into()),
-            );
-            return Ok(());
-        };
-        let mut input = serde_json::json!({
-            "company_id": company,
-            "kind": m.kind,
-            "code": m.code,
-            "direction": m.direction,
-        });
-        let expense = if field == "expense_account_id" {
-            Some(account)
-        } else {
-            m.expense_account_id
-        };
-        let liability = if field == "liability_account_id" {
-            Some(account)
-        } else {
-            m.liability_account_id
-        };
-        if let Some(expense) = expense {
-            input["expense_account_id"] = serde_json::json!(expense);
-        }
-        if let Some(liability) = liability {
-            input["liability_account_id"] = serde_json::json!(liability);
-        }
-        let status = match self
-            .pages
-            .write(
-                db,
-                scope,
-                credential,
-                "save_mapping_account",
-                "finance.payroll.mapping.save",
-                input,
-            )
-            .await?
-        {
-            Written::Done(_) => CommitStatus::Saved,
-            Written::Invalid { fields, rest } => {
-                let mut reasons: Vec<&str> = fields.iter().map(|e| e.message.as_str()).collect();
-                if reasons.is_empty() {
-                    reasons.extend(rest.iter().map(String::as_str));
-                }
-                CommitStatus::refusal(label, &submitted, &reasons)
-            }
-            Written::Forbidden => CommitStatus::Error(DENIED.into()),
-            Written::NotFound => CommitStatus::Error("This mapping is no longer here.".into()),
-            Written::Refused(msg) => CommitStatus::Error(msg),
-        };
-        self.statuses.put(key, status);
-        Ok(())
-    }
-
-    /// One value edited in place, keyed per row so each keeps its own
-    /// outcome, and read-only for someone who cannot manage the setup.
     fn inline(
         &self,
         key: &str,
@@ -550,111 +455,14 @@ impl State {
         })?);
         Ok(parts)
     }
-
-    /// The "+ Mapping" dialog: a payroll component (with the direction of
-    /// its lines) or a claim category, and only the accounts its direction
-    /// posts to. Its kind, code and direction are fixed once saved; its
-    /// accounts are changed in place on its row afterwards.
-    fn mapping_dialog(&self, expense: &[Choice], liability: &[Choice]) -> Result<Html> {
-        let mut fields = vec![render(
-            self.field(
-                "mapping",
-                "kind",
-                "payroll-mapping-kind",
-                "Kind",
-                &self.mapping,
-            )
-            .kind(InputKind::Select)
-            .options(choices(&[
-                ("Payroll component", "component"),
-                ("Claim category", "claim_category"),
-            ])),
-        )?];
-        fields.push(render(
-            self.field(
-                "mapping",
-                "code",
-                "payroll-mapping-code",
-                "Code",
-                &self.mapping,
-            )
-            .hint("As the payroll or claims source names it.")
-            .required()
-            .attr("maxlength", "60"),
-        )?);
-        if get(&self.mapping, "kind") != "claim_category" {
-            fields.push(render(
-                self.field(
-                    "mapping",
-                    "direction",
-                    "payroll-mapping-direction",
-                    "Direction",
-                    &self.mapping,
-                )
-                .kind(InputKind::Select)
-                .options(choices(&[
-                    ("Earning", "earning"),
-                    ("Deduction", "deduction"),
-                    ("Employer contribution", "employer"),
-                ])),
-            )?);
-        }
-        let (expense_needed, liability_needed) = needed(get(&self.mapping, "direction"));
-        for (needed, field, label, options) in [
-            (
-                expense_needed,
-                "expense_account_id",
-                "Expense account",
-                expense,
-            ),
-            (
-                liability_needed,
-                "liability_account_id",
-                "Liability account",
-                liability,
-            ),
-        ] {
-            if needed {
-                fields.push(render(
-                    Combobox::new(
-                        format!("payroll-mapping-{field}"),
-                        format!("mapping[{field}]"),
-                    )
-                    .label(format!("{label} *"))
-                    .aria_label(label)
-                    .placeholder("Search accounts")
-                    .value(get(&self.mapping, field))
-                    .options(options.to_vec())
-                    .errors(self.field_errors("mapping", field)),
-                )?);
-            }
-        }
-        let mut body = Html::EMPTY;
-        for field in fields {
-            body.push(&field);
-        }
-        render(DialogView {
-            id: "payroll-mapping-modal",
-            title: "New mapping",
-            description: "Which accounts a payroll component or a claim category posts to.",
-            cancel_event: "close_mapping",
-            alert: self.dialog_alert("payroll-mapping-alert")?,
-            form: render(HtmlFormView {
-                id: "payroll-mapping-form",
-                change: "change_mapping",
-                submit: "save_mapping",
-                body,
-                cancel_event: "close_mapping",
-                button_id: "payroll-mapping-save",
-                label: "Save mapping",
-                working: "Saving…",
-            })?,
-        })
-    }
 }
 
+/// The "+ Mapping" dialog: a payroll component (with the direction of
+/// its lines) or a claim category, and only the accounts its direction
+/// posts to. Its kind, code and direction are fixed once saved; its
+/// accounts are changed in place on its row afterwards.
 /// An account in a sentence ("Trade payables · 2000").
-fn account_label(accounts: &[Account], id: Option<i64>) -> String {
+pub(crate) fn account_label(accounts: &[Account], id: Option<i64>) -> String {
     match id {
         None => "—".into(),
         Some(id) => accounts.iter().find(|a| a.id == id).map_or_else(
@@ -664,7 +472,7 @@ fn account_label(accounts: &[Account], id: Option<i64>) -> String {
     }
 }
 /// An account as a cell shows it: the name, then the code muted.
-fn account_html(accounts: &[Account], id: i64) -> Result<Html> {
+pub(crate) fn account_html(accounts: &[Account], id: i64) -> Result<Html> {
     match accounts.iter().find(|a| a.id == id) {
         Some(a) => render(AccountName {
             name: &a.name,
@@ -675,7 +483,7 @@ fn account_html(accounts: &[Account], id: i64) -> Result<Html> {
 }
 /// The accounts a choice may name, as the combobox lists them: the name
 /// first, the code muted and searched alike.
-fn account_choices(accounts: &[Account], liability: bool) -> Vec<Choice> {
+pub(crate) fn account_choices(accounts: &[Account], liability: bool) -> Vec<Choice> {
     accounts
         .iter()
         .filter(|a| {
@@ -689,7 +497,7 @@ fn account_choices(accounts: &[Account], liability: bool) -> Vec<Choice> {
         .map(|a| Choice::new(&a.name, a.id.to_string()).detail(&a.code))
         .collect()
 }
-fn history_row(
+pub(crate) fn history_row(
     c: &Value,
     prefix: &str,
     accounts: &[Account],
@@ -768,6 +576,115 @@ fn history_row(
 
 /// Whether an in-place value belongs to a mapping row (its id) rather than
 /// to the settings (no id).
-fn id_value_is_row(id_value: &str) -> bool {
+pub(crate) fn id_value_is_row(id_value: &str) -> bool {
     !id_value.is_empty()
+}
+
+impl State {
+    /// The settings page's live events: an account saved in place, the
+    /// mapping dialog opened, changed or saved.
+    pub(super) async fn setup_event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        company: i64,
+        value: &Value,
+        event: &str,
+    ) -> Result<()> {
+        match event {
+            "save_account" => {
+                self.save_account(db, scope, credential, company, value)
+                    .await?
+            }
+            "save_mapping_account" => {
+                self.save_mapping_account(db, scope, credential, company, value)
+                    .await?
+            }
+            "new_mapping" => {
+                self.adding = true;
+                self.mapping = default_mapping();
+                self.errors.clear();
+                self.dialog_alert = None;
+                self.flash = None;
+            }
+            "change_mapping" | "save_mapping" => {
+                self.mapping = match read_form(
+                    value,
+                    "mapping",
+                    &[
+                        "kind",
+                        "code",
+                        "direction",
+                        "expense_account_id",
+                        "liability_account_id",
+                    ],
+                ) {
+                    Ok(form) => form,
+                    Err(error) => {
+                        self.refusal("mapping", error);
+                        return Ok(());
+                    }
+                };
+                reconcile_mapping(&mut self.mapping);
+                if event == "save_mapping" {
+                    self.errors.clear();
+                    self.dialog_alert = None;
+                    let written = match (
+                        account_id(&self.mapping, "expense_account_id", false),
+                        account_id(&self.mapping, "liability_account_id", false),
+                    ) {
+                        (Ok(expense), Ok(liability)) => {
+                            let mut input = serde_json::json!({
+                                "company_id": company,
+                                "kind": get(&self.mapping, "kind"),
+                                "code": get(&self.mapping, "code"),
+                                "direction": get(&self.mapping, "direction"),
+                            });
+                            if let Some(id) = expense {
+                                input["expense_account_id"] = serde_json::json!(id);
+                            }
+                            if let Some(id) = liability {
+                                input["liability_account_id"] = serde_json::json!(id);
+                            }
+                            self.pages
+                                .write(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "save_mapping",
+                                    "finance.payroll.mapping.save",
+                                    input,
+                                )
+                                .await?
+                        }
+                        (Err(e), _) | (_, Err(e)) => {
+                            self.refusal("mapping", e);
+                            return Ok(());
+                        }
+                    };
+                    match written {
+                        Written::Done(result) => {
+                            let code = result["mapping"]["code"].as_str().unwrap_or_default();
+                            let direction =
+                                result["mapping"]["direction"].as_str().unwrap_or_default();
+                            self.flash = Some((
+                                StatusKind::Success,
+                                format!("Mapping {code} ({}) saved.", direction_name(direction)),
+                            ));
+                            self.mapping = default_mapping();
+                            self.adding = false;
+                        }
+                        other => self.written_refusal(
+                            "mapping",
+                            other,
+                            "This mapping is no longer here.",
+                        ),
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
