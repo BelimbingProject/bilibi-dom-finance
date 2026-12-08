@@ -3,6 +3,7 @@
 //! `web/` adds them, calling those same operations (ADR 01).
 mod agent_operations;
 mod cash_discounts;
+mod commerce_invoice;
 mod companies;
 mod configuration;
 mod contra;
@@ -125,7 +126,7 @@ inventory::submit! {
             Ok(receivables)
         }}, Service { id: mail::ENDING_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::EndingService(Arc::new(mail::MailEnded { receivables: services.get(SERVICE)? })))) }, Service { id: mail::SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(mail::SendInvoice { receivables: services.get(SERVICE)?, mailer: services.get(bilibi_mail::SERVICE)? })))) }, Service { id: orders::SWEEP_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(orders::InvoiceOrders {
             receivables: services.get(SERVICE)?, schedule: services.get("base/schedule.store")?, queue: services.get(bilibi_queue::SERVICE)?,
-        })))) }, Service { id: deliveries::DELIVERY_JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(deliveries::InvoiceDelivery { receivables: services.get(SERVICE)? })))) }, Service { id: returns::RETURN_JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(returns::CreditReturn { receivables: services.get(SERVICE)? })))) }, Service { id: pdf::FILES, factory: |services| Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(pdf::Downloads { receivables: services.get(SERVICE)? })))) }, Service { id: web::PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
+        })))) }, Service { id: deliveries::DELIVERY_JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(deliveries::InvoiceDelivery { receivables: services.get(SERVICE)? })))) }, Service { id: commerce_invoice::JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(commerce_invoice::CommerceInvoice { receivables: services.get(SERVICE)? })))) }, Service { id: returns::RETURN_JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(returns::CreditReturn { receivables: services.get(SERVICE)? })))) }, Service { id: pdf::FILES, factory: |services| Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(pdf::Downloads { receivables: services.get(SERVICE)? })))) }, Service { id: web::PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
             contracts: services.get(bilibi_agent_api::page::SERVICE)?,
             plans: services.get("base/agent_api.plans")?,
             display: services.get("base/datetime.display")?,

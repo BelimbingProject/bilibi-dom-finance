@@ -493,8 +493,8 @@ impl WriteHandler for Write {
                                 filled["customer_id"] = json!(customer_id);
                             }
                         }
-                        json!(
-                            service
+                        {
+                            let document = service
                                 .save_draft_on(
                                     tx,
                                     scope,
@@ -502,8 +502,12 @@ impl WriteHandler for Write {
                                     update.then(|| id(input, "document_id")).transpose()?,
                                     &filled,
                                 )
-                                .await?
-                        )
+                                .await?;
+                            if !update {
+                                service.publish_invoice_draft(tx, &document).await?;
+                            }
+                            json!(document)
+                        }
                     }
                     Self::Discard => json!(
                         service
