@@ -67,7 +67,8 @@ fn new_entry(input: &Value) -> crate::Result<NewEntry> {
         .map(|line| {
             Ok(NewEntryLine {
                 template_line_id: id(line, "template_line_id")?,
-                counterpart_member_id: id(line, "counterpart_member_id")?,
+                // An unchosen counterpart reaches the facade, which says what to choose.
+                counterpart_member_id: line["counterpart_member_id"].as_i64().unwrap_or(0),
                 amount: line.get("amount").and_then(|amount| {
                     amount
                         .as_str()
@@ -160,7 +161,7 @@ pub(crate) fn prepare_schema() -> Value {
         "description": {"type": "string", "maxLength": 240},
         "lines": {"type": "array", "items": {"type": "object", "required": ["template_line_id", "counterpart_member_id"], "properties": {
             "template_line_id": {"type": "integer", "minimum": 1},
-            "counterpart_member_id": {"type": "integer", "minimum": 1},
+            "counterpart_member_id": {"type": "integer"},
             "amount": {"type": "string", "description": "As typed, with thousands commas allowed"},
             "side": {"type": "string", "enum": ["debit", "credit"], "description": "Overrides the template line's side"}
         }}}

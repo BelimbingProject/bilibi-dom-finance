@@ -660,6 +660,57 @@ async fn main() -> Outcome<()> {
         opened.html
     );
     assert!(opened.html.contains("Counterpart company *"));
+    let refused = page
+        .update(LiveRequest {
+            db,
+            scope: &member,
+            credential: &token,
+            input: LiveInput::Event(&json!({"type": "submit_entry", "entry[period]": "2027-03"})),
+        })
+        .await?;
+    assert!(
+        refused
+            .html
+            .contains("Choose another member company of the group."),
+        "{}",
+        refused.html
+    );
+
+    println!("== 12. The page adds a line to a template");
+    for event in [
+        json!({"type": "edit_template", "template": fee["id"].to_string()}),
+        json!({"type": "add_template_line"}),
+    ] {
+        page.update(LiveRequest {
+            db,
+            scope: &member,
+            credential: &token,
+            input: LiveInput::Event(&event),
+        })
+        .await?;
+    }
+    let saved = page
+        .update(LiveRequest {
+            db,
+            scope: &member,
+            credential: &token,
+            input: LiveInput::Event(&json!({
+                "type": "save_template",
+                "template[line.3.account_code]": "1000",
+                "template[line.3.side]": "debit",
+            })),
+        })
+        .await?;
+    assert!(
+        saved.html.contains("The template is changed."),
+        "{}",
+        saved.html
+    );
+    let after = contracts
+        .read(db, &member, BOOK_GET, &json!({"group_id": group}))
+        .await?;
+    let lines = template(&after["result"]["book"], "accounting_fee")["lines"].clone();
+    assert_eq!(lines.as_array().expect("lines").len(), 4, "{lines}");
 
     println!("Consolidation walkthrough proof passed.");
     Ok(())

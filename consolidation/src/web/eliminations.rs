@@ -528,14 +528,23 @@ impl Screen {
         let Some(EliminationDialog::EditTemplate { template_id }) = self.dialog else {
             return;
         };
+        let lines: Vec<Value> = self
+            .draft
+            .template_lines
+            .iter()
+            .map(|line| {
+                let mut input = json!({"account_code": line.account_code, "side": line.side});
+                if line.line_id > 0 {
+                    input["line_id"] = json!(line.line_id);
+                }
+                input
+            })
+            .collect();
         let input = json!({
             "template_id": template_id,
             "name": self.draft.template_name,
             "active": self.draft.template_active,
-            "lines": self.draft.template_lines.iter().map(|line| json!({
-                "line_id": (line.line_id > 0).then_some(line.line_id),
-                "account_code": line.account_code, "side": line.side,
-            })).collect::<Vec<_>>(),
+            "lines": lines,
         });
         match self
             .pages
