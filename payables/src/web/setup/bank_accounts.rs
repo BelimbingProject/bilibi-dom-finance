@@ -182,7 +182,7 @@ impl Setup {
                 "payables-bank-ledger-account",
                 "bank_account[ledger_account]",
             )
-            .label("Ledger account *")
+            .label("Ledger account")
             .aria_label("Ledger account")
             .value(d.ledger_account.clone())
             .placeholder("Choose a bank or cash account")

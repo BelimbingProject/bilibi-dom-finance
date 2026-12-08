@@ -304,14 +304,8 @@ pub(super) fn fields(form: &str, fields: &[Field]) -> Result<Html> {
             .map(|e| bilibi_ui::error_sentence(&field.label, e))
             .collect();
         if field.name.ends_with("_id]") || field.name.ends_with("[source]") {
-            // The combobox draws no required mark of its own yet.
-            let label = if field.attrs.required {
-                format!("{} *", field.label)
-            } else {
-                field.label.clone()
-            };
             let control = bilibi_ui::Combobox::new(&field.id, &field.name)
-                .label(label)
+                .label(field.label.clone())
                 .value(&field.value)
                 .placeholder(field.attrs.placeholder.clone().unwrap_or_default())
                 .hint(field.hint.clone())

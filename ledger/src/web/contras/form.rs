@@ -243,7 +243,7 @@ impl Contras {
         party_errors.extend(errors("party_id"));
         body.push(&render(
             Combobox::new("ledger-contra-party", "contra[party]")
-                .label("Party *")
+                .label("Party")
                 .aria_label("Party")
                 .placeholder("Choose a party")
                 .options(party_choices)
@@ -256,7 +256,7 @@ impl Contras {
         )?);
         body.push(&render(
             Combobox::new("ledger-contra-invoice", "contra[receivable_document_id]")
-                .label("Receivable invoice *")
+                .label("Receivable invoice")
                 .aria_label("Receivable invoice")
                 .placeholder("Choose an open invoice")
                 .options(inv_choices)
@@ -269,7 +269,7 @@ impl Contras {
         )?);
         body.push(&render(
             Combobox::new("ledger-contra-bill", "contra[payable_document_id]")
-                .label("Payable bill *")
+                .label("Payable bill")
                 .aria_label("Payable bill")
                 .placeholder("Choose an open bill")
                 .options(bill_choices)

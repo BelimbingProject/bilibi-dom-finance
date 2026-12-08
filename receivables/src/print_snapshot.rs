@@ -157,14 +157,20 @@ impl Receivables {
         if taxable && seller_address.is_empty() {
             return Err(invalid(
                 "company",
-                "Record a supplier address before issuing a taxable document.",
+                "Record a company address before issuing a taxable document.",
             ));
         }
-        let seller_name = issuer.display_name();
+        let configured_name = configured["company_name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let seller_name = configured_name
+            .map(str::to_owned)
+            .unwrap_or_else(|| issuer.display_name());
         if seller_name.trim().is_empty() {
             return Err(invalid(
                 "company",
-                "Record a supplier name before issuing the document.",
+                "Record a company name before issuing the document.",
             ));
         }
         let seller_sst = sst_numbers_on(client, scope, company, date).await?;

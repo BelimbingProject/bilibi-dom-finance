@@ -33,7 +33,7 @@ struct Review {
 }
 #[derive(Template)]
 #[template(
-    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="conversion-confirm-modal",consequence=consequence,detail=detail,confirm=confirm,working="Saving…",confirm_event=event,cancel_event="cancel_review",body=body) %}{% endcall %}"#,
+    source = r#"{% import "dialog.html" as dialog %}{% call dialog::confirm_dialog(id="conversion-confirm-modal",consequence=consequence,detail=detail,confirm=confirm,working="Saving…",confirm_event=event,cancel_event="cancel_review",body=body,destructive=true) %}{% endcall %}"#,
     ext = "html"
 )]
 struct Confirmation<'a> {

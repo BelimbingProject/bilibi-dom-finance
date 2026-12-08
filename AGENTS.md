@@ -125,11 +125,9 @@ they govern this code and are not copied here.
   `view::account_label` ("Cash · 1000") for a sentence and `account_name`
   (`ledger/src/web/mod.rs`) for HTML a page controls; never `code name`. An
   inline editor passes the combobox as `InlineChoice`'s editor with an id of
-  `...-input` (the wrapper owns `...-editor`). Platform gaps: the combobox draws
-  no required mark (it sets `required` on its input only), so a required one
-  carries a trailing `*` in its `label` with the plain name as `aria_label`
-  (a stopgap until the Platform's Combobox draws the shared required marker),
-  and the filter
+  `...-input` (the wrapper owns `...-editor`). A required combobox sets
+  `required` and keeps the plain name as both `label` and `aria_label`: the
+  Platform draws the mark, so the label text does not repeat it. The filter
   toolbar has no combobox, so a coded filter (an account, a currency) is
   `filter_combobox` (`ledger/src/web/mod.rs`) beside the toolbar, posting the
   same `filters` event at the toolbar's height; give the toolbar

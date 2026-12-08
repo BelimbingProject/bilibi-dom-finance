@@ -774,5 +774,6 @@ pub(super) fn issue_snapshot_dialog(
         working: "Issuing…",
         confirm_event: "confirm_issue_snapshot",
         cancel_event: "cancel_issue_snapshot",
+        destructive: true,
     })
 }

@@ -441,10 +441,9 @@ impl Opening {
                             format!("conversion[opening_account_classifications][{id}]"),
                         )
                         .label(format!(
-                            "{} · {}{}",
+                            "{} · {}",
                             account["name"].as_str().unwrap_or(""),
                             account["code"].as_str().unwrap_or(""),
-                            if zero { "" } else { " *" }
                         ))
                         .aria_label(format!(
                             "Classify {}",
@@ -497,7 +496,7 @@ impl Opening {
                 }
                 fields.push(&render(
                     Combobox::new("conversion-series_id", "conversion[series_id]")
-                        .label("Opening invoice series *")
+                        .label("Opening invoice series")
                         .aria_label("Opening invoice series")
                         .options(options)
                         .value(self.values["series_id"].as_str().unwrap_or(""))

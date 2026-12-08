@@ -311,7 +311,7 @@ impl Journals {
             if *key == "offset_account_id" {
                 body.push(&render(
                     Combobox::new(field.id.clone(), field.name.clone())
-                        .label(format!("{label} *"))
+                        .label(*label)
                         .aria_label(*label)
                         .value(field.value.clone())
                         .placeholder("Search accounts")

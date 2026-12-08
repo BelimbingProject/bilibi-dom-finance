@@ -179,7 +179,7 @@ impl AdvancesTab {
 
         body.push(&render(
             Combobox::new("payables-advance-vendor", "advance[vendor_id]")
-                .label("Supplier *")
+                .label("Supplier")
                 .aria_label("Supplier")
                 .value(d.vendor_id.clone())
                 .placeholder("Choose a supplier")
@@ -205,7 +205,7 @@ impl AdvancesTab {
             && !d.currency_code.eq_ignore_ascii_case(book_code);
         body.push(&render(
             Combobox::new("payables-advance-currency", "advance[currency_code]")
-                .label("Currency *")
+                .label("Currency")
                 .aria_label("Currency")
                 .value(d.currency_code.clone())
                 .placeholder("Choose a currency")
@@ -249,7 +249,7 @@ impl AdvancesTab {
                 "payables-advance-paid-from",
                 "advance[paid_from_account_id]",
             )
-            .label("Paid from account *")
+            .label("Paid from account")
             .aria_label("Paid from account")
             .value(d.paid_from_account_id.clone())
             .placeholder("Choose bank or cash account")
@@ -270,7 +270,7 @@ impl AdvancesTab {
                 .label(if self.default_advance_account_id.is_some() {
                     "Supplier advance account"
                 } else {
-                    "Supplier advance account *"
+                    "Supplier advance account"
                 })
                 .aria_label("Supplier advance account")
                 .value(d.prepayment_account_id.clone())

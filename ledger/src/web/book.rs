@@ -370,7 +370,7 @@ impl Book {
             };
             body.push(&render(
                 Combobox::new("ledger-book-currency-code", "book[currency_code]")
-                    .label("Currency *")
+                    .label("Currency")
                     .aria_label("Currency")
                     .value(self.currency.trim().to_uppercase())
                     .options(
@@ -513,6 +513,7 @@ impl Book {
                 working: "Opening…",
                 confirm_event: "open_book",
                 cancel_event: "cancel_open",
+                destructive: false,
             })?);
         }
         Ok(html)

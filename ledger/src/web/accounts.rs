@@ -14,10 +14,10 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice,
-    ColumnsOutcome, Combobox, CreateButton, EmptyState, Field, Filter, FilterToolbar, FlexRow,
-    FlexTable, Form, Header, Html, InputKind, ListColumns, ListSpec, ListState, Modal, PageCounts,
-    PageVariant, Pagination, RecordLink, SectionHeading, SortDir, StatusKind, TableEmpty,
-    ToolbarControl,
+    ColumnsOutcome, Combobox, ConfirmDialog, CreateButton, EmptyState, Field, Filter,
+    FilterToolbar, FlexRow, FlexTable, Form, Header, Html, InputKind, ListColumns, ListSpec,
+    ListState, Modal, PageCounts, PageVariant, Pagination, RecordLink, SectionHeading, SortDir,
+    StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -146,6 +146,8 @@ struct Preview {
     name: String,
     notes: Vec<String>,
     rows: Vec<view::TemplateRow>,
+    /// The apply confirmation, in this same preview rather than a second write.
+    confirming: bool,
 }
 
 struct Chart {
@@ -366,7 +368,9 @@ impl Accounts {
                     ("propose_chart", "Starter chart"),
                     ("publish_chart", "Save as starter chart"),
                 ] {
-                    if event == "publish_chart" && chart.is_empty() {
+                    // An empty chart already offers "Preview this chart". The
+                    // header action proposes a template for other companies.
+                    if chart.is_empty() {
                         continue;
                     }
                     actions.push(&render(Button {
@@ -955,6 +959,16 @@ impl LiveState<Scope, Error> for Accounts {
                             .await?;
                         }
                     }
+                    "review_template" => {
+                        if let Some(preview) = &mut self.preview {
+                            preview.confirming = true;
+                        }
+                    }
+                    "cancel_apply" => {
+                        if let Some(preview) = &mut self.preview {
+                            preview.confirming = false;
+                        }
+                    }
                     "apply_template" => self.apply_template(r.db, r.scope, r.credential).await?,
                     "cancel_template" => self.preview = None,
                     "validate" => {
@@ -1176,7 +1190,7 @@ impl Accounts {
         actions.push(&render(Button {
             id: "ledger-preview-apply",
             button_type: "button",
-            event: "apply_template",
+            event: "review_template",
             variant: ButtonVariant::Primary,
             working: "Applying…",
             body: Html::text("Apply this chart"),
@@ -1197,6 +1211,18 @@ impl Accounts {
             body: render(table)?,
             ..Card::default()
         })?);
+        if self.preview.as_ref().is_some_and(|p| p.confirming) {
+            html.push(&render(ConfirmDialog {
+                id: "ledger-preview-confirm",
+                consequence: "Apply this chart",
+                detail: "Review every group and account below. The core chart is always created; tick the optional sections that apply to this business and the list shows exactly what would be created. Nothing is ticked to start. Applying creates them as this company's own chart, with the retained earnings account marked. The chart is never changed once it has accounts.",
+                confirm: "Apply this chart",
+                working: "Applying…",
+                confirm_event: "apply_template",
+                cancel_event: "cancel_apply",
+                destructive: true,
+            })?);
+        }
         Ok(html)
     }
 
@@ -1240,6 +1266,7 @@ impl Accounts {
                         .unwrap_or_default(),
                     rows,
                     review,
+                    confirming: false,
                 });
             }
             Err(failure) => self.flash.error(failure.text("The starter chart")),

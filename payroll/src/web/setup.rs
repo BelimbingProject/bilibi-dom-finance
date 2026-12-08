@@ -620,7 +620,7 @@ impl State {
                         format!("payroll-mapping-{field}"),
                         format!("mapping[{field}]"),
                     )
-                    .label(format!("{label} *"))
+                    .label(label)
                     .aria_label(label)
                     .placeholder("Search accounts")
                     .value(get(&self.mapping, field))

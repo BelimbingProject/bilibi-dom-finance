@@ -141,7 +141,7 @@ impl Payments {
         let mut who = Html::EMPTY;
         who.push(&render(
             Combobox::new("receivables-receipt-customer_id", "receipt[customer_id]")
-                .label("Customer *")
+                .label("Customer")
                 .aria_label("Customer")
                 .placeholder("Choose a customer")
                 .options(customers)
@@ -232,7 +232,7 @@ impl Payments {
                 "receivables-receipt-deposit_account_id",
                 "receipt[deposit_account_id]",
             )
-            .label("Deposited to *")
+            .label("Deposited to")
             .aria_label("Deposited to")
             .placeholder("Choose the bank or cash account")
             .options(deposits)

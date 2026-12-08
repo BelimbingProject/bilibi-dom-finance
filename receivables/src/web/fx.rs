@@ -398,7 +398,7 @@ impl FxFormState {
         let code = self.effective_currency(book_currency);
         if catalog.listed() {
             let mut combo = Combobox::new(id.to_owned(), format!("{form_prefix}[currency_code]"))
-                .label(format!("{label} *"))
+                .label(label)
                 .aria_label(label)
                 .placeholder(book_currency)
                 .options(catalog.choices())
