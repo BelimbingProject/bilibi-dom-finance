@@ -1315,6 +1315,81 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    println!("Currency-only update keeps tariffs; a small foreign discount balances");
+    let draft = receivables
+        .create_draft(
+            db,
+            &manager,
+            company,
+            &json!({
+                "kind": "invoice",
+                "series_id": inv_series.id,
+                "customer_id": customer.id,
+                "issue_date": "2026-02-10",
+                "cash_discount_term_id": term_2_10.id,
+                "lines": [{"description": "Foreign service", "quantity": "1", "unit_price": "100.00", "account_id": sales_id, "tax_code_id": st8.id, "tariff_code": "9901"}],
+            }),
+        )
+        .await?;
+    let draft = receivables
+        .update_draft(
+            db,
+            &manager,
+            company,
+            draft.id,
+            &json!({"currency_code": "USD"}),
+        )
+        .await?;
+    assert_eq!(draft.currency_code, "USD");
+    assert_eq!(draft.lines[0].tariff_code, "9901");
+    assert_eq!(draft.tax_lines[0].tariff_code, "9901");
+    let foreign = receivables
+        .issue_document(db, &manager, company, draft.id)
+        .await?;
+    let small = receivables
+        .record_payment(
+            db,
+            &manager,
+            company,
+            &json!({
+                "series_id": rcp_series.id,
+                "customer_id": customer.id,
+                "currency_code": "USD",
+                "payment_date": "2026-02-12",
+                "amount": "6.37",
+                "deposit_account_id": bank_id,
+                "allocations": [{"document_id": foreign.id, "amount": "6.50", "apply_cash_discount": true}],
+            }),
+        )
+        .await?;
+    let page = receivables
+        .evidence_page(db, &manager, company, "cash_discount_tax_line", None, None)
+        .await?;
+    let at = |key: &str| {
+        page.fields
+            .iter()
+            .position(|f| *f == key)
+            .expect("evidence field")
+    };
+    let row = page
+        .rows
+        .iter()
+        .find(|r| r[at("payment_id")] == json!(small.id))
+        .expect("discount tax evidence");
+    let figure = |key: &str| dec(row[at(key)].to_string().trim_matches('"'));
+    assert_eq!(figure("txn_tax_amount"), dec("0.01"));
+    assert_eq!(figure("txn_taxable_amount"), dec("0.12"));
+    assert_eq!(figure("tax_amount"), dec("0.04"));
+    assert_eq!(row[at("tariff_code")], json!("9901"));
+    let posted_tax = ledger
+        .get_entry(db, &manager, company, small.ledger_entry_id)
+        .await?
+        .lines
+        .iter()
+        .filter(|l| l.account_id == tax_account.id)
+        .fold(Decimal::ZERO, |sum, l| sum + l.debit.amount());
+    assert_eq!(posted_tax, dec("0.04"));
+
     let _ = stop_tx.send(true);
     let _ = worker.await;
     println!("PASS: cash-discount-einvoice walkthrough completed cleanly!");

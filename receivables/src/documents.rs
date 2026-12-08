@@ -481,6 +481,8 @@ impl Receivables {
                         "unit_price": l.unit_price.to_string(),
                         "account_id": l.account_id,
                         "tax_code_id": l.tax_code_id,
+                        "tariff_code": l.tariff_code,
+                        "dimensions": l.dimensions,
                     })
                 })
                 .collect();

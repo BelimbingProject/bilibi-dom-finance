@@ -37,6 +37,9 @@ fn down_at_units(value: Decimal, units: MinorUnits) -> Decimal {
 /// proportion to each, keeping the taxable value and tax in each currency at
 /// its minor units. Together they never exceed the discount, so the discount
 /// account keeps the rest; a line whose share rounds to nothing is left out.
+/// A line with tax in the book's currency has at least one minor unit of it in
+/// the receipt's, so the posting never drops its tax account; where the
+/// discount cannot spare one, the line reverses no tax.
 pub(crate) fn discount_taxes(
     invoice: &Document,
     discount_txn: Money,
@@ -96,7 +99,7 @@ pub(crate) fn discount_taxes(
             split(tax, share, tax_target, units)?,
         ))
     };
-    let (taxable_txn, tax_txn) = shares(
+    let (mut taxable_txn, mut tax_txn) = shares(
         column(|t| t.taxable_amount),
         column(|t| t.tax_amount),
         discount_txn.amount(),
@@ -104,7 +107,7 @@ pub(crate) fn discount_taxes(
         share_txn,
         txn_units,
     )?;
-    let (taxable_func, tax_func) = shares(
+    let (taxable_func, mut tax_func) = shares(
         column(|t| t.functional_taxable_amount),
         column(|t| t.functional_tax_amount),
         discount_func.amount(),
@@ -112,6 +115,24 @@ pub(crate) fn discount_taxes(
         share_func,
         book_units,
     )?;
+    let step = Decimal::new(1, u32::from(txn_units.get()));
+    for i in 0..tax_func.len() {
+        if tax_func[i].is_zero() || !tax_txn[i].is_zero() {
+            continue;
+        }
+        let tax_sum: Decimal = tax_txn.iter().copied().sum();
+        if discount_txn.amount() - tax_sum <= step {
+            tax_func[i] = Decimal::ZERO;
+            continue;
+        }
+        tax_txn[i] = step;
+        let taxed = tax_sum + step + taxable_txn.iter().copied().sum::<Decimal>();
+        if taxed > discount_txn.amount() {
+            if let Some(largest) = taxable_txn.iter_mut().max() {
+                *largest -= step;
+            }
+        }
+    }
     let money = |value: Decimal, units: MinorUnits| {
         Money::new(value, units).map_err(|e| invalid("discount_amount", e.to_string()))
     };

@@ -210,6 +210,7 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "quantity",
             "functional_amount",
             "dimensions",
+            "tariff_code",
         ],
     ),
     (
@@ -510,6 +511,7 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "tax_amount",
             "functional_taxable_amount",
             "functional_tax_amount",
+            "tariff_code",
         ],
     ),
     (
