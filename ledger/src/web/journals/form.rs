@@ -125,7 +125,7 @@ impl Draft {
                     format!("ledger-journal-line{i}-account"),
                     format!("journal[line{i}_account]"),
                 )
-                .label("Account *")
+                .label("Account")
                 .aria_label("Account")
                 .placeholder("Choose an account")
                 .wrapper_class("mb-0")
@@ -143,7 +143,7 @@ impl Draft {
                         format!("ledger-journal-line{i}-currency"),
                         format!("journal[line{i}_currency]"),
                     )
-                    .label("Currency *")
+                    .label("Currency")
                     .aria_label("Currency")
                     .placeholder(&self.book_currency)
                     .wrapper_class("mb-0")

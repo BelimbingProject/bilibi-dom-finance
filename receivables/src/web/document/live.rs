@@ -1,4 +1,5 @@
 //! LiveState implementation for an invoice or credit note page.
+use super::super::issue::{Asked, Issue};
 use super::Document;
 use bilibi_database::Error;
 use bilibi_finance_ledger::RecordActions;
@@ -25,6 +26,28 @@ impl LiveState<Scope, Error> for Document {
                 LiveInput::Refresh => {}
             }
             self.load(r.db, r.scope).await?;
+            let taxable = self.record.as_ref().is_some_and(|d| {
+                d.tax_total.is_positive()
+                    || d.tax_lines
+                        .iter()
+                        .any(|line| line.tax_rate.is_sign_positive() && !line.tax_rate.is_zero())
+            });
+            if taxable && self.can_issue && self.draft() && self.issuing.is_none() {
+                match Issue::ask(
+                    r.db,
+                    &self.pages,
+                    r.scope,
+                    r.credential,
+                    "ask_issue",
+                    self.id,
+                )
+                .await
+                {
+                    Ok(Asked::Refused(message)) => self.issue_block = Some(message),
+                    Ok(Asked::Ready(_)) => self.issue_block = None,
+                    Err(_) => {}
+                }
+            }
             if let Some(action) = self.requested.take() {
                 self.open(r.db, r.scope, &action).await?;
             }

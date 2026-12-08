@@ -345,7 +345,7 @@ impl State {
                 "schedule-accounting_timezone",
                 "schedule[accounting_timezone]",
             )
-            .label("Accounting time zone *")
+            .label("Accounting time zone")
             .aria_label("Accounting time zone")
             .placeholder("Search time zones")
             .options(

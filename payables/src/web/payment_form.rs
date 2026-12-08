@@ -607,7 +607,7 @@ impl PaymentForm {
             );
         }
         let account = Combobox::new("payables-pay-account", format!("{PREFIX}[account]"))
-            .label("Paid from *")
+            .label("Paid from")
             .attrs(Attrs {
                 required: true,
                 ..Attrs::default()

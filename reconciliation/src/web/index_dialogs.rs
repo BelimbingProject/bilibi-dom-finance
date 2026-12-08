@@ -86,7 +86,7 @@ fn currency_control(
     } else {
         render(
             Combobox::new(id, "bank_account[currency_code]")
-                .label("Currency *")
+                .label("Currency")
                 .aria_label("Currency")
                 .placeholder("Search currencies")
                 .value(value)
@@ -143,7 +143,7 @@ pub(super) fn new_dialog(
             "bank-account-ledger-account",
             "bank_account[ledger_account_id]",
         )
-        .label("Ledger account *")
+        .label("Ledger account")
         .aria_label("Ledger account")
         .placeholder("Choose an account")
         .value(ledger)

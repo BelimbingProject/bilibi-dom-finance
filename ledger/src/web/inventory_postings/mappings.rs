@@ -139,7 +139,7 @@ pub(super) fn mapping_modal(
     )?);
     body.push(&render(
         Combobox::new("inventory-map-inv-account", "mapping[inventory_account_id]")
-            .label("Inventory account *")
+            .label("Inventory account")
             .aria_label("Inventory account")
             .placeholder("Choose an asset account")
             .value(&draft.inventory_account_id)
@@ -152,7 +152,7 @@ pub(super) fn mapping_modal(
             "inventory-map-cp-account",
             "mapping[counterpart_account_id]",
         )
-        .label("Counterpart account *")
+        .label("Counterpart account")
         .aria_label("Counterpart account")
         .placeholder("Choose a counterpart account")
         .value(&draft.counterpart_account_id)

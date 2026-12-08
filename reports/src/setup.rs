@@ -459,6 +459,33 @@ impl Reports {
                 ),
             },
         );
+        if let Ok(series) = s
+            .receivables
+            .list_series_on(client, scope, company_id)
+            .await
+        {
+            let active = |kind: &str| series.iter().any(|row| row.active && row.kind == kind);
+            if !active("payment") {
+                let any = series.iter().any(|row| row.active);
+                areas.push(area(
+                    "receivables-series",
+                    "Numbering series",
+                    false,
+                    "/finance/receivables/settings",
+                    if any {
+                        SetupState::Incomplete
+                    } else {
+                        SetupState::NotSetUp
+                    },
+                    if any {
+                        "Add an active series for receipts.".to_owned()
+                    } else {
+                        "No numbering series yet. Invoices, credit notes and receipts each need one."
+                            .to_owned()
+                    },
+                ));
+            }
+        }
 
         areas.push(
             match read(

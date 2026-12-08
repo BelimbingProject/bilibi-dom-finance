@@ -171,13 +171,13 @@ macro_rules! document {
         static $name: PrintContract = PrintContract {
             key: $key,
             label: $label,
-            version: "1",
+            version: "2",
             states: &["issued"],
             fields: fields!($($extra),+),
             base_language: "en",
             defaults: &[
-                PrintDefault { language: "en", version: "1", layout: include_str!(concat!("../prints/", $file, ".en.json")) },
-                PrintDefault { language: "ms", version: "1", layout: include_str!(concat!("../prints/", $file, ".ms.json")) },
+                PrintDefault { language: "en", version: "2", layout: include_str!(concat!("../prints/", $file, ".en.json")) },
+                PrintDefault { language: "ms", version: "2", layout: include_str!(concat!("../prints/", $file, ".ms.json")) },
             ],
         };
         inventory::submit! {

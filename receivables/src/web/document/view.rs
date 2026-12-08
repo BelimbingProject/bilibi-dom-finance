@@ -10,6 +10,7 @@ use super::{
     },
     Document,
 };
+use askama::Template;
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::{
@@ -18,8 +19,9 @@ use bilibi_finance_ledger::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    BackLink, Button, ButtonVariant, Card, Cell, Combobox, EmptyState, Facts, FlexRow, Header,
-    Html, InlineChoice, InlineEdit, InlineLongText, PageVariant, SectionHeading,
+    Alert, BackLink, Button, ButtonVariant, Card, Cell, Combobox, EmptyState, Facts, FlexRow,
+    Header, Html, InlineChoice, InlineEdit, InlineLongText, PageVariant, SectionHeading,
+    StatusKind,
 };
 use serde_json::Value;
 
@@ -103,7 +105,21 @@ impl Document {
             actions: self.header_actions(&d, back)?,
         })?);
 
-        let mut document = self.document_card(&d, kind, &customer_name, &display)?;
+        let mut document = Html::EMPTY;
+        if let Some(message) = self.issue_block.clone() {
+            let company_id = super::super::Pages::company(scope).unwrap_or(0);
+            let company = self.pages.company_name(db, scope).await;
+            let mut text = Html::text(&message);
+            text.push(&Html::text(" "));
+            text.push(&f::link(&format!("/companies/{company_id}"), &company)?);
+            document.push(&render(Alert {
+                id: "receivables-invoice-issue-block",
+                kind: StatusKind::Warning,
+                class: "mb-4",
+                body: text,
+            })?);
+        }
+        document.push(&self.document_card(&d, kind, &customer_name, &display)?);
         document.push(&self.lines_card(&d)?);
         document.push(&self.write_offs.body(
             &d,
@@ -502,6 +518,9 @@ impl Document {
         if let Some(opening) = &d.opening {
             items.extend(self.opening_facts(d, opening));
         }
+        if d.status == "issued" && !self.bank_details.is_empty() {
+            items.push(f::fact("Bank details", &self.bank_details));
+        }
         let mut b = render(SectionHeading {
             id: "receivables-invoice-document-heading",
             title: kind,
@@ -512,13 +531,13 @@ impl Document {
             items,
         })?);
         if d.status == "issued" {
-            b.push(&render(SectionHeading {
+            let mut party = render(SectionHeading {
                 id: "receivables-invoice-party-heading",
                 title: "Billed to",
-                class: "mt-4",
+                class: "mt-6",
                 ..SectionHeading::default()
-            })?);
-            b.push(&render(Facts {
+            })?;
+            party.push(&render(Facts {
                 id: "receivables-invoice-party",
                 items: vec![
                     f::fact_html(
@@ -535,6 +554,7 @@ impl Document {
                     f::fact("Address", &billed_address(d)),
                 ],
             })?);
+            b.push(&render(PartyBlock { body: party })?);
         }
         render(Card {
             id: "receivables-invoice-document",
@@ -770,6 +790,12 @@ fn billed_address(d: &crate::Document) -> String {
     ext = "html"
 )]
 struct AttachmentsSlot;
+
+#[derive(askama::Template)]
+#[template(source = r#"<div class="mt-6">{{ body|safe }}</div>"#, ext = "html")]
+struct PartyBlock {
+    body: Html,
+}
 
 fn attachments_slot() -> Result<Html> {
     render(AttachmentsSlot)
