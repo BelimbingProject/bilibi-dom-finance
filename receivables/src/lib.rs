@@ -103,7 +103,8 @@ inventory::submit! {
             ("finance-receivables-020-sales-deliveries", include_str!("../migrations/020-sales-deliveries.sql")),
             ("finance-receivables-021-contra-settlements", include_str!("../migrations/021-contra-settlements.sql")),
             ("finance-receivables-022-sales-returns", include_str!("../migrations/022-sales-returns.sql")),
-            ("finance-receivables-023-cash-discount-tax", include_str!("../migrations/023-cash-discount-tax.sql")), ("finance-receivables-024-tariff-code", include_str!("../migrations/024-tariff-code.sql"))],
+            ("finance-receivables-023-cash-discount-tax", include_str!("../migrations/023-cash-discount-tax.sql")), ("finance-receivables-024-tariff-code", include_str!("../migrations/024-tariff-code.sql")),
+            ("finance-receivables-025-document-source", include_str!("../migrations/025-document-source.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,
