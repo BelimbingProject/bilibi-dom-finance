@@ -9,6 +9,9 @@ mod reconciliations;
 mod statements;
 
 impl Reconciliation {
+    /// Every write: each capability and company reach now, then the audited
+    /// transaction holding the company's row lock (Bilimbi `write/4` with
+    /// `lock_writable_company/2`).
     pub(crate) async fn write<'c>(
         &self,
         client: &'c mut tokio_postgres::Client,

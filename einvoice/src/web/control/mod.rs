@@ -58,7 +58,7 @@ struct State {
 enum Surface {
     Consolidation(ConsolidationState),
     Reconciliation(ReconciliationState),
-    Setup(SetupState),
+    Setup(Box<SetupState>),
 }
 
 struct ConsolidationState {
@@ -208,10 +208,10 @@ impl State {
             "reconciliation" => Surface::Reconciliation(ReconciliationState {
                 reconciliation: None,
             }),
-            "setup" => Surface::Setup(SetupState {
+            "setup" => Surface::Setup(Box::new(SetupState {
                 setup: None,
                 posting: Default::default(),
-            }),
+            })),
             _ => return Err(Error::NotFound),
         };
         Ok(Self {
@@ -514,13 +514,6 @@ struct PageView<'a> {
     variant: PageVariant,
     flash: FlashMap<'a>,
     parts: Vec<Html>,
-}
-#[derive(Template)]
-#[template(path = "consolidation_forms.html")]
-struct ConsolidationForm {
-    issue: bool,
-    month_control_revision: u64,
-    field: Field,
 }
 #[derive(Template)]
 #[template(path = "instant.html")]

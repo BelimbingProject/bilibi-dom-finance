@@ -132,8 +132,8 @@ impl State {
         Ok(())
     }
 
-    /// A mapping's expense or liability account chosen in place on its row;
-    /// its kind, code and direction stay as they were saved.
+    /// One value edited in place, keyed per row so each keeps its own
+    /// outcome, and read-only for someone who cannot manage the setup.
     fn inline(
         &self,
         key: &str,
@@ -457,12 +457,8 @@ impl State {
     }
 }
 
-/// The "+ Mapping" dialog: a payroll component (with the direction of
-/// its lines) or a claim category, and only the accounts its direction
-/// posts to. Its kind, code and direction are fixed once saved; its
-/// accounts are changed in place on its row afterwards.
 /// An account in a sentence ("Trade payables · 2000").
-pub(crate) fn account_label(accounts: &[Account], id: Option<i64>) -> String {
+fn account_label(accounts: &[Account], id: Option<i64>) -> String {
     match id {
         None => "—".into(),
         Some(id) => accounts.iter().find(|a| a.id == id).map_or_else(
@@ -472,7 +468,7 @@ pub(crate) fn account_label(accounts: &[Account], id: Option<i64>) -> String {
     }
 }
 /// An account as a cell shows it: the name, then the code muted.
-pub(crate) fn account_html(accounts: &[Account], id: i64) -> Result<Html> {
+fn account_html(accounts: &[Account], id: i64) -> Result<Html> {
     match accounts.iter().find(|a| a.id == id) {
         Some(a) => render(AccountName {
             name: &a.name,
@@ -483,7 +479,7 @@ pub(crate) fn account_html(accounts: &[Account], id: i64) -> Result<Html> {
 }
 /// The accounts a choice may name, as the combobox lists them: the name
 /// first, the code muted and searched alike.
-pub(crate) fn account_choices(accounts: &[Account], liability: bool) -> Vec<Choice> {
+fn account_choices(accounts: &[Account], liability: bool) -> Vec<Choice> {
     accounts
         .iter()
         .filter(|a| {
@@ -497,7 +493,7 @@ pub(crate) fn account_choices(accounts: &[Account], liability: bool) -> Vec<Choi
         .map(|a| Choice::new(&a.name, a.id.to_string()).detail(&a.code))
         .collect()
 }
-pub(crate) fn history_row(
+fn history_row(
     c: &Value,
     prefix: &str,
     accounts: &[Account],
@@ -576,7 +572,7 @@ pub(crate) fn history_row(
 
 /// Whether an in-place value belongs to a mapping row (its id) rather than
 /// to the settings (no id).
-pub(crate) fn id_value_is_row(id_value: &str) -> bool {
+fn id_value_is_row(id_value: &str) -> bool {
     !id_value.is_empty()
 }
 

@@ -1,6 +1,19 @@
 use super::*;
 
 impl Reconciliation {
+    /// Posts an unmatched statement line the books do not have as a bank
+    /// charge or interest (`finance.reconciliation.statement-lines.post`),
+    /// dated the line's date with the line's description unless one is
+    /// given, as an entry the line owns, and matches the line to it in the
+    /// same write. Posting goes through the ledger facade on this write, so
+    /// the actor also needs `finance.ledger.entries.post` and
+    /// `finance.ledger.view`, and the ledger's refusal (a closed period, an
+    /// inactive account) is returned with nothing recorded. Other refusals:
+    /// `InvalidKind`, `NoChargesAccount`, `NoInterestAccount`, `NotACharge`
+    /// (the line is money in), `NotInterest` (money out),
+    /// `StatementLineMatched`, and `StatementLinePosted` for a line that
+    /// already posted an entry (the ledger holds that entry as this line's:
+    /// match the line to it instead).
     pub async fn post_statement_line(
         &self,
         db: &mut Db,
@@ -114,25 +127,5 @@ impl Reconciliation {
         .await?;
         tx.commit().await?;
         Ok(reversed)
-    }
-
-    /// The bank account, which must be active.
-    pub(super) async fn active_bank_account(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-        bank_account_id: i64,
-    ) -> Result<BankAccount> {
-        let client = db.get().await.map_err(Error::from)?;
-        let account =
-            crate::bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
-                .await?
-                .ok_or(ReconciliationError::BankAccountNotFound)?;
-        if account.active {
-            Ok(account)
-        } else {
-            Err(ReconciliationError::BankAccountInactive)
-        }
     }
 }

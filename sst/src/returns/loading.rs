@@ -1,4 +1,3 @@
-use super::lifecycle::*;
 use super::rows::*;
 use super::types::*;
 use super::*;
@@ -48,7 +47,7 @@ impl Sst {
         self.report(db, s, company, loaded).await
     }
 
-    pub(super) async fn report(
+    async fn report(
         &self,
         db: &Db,
         s: &Scope,
@@ -214,86 +213,25 @@ impl Sst {
         })
     }
 
-    /// Opens the return of `tax_type` for the taxable period starting on
-    /// `period_start`, under the registration version governing that date
-    /// (`finance.sst.returns.sst-prepare`). Refusals: `NotRegistered`,
-    /// `NotRegisteredForTax`, `NotATaxablePeriod`, `ReturnOpen`,
-    /// `ReturnFinalised` (amend it instead) and `PeriodOverlaps`.
-    pub(crate) async fn prepare_open_return_on(
+    /// One return's report for an export: authorized, and refused when it
+    /// was discarded.
+    pub(crate) async fn export_report(
         &self,
-        sql: &(impl GenericClient + Sync),
+        db: &Db,
         s: &Scope,
         company: i64,
-        tax_type: TaxType,
-        period_start: Date,
-        can_read: bool,
-    ) -> Result<(Registration, Period)> {
-        let tenant = s.tenant();
-        let registration = registrations::governing(sql, tenant, company, period_start)
+        id: i64,
+    ) -> Result<(String, ReturnReport)> {
+        let c = db.get().await.map_err(Error::from)?;
+        authorize(&**c, s, company, VIEW).await?;
+        let name = bilibi_company::identity(&**c, s, company)
             .await?
-            .ok_or(if can_read {
-                SstError::NotRegistered
-            } else {
-                SstError::ReturnNotFound
-            })?;
-        if registration.number(tax_type).is_none() {
-            return Err(if can_read {
-                SstError::NotRegisteredForTax
-            } else {
-                SstError::ReturnNotFound
-            });
+            .ok_or(SstError::CompanyNotFound)?
+            .display_name;
+        let loaded = load(&**c, s, company, id).await?;
+        if loaded.status() == ReturnStatus::Discarded {
+            return Err(SstError::ReturnDiscarded);
         }
-        let (start, end) = registration
-            .cycle()
-            .period(period_start)
-            .ok_or(if can_read {
-                SstError::NotATaxablePeriod
-            } else {
-                SstError::ReturnNotFound
-            })?;
-        let period = Period {
-            tax_type,
-            period_start: start,
-            period_end: end,
-        };
-        let returns = period_returns(sql, tenant, company, &period).await?;
-        if returns.iter().any(|r| r.status == ReturnStatus::Open) {
-            return Err(if can_read {
-                SstError::ReturnOpen
-            } else {
-                SstError::ReturnNotFound
-            });
-        }
-        if returns.iter().any(|r| r.status == ReturnStatus::Finalised) {
-            return Err(if can_read {
-                SstError::ReturnFinalised
-            } else {
-                SstError::ReturnNotFound
-            });
-        }
-        if overlapping(sql, tenant, company, &period).await? {
-            return Err(if can_read {
-                SstError::PeriodOverlaps
-            } else {
-                SstError::ReturnNotFound
-            });
-        }
-        Ok((registration, period))
-    }
-
-    pub(crate) async fn open_return_on(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        s: &Scope,
-        company: i64,
-        registration: &Registration,
-        period: &Period,
-    ) -> Result<TaxReturn> {
-        let id =
-            insert_return(tx, s, company, registration, period, None, None, Vec::new()).await?;
-        let opened = fetch(tx.sql(), s.tenant(), company, id)
-            .await?
-            .ok_or(Error::Invalid)?;
-        Ok(opened.tax_return)
+        Ok((name, self.report(db, s, company, loaded).await?))
     }
 }

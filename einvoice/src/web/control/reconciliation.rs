@@ -221,6 +221,7 @@ fn retry_contract_error(error: bilibi_agent_api::Error) -> Result<String> {
     }
 }
 
+/// A ledger entry, linked to its journal.
 #[derive(Template)]
 #[template(
     source = r#"<a href="/finance/ledger/journals/entry-{{ id }}" class="text-link hover:underline">Open journal</a>"#,

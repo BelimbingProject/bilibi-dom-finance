@@ -13,8 +13,6 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-/// How many times finalising reads the figures again when a mapping or one
-/// of the return's adjustments was recorded between the reading and the lock.
 mod adjustments;
 mod finalising;
 mod lifecycle;

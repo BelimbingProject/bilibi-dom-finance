@@ -25,6 +25,89 @@ impl Sst {
         Ok(tax_return)
     }
 
+    /// Opens the return of `tax_type` for the taxable period starting on
+    /// `period_start`, under the registration version governing that date
+    /// (`finance.sst.returns.sst-prepare`). Refusals: `NotRegistered`,
+    /// `NotRegisteredForTax`, `NotATaxablePeriod`, `ReturnOpen`,
+    /// `ReturnFinalised` (amend it instead) and `PeriodOverlaps`.
+    pub(crate) async fn prepare_open_return_on(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        s: &Scope,
+        company: i64,
+        tax_type: TaxType,
+        period_start: Date,
+        can_read: bool,
+    ) -> Result<(Registration, Period)> {
+        let tenant = s.tenant();
+        let registration = registrations::governing(sql, tenant, company, period_start)
+            .await?
+            .ok_or(if can_read {
+                SstError::NotRegistered
+            } else {
+                SstError::ReturnNotFound
+            })?;
+        if registration.number(tax_type).is_none() {
+            return Err(if can_read {
+                SstError::NotRegisteredForTax
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        let (start, end) = registration
+            .cycle()
+            .period(period_start)
+            .ok_or(if can_read {
+                SstError::NotATaxablePeriod
+            } else {
+                SstError::ReturnNotFound
+            })?;
+        let period = Period {
+            tax_type,
+            period_start: start,
+            period_end: end,
+        };
+        let returns = period_returns(sql, tenant, company, &period).await?;
+        if returns.iter().any(|r| r.status == ReturnStatus::Open) {
+            return Err(if can_read {
+                SstError::ReturnOpen
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        if returns.iter().any(|r| r.status == ReturnStatus::Finalised) {
+            return Err(if can_read {
+                SstError::ReturnFinalised
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        if overlapping(sql, tenant, company, &period).await? {
+            return Err(if can_read {
+                SstError::PeriodOverlaps
+            } else {
+                SstError::ReturnNotFound
+            });
+        }
+        Ok((registration, period))
+    }
+
+    pub(crate) async fn open_return_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        registration: &Registration,
+        period: &Period,
+    ) -> Result<TaxReturn> {
+        let id =
+            insert_return(tx, s, company, registration, period, None, None, Vec::new()).await?;
+        let opened = fetch(tx.sql(), s.tenant(), company, id)
+            .await?
+            .ok_or(Error::Invalid)?;
+        Ok(opened.tax_return)
+    }
+
     /// Opens an amendment of a finalised return (`finance.sst.returns.sst-amend`):
     /// a new return for its tax and period that names it, with a `reason`,
     /// carrying copies of its standing adjustments. Only the period's latest
@@ -169,153 +252,10 @@ impl Sst {
         tx.commit().await?;
         Ok(opened)
     }
-
-    /// Adds an adjustment to an open return (`finance.sst.returns.sst-prepare`):
-    /// it adds to its box, and a deduction box (item 13) deducts from the
-    /// tax payable. Refusals: `ReturnNotFound`, `ReturnFinalised`,
-    /// `ReturnDiscarded`, and `Invalid` with Bilimbi's field messages.
-    pub(crate) async fn prepare_add_adjustment_on(
-        &self,
-        sql: &tokio_postgres::Transaction<'_>,
-        s: &Scope,
-        company: i64,
-        return_id: i64,
-        input: &AdjustmentInput,
-        can_read: bool,
-    ) -> Result<Value> {
-        let key = input.box_key.trim();
-        let description = bilibi_ui::params::blank_to_none(input.description.as_deref());
-        let reference = bilibi_ui::params::blank_to_none(input.reference.as_deref());
-        let preloaded_book = if !can_read {
-            let mut errors = Vec::new();
-            if !TaxType::ALL
-                .iter()
-                .any(|t| form::boxes(*t).iter().any(|b| b.adjustable && b.key == key))
-            {
-                errors.push(FieldError::new(
-                    "box",
-                    "is not a box of this return a preparer adjusts",
-                ));
-            }
-            if description.is_none() {
-                errors.push(FieldError::new("description", "can't be blank"));
-            }
-            length("description", description.as_deref(), 500, &mut errors);
-            length("reference", reference.as_deref(), 100, &mut errors);
-            let book = self.ledger.get_book_on(sql, s, company).await?;
-            let minor_units = u32::from(book.minor_units.get());
-            for (field, raw) in [
-                ("taxable_amount", input.taxable_amount.as_deref()),
-                ("tax_amount", input.tax_amount.as_deref()),
-            ] {
-                if bilibi_ui::params::blank_to_none(raw).is_some() {
-                    let _ = adjustment_amount(field, raw, true, minor_units, &mut errors);
-                }
-            }
-            if !errors.is_empty() {
-                return Err(SstError::Invalid(errors));
-            }
-            Some(book)
-        } else {
-            None
-        };
-        let loaded = load(sql, s, company, return_id).await?;
-        match loaded.open() {
-            Ok(()) => {}
-            Err(SstError::ReturnFinalised | SstError::ReturnDiscarded) if !can_read => {
-                return Err(SstError::ReturnNotFound);
-            }
-            Err(error) => return Err(error),
-        }
-        let found = form::boxes(loaded.tax_return.tax_type)
-            .iter()
-            .find(|b| b.adjustable && b.key == key);
-        let Some(found) = found else {
-            return Err(if can_read {
-                SstError::Invalid(vec![FieldError::new(
-                    "box",
-                    "is not a box of this return a preparer adjusts",
-                )])
-            } else {
-                SstError::ReturnNotFound
-            });
-        };
-        let book = match preloaded_book {
-            Some(book) => book,
-            None => self.ledger.get_book_on(sql, s, company).await?,
-        };
-        let minor_units = u32::from(book.minor_units.get());
-        let mut errors = Vec::new();
-        let taxable = adjustment_amount(
-            "taxable_amount",
-            input.taxable_amount.as_deref(),
-            found.takes_taxable(),
-            minor_units,
-            &mut errors,
-        );
-        let tax = adjustment_amount(
-            "tax_amount",
-            input.tax_amount.as_deref(),
-            found.takes_tax(),
-            minor_units,
-            &mut errors,
-        );
-        if let (Some(taxable), Some(tax)) = (taxable, tax) {
-            if taxable.is_zero() && tax.is_zero() {
-                errors.push(FieldError::new(
-                    "tax_amount",
-                    "or the value must be above zero",
-                ));
-            }
-        }
-        if description.is_none() {
-            errors.push(FieldError::new("description", "can't be blank"));
-        }
-        length("description", description.as_deref(), 500, &mut errors);
-        length("reference", reference.as_deref(), 100, &mut errors);
-        if !errors.is_empty() {
-            return Err(if can_read {
-                SstError::Invalid(errors)
-            } else {
-                SstError::ReturnNotFound
-            });
-        }
-        Ok(json!({
-            "return_id": return_id,
-            "action": "added",
-            "box": found.key,
-            "taxable_amount": taxable,
-            "tax_amount": tax,
-            "description": description,
-            "reference": reference,
-        }))
-    }
-
-    pub(crate) async fn add_adjustment_on(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        s: &Scope,
-        company: i64,
-        fields: Value,
-    ) -> Result<Adjustment> {
-        let tenant = s.tenant();
-        let value = store::row(store::identity(s, company), fields);
-        let id = tx
-            .mutate(move |sql| {
-                Box::pin(async move {
-                    let (id, change) = store::insert(sql, Table::Adjustment, value).await?;
-                    Ok((id, vec![change]))
-                })
-            })
-            .await?;
-        Ok(fetch_adjustment(tx.sql(), tenant, company, id)
-            .await?
-            .ok_or(Error::Invalid)?)
-    }
 }
 
 /// The period's returns of its tax, each with its status.
-pub(super) async fn period_returns(
+async fn period_returns(
     c: &(impl GenericClient + Sync),
     tenant: i64,
     company: i64,
@@ -333,7 +273,7 @@ pub(super) async fn period_returns(
 
 /// Whether a return of the tax not discarded covers a different period that
 /// overlaps this one.
-pub(super) async fn overlapping(
+async fn overlapping(
     c: &(impl GenericClient + Sync),
     tenant: i64,
     company: i64,
@@ -356,7 +296,7 @@ pub(super) async fn overlapping(
 
 /// Records a return with its `opened` event and any adjustment `copies`,
 /// in one audited write; returns its id.
-pub(super) async fn insert_return(
+async fn insert_return(
     tx: &mut MutationTransaction<'_>,
     s: &Scope,
     company: i64,

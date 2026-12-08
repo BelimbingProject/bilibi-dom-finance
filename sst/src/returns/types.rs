@@ -1,7 +1,5 @@
 use super::*;
 
-pub(super) const FINALISE_ATTEMPTS: usize = 3;
-
 /// `open`, `finalised` or `discarded`, from the return's events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

@@ -1,15 +1,15 @@
 use super::types::*;
 use super::*;
 
-pub(super) const RETURN_COLUMNS: &str = "r.id,r.return_number,r.tax_type,r.registration_id,r.period_start::text,r.period_end::text,r.due_date::text,r.amends_return_id,r.reason,r.opened_by_user_id,r.opened_by_impersonator_id";
-pub(super) const EVENT_COLUMNS: &str = "id,event_number,return_id,action,reason,version::bigint,through_entry_number,through_mapping_number,through_adjustment_number,currency_code,minor_units::integer,tax_payable::text,recorded_by_user_id,recorded_by_impersonator_id";
-pub(super) const ADJUSTMENT_COLUMNS: &str = "id,adjustment_number,return_id,action,withdraws_adjustment_id,copied_from_adjustment_id,box,taxable_amount::text,tax_amount::text,description,reference,recorded_by_user_id,recorded_by_impersonator_id";
+const RETURN_COLUMNS: &str = "r.id,r.return_number,r.tax_type,r.registration_id,r.period_start::text,r.period_end::text,r.due_date::text,r.amends_return_id,r.reason,r.opened_by_user_id,r.opened_by_impersonator_id";
+const EVENT_COLUMNS: &str = "id,event_number,return_id,action,reason,version::bigint,through_entry_number,through_mapping_number,through_adjustment_number,currency_code,minor_units::integer,tax_payable::text,recorded_by_user_id,recorded_by_impersonator_id";
+const ADJUSTMENT_COLUMNS: &str = "id,adjustment_number,return_id,action,withdraws_adjustment_id,copied_from_adjustment_id,box,taxable_amount::text,tax_amount::text,description,reference,recorded_by_user_id,recorded_by_impersonator_id";
 
 pub(super) fn amount(text: Option<&str>) -> bilibi_database::Result<Option<Decimal>> {
     text.map(store::decimal).transpose()
 }
 
-pub(super) fn event_row(r: &tokio_postgres::Row) -> bilibi_database::Result<(i64, ReturnEvent)> {
+fn event_row(r: &tokio_postgres::Row) -> bilibi_database::Result<(i64, ReturnEvent)> {
     Ok((
         r.get(2),
         ReturnEvent {
@@ -35,7 +35,7 @@ pub(super) fn event_row(r: &tokio_postgres::Row) -> bilibi_database::Result<(i64
     ))
 }
 
-pub(super) fn adjustment_row(r: &tokio_postgres::Row) -> bilibi_database::Result<Adjustment> {
+fn adjustment_row(r: &tokio_postgres::Row) -> bilibi_database::Result<Adjustment> {
     Ok(Adjustment {
         id: r.get(0),
         adjustment_number: r.get(1),
@@ -399,7 +399,7 @@ pub(super) fn same_amounts(a: &Figures, b: &Figures) -> bool {
 }
 
 /// The column is numeric(20, 4): sixteen digits before the point.
-pub(super) const AMOUNT_LIMIT: Decimal = Decimal::from_parts(0x6FC1_0000, 0x0023_86F2, 0, false, 0);
+const AMOUNT_LIMIT: Decimal = Decimal::from_parts(0x6FC1_0000, 0x0023_86F2, 0, false, 0);
 
 /// One adjustment amount as written: blank or left out is zero when the box
 /// does not take the column, and missing otherwise.

@@ -1,6 +1,15 @@
 use super::*;
 
 impl Reconciliation {
+    /// The figures a reconciliation of the bank account would show as of the
+    /// end date against the statement balance, without opening one
+    /// (`finance.reconciliation.view`). `pins` fix the reading to a
+    /// `through_entry_number`, `through_statement_number` and
+    /// `through_match_event_number` (each 0 or more), which is how a
+    /// finalised reconciliation's figures are reproduced. A missing end
+    /// date, a balance that is not money of the book, or a negative pin is
+    /// `InvalidOption`. Reads the ledger, so it also needs
+    /// `finance.ledger.view`.
     pub async fn preview_reconciliation(
         &self,
         db: &Db,
@@ -601,6 +610,4 @@ impl Reconciliation {
             .ok_or(ReconciliationError::BankAccountNotFound)?;
         crate::reconciliations::list(&**client, scope.tenant(), company_id, bank_account_id).await
     }
-
-    // Posting
 }

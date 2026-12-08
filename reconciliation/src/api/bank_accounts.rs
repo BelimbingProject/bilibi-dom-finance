@@ -1,6 +1,7 @@
 use super::*;
 
 impl Reconciliation {
+    /// The choices an import mapping is built from (see [`ImportMapping`]).
     pub fn mapping_choices() -> MappingChoices {
         MappingChoices {
             delimiters: &DELIMITERS,
@@ -393,5 +394,25 @@ impl Reconciliation {
             after,
         )
         .await?)
+    }
+
+    /// The bank account, which must be active.
+    pub(super) async fn active_bank_account(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        bank_account_id: i64,
+    ) -> Result<BankAccount> {
+        let client = db.get().await.map_err(Error::from)?;
+        let account =
+            crate::bank_accounts::find(&**client, scope.tenant(), company_id, bank_account_id)
+                .await?
+                .ok_or(ReconciliationError::BankAccountNotFound)?;
+        if account.active {
+            Ok(account)
+        } else {
+            Err(ReconciliationError::BankAccountInactive)
+        }
     }
 }

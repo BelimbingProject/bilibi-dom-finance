@@ -3,6 +3,8 @@
 use super::*;
 
 impl State {
+    /// A mapping's expense or liability account chosen in place on its row;
+    /// its kind, code and direction stay as they were saved.
     pub(super) async fn save_mapping_account(
         &mut self,
         db: &mut bilibi_database::Db,
@@ -96,9 +98,10 @@ impl State {
         Ok(())
     }
 
-    /// One value edited in place, keyed per row so each keeps its own
-    /// outcome, and read-only for someone who cannot manage the setup.
-
+    /// The "+ Mapping" dialog: a payroll component (with the direction of
+    /// its lines) or a claim category, and only the accounts its direction
+    /// posts to. Its kind, code and direction are fixed once saved; its
+    /// accounts are changed in place on its row afterwards.
     pub(super) fn mapping_dialog(&self, expense: &[Choice], liability: &[Choice]) -> Result<Html> {
         let mut fields = vec![render(
             self.field(

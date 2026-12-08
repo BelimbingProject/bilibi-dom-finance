@@ -3,6 +3,8 @@ use crate::*;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
+/// A row of the file the import mapping cannot read: its 1-based number among
+/// the file's non-blank rows, and why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LineError {
     pub row: usize,

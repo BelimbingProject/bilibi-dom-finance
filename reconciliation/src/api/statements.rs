@@ -1,6 +1,31 @@
 use super::*;
 
 impl Reconciliation {
+    /// Imports a bank statement (`finance.reconciliation.statements.import`):
+    /// `file`, the CSV file's name and bytes (and its content type,
+    /// `text/csv` unless given), is read through the bank account's import
+    /// mapping into a numbered, immutable statement with its lines, which
+    /// keeps that mapping as its `import_mapping`. The file itself is kept
+    /// whole as a source document of the statement through
+    /// `finance/attachments` ([`STATEMENT_SOURCE`]), retained as the company's
+    /// retention says from the statement's end date, so the lines reproduce
+    /// from it. The import also needs `finance.reconciliation.view` (the
+    /// statement is read back when the file is linked to it),
+    /// `finance.attachments.create` for the file and `finance.ledger.view` for
+    /// the book's currency precision, all checked before anything is stored.
+    ///
+    /// The file is stored only once the statement passes every check below,
+    /// before the transaction that records both (Base Artifacts stores a file
+    /// outside any transaction), and a storage refusal imports nothing.
+    /// Refused whole with `DuplicateFile` for a file already imported,
+    /// `DuplicateLines` naming each line already imported (by this file's row
+    /// and the statement and line that hold it), `InvalidLines` for rows the
+    /// mapping cannot read, `MissingHeaders`, `NoLines`, `TooManyLines`,
+    /// `RunningBalanceMismatch` when the balance column does not follow from
+    /// the amounts in either direction, and the reader's `FileTooLarge`,
+    /// `NotUtf8`, `StrayQuote` and `UnterminatedQuote`, and `MappingNotSet`
+    /// while the account's columns are not mapped yet. A row whose amount is
+    /// zero is skipped and counted in `skipped_count`.
     pub async fn import_statement(
         &self,
         db: &mut bilibi_database::Db,
@@ -587,6 +612,4 @@ impl Reconciliation {
         )
         .await
     }
-
-    // Reconciliations
 }

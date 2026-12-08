@@ -52,7 +52,7 @@ Writes open `Ledger::write`, recheck the owner's capability inside the audited t
 
 ## Shared operations
 
-The page service (`finance/payroll.pages`) executes every business write through `PageContracts` and declares `Pending::None`. Both the browser pages and AI Connect share these five write operations (`agent_operations.rs`):
+The page service (`finance/payroll.pages`) executes every business write through `PageContracts` and declares `Pending::None`. Both the browser pages and AI Connect share these five write operations (`src/agent_operations/`):
 
 | Operation | Capability | Notes |
 | --- | --- | --- |
