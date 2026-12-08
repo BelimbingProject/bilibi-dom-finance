@@ -1,6 +1,6 @@
 # Consolidation
 
-Keep the groups of companies that Finance reports as one, and each member company's ownership share, consolidation method and effective date.
+Keep the groups of companies that Finance reports as one, and each member company's ownership share and consolidation method.
 
 ## Start here
 
@@ -10,7 +10,7 @@ Open **Consolidation** under Bookkeeping. Create a group with a name and the par
 
 This slice records the group only. It posts nothing and reads no company's ledger figures. Elimination entries, the intercompany check and the consolidated profit and loss and balance sheet are later slices; they read a group through `finance.consolidation.group.get`.
 
-Module ID: `finance/consolidation`, crate `bilibi-finance-consolidation`. The module owns `finance_consolidation_groups` and `finance_consolidation_members`, declared by the migration `finance-consolidation-001-groups`. A group has a name (unique in the tenant), a parent label, and members. A member names a company of the same tenant, one consolidation method, an ownership share and an effective-from date. At most one member of a group is flagged as its adjustment company, the member that will hold eliminations and group adjustments.
+Module ID: `finance/consolidation`, crate `bilibi-finance-consolidation`. The module owns `finance_consolidation_groups` and `finance_consolidation_members`, declared by the migration `finance-consolidation-001-groups`. A group has a name (unique in the tenant), a parent label, and members. A member names a company of the same tenant, one consolidation method and an ownership share. At most one member of a group is flagged as its adjustment company, the member that will hold eliminations and group adjustments.
 
 ## The group model
 
@@ -20,14 +20,13 @@ Module ID: `finance/consolidation`, crate `bilibi-finance-consolidation`. The mo
 | Member | A company of the tenant consolidated into the group. |
 | Method | `full` adds all of the company's figures; `equity` brings an associate in through share of results. |
 | Share | A percentage stored to four decimal places: exactly 100 for `full`, above 0 and at most 100 for `equity`. |
-| Effective from | The date the company joins the group. Later slices use it to decide membership for a period. |
 | Adjustment company | One member at most, flagged as the company that holds eliminations and group adjustments. It is always fully consolidated. |
 
 All member companies must belong to the group's tenant; the database enforces it with a foreign key to `companies (tenant_id, id)`, and one company appears once in a group. Removing a member deletes its row; the audit trail keeps the change.
 
 ## Pages
 
-`/finance/consolidation` (menu Finance, Bookkeeping) is one page for the tenant's groups. It needs `finance.consolidation.view`; the controls that change anything need `finance.consolidation.manage`. Each group is a card with its members as read-first facts: method, share, effective date and adjustment flag are edited in place, while **Add member** and **New group** open one dialog each and removal asks for confirmation. With no group yet it shows an empty state with the way to create one. The page needs no current company.
+`/finance/consolidation` (menu Finance, Bookkeeping) is one page for the tenant's groups. It needs `finance.consolidation.view`; the controls that change anything need `finance.consolidation.manage`. Each group is a card with its members as read-first facts: method, share and adjustment flag are edited in place, while **Add member** and **New group** open one dialog each and removal asks for confirmation. With no group yet it shows an empty state with the way to create one. The page needs no current company.
 
 ## Public API
 
@@ -38,7 +37,7 @@ All member companies must belong to the group's tenant; the database enforces it
 | `list_groups(db, scope, include_companies)` | Every group of the tenant with its members, plus the companies a member may choose when asked. |
 | `get_group(db, scope, group_id)` | One group and its members. |
 | `create_group(db, scope, &NewGroup)` | Records a group. |
-| `add_member(db, scope, &NewMember)` | Adds a company with its method, share, effective date and adjustment flag. |
+| `add_member(db, scope, &NewMember)` | Adds a company with its method, share and adjustment flag. |
 | `change_member(db, scope, member_id, &MemberChange)` | Changes only the fields given. |
 | `remove_member(db, scope, member_id)` | Removes a member and answers what was removed. |
 

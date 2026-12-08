@@ -42,7 +42,6 @@ async fn add(
     company: i64,
     method: &str,
     share: &str,
-    effective_from: &str,
     adjustment: bool,
 ) -> Outcome<Value> {
     let input = json!({
@@ -50,7 +49,6 @@ async fn add(
         "company_id": company,
         "method": method,
         "share": share,
-        "effective_from": effective_from,
         "adjustment": adjustment,
     });
     let preview = preview_write_operation(db, services, scope, ADD_MEMBER, &input).await?;
@@ -103,44 +101,11 @@ async fn main() -> Outcome<()> {
 
     println!("== 2. The SBG-shaped tree: 9 full members, SBCA-style adjustment, LISB associate");
     for company in 1..=9 {
-        add(
-            db,
-            services,
-            &member,
-            group,
-            company,
-            "full",
-            "100",
-            "2026-07-01",
-            false,
-        )
-        .await?;
+        add(db, services, &member, group, company, "full", "100", false).await?;
     }
-    let adjustment = add(
-        db,
-        services,
-        &member,
-        group,
-        10,
-        "full",
-        "100",
-        "2026-07-01",
-        true,
-    )
-    .await?;
+    let adjustment = add(db, services, &member, group, 10, "full", "100", true).await?;
     assert_eq!(adjustment["adjustment"], true);
-    let associate = add(
-        db,
-        services,
-        &member,
-        group,
-        11,
-        "equity",
-        "30",
-        "2026-08-01",
-        false,
-    )
-    .await?;
+    let associate = add(db, services, &member, group, 11, "equity", "30", false).await?;
     assert_eq!(associate["method"], "equity");
     assert_eq!(associate["share"], "30");
 
@@ -174,7 +139,13 @@ async fn main() -> Outcome<()> {
         .iter()
         .find(|member| member["company_id"] == 11)
         .expect("associate member");
-    assert_eq!(lisb["effective_from"], "2026-08-01");
+    assert_eq!(lisb["method"], "equity");
+    let adjustment_name = members
+        .iter()
+        .find(|member| member["company_id"] == 10)
+        .and_then(|member| member["company_name"].as_str())
+        .expect("adjustment company name")
+        .to_owned();
 
     println!("== 4. A member changes in place, and a member is removed");
     let changed = commit_write_operation(
@@ -182,24 +153,12 @@ async fn main() -> Outcome<()> {
         services,
         &member,
         CHANGE_MEMBER,
-        &json!({"member_id": associate["id"], "share": "35", "effective_from": "2026-09-01"}),
+        &json!({"member_id": associate["id"], "share": "35"}),
     )
     .await?;
     assert_eq!(record(&changed)["share"], "35");
-    assert_eq!(record(&changed)["effective_from"], "2026-09-01");
 
-    let extra = add(
-        db,
-        services,
-        &member,
-        group,
-        12,
-        "full",
-        "100",
-        "2026-10-01",
-        false,
-    )
-    .await?;
+    let extra = add(db, services, &member, group, 12, "full", "100", false).await?;
     let removed = commit_write_operation(
         db,
         services,
@@ -210,30 +169,75 @@ async fn main() -> Outcome<()> {
     .await?;
     assert_eq!(removed["result"]["removed"]["id"], extra["id"]);
 
-    println!("== 5. Full below 100 and an equity adjustment company are refused");
-    for (key, input) in [
+    println!(
+        "== 5. Full below 100, an equity adjustment company and a second adjustment are refused"
+    );
+    let cleared = commit_write_operation(
+        db,
+        services,
+        &member,
+        CHANGE_MEMBER,
+        &json!({"member_id": adjustment["id"], "adjustment": false}),
+    )
+    .await?;
+    assert_eq!(record(&cleared)["adjustment"], false);
+    for (key, input, expected) in [
         (
             ADD_MEMBER,
-            json!({"group_id": group, "company_id": 12, "method": "full", "share": "60",
-                "effective_from": "2026-10-01"}),
+            json!({"group_id": group, "company_id": 12, "method": "full", "share": "60"}),
+            "share",
         ),
         (
             ADD_MEMBER,
             json!({"group_id": group, "company_id": 12, "method": "equity", "share": "30",
-                "effective_from": "2026-10-01", "adjustment": true}),
+                "adjustment": true}),
+            "adjustment",
         ),
         (
             CHANGE_MEMBER,
             json!({"member_id": associate["id"], "method": "full"}),
-        ),
-        (
-            CHANGE_MEMBER,
-            json!({"member_id": adjustment["id"], "method": "equity"}),
+            "share",
         ),
     ] {
-        let refused = commit_write_operation(db, services, &member, key, &input).await;
-        assert!(refused.is_err(), "{key} {input} was accepted: {refused:?}");
+        let refused = commit_write_operation(db, services, &member, key, &input)
+            .await
+            .expect_err("the write must be refused");
+        let message = format!("{refused:?}").to_lowercase();
+        assert!(
+            message.contains(expected),
+            "{key} {input} refused without {expected}: {refused:?}"
+        );
     }
+    commit_write_operation(
+        db,
+        services,
+        &member,
+        CHANGE_MEMBER,
+        &json!({"member_id": adjustment["id"], "adjustment": true}),
+    )
+    .await?;
+    let refused = commit_write_operation(
+        db,
+        services,
+        &member,
+        CHANGE_MEMBER,
+        &json!({"member_id": adjustment["id"], "method": "equity"}),
+    )
+    .await
+    .expect_err("an equity adjustment company must be refused");
+    assert!(format!("{refused:?}").to_lowercase().contains("adjustment"));
+    let refused = commit_write_operation(
+        db,
+        services,
+        &member,
+        ADD_MEMBER,
+        &json!({"group_id": group, "company_id": 13, "method": "full", "share": "100",
+            "adjustment": true}),
+    )
+    .await
+    .expect_err("a second adjustment company must be refused");
+    let message = format!("{refused:?}");
+    assert!(message.contains(&adjustment_name), "{message}");
 
     println!("== 6. The page renders and opens its dialogs for that person");
     let pages = services.get::<PageService<Scope, Error>>(PAGES)?;

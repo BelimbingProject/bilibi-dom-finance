@@ -3,8 +3,8 @@
 //! member company is proved to be a company of the same tenant.
 use crate::store::{self, MemberRow};
 use crate::{
-    date_text, invalid, CompanyChoice, Consolidation, ConsolidationError, Groups, Member,
-    MemberChange, MemberMethod, NewGroup, NewMember, Result,
+    invalid, CompanyChoice, Consolidation, ConsolidationError, Groups, Member, MemberChange,
+    MemberMethod, NewGroup, NewMember, Result,
 };
 use bilibi_database::{Change, Error, MutationTransaction};
 use bilibi_finance_ledger::FieldError;
@@ -253,16 +253,16 @@ impl Consolidation {
             ));
         }
         if input.adjustment {
-            if let Some(company) = store::adjustment_company(tx.sql(), input.group_id, None).await?
+            if let Some((_, company)) =
+                store::adjustment_company(tx.sql(), input.group_id, None).await?
             {
                 return Err(invalid(
                     "adjustment",
-                    format!("Company {company} is already the adjustment company. Clear it first."),
+                    format!("{company} is already the adjustment company. Clear it first."),
                 ));
             }
         }
         let (user, impersonator) = actor(scope);
-        let effective_from = date_text(input.effective_from);
         let method = input.method;
         let adjustment = input.adjustment;
         let group = input.group_id;
@@ -277,7 +277,6 @@ impl Consolidation {
                         company,
                         method,
                         share,
-                        &effective_from,
                         adjustment,
                         user,
                         impersonator,
@@ -290,7 +289,7 @@ impl Consolidation {
                         new: json!({
                             "id": id, "group_id": group, "company_id": company,
                             "method": method.as_str(), "share": store::share_text(share),
-                            "effective_from": effective_from, "adjustment": adjustment,
+                            "adjustment": adjustment,
                         }),
                     };
                     Ok((id, vec![change]))
@@ -303,7 +302,7 @@ impl Consolidation {
             .ok_or(ConsolidationError::NotFound)
     }
 
-    /// Change a member's method, share, effective date or adjustment flag.
+    /// Change a member's method, share or adjustment flag.
     pub async fn change_member(
         &self,
         db: &mut bilibi_database::Db,
@@ -330,11 +329,7 @@ impl Consolidation {
         change: &MemberChange,
     ) -> Result<Member> {
         authorize(tx.sql(), scope, crate::MANAGE).await?;
-        if change.method.is_none()
-            && change.share.is_none()
-            && change.effective_from.is_none()
-            && change.adjustment.is_none()
-        {
+        if change.method.is_none() && change.share.is_none() && change.adjustment.is_none() {
             return Err(invalid("base", "Choose what to change."));
         }
         let tenant = scope.tenant();
@@ -347,17 +342,13 @@ impl Consolidation {
         let method = change.method.unwrap_or(old.method);
         let adjustment = change.adjustment.unwrap_or(old.adjustment);
         let share = clean_terms(method, change.share.unwrap_or(old.share), adjustment)?;
-        let effective_from = change
-            .effective_from
-            .map(date_text)
-            .unwrap_or_else(|| old.effective_from.clone());
         if adjustment && !old.adjustment {
-            if let Some(company) =
+            if let Some((_, company)) =
                 store::adjustment_company(tx.sql(), old.group_id, Some(member_id)).await?
             {
                 return Err(invalid(
                     "adjustment",
-                    format!("Company {company} is already the adjustment company. Clear it first."),
+                    format!("{company} is already the adjustment company. Clear it first."),
                 ));
             }
         }
@@ -365,7 +356,6 @@ impl Consolidation {
         let new = MemberRow {
             method,
             share,
-            effective_from: effective_from.clone(),
             adjustment,
             ..old.clone()
         };
@@ -379,7 +369,6 @@ impl Consolidation {
                     member_id,
                     method,
                     share,
-                    &effective_from,
                     adjustment,
                     user,
                     impersonator,

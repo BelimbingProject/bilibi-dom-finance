@@ -15,7 +15,6 @@ pub(crate) struct MemberRow {
     pub company_archived: bool,
     pub method: MemberMethod,
     pub share: Decimal,
-    pub effective_from: String,
     pub adjustment: bool,
 }
 
@@ -28,7 +27,6 @@ impl MemberRow {
             company_archived: self.company_archived,
             method: self.method,
             share: share_text(self.share),
-            effective_from: self.effective_from.clone(),
             adjustment: self.adjustment,
         }
     }
@@ -40,7 +38,6 @@ impl MemberRow {
             "company_id": self.company_id,
             "method": self.method.as_str(),
             "share": share_text(self.share),
-            "effective_from": self.effective_from,
             "adjustment": self.adjustment,
         })
     }
@@ -53,7 +50,7 @@ pub(crate) fn share_text(share: Decimal) -> String {
 
 const GROUP_COLUMNS: &str = "g.id, g.name, g.parent_label, m.id, m.company_id, \
     COALESCE(c.name, 'Company unavailable'), COALESCE(c.status = 'archived', false), \
-    m.method, m.share, to_char(m.effective_from, 'YYYY-MM-DD'), m.adjustment";
+    m.method, m.share, m.adjustment";
 
 const GROUP_FROM: &str = "finance_consolidation_groups g \
     LEFT JOIN finance_consolidation_members m \
@@ -71,8 +68,7 @@ fn member_of(row: &tokio_postgres::Row) -> Result<MemberRow> {
         method: MemberMethod::parse(&method)
             .ok_or(ConsolidationError::Failed(bilibi_database::Error::Internal))?,
         share: row.get(8),
-        effective_from: row.get(9),
-        adjustment: row.get(10),
+        adjustment: row.get(9),
     })
 }
 
@@ -168,8 +164,7 @@ async fn member_row(
 ) -> Result<Option<MemberRow>> {
     let sql = format!(
         "SELECT m.id, m.group_id, m.company_id, COALESCE(c.name, 'Company unavailable'), \
-           COALESCE(c.status = 'archived', false), m.method, m.share, \
-           to_char(m.effective_from, 'YYYY-MM-DD'), m.adjustment \
+           COALESCE(c.status = 'archived', false), m.method, m.share, m.adjustment \
          FROM finance_consolidation_members m \
          LEFT JOIN companies c ON c.tenant_id = m.tenant_id AND c.id = m.company_id \
          WHERE m.tenant_id = $1 AND m.id = $2{}",
@@ -187,8 +182,7 @@ async fn member_row(
             method: MemberMethod::parse(&method)
                 .ok_or(ConsolidationError::Failed(bilibi_database::Error::Internal))?,
             share: row.get(6),
-            effective_from: row.get(7),
-            adjustment: row.get(8),
+            adjustment: row.get(7),
         })
     })
     .transpose()
@@ -241,20 +235,23 @@ pub(crate) async fn member_company_taken(
         .get(0))
 }
 
-/// The company already flagged adjustment in this group, if one is.
+/// The company already flagged adjustment in this group, if one is, named as
+/// the page shows it.
 pub(crate) async fn adjustment_company(
     client: &(impl GenericClient + Sync),
     group: i64,
     except: Option<i64>,
-) -> Result<Option<i64>> {
+) -> Result<Option<(i64, String)>> {
     Ok(client
         .query_opt(
-            "SELECT company_id FROM finance_consolidation_members \
-             WHERE group_id = $1 AND adjustment AND ($2::bigint IS NULL OR id <> $2)",
+            "SELECT m.company_id, COALESCE(c.name, 'Company ' || m.company_id) \
+             FROM finance_consolidation_members m \
+             LEFT JOIN companies c ON c.tenant_id = m.tenant_id AND c.id = m.company_id \
+             WHERE m.group_id = $1 AND m.adjustment AND ($2::bigint IS NULL OR m.id <> $2)",
             &[&group, &except],
         )
         .await?
-        .map(|row| row.get(0)))
+        .map(|row| (row.get(0), row.get(1))))
 }
 
 pub(crate) async fn insert_group(
@@ -291,7 +288,6 @@ pub(crate) async fn insert_member(
     company: i64,
     method: MemberMethod,
     share: Decimal,
-    effective_from: &str,
     adjustment: bool,
     user: i64,
     impersonator: Option<i64>,
@@ -299,11 +295,11 @@ pub(crate) async fn insert_member(
     Ok(client
         .query_one(
             "INSERT INTO finance_consolidation_members \
-               (tenant_id, group_id, company_id, method, share, effective_from, adjustment, \
+               (tenant_id, group_id, company_id, method, share, adjustment, \
                 created_by_user_id, created_by_impersonator_id, created_at, \
                 updated_by_user_id, updated_by_impersonator_id, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6::text::date, $7, $8, $9, \
-                clock_timestamp(), $8, $9, clock_timestamp()) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, \
+                clock_timestamp(), $7, $8, clock_timestamp()) \
              RETURNING id",
             &[
                 &tenant,
@@ -311,7 +307,6 @@ pub(crate) async fn insert_member(
                 &company,
                 &method.as_str(),
                 &share,
-                &effective_from,
                 &adjustment,
                 &user,
                 &impersonator,
@@ -327,7 +322,6 @@ pub(crate) async fn update_member(
     id: i64,
     method: MemberMethod,
     share: Decimal,
-    effective_from: &str,
     adjustment: bool,
     user: i64,
     impersonator: Option<i64>,
@@ -335,8 +329,8 @@ pub(crate) async fn update_member(
     client
         .execute(
             "UPDATE finance_consolidation_members \
-             SET method = $3, share = $4, effective_from = $5::text::date, adjustment = $6, \
-               updated_by_user_id = $7, updated_by_impersonator_id = $8, \
+             SET method = $3, share = $4, adjustment = $5, \
+               updated_by_user_id = $6, updated_by_impersonator_id = $7, \
                updated_at = clock_timestamp() \
              WHERE tenant_id = $1 AND id = $2",
             &[
@@ -344,7 +338,6 @@ pub(crate) async fn update_member(
                 &id,
                 &method.as_str(),
                 &share,
-                &effective_from,
                 &adjustment,
                 &user,
                 &impersonator,

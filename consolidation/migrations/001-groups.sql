@@ -25,7 +25,6 @@ CREATE TABLE finance_consolidation_members (
   company_id bigint NOT NULL,
   method varchar(10) NOT NULL CHECK (method IN ('full', 'equity')),
   share numeric(9, 4) NOT NULL CHECK (share > 0 AND share <= 100),
-  effective_from date NOT NULL,
   adjustment boolean NOT NULL DEFAULT false,
   created_by_user_id bigint NOT NULL CHECK (created_by_user_id > 0),
   created_by_impersonator_id bigint,

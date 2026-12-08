@@ -14,7 +14,6 @@ use bilibi_agent_api::{
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_tenancy::Scope;
-use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::str::FromStr;
@@ -74,12 +73,6 @@ fn decimal(input: &Value, key: &'static str) -> crate::Result<Decimal> {
     .map_err(|_| invalid(key, "Enter a number."))
 }
 
-fn date(input: &Value, key: &'static str) -> crate::Result<Date> {
-    text(input, key)?
-        .parse::<Date>()
-        .map_err(|_| invalid(key, "Enter a date as YYYY-MM-DD."))
-}
-
 fn method(input: &Value) -> crate::Result<MemberMethod> {
     let text = text(input, "method")?;
     MemberMethod::parse(&text)
@@ -103,7 +96,6 @@ fn member_input(input: &Value) -> crate::Result<NewMember> {
         company_id: id(input, "company_id")?,
         method: method(input)?,
         share: decimal(input, "share")?,
-        effective_from: date(input, "effective_from")?,
         adjustment: flag(input, "adjustment"),
     })
 }
@@ -116,17 +108,9 @@ fn member_change(input: &Value) -> crate::Result<(i64, MemberChange)> {
             .get("share")
             .map(|_| decimal(input, "share"))
             .transpose()?,
-        effective_from: input
-            .get("effective_from")
-            .map(|_| date(input, "effective_from"))
-            .transpose()?,
         adjustment: input.get("adjustment").and_then(Value::as_bool),
     };
-    if change.method.is_none()
-        && change.share.is_none()
-        && change.effective_from.is_none()
-        && change.adjustment.is_none()
-    {
+    if change.method.is_none() && change.share.is_none() && change.adjustment.is_none() {
         return Err(invalid("base", "Choose what to change."));
     }
     Ok((member_id, change))
@@ -167,12 +151,11 @@ fn group_get_schema() -> Value {
 }
 
 fn member_add_schema() -> Value {
-    json!({"type": "object", "required": ["group_id", "company_id", "method", "share", "effective_from"], "properties": {
+    json!({"type": "object", "required": ["group_id", "company_id", "method", "share"], "properties": {
         "group_id": {"type": "integer", "minimum": 1},
         "company_id": {"type": "integer", "minimum": 1},
         "method": {"type": "string", "enum": ["full", "equity"]},
         "share": {"type": "string", "description": "Ownership percentage, above 0 and at most 100; exactly 100 for full"},
-        "effective_from": {"type": "string", "format": "date"},
         "adjustment": {"type": "boolean"}
     }})
 }
@@ -182,7 +165,6 @@ fn member_change_schema() -> Value {
         "member_id": {"type": "integer", "minimum": 1},
         "method": {"type": "string", "enum": ["full", "equity"]},
         "share": {"type": "string"},
-        "effective_from": {"type": "string", "format": "date"},
         "adjustment": {"type": "boolean"}
     }})
 }
@@ -335,22 +317,19 @@ impl WriteHandler for AddMember {
                 )));
             }
             if input.adjustment {
-                if let Some(company) = store::adjustment_company(conn, input.group_id, None)
+                if let Some((_, company)) = store::adjustment_company(conn, input.group_id, None)
                     .await
                     .map_err(failure)?
                 {
                     return Err(failure(invalid(
                         "adjustment",
-                        format!(
-                            "Company {company} is already the adjustment company. Clear it first."
-                        ),
+                        format!("{company} is already the adjustment company. Clear it first."),
                     )));
                 }
             }
             Ok(json!({"changes": {
                 "group_id": input.group_id, "company_id": input.company_id,
                 "method": input.method.as_str(), "share": store::share_text(share),
-                "effective_from": input.effective_from.to_string(),
                 "adjustment": input.adjustment,
             }})
             .into())
@@ -401,16 +380,14 @@ impl WriteHandler for ChangeMember {
             let share = clean_terms(method, change.share.unwrap_or(old.share), adjustment)
                 .map_err(failure)?;
             if adjustment && !old.adjustment {
-                if let Some(company) =
+                if let Some((_, company)) =
                     store::adjustment_company(conn, old.group_id, Some(member_id))
                         .await
                         .map_err(failure)?
                 {
                     return Err(failure(invalid(
                         "adjustment",
-                        format!(
-                            "Company {company} is already the adjustment company. Clear it first."
-                        ),
+                        format!("{company} is already the adjustment company. Clear it first."),
                     )));
                 }
             }
@@ -418,8 +395,6 @@ impl WriteHandler for ChangeMember {
                 "member_id": member_id,
                 "method": method.as_str(),
                 "share": store::share_text(share),
-                "effective_from": change.effective_from.map(|date| date.to_string())
-                    .unwrap_or_else(|| old.effective_from.clone()),
                 "adjustment": adjustment,
             }})
             .into())
@@ -491,9 +466,9 @@ impl WriteHandler for RemoveMember {
 
 inventory::submit! { Contribution::new(DEFINITIONS, MODULE, Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions { operations: &[
     Operation { key: "finance.consolidation.group.list", title: "Consolidation groups", summary: "List every consolidation group of the tenant with its member companies, shares and methods. Ask for companies when choosing a new member.", keywords: &["consolidation", "group", "subsidiary", "associate"], capability: crate::VIEW, input: groups_schema, output, handler: Handler::Read(&GroupsRead), channels: Channels::Every, step_up: &[] },
-    Operation { key: "finance.consolidation.group.get", title: "Consolidation group", summary: "Read one consolidation group and its members: company, method, ownership share, effective date and which member is the adjustment company.", keywords: &["consolidation", "group", "member"], capability: crate::VIEW, input: group_get_schema, output, handler: Handler::Read(&GroupRead), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.consolidation.group.get", title: "Consolidation group", summary: "Read one consolidation group and its members: company, method, ownership share and which member is the adjustment company.", keywords: &["consolidation", "group", "member"], capability: crate::VIEW, input: group_get_schema, output, handler: Handler::Read(&GroupRead), channels: Channels::Every, step_up: &[] },
     Operation { key: "finance.consolidation.group.create", title: "Create a consolidation group", summary: "Record a group of companies reported as one, with its name and the parent label its reporting tree starts from.", keywords: &["consolidation", "group", "create"], capability: crate::MANAGE, input: group_schema, output, handler: Handler::SafeWrite(&CreateGroup), channels: Channels::Every, step_up: &[] },
-    Operation { key: "finance.consolidation.member.add", title: "Add a group member", summary: "Add a company of the tenant to a group with its consolidation method, ownership share, effective date, or flag it as the adjustment company.", keywords: &["consolidation", "member", "subsidiary", "associate"], capability: crate::MANAGE, input: member_add_schema, output, handler: Handler::SafeWrite(&AddMember), channels: Channels::Every, step_up: &[] },
-    Operation { key: "finance.consolidation.member.update", title: "Change a group member", summary: "Change a member's method, ownership share, effective date or adjustment flag; fields you leave out keep their value.", keywords: &["consolidation", "member", "share", "method"], capability: crate::MANAGE, input: member_change_schema, output, handler: Handler::SafeWrite(&ChangeMember), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.consolidation.member.add", title: "Add a group member", summary: "Add a company of the tenant to a group with its consolidation method and ownership share, or flag it as the adjustment company.", keywords: &["consolidation", "member", "subsidiary", "associate"], capability: crate::MANAGE, input: member_add_schema, output, handler: Handler::SafeWrite(&AddMember), channels: Channels::Every, step_up: &[] },
+    Operation { key: "finance.consolidation.member.update", title: "Change a group member", summary: "Change a member's method, ownership share or adjustment flag; fields you leave out keep their value.", keywords: &["consolidation", "member", "share", "method"], capability: crate::MANAGE, input: member_change_schema, output, handler: Handler::SafeWrite(&ChangeMember), channels: Channels::Every, step_up: &[] },
     Operation { key: "finance.consolidation.member.remove", title: "Remove a group member", summary: "Take a company out of a consolidation group. Its group history stays in the audit trail.", keywords: &["consolidation", "member", "remove"], capability: crate::MANAGE, input: member_remove_schema, output, handler: Handler::SafeWrite(&RemoveMember), channels: Channels::Every, step_up: &[] },
 ], guides: &[] }) }

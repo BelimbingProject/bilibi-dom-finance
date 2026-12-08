@@ -1,6 +1,7 @@
 //! The Consolidation page's markup: one card per group, its members as
 //! read-first facts, and the create, add and remove dialogs.
-use super::{alert_html, render, shown_date, Dialog, Screen};
+use super::{alert_html, render, Dialog, Screen};
+use crate::MemberMethod;
 use askama::Template;
 use bilibi_database::Error;
 use bilibi_ui::{
@@ -23,18 +24,16 @@ fn id_of(value: &Value, key: &str) -> i64 {
 }
 
 fn method_label(text: &str) -> &str {
-    match text {
-        "full" => "Full consolidation",
-        "equity" => "Equity accounted",
-        other => other,
-    }
+    MemberMethod::parse(text)
+        .map(MemberMethod::label)
+        .unwrap_or(text)
 }
 
 fn method_choices() -> Vec<Choice> {
-    vec![
-        Choice::new("Full consolidation", "full"),
-        Choice::new("Equity accounted", "equity"),
-    ]
+    [MemberMethod::Full, MemberMethod::Equity]
+        .into_iter()
+        .map(|method| Choice::new(method.label(), method.as_str()))
+        .collect()
 }
 
 fn company_choices(companies: &[Value]) -> Vec<Choice> {
@@ -160,7 +159,6 @@ impl Screen {
                 BuiltinColumn::new("company", "Company"),
                 BuiltinColumn::new("method", "Method"),
                 BuiltinColumn::new("share", "Share"),
-                BuiltinColumn::new("effective", "Effective from"),
                 BuiltinColumn::new("adjustment", "Adjustment company"),
                 BuiltinColumn::new("actions", "Actions"),
             ],
@@ -187,7 +185,6 @@ impl Screen {
         let method = text_of(member, "method");
         let method_shown = method_label(&method).to_string();
         let share = text_of(member, "share");
-        let effective = text_of(member, "effective_from");
         let adjustment = member["adjustment"].as_bool() == Some(true);
         let company_text = if archived {
             format!("{company} (archived)")
@@ -210,16 +207,6 @@ impl Screen {
         row.slots.insert(
             "share".into(),
             self.inline_text(id, "share", "Ownership share (%)", &share, None)?,
-        );
-        row.slots.insert(
-            "effective".into(),
-            self.inline_text(
-                id,
-                "effective_from",
-                "Effective from",
-                &effective,
-                Some(("date", shown_date(&effective))),
-            )?,
         );
         row.slots.insert(
             "adjustment".into(),
@@ -391,20 +378,6 @@ impl Screen {
                 .errors(
                     self.field_errors
                         .get("share")
-                        .cloned()
-                        .into_iter()
-                        .collect(),
-                ),
-        )?);
-        fields.push(&render(
-            Field::in_form("member", "effective_from")
-                .kind(InputKind::Date)
-                .label("Effective from *")
-                .value(&self.draft.effective_from)
-                .hint("The date this company joins the group.")
-                .errors(
-                    self.field_errors
-                        .get("effective_from")
                         .cloned()
                         .into_iter()
                         .collect(),

@@ -4,9 +4,7 @@
 //! company and works for a person with a role but no desk.
 use crate::{ConsolidationError, MemberMethod, MODULE};
 use bilibi_database::{Db, Error};
-use bilibi_datetime::{Clock, DisplayPolicy};
 use bilibi_finance_ledger::FieldError;
-use bilibi_locale::Locales;
 use bilibi_module_registry::{
     contributions::{Access, CompanyScope, Method, PageWrites, Route, PAGE_WRITES, ROUTES},
     Contribution, Provenance,
@@ -65,8 +63,6 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
-    pub display: Arc<DisplayPolicy>,
-    pub locales: Arc<Locales>,
 }
 
 impl Pages {
@@ -110,16 +106,6 @@ impl Pages {
             .await
             .map_err(contract_error)?;
         Ok(result["result"].clone())
-    }
-
-    /// Today on the reader's clock, for a date field's starting value.
-    async fn today(&self, db: &Db, scope: &Scope) -> Result<String, Error> {
-        let client = db.get().await?;
-        let locale = self.locales.resolve(&**client, scope, None).await?.locale;
-        let display = self.display.display(&**client, scope, None, locale).await?;
-        Ok(Clock::resolve(&display, None, jiff::Timestamp::now())
-            .today
-            .to_string())
     }
 
     /// Whether this person may change groups. The route already proved the
@@ -170,7 +156,6 @@ fn field_name(key: &str) -> &'static str {
         "company_id" => "company_id",
         "method" => "method",
         "share" => "share",
-        "effective_from" => "effective_from",
         "adjustment" => "adjustment",
         "member_id" => "member_id",
         _ => "base",
@@ -228,7 +213,6 @@ struct Draft {
     company_id: String,
     method: String,
     share: String,
-    effective_from: String,
     adjustment: bool,
 }
 
@@ -277,9 +261,6 @@ impl Screen {
         if let Some(value) = posted_text(payload, "member", "share") {
             self.draft.share = value;
         }
-        if let Some(value) = posted_text(payload, "member", "effective_from") {
-            self.draft.effective_from = value;
-        }
         if let Some(value) = posted_text(payload, "member", "adjustment") {
             self.draft.adjustment = value == "true" || value == "on";
         }
@@ -323,6 +304,7 @@ impl Screen {
             .and_then(Value::as_str)
             .ok_or(Error::Invalid)?;
         self.take_draft(payload);
+        self.success.clear();
         self.alert.clear();
         self.field_errors.clear();
         match kind {
@@ -344,7 +326,6 @@ impl Screen {
                 self.draft.company_id.clear();
                 self.draft.method = MemberMethod::Full.as_str().into();
                 self.draft.share = "100".into();
-                self.draft.effective_from = self.pages.today(db, scope).await?;
                 self.draft.adjustment = false;
             }
             "ask_remove_member" => {
@@ -417,7 +398,6 @@ impl Screen {
                     "company_id": self.draft.company_id.parse::<i64>().unwrap_or(0),
                     "method": self.draft.method,
                     "share": share.to_string(),
-                    "effective_from": self.draft.effective_from,
                     "adjustment": self.draft.adjustment,
                 }),
             )
@@ -446,7 +426,6 @@ impl Screen {
         let input = match field {
             "method" => json!({"member_id": member_id, "method": value}),
             "share" => json!({"member_id": member_id, "share": value}),
-            "effective_from" => json!({"member_id": member_id, "effective_from": value}),
             _ => return,
         };
         let key = format!("member-{member_id}-{field}");
@@ -655,12 +634,4 @@ fn alert_html(id: &str, message: &str) -> Result<Html, Error> {
         body: Html::text(message),
         ..bilibi_ui::Alert::default()
     })
-}
-
-/// A date shown the one way every Finance page shows it.
-fn shown_date(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    bilibi_finance_ledger::dates::display_text(text)
 }

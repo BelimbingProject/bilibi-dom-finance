@@ -1,6 +1,6 @@
 //! Consolidation groups, module `finance/consolidation`: a group of companies
-//! reported as one, with each member's ownership share, consolidation method
-//! and effective date, and one member that may be the group's adjustment
+//! reported as one, with each member's ownership share, consolidation method and
+//! one member that may be the group's adjustment
 //! company. The records belong to the tenant, not to one company, because a
 //! group spans several companies of the same tenant.
 //!
@@ -25,7 +25,6 @@ use bilibi_finance_ledger::FieldError;
 use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_tenancy::{PartyProofs, Scope};
 pub use contributions::{CAPABILITIES, MANAGE, VIEW};
-use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -39,8 +38,7 @@ pub const PAGES: &str = web::PAGES;
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
     dependencies: &[
-        "base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale",
-        "base/menu", "base/party_ids", "base/tenancy", "base/ui", "core/company", "finance/ledger",
+        "base/agent_api", "base/authz", "base/database", "base/menu", "base/party_ids", "base/tenancy", "base/ui", "core/company", "finance/ledger",
     ],
     migrations: &[("finance-consolidation-001-groups", include_str!("../migrations/001-groups.sql"))],
     services: &[Service { id: SERVICE, factory: |s| {
@@ -52,8 +50,6 @@ inventory::submit! { Module {
         Ok(consolidation)
     } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
-        display: s.get("base/datetime.display")?,
-        locales: s.get("base/locale.locales")?,
     })))) }],
 } }
 
@@ -162,8 +158,6 @@ pub struct Member {
     pub method: MemberMethod,
     /// A percentage, 0 to 100, written as a decimal string ("100", "37.5").
     pub share: String,
-    /// `YYYY-MM-DD`.
-    pub effective_from: String,
     pub adjustment: bool,
 }
 
@@ -199,7 +193,6 @@ pub struct NewMember {
     pub company_id: i64,
     pub method: MemberMethod,
     pub share: Decimal,
-    pub effective_from: Date,
     pub adjustment: bool,
 }
 
@@ -208,11 +201,5 @@ pub struct NewMember {
 pub struct MemberChange {
     pub method: Option<MemberMethod>,
     pub share: Option<Decimal>,
-    pub effective_from: Option<Date>,
     pub adjustment: Option<bool>,
-}
-
-/// A date as the database stores it.
-pub(crate) fn date_text(date: Date) -> String {
-    date.to_string()
 }
