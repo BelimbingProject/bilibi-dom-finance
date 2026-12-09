@@ -266,14 +266,26 @@ struct ActionsRow {
 
 /// One column's heading for the summary line under the report.
 pub(super) fn columns_note(columns: &[ColumnSpec]) -> String {
-    let actual = columns
-        .iter()
-        .filter(|column| matches!(column, ColumnSpec::Actual(_)))
-        .count();
-    let calculated = columns.len() - actual;
-    match calculated {
-        0 => format!("{actual} ledger columns"),
-        _ => format!("{actual} ledger columns and {calculated} calculated"),
+    let (mut actual, mut budget, mut calculated) = (0, 0, 0);
+    for column in columns {
+        match column {
+            ColumnSpec::Actual(_) => actual += 1,
+            ColumnSpec::Budget(_) => budget += 1,
+            ColumnSpec::Difference(_) | ColumnSpec::Percent(_) | ColumnSpec::Average(_) => {
+                calculated += 1
+            }
+        }
+    }
+    let mut parts = vec![format!("{actual} ledger columns")];
+    if budget > 0 {
+        parts.push(format!("{budget} budget"));
+    }
+    if calculated > 0 {
+        parts.push(format!("{calculated} calculated"));
+    }
+    match parts.pop() {
+        Some(last) if !parts.is_empty() => format!("{} and {last}", parts.join(", ")),
+        last => last.unwrap_or_default(),
     }
 }
 

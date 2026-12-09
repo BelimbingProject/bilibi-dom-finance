@@ -62,6 +62,10 @@ inventory::submit! { Contribution::new(ROUTES, "finance/reports.activity", prove
     method: Method::Get, path: "/finance/reports/accounts/{account_id}", service: "finance/reports.pages",
     operation: "activity", access: Access::Capability(crate::VIEW), framed: true,
 }) }
+inventory::submit! { Contribution::new(ROUTES, "finance/reports.budgets", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+    method: Method::Get, path: "/finance/reports/budgets", service: "finance/reports.pages",
+    operation: "budgets", access: Access::Capability(crate::VIEW), framed: true,
+}) }
 // Menu group (a bookkeeper's section of the Finance menu); its pages sit under it.
 bilibi_menu::contribute!(
     "finance/reports",
@@ -71,6 +75,19 @@ bilibi_menu::contribute!(
         .order(10)
 );
 
+bilibi_menu::contribute!(
+    "finance/reports",
+    bilibi_menu::MenuItem::page(
+        "finance.reports.budgets",
+        "Budgets",
+        "/finance/reports/budgets"
+    )
+    .company_scoped()
+    .icon("gmdi-money-r")
+    .under("finance.group.bookkeeping")
+    .requires(bilibi_menu::Requirement::Capability(crate::VIEW))
+    .order(7)
+);
 bilibi_menu::contribute!(
     "finance/reports",
     bilibi_menu::MenuItem::page("finance.reports", "Reports", "/finance/reports")
@@ -119,6 +136,10 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::DO
     path: "/finance/reports/export", service: "finance/reports.export-downloads", operation: "export", access: Access::Capability(crate::VIEW),
 }) }
 
+inventory::submit! { Contribution::new(bilibi_module_registry::contributions::DOWNLOADS, "finance/reports.budget-template", provenance!(), &bilibi_module_registry::contributions::Download {
+    path: "/finance/reports/budgets/{fiscal_year_id}/template.csv", service: "finance/reports.export-downloads", operation: "budget-template", access: Access::Capability(crate::VIEW),
+}) }
+
 // Bilimbi Reports.Web.AuditorPackController: every click reauthorizes the artifact.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::DOWNLOADS, "finance/reports.auditor-pack", provenance!(), &bilibi_module_registry::contributions::Download {
     path: "/finance/reports/auditor-packs/{artifact_id}", service: "finance/reports.downloads",
@@ -127,7 +148,15 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::DO
 
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/reports.pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
     service: "finance/reports.pages",
-    contracts: &[("confirm_issue_snapshot", "finance.reports.issue"), ("save_layout", "finance.reports.comparative_layout.save")],
+    contracts: &[
+        ("confirm_issue_snapshot", "finance.reports.issue"),
+        ("save_layout", "finance.reports.comparative_layout.save"),
+        ("submit_line", "finance.reports.budget.line.save"),
+        ("submit_phases", "finance.reports.budget.line.save"),
+        ("save_annual", "finance.reports.budget.line.save"),
+        ("confirm_remove", "finance.reports.budget.line.remove"),
+        ("import_budget", "finance.reports.budget.import"),
+    ],
     pending: bilibi_module_registry::contributions::Pending::Temporary { events: &["export_auditor_pack"], reason: "The auditor pack is a generated zip stored through Artifacts, outside one operation input.", issue: "https://github.com/BelimbingProject/bilibi/issues/1011" },
 }) }
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/reports.control-pages", bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
