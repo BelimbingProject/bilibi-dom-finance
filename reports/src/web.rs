@@ -564,6 +564,11 @@ impl State {
         let mut export_query = self.query.clone();
         export_query.insert("from".into(), self.filter.period.from.to_string());
         export_query.insert("to".into(), self.filter.period.to.to_string());
+        if self.view() == "consolidated" {
+            if let Some(group) = self.consolidated.as_ref().and_then(|view| view.group) {
+                export_query.insert("group".into(), group.to_string());
+            }
+        }
         if let Some(header) = report.and_then(figures::Report::header) {
             export_query.insert("through".into(), header.through_entry_number.to_string());
         }
@@ -611,6 +616,7 @@ impl State {
                     if let Some(focus) = view.focus()? {
                         after.push(focus);
                     }
+                    after.push(consolidated::live_note()?);
                     if let Some(empty) = view.empty()? {
                         after.push(empty);
                         after.push(consolidated::go_to_groups()?);

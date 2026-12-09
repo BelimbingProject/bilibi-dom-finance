@@ -282,6 +282,18 @@ impl Reports {
         }
 
         let member_mode = request.columns.is_empty() || request.member_window.is_some();
+        if request.member_window.is_some()
+            && (!request.columns.is_empty() || request.layout.is_some())
+        {
+            let field = match request.report {
+                ComparativeKind::ProfitAndLoss => "member_from",
+                ComparativeKind::BalanceSheet => "member_to",
+            };
+            return Err(refused(
+                field,
+                "Give either a column layout or a member window, not both.",
+            ));
+        }
         let resolved: Option<Resolved> = if member_mode {
             None
         } else {
@@ -367,7 +379,11 @@ impl Reports {
             associates,
             member_window,
             report: request.report,
-            layout: request.layout.clone(),
+            layout: if member_mode {
+                None
+            } else {
+                request.layout.clone()
+            },
         });
         let note = header
             .consolidation

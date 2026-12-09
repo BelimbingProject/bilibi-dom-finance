@@ -96,7 +96,11 @@ impl View {
             .await
         {
             Ok(value) => (groups(&value), false),
-            Err(_) => (Vec::new(), true),
+            Err(
+                bilibi_agent_api::Error::Forbidden
+                | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::Unauthorized),
+            ) => (Vec::new(), true),
+            Err(_) => return Err(Error::Internal),
         };
         let group = query
             .get("group")
@@ -265,6 +269,16 @@ impl View {
             ..Button::default()
         })?);
         Ok(Some(chip))
+    }
+
+    /// The one-line note on what live updates cover in this view.
+    pub(super) fn live_note() -> Result<Html> {
+        render(Alert {
+            id: "consolidated-live-note",
+            kind: StatusKind::Info,
+            class: "mb-3",
+            body: Html::text("Figures from other member companies update when you reload."),
+        })
     }
 
     /// The empty state when the tenant has no group yet (or none is readable).
