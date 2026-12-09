@@ -568,19 +568,19 @@ impl Downloads {
             .unwrap_or(crate::ComparativeKind::ProfitAndLoss);
         let members =
             query.get("members").is_some_and(|v| v == "1") || query.get("columns").is_none();
-        let (columns, layout, member_window) = if members {
-            let from = query.get("member_from").and_then(|s| s.parse().ok());
-            let to = query.get("member_to").and_then(|s| s.parse().ok());
-            let window = match (report, from, to) {
-                (crate::ComparativeKind::ProfitAndLoss, Some(from), Some(to)) => {
-                    Some(crate::Column::Period { from, to })
-                }
-                (crate::ComparativeKind::BalanceSheet, _, Some(as_of)) => {
-                    Some(crate::Column::AsOf { as_of })
-                }
-                _ => None,
-            };
-            (Vec::new(), None, window)
+        let member_from = query.get("member_from").and_then(|s| s.parse().ok());
+        let member_to = query.get("member_to").and_then(|s| s.parse().ok());
+        let member_window = match (report, member_from, member_to) {
+            (crate::ComparativeKind::ProfitAndLoss, Some(from), Some(to)) => {
+                Some(crate::Column::Period { from, to })
+            }
+            (crate::ComparativeKind::BalanceSheet, _, Some(as_of)) => {
+                Some(crate::Column::AsOf { as_of })
+            }
+            _ => None,
+        };
+        let (columns, layout) = if members {
+            (Vec::new(), None)
         } else {
             let layouts = self
                 .reports
@@ -588,8 +588,12 @@ impl Downloads {
                 .await
                 .map_err(download_error)?;
             let token = query.get("columns").map(String::as_str).unwrap_or("");
-            let layout = crate::comparatives::resolve_layout(&layouts, report, token);
-            (layout.columns.clone(), Some(layout.name.clone()), None)
+            if crate::comparatives::is_layout(&layouts, report, token) {
+                let layout = crate::comparatives::resolve_layout(&layouts, report, token);
+                (layout.columns.clone(), Some(layout.name.clone()))
+            } else {
+                (Vec::new(), None)
+            }
         };
         let request = crate::ConsolidatedRequest {
             group_id: group,

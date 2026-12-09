@@ -423,6 +423,19 @@ pub fn resolve_layout(
     default_layout(report)
 }
 
+/// Whether a token names a layout that belongs to the report.
+pub fn is_layout(layouts: &[ComparativeLayout], report: ComparativeKind, token: &str) -> bool {
+    if let Some(name) = token.strip_prefix("saved:") {
+        layouts
+            .iter()
+            .any(|layout| layout.name == name && layout.report == report)
+    } else if let Some(name) = token.strip_prefix("pattern:") {
+        pattern(report, name).is_some()
+    } else {
+        false
+    }
+}
+
 fn invalid(field: &'static str, message: impl Into<String>) -> ReportsError {
     ReportsError::Ledger(LedgerError::Invalid(vec![FieldError::new(field, message)]))
 }

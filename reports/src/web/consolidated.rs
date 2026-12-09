@@ -109,15 +109,8 @@ impl View {
             Some(token) if !members => token.clone(),
             _ => MEMBERS.to_owned(),
         };
-        let token = if token == MEMBERS
-            || token
-                .strip_prefix("pattern:")
-                .is_some_and(|name| patterns(report).iter().any(|(token, _)| token == &name))
-            || token.strip_prefix("saved:").is_some_and(|name| {
-                layouts
-                    .iter()
-                    .any(|layout| layout.name == name && layout.report == report)
-            }) {
+        let token = if token == MEMBERS || crate::comparatives::is_layout(&layouts, report, &token)
+        {
             token
         } else {
             MEMBERS.to_owned()
@@ -300,8 +293,7 @@ pub(super) fn note(note: &ConsolidationNote) -> Result<Html> {
             .map(|associate| {
                 format!(
                     "{} (equity accounted at {}%)",
-                    associate.company_name,
-                    associate.share.trim_end_matches('0').trim_end_matches('.')
+                    associate.company_name, associate.share
                 )
             })
             .collect();

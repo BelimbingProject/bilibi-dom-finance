@@ -416,9 +416,10 @@ pub struct Row {
     pub active: bool,
     pub amounts: Vec<Money>,
     /// A consolidated report: each column's account in that column's own
-    /// company, so a member cell drills into the right chart. Absent otherwise.
+    /// company (absent when that company has no such account), so a member
+    /// cell drills into the right chart. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub member_accounts: Option<Vec<i64>>,
+    pub member_accounts: Option<Vec<Option<i64>>>,
 }
 /// A configured section's rows and totals; `name` is `None` for the accounts
 /// no section covers, listed after the named sections.

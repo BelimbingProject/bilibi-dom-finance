@@ -367,7 +367,7 @@ fn sections(
                     continue;
                 }
                 let mut q = HashMap::from([("through".into(), h.through_entry_number.to_string())]);
-                let mut account = a.account_id;
+                let mut account = Some(a.account_id);
                 match h.columns[i] {
                     Column::Calculated(_) | Column::Budget { .. } => {}
                     Column::Member { company_id, .. } => {
@@ -376,7 +376,7 @@ fn sections(
                             .as_ref()
                             .and_then(|ids| ids.get(i))
                             .copied()
-                            .unwrap_or(a.account_id);
+                            .flatten();
                         q.insert("company".into(), company_id.to_string());
                         // Entry numbers count per company: the member's own pin,
                         // never the arranging company's.
@@ -455,19 +455,23 @@ fn sections(
                         }
                     }
                 }
-                let link = render(RecordLink {
-                    workspace: framed,
-                    kind: "finance/ledger",
-                    record_id: &account.to_string(),
-                    href: &params::address(&format!("{PATH}/accounts/{account}"), &q),
-                    class: "tabular-nums text-link hover:underline",
-                    body: text(
-                        &format!("{dom_id}-{i}"),
-                        &amount(*value, h.minor_units),
-                        false,
-                    )?,
-                })?;
-                row = row.slot(&format!("v{i}"), link);
+                let body = text(
+                    &format!("{dom_id}-{i}"),
+                    &amount(*value, h.minor_units),
+                    false,
+                )?;
+                let cell = match account {
+                    Some(account) => render(RecordLink {
+                        workspace: framed,
+                        kind: "finance/ledger",
+                        record_id: &account.to_string(),
+                        href: &params::address(&format!("{PATH}/accounts/{account}"), &q),
+                        class: "tabular-nums text-link hover:underline",
+                        body,
+                    })?,
+                    None => body,
+                };
+                row = row.slot(&format!("v{i}"), cell);
             }
             rows.push(row);
         }
@@ -589,6 +593,7 @@ pub(super) fn statement(
         // A breakdown has a column per value and a comparative layout its own
         // column set, so each arrangement is its own.
         let own = h.comparative.is_some()
+            || h.consolidation.is_some()
             || h.dimensions
                 .as_ref()
                 .is_some_and(|note| !note.columns.is_empty());

@@ -207,14 +207,14 @@ fn attach_member_accounts(groups: &mut [Group], merged: &Merged, note: &Consolid
     for group in groups {
         for section in &mut group.sections {
             for row in &mut section.rows {
-                let mut ids = vec![row.account_id; note.members.len() + 1];
+                let mut ids = vec![None; note.members.len() + 1];
                 for (index, member) in note.members.iter().enumerate() {
                     if let Some(id) = merged
                         .codes
                         .get(&member.company_id)
                         .and_then(|codes| codes.get(&row.code))
                     {
-                        ids[index] = *id;
+                        ids[index] = Some(*id);
                     }
                 }
                 row.member_accounts = Some(ids);

@@ -197,6 +197,9 @@ impl State {
             .map_or("overview", |(id, _)| *id)
     }
     fn pinned(&self) -> Option<i64> {
+        if self.view() == "consolidated" {
+            return None;
+        }
         params::positive_id(self.query.get("through").map(String::as_str))
     }
 
