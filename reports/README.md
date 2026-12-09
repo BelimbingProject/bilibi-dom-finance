@@ -142,7 +142,7 @@ A formula is account codes or ranges joined by `+` and `-` with a space on each 
 
 Formats are `percent` (a share of a whole, shown with a percent sign), `ratio` (two decimal places), `days` (whole calendar days) and `per_share` (the book's money per share, for EPS). A `days` ratio is multiplied by the calendar days the column covers: a month's own length for a one-month column, or the fiscal year to date for a `ytd` column. A balance sheet column's movement covers the months its `period` names (June's column divides June's balance by June's movement), while its balance stays as of the end. Months and days come from the calendar, never a fixed 30 or 365.
 
-Calculated columns never do amount arithmetic on a ratio. An average column recomputes the ratio from its source column's movements (and days) divided by the months, with balances and shares as they are, so GP % does not shrink and EPS becomes a month's average; an average of a difference or percent column shows `n/a`. A difference or percent column shows left less right in the ratio's own unit.
+Calculated columns never do amount arithmetic on a ratio. An average column divides the source column's numerator and denominator by the same months, so it shows the source's ratio (GP %, days and EPS alike) whatever the months; an average of a difference or percent column shows `n/a`. A difference or percent column shows left less right in the ratio's own unit.
 
 EPS divides net income by the shares outstanding at the column's end. The shares come from the company's dated share counts (`finance.reports.share_counts`): the latest count on or before that date is used, so a share issue changes the ratio from its date, not the whole year. A ratio with no share count in effect shows `n/a`.
 

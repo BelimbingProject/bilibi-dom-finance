@@ -214,6 +214,15 @@ impl Formula {
 
 impl Term {
     fn parse(sign: i8, word: &str) -> std::result::Result<Self, String> {
+        const UNSPACED: &str = "Put a space on each side of + and -.";
+        let signs = ['+', '-'];
+        if word.contains(' ')
+            && word
+                .split(' ')
+                .any(|part| part.starts_with(signs) || part.ends_with(signs))
+        {
+            return Err(UNSPACED.into());
+        }
         let (basis, word) = match word.split_once(':') {
             Some(("flow", tail)) => (Some(Basis::Flow), tail.trim()),
             Some(("balance", tail)) => (Some(Basis::Balance), tail.trim()),
@@ -227,6 +236,9 @@ impl Term {
         let atom = match word.split_once("..") {
             Some((from, to)) => {
                 let (from, to) = (from.trim(), to.trim());
+                if to.contains("..") {
+                    return Err(format!("A range has one “..”. {UNSPACED}"));
+                }
                 if from.is_empty() || to.is_empty() {
                     return Err("A range needs a first and a last account code.".into());
                 }

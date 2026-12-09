@@ -326,7 +326,7 @@ async fn main() -> Outcome<()> {
     same(&eps[0], "8.00"); // 8,000 / 1,000 shares
     same(&eps[1], "3.00"); // 6,000 / 2,000 shares from 15 February
     same(&eps[2], "7.00"); // 14,000 / 2,000
-    same(&eps[6], "3.50"); // 14,000 / 2 months / 2,000
+    same(&eps[6], "7.00"); // an average keeps the ratio
 
     println!("== 5. The balance-sheet ratios, from calendar days in the period");
     let read = read_op(
@@ -415,6 +415,23 @@ async fn main() -> Outcome<()> {
     )
     .await;
     assert!(answer.is_err(), "a trailing sign must be refused");
+    for formula in [
+        "40101000..40301000 -40501000..59991000",
+        "40101000..40301000- 40501000..59991000",
+        "40101000..40301000-40501000..59991000",
+    ] {
+        let bad = json!([{"name":"Broken","report":"profit_and_loss","format":"percent",
+            "numerator":formula,"denominator":"40101000..40301000"}]);
+        let answer = commit_write_operation(
+            db,
+            services,
+            &person,
+            RATIOS_SET,
+            &json!({"company_id": COMPANY, "ratios": bad}),
+        )
+        .await;
+        assert!(answer.is_err(), "{formula} must be refused");
+    }
 
     println!("== 8. The mounted settings page shows the rows for mouse and touch");
     let pages = services.get::<PageService<Scope, Error>>("finance/reports.section-pages")?;
@@ -460,6 +477,34 @@ async fn main() -> Outcome<()> {
         })
         .await?;
     assert!(added.html.contains("report-ratios-form"), "{}", added.html);
+    page.update(LiveRequest {
+        db,
+        scope: &person,
+        credential: &token,
+        input: LiveInput::Event(&json!({"type": "share_add"})),
+    })
+    .await?;
+    page.update(LiveRequest {
+        db,
+        scope: &person,
+        credential: &token,
+        input: LiveInput::Event(&json!({"type": "ratio_remove", "index": "9"})),
+    })
+    .await?;
+    let saved = page
+        .update(LiveRequest {
+            db,
+            scope: &person,
+            credential: &token,
+            input: LiveInput::Event(&json!({"type": "save_ratios"})),
+        })
+        .await?;
+    assert!(saved.html.contains("Ratio rows saved."), "{}", saved.html);
+    assert!(
+        saved.html.contains("report-share-2-from"),
+        "saving ratios keeps the unsaved share count: {}",
+        saved.html
+    );
 
     println!("Ratio walkthrough proof passed.");
     if std::env::args().any(|arg| arg == "serve") {

@@ -236,7 +236,18 @@ impl View {
     ) -> Result<Option<(StatusKind, String)>> {
         match pages.contracts.submit(db, call, input).await {
             Ok(_) => {
-                self.load(db, pages, call.scope).await?;
+                let mut stored = Self::empty();
+                stored.load(db, pages, call.scope).await?;
+                if field == "ratios" {
+                    self.rows = stored.rows;
+                    self.keys = stored.keys;
+                    self.next_key = stored.next_key;
+                } else {
+                    self.shares = stored.shares;
+                    self.share_keys = stored.share_keys;
+                    self.next_share = stored.next_share;
+                }
+                self.errors.clear();
                 Ok(Some((StatusKind::Success, saved.into())))
             }
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
