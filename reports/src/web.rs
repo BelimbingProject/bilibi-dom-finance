@@ -5,6 +5,7 @@ mod activity;
 mod budgets;
 mod classifications;
 mod comparatives;
+mod consolidated;
 mod figures;
 mod header;
 mod ratios;
@@ -42,7 +43,7 @@ use std::{
 };
 use tokio::{sync::broadcast, task::JoinHandle};
 
-const VIEWS: [(&str, &str); 7] = [
+const VIEWS: [(&str, &str); 8] = [
     ("overview", "Overview"),
     ("profit-and-loss", "Profit and loss"),
     ("balance-sheet", "Balance sheet"),
@@ -50,6 +51,7 @@ const VIEWS: [(&str, &str); 7] = [
     ("cash-flow", "Cash flow"),
     ("changes-in-equity", "Changes in equity"),
     ("comparatives", "Comparatives"),
+    ("consolidated", "Consolidated"),
 ];
 const PATH: &str = "/finance/reports";
 
@@ -60,6 +62,7 @@ pub(crate) struct Pages {
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    pub parties: Arc<bilibi_tenancy::PartyProofs>,
 }
 
 struct State {
@@ -99,6 +102,11 @@ struct State {
     issue_confirm: Option<(i64, String)>,
     /// The Comparatives view's column layout, when it is shown.
     comparatives: Option<comparatives::View>,
+    /// The Consolidated view's group and column controls, when it is shown.
+    consolidated: Option<consolidated::View>,
+    /// The company an account-entries drill shows when it is not the session's
+    /// current company: named, and its entries do not open.
+    cross_company: Option<String>,
     flash: Option<(StatusKind, String)>,
 }
 
@@ -118,10 +126,19 @@ impl State {
             "activity" => true,
             _ => return Err(Error::NotFound),
         };
-        let display = pages.display(request.db, scope).await?;
+        let target = if activity {
+            drill_company(request.query)
+        } else {
+            None
+        };
+        let company = match target {
+            Some(target) => target,
+            None => company(scope)?,
+        };
+        let display = pages.display(request.db, scope, company).await?;
         let clock = display.clock(None, Timestamp::now());
         let years = pages
-            .financial_years(request.db, scope, clock.today)
+            .financial_years(request.db, scope, clock.today, company)
             .await?;
         let spec = ListSpec {
             omit_defaults: true,
@@ -165,6 +182,8 @@ impl State {
             displayed_fingerprint: None,
             issue_confirm: None,
             comparatives: None,
+            consolidated: None,
+            cross_company: None,
             flash: None,
         };
         state.canonicalize();
@@ -207,6 +226,9 @@ impl State {
             if self.query.get("closing").is_some_and(|v| v == "excluded") {
                 query.insert("closing".into(), "excluded".into());
             }
+            if let Some(company) = drill_company(&self.query) {
+                query.insert("company".into(), company.to_string());
+            }
             DimensionControls::keep_drill_keys(&self.query, &mut query);
             self.drill = DimensionControls::drill_slices(&query);
         } else {
@@ -214,6 +236,19 @@ impl State {
             query.insert("view".into(), self.view().into());
             if self.view() == "comparatives" {
                 for key in ["report", "columns"] {
+                    if let Some(value) = self.query.get(key) {
+                        query.insert(key.into(), value.clone());
+                    }
+                }
+            } else if self.view() == "consolidated" {
+                for key in [
+                    "report",
+                    "group",
+                    "columns",
+                    "members",
+                    "member_from",
+                    "member_to",
+                ] {
                     if let Some(value) = self.query.get(key) {
                         query.insert(key.into(), value.clone());
                     }
@@ -255,6 +290,23 @@ impl State {
             self.displayed_fingerprint = loaded_fingerprint;
             return Ok(());
         }
+        if !self.activity && self.view() == "consolidated" {
+            let result = self.load_consolidated(db, scope, company, through).await;
+            self.loaded = Some(result);
+            self.displayed_fingerprint = loaded_fingerprint;
+            return Ok(());
+        }
+        let activity_company = if self.activity {
+            Some(drill_company(&self.query).unwrap_or(company))
+        } else {
+            None
+        };
+        self.cross_company = match activity_company {
+            Some(target) if Some(target) != scope.current_company().map(|c| c.get()) => {
+                self.pages.company_name(db, scope, target).await.ok()
+            }
+            _ => None,
+        };
         self.loaded = Some(if self.activity {
             let date = |k: &str| self.query.get(k).and_then(|v| v.parse().ok());
             let query = ActivityQuery {
@@ -270,7 +322,7 @@ impl State {
             };
             match self.account_id {
                 Some(id) => match reports
-                    .account_activity(db, scope, company, id, &query)
+                    .account_activity(db, scope, activity_company.unwrap_or(company), id, &query)
                     .await
                 {
                     Ok(activity) => {
@@ -381,6 +433,13 @@ impl State {
         {
             return Ok(());
         }
+        if self.view() == "consolidated"
+            && self
+                .handle_consolidated_event(db, scope, kind, value)
+                .await?
+        {
+            return Ok(());
+        }
         if kind == "dimensions" {
             return self.handle_dimensions_event(db, scope, value).await;
         }
@@ -474,13 +533,14 @@ impl State {
     }
 
     async fn reclock(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.display = self.pages.display(db, scope).await?;
+        let company = drill_company(&self.query).unwrap_or(company(scope)?);
+        self.display = self.pages.display(db, scope, company).await?;
         self.clock = self
             .display
             .clock(self.browser_zone.as_deref(), Timestamp::now());
         self.years = self
             .pages
-            .financial_years(db, scope, self.clock.today)
+            .financial_years(db, scope, self.clock.today, company)
             .await?;
         self.filter = self.filter.clone().financial_years(self.years);
         Ok(())
@@ -512,7 +572,7 @@ impl State {
             &export_query,
             self.auditor_pack.as_deref(),
             self.can_issue
-                && self.view() != "comparatives"
+                && !matches!(self.view(), "comparatives" | "consolidated")
                 && !(self.view() == "profit-and-loss" && self.dims.is_active()),
         )?);
         if !self.activity {
@@ -542,12 +602,35 @@ impl State {
                     }
                 }
             }
+            if self.view() == "consolidated" {
+                if let Some(view) = &self.consolidated {
+                    after.push(view.tabs(&self.query)?);
+                    after.push(view.toolbar()?);
+                    if let Some(empty) = view.empty()? {
+                        after.push(empty);
+                        after.push(consolidated::go_to_groups()?);
+                    }
+                }
+            }
         }
         if let Some(Err(error)) = &self.loaded {
-            let comparative = !self.activity && self.view() == "comparatives";
-            after.push(header::refusal(error, self.activity, comparative)?);
+            // Without a group the empty state below already says what to do.
+            let explained = self.view() == "consolidated"
+                && self
+                    .consolidated
+                    .as_ref()
+                    .is_some_and(|view| view.groups.is_empty());
+            if !explained {
+                let comparative = !self.activity && self.view() == "comparatives";
+                after.push(header::refusal(error, self.activity, comparative)?);
+            }
         }
         if let Some(Ok(report)) = &self.loaded {
+            if let Some(note) =
+                consolidated::header_of(report).and_then(|h| h.consolidation.as_ref())
+            {
+                after.push(consolidated::note(note)?);
+            }
             after.extend(report.render(
                 &mut self.columns,
                 &self.list,
@@ -555,6 +638,7 @@ impl State {
                 &self.display,
                 &self.names,
                 self.framed,
+                self.cross_company.as_deref(),
             )?);
         }
         if let Some(dialog) = self.issue_confirm_dialog()? {
@@ -593,7 +677,7 @@ impl State {
             } else {
                 Some(Html::render(&self.filter).map_err(|_| Error::Internal)?)
             },
-            compare: if self.activity || self.view() == "comparatives" {
+            compare: if self.activity || matches!(self.view(), "comparatives" | "consolidated") {
                 None
             } else {
                 let selected = self
@@ -617,8 +701,15 @@ impl State {
                 query.remove(key);
             }
         }
-        if view != "comparatives" {
-            for key in ["report", "columns"] {
+        if !matches!(view, "comparatives" | "consolidated") {
+            for key in [
+                "report",
+                "columns",
+                "group",
+                "members",
+                "member_from",
+                "member_to",
+            ] {
                 query.remove(key);
             }
         }
@@ -632,12 +723,28 @@ impl Pages {
         db: &mut bilibi_database::Db,
         scope: &Scope,
         today: jiff::civil::Date,
+        company: i64,
     ) -> Result<Option<FinancialYears>> {
-        activity::financial_years(self, db, scope, today).await
+        activity::financial_years(self, db, scope, today, company).await
     }
 
-    async fn display(&self, db: &Db, scope: &Scope) -> Result<DisplayContext> {
-        activity::display(self, db, scope).await
+    async fn display(&self, db: &Db, scope: &Scope, company: i64) -> Result<DisplayContext> {
+        activity::display(self, db, scope, company).await
+    }
+
+    /// One company's name, for a drill that leaves the session's company.
+    async fn company_name(&self, db: &Db, scope: &Scope, company: i64) -> Result<String> {
+        let client = db.get().await?;
+        Ok(self
+            .parties
+            .reachable_organisations(&**client, scope)
+            .await?
+            .into_iter()
+            .find(|organisation| organisation.id.get() == company)
+            .map_or_else(
+                || format!("Company {company}"),
+                |organisation| organisation.name,
+            ))
     }
 }
 
@@ -801,4 +908,13 @@ impl State {
             Err(error) => Err(error),
         }
     }
+}
+
+/// The company an account-entries drill names, when it is not the session's
+/// current company (the consolidated report's member column).
+fn drill_company(query: &HashMap<String, String>) -> Option<i64> {
+    query
+        .get("company")
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|id| *id > 0)
 }

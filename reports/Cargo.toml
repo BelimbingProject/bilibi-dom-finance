@@ -44,3 +44,4 @@ bilibi-finance-payroll = { path = "../payroll" }
 bilibi-finance-sst = { path = "../sst" }
 bilibi-finance-fixed-assets = { path = "../fixed_assets" }
 bilibi-finance-revaluation = { path = "../revaluation" }
+bilibi-finance-consolidation = { path = "../consolidation" }

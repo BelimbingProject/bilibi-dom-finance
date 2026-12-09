@@ -52,6 +52,9 @@ impl Sheet {
             .collect();
         let split = h.dimensions.as_ref().is_some_and(|d| !d.columns.is_empty());
         headers.extend(h.columns.iter().enumerate().map(|(index, c)| {
+            if h.consolidation.as_ref().and_then(|note| note.group_total) == Some(index) {
+                return "Group total".to_owned();
+            }
             if let Some(label) = h
                 .comparative
                 .as_ref()
@@ -78,6 +81,24 @@ impl Sheet {
                 ),
                 Column::AsOf { as_of } => {
                     format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
+                }
+                Column::Member {
+                    company_id,
+                    adjustment,
+                } => {
+                    let name = h
+                        .consolidation
+                        .as_ref()
+                        .and_then(|note| note.members.iter().find(|m| m.company_id == *company_id))
+                        .map_or_else(
+                            || format!("Company {company_id}"),
+                            |m| m.company_name.clone(),
+                        );
+                    if *adjustment {
+                        format!("{name} (adjustment)")
+                    } else {
+                        name
+                    }
                 }
                 Column::Calculated(calculated) => calculated.label(),
                 Column::Budget { from, to } => format!(
@@ -290,6 +311,54 @@ fn download_error(error: crate::ReportsError) -> Error {
     }
 }
 
+/// One comparative or consolidated statement as a sheet: every column the
+/// report has, headings included.
+fn statement_sheet(
+    title: &str,
+    statement: crate::ComparativeStatement,
+    display: &DisplayContext,
+) -> Sheet {
+    let (kind, header) = match &statement {
+        crate::ComparativeStatement::Profit(r) => ("Profit and loss", &r.header),
+        crate::ComparativeStatement::Balance(r) => ("Balance sheet", &r.header),
+    };
+    let mut sheet = Sheet::new(&format!("{kind} · {title}"), header, display);
+    match statement {
+        crate::ComparativeStatement::Profit(r) => {
+            sheet.groups(&r.groups, &r.header);
+            sheet.line("Net income", &r.net_income, &r.header);
+        }
+        crate::ComparativeStatement::Balance(r) => {
+            for group in &r.groups {
+                sheet.sections(&group.sections, &r.header);
+                if group.account_type == bilibi_finance_ledger::AccountType::Equity {
+                    sheet.line_optional(
+                        "Current year earnings",
+                        &r.current_year_earnings,
+                        &r.header,
+                    );
+                    sheet.line_optional(
+                        "Earlier years' earnings, not yet closed",
+                        &r.earlier_years_earnings,
+                        &r.header,
+                    );
+                }
+                sheet.line(
+                    &format!("Total {}", type_label(group.account_type)),
+                    &group.totals,
+                    &r.header,
+                );
+            }
+            sheet.line(
+                "Total liabilities and equity",
+                &r.total_liabilities_and_equity,
+                &r.header,
+            );
+        }
+    }
+    sheet
+}
+
 impl Downloads {
     /// The trial balance as of `to`, narrowed and split by dimension as the
     /// address says, at the page's entry cutoff.
@@ -476,6 +545,74 @@ impl Downloads {
         Ok(sheet)
     }
 
+    /// The consolidated profit and loss or balance sheet of the address's
+    /// group: its member columns, or the layout's group columns.
+    #[allow(clippy::too_many_arguments)]
+    async fn consolidated_sheet(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+        company: i64,
+        display: &DisplayContext,
+        anchor: jiff::civil::Date,
+    ) -> Result<Sheet, Error> {
+        let group = query
+            .get("group")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+            .ok_or(Error::Invalid)?;
+        let report = query
+            .get("report")
+            .and_then(|text| crate::ComparativeKind::parse(text))
+            .unwrap_or(crate::ComparativeKind::ProfitAndLoss);
+        let members =
+            query.get("members").is_some_and(|v| v == "1") || query.get("columns").is_none();
+        let (columns, layout, member_window) = if members {
+            let from = query.get("member_from").and_then(|s| s.parse().ok());
+            let to = query.get("member_to").and_then(|s| s.parse().ok());
+            let window = match (report, from, to) {
+                (crate::ComparativeKind::ProfitAndLoss, Some(from), Some(to)) => {
+                    Some(crate::Column::Period { from, to })
+                }
+                (crate::ComparativeKind::BalanceSheet, _, Some(as_of)) => {
+                    Some(crate::Column::AsOf { as_of })
+                }
+                _ => None,
+            };
+            (Vec::new(), None, window)
+        } else {
+            let layouts = self
+                .reports
+                .saved_layouts(db, scope, company)
+                .await
+                .map_err(download_error)?;
+            let token = query.get("columns").map(String::as_str).unwrap_or("");
+            let layout = crate::comparatives::resolve_layout(&layouts, report, token);
+            (layout.columns.clone(), Some(layout.name.clone()), None)
+        };
+        let request = crate::ConsolidatedRequest {
+            group_id: group,
+            company_id: company,
+            report,
+            anchor,
+            columns,
+            layout,
+            member_window,
+        };
+        let statement = self
+            .reports
+            .consolidated(db, scope, &request)
+            .await
+            .map_err(download_error)?;
+        let title = query
+            .get("columns")
+            .cloned()
+            .or_else(|| member_window.map(|_| "Members".to_owned()))
+            .unwrap_or_else(|| "Group".to_owned());
+        Ok(statement_sheet(&title, statement, display))
+    }
+
     async fn sheet(
         &self,
         db: &Db,
@@ -523,6 +660,11 @@ impl Downloads {
         if view == "comparatives" {
             return self
                 .comparative_sheet(db, scope, query, company, &display, period.to)
+                .await;
+        }
+        if view == "consolidated" {
+            return self
+                .consolidated_sheet(db, scope, query, company, &display, period.to)
                 .await;
         }
         match view {

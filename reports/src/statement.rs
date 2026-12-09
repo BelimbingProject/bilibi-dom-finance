@@ -237,6 +237,7 @@ fn row(account: &Account, columns: &[Column], side: AccountType) -> Row {
             .iter()
             .map(|totals| natural(side, totals.get(&account.id).copied().unwrap_or_default()))
             .collect(),
+        member_accounts: None,
     }
 }
 

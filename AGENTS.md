@@ -254,6 +254,12 @@ they govern this code and are not copied here.
   the ranges to its own chart, and EPS reads the dated share counts
   (`finance.reports.share_counts`), never a hard-coded share number, days in
   a month or a year.
+- Read a consolidation group's figures through `Reports::consolidated`
+  (`reports/src/consolidated.rs`), never by adding member companies' totals in
+  a page or another module: it sums the full members by account code, marks
+  the adjustment company, applies a layout to the group total and names each
+  member's account for a cell's drill-down (`Row::member_accounts`). An
+  associate is never summed line by line.
 - Show a profit and loss, balance sheet, cash position, overview or a
   figure's entries through `Reports` (`reports/src/lib.rs`), never by
   arranging `account_totals` yourself: the facade reads every column at one

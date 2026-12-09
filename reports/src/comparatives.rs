@@ -306,7 +306,7 @@ fn parse_period(text: &str) -> Option<Months> {
 
 /// One slot of the resolved layout: an actual or budget column, or a
 /// calculation over the columns before it.
-enum Slot {
+pub(crate) enum Slot {
     Actual(TotalsQuery, Column),
     Budget {
         fiscal_year_id: i64,
@@ -350,17 +350,17 @@ fn rounded(amount: Decimal, places: u8) -> Money {
     }
 }
 
-struct Resolved {
-    slots: Vec<Slot>,
+pub(crate) struct Resolved {
+    pub(crate) slots: Vec<Slot>,
     /// Each slot as a ratio reads it: a column's window and days, or the
     /// calculation over the columns before it.
     ratio_slots: Vec<ratios::RatioSlot>,
     /// A balance sheet's current-year earnings window per actual column.
-    earnings: Vec<TotalsQuery>,
+    pub(crate) earnings: Vec<TotalsQuery>,
 }
 
 impl Resolved {
-    fn windows(&self) -> Vec<TotalsQuery> {
+    pub(crate) fn windows(&self) -> Vec<TotalsQuery> {
         self.slots
             .iter()
             .filter_map(|slot| match slot {
@@ -384,7 +384,7 @@ impl Resolved {
             })
             .collect()
     }
-    fn extend(&self, values: &[Money], units: MinorUnits) -> Vec<Money> {
+    pub(crate) fn extend(&self, values: &[Money], units: MinorUnits) -> Vec<Money> {
         let mut full: Vec<Money> = Vec::with_capacity(self.slots.len());
         let mut given = values.iter();
         for slot in &self.slots {
@@ -444,7 +444,7 @@ fn month_of(year: &FiscalYear, date: Date) -> u8 {
     months.clamp(1, i32::from(MAX_MONTHS)) as u8
 }
 
-fn resolve(years: &[FiscalYear], request: &ComparativeRequest) -> Result<Resolved> {
+pub(crate) fn resolve(years: &[FiscalYear], request: &ComparativeRequest) -> Result<Resolved> {
     columns_refused(request.report, &request.columns)
         .map_err(|message| invalid("columns", message))?;
     let mut sorted: Vec<&FiscalYear> = years.iter().collect();
@@ -622,7 +622,10 @@ fn resolve(years: &[FiscalYear], request: &ComparativeRequest) -> Result<Resolve
 
 /// The header columns of a comparative layout and their headings: each
 /// actual column's dates and each calculated column's name.
-fn display_columns(columns: &[ColumnSpec], resolved: &Resolved) -> (Vec<Column>, Vec<String>) {
+pub(crate) fn display_columns(
+    columns: &[ColumnSpec],
+    resolved: &Resolved,
+) -> (Vec<Column>, Vec<String>) {
     let mut out = Vec::with_capacity(columns.len());
     let mut labels = Vec::with_capacity(columns.len());
     for (spec, slot) in columns.iter().zip(&resolved.slots) {
@@ -693,7 +696,7 @@ fn column_label(mode: Mode, offset: i32, column: &Column) -> String {
     }
 }
 
-fn extend_groups(groups: &mut [Group], resolved: &Resolved, units: MinorUnits) {
+pub(crate) fn extend_groups(groups: &mut [Group], resolved: &Resolved, units: MinorUnits) {
     for group in groups {
         group.totals = resolved.extend(&group.totals, units);
         for section in &mut group.sections {

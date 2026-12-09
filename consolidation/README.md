@@ -12,7 +12,7 @@ Flag one fully consolidated member as the group's **adjustment company** (the `S
 
 A group and its elimination book are the tenant's records. Keeping them needs no company desk.
 
-The consolidated profit and loss and balance sheet are a later slice; it reads a group through `finance.consolidation.group.get` and its entries through `finance.consolidation.elimination.list`. The intercompany check already reads the same entries and is described below.
+The consolidated profit and loss and balance sheet are built in [Reports](../reports/README.md#consolidated-group-reports), which reads a group through `finance.consolidation.group.get`; the elimination entries stay readable through `finance.consolidation.elimination.list`. The intercompany check reads the same entries and is described below.
 
 Module ID: `finance/consolidation`, crate `bilibi-finance-consolidation`. The module owns the group and member tables, and the elimination book, template, template-line, entry and entry-line tables, declared by the migrations `finance-consolidation-001-groups`, `finance-consolidation-002-eliminations` and `finance-consolidation-003-template-roles`. A group has a name (unique in the tenant), a parent label, and members. A member names a company of the same tenant, one consolidation method and an ownership share. At most one member of a group is flagged as its adjustment company, the member that holds eliminations and group adjustments.
 
@@ -116,12 +116,8 @@ The shared contracts are `finance.consolidation.group.list`, `.get` and `.create
 
 ## Proof
 
-`fixtures/walkthrough`'s `consolidation` binary sets up the SBG-shaped group on the walkthrough fixture companies: nine full members, one adjustment company and one equity-accounted associate. It then opens the adjustment book with nine templates, prepares and repeats a month, refuses a duplicate month, refuses a preparer posting their own entry, has a second person post it and prepare its reversal, posts the reversal as another person, repeats a template line on several lines with a changed side, adds and removes template lines, discards a prepared entry and prepares its month again, and reads entries back by month and counterpart through the contracts and the mounted page. It also runs the intercompany check over a matched pair, a differing pair, a multi-company group row and a template with a one-sided check, then reads the check's page and CSV. It acts as a first-time Finance person with a role and no company desk. In the mounted Platform:
+`fixtures/walkthrough`'s `consolidation` binary sets up the SBG-shaped group on the walkthrough fixture companies: nine full members, one adjustment company and one equity-accounted associate. It then opens the adjustment book with nine templates, prepares and repeats a month, refuses a duplicate month, refuses a preparer posting their own entry, has a second person post it and prepare its reversal, posts the reversal as another person, repeats a template line on several lines with a changed side, adds and removes template lines, discards a prepared entry and prepares its month again, and reads entries back by month and counterpart through the contracts and the mounted page. It also runs the intercompany check over a matched pair, a differing pair, a multi-company group row and a template with a one-sided check, then reads the check's page and CSV. It also opens a book with figures in each member company and proves the group's consolidated profit and loss and balance sheet: the group total is the members' sum, the associate is not added, a fiscal layout compares the group with its prior year, a member column equals that member's entries, and the Consolidated page renders. The group part acts as a first-time Finance person with a role and no company desk; the report part reads as a company viewer with a desk in each member. In the mounted Platform:
 
 ```sh
 DATABASE_URL=postgres://…/disposable cargo run -p bilibi-finance-walkthrough-fixture --bin consolidation
 ```
-
-## What later slices add
-
-- Consolidated reports: the existing statement sections over the group sum, with one column per member, the adjustment column and the group total, and drill-down to a member's entries.

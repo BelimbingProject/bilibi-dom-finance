@@ -129,7 +129,9 @@ impl Consolidation {
         self.get_group_on(&**client, scope, group_id).await
     }
 
-    pub(crate) async fn get_group_on(
+    /// [`Consolidation::get_group`] on the caller's connection, for a sibling
+    /// (Reports) that reads a group while holding one.
+    pub async fn get_group_on(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,

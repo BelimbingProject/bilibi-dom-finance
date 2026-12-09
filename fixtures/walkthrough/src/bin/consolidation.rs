@@ -3,17 +3,28 @@
 //! associate) set up on the walkthrough fixture companies by a first-time
 //! Finance person who has a role but no company desk, then its adjustment
 //! book, templates, monthly entries, second-person approval and reversal,
-//! read back through the operation contracts and the mounted page.
+//! read back through the operation contracts and the mounted page. Each member
+//! company then keeps its own book with figures, so the proof also adds them:
+//! the consolidated group total is the members' sum, the associate is never
+//! added, a fiscal layout compares the group with its prior year, and a member
+//! column drills to that member's entries.
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_authz::Reach;
 use bilibi_database::Error;
 use bilibi_finance_consolidation::{APPROVE, MANAGE, PAGES, VIEW};
-use bilibi_finance_walkthrough_fixture::{
-    commit_write_operation, install, preview_write_operation, session_token, sign_in,
-    without_step_up,
+use bilibi_finance_ledger::{
+    AccountType, Ledger, MinorUnits, Money, NewAccount, NewBook, NewEntry, NewFiscalYear, NewLine,
+    PostOptions, SERVICE as LEDGER,
 };
-use bilibi_tenancy::Scope;
+use bilibi_finance_walkthrough_fixture::{
+    commit_write_operation, give_desk, install, preview_write_operation, session_token, sign_in,
+    without_step_up, MANAGER,
+};
+use bilibi_module_registry::Services;
+use bilibi_tenancy::{Authentication, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+use jiff::civil::{date, Date};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -38,6 +49,15 @@ const ENTRY_REVERSE: &str = "finance.consolidation.elimination.reverse";
 const ENTRY_REJECT: &str = "finance.consolidation.elimination.reject";
 const ENTRY_LIST: &str = "finance.consolidation.elimination.list";
 const INTERCOMPANY_CHECK: &str = "finance.consolidation.intercompany.check";
+const CONSOLIDATED: &str = "finance.reports.consolidated.get";
+
+/// The chart every company opens, so the group shares one set of accounts.
+const CHART: [(&str, &str, AccountType); 4] = [
+    ("1000", "Cash at bank", AccountType::Asset),
+    ("3000", "Share capital", AccountType::Equity),
+    ("4000", "Sales", AccountType::Income),
+    ("5000", "Cost of sales", AccountType::Expense),
+];
 
 fn record(committed: &Value) -> &Value {
     let record = &committed["result"]["record"];
@@ -97,6 +117,143 @@ fn template<'a>(book: &'a Value, code: &str) -> &'a Value {
         .iter()
         .find(|template| template["code"] == code)
         .expect("template")
+}
+
+/// One amount as the book writes it.
+fn money(amount: i64) -> Outcome<Money> {
+    Ok(Money::new(
+        Decimal::from(amount),
+        MinorUnits::new(2).expect("two decimal places"),
+    )?)
+}
+
+/// Opens (once) the company's book, its shared chart and its first fiscal
+/// year, and answers the chart by code. Company 001 already has them from the
+/// fixture install.
+async fn set_up(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    manager: &Scope,
+    company: i64,
+) -> Outcome<HashMap<String, i64>> {
+    let ledger = services.get::<Ledger>(LEDGER)?;
+    if ledger.get_book(db, manager, company).await.is_err() {
+        ledger
+            .open_book(
+                db,
+                manager,
+                company,
+                &NewBook {
+                    currency_code: "MYR".into(),
+                    minor_units: 2,
+                },
+            )
+            .await?;
+        ledger
+            .open_fiscal_year(
+                db,
+                manager,
+                company,
+                &NewFiscalYear {
+                    start_date: Some(date(2026, 1, 1)),
+                    end_date: None,
+                },
+            )
+            .await?;
+    }
+    let existing = ledger.list_accounts(db, manager, company).await?;
+    let mut chart = HashMap::new();
+    for (code, name, kind) in CHART {
+        let id = match existing.iter().find(|account| account.code == code) {
+            Some(account) => account.id,
+            None => {
+                ledger
+                    .create_account(db, manager, company, &NewAccount::new(code, name, kind))
+                    .await?
+                    .id
+            }
+        };
+        chart.insert(code.to_owned(), id);
+    }
+    Ok(chart)
+}
+
+async fn post(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    manager: &Scope,
+    company: i64,
+    day: Date,
+    description: &str,
+    debit: i64,
+    credit: i64,
+    amount: i64,
+) -> Outcome<()> {
+    let ledger = services.get::<Ledger>(LEDGER)?;
+    let amount = money(amount)?;
+    ledger
+        .post_entry(
+            db,
+            manager,
+            company,
+            &NewEntry {
+                entry_date: day,
+                description: description.into(),
+                reference: None,
+                lines: vec![
+                    NewLine::debit(debit, amount),
+                    NewLine::credit(credit, amount),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// One account row's amounts, by account code, from a statement.
+fn amounts(statement: &Value, code: &str) -> Vec<String> {
+    fn find(groups: &[Value], code: &str) -> Option<Vec<String>> {
+        for group in groups {
+            for section in group["sections"].as_array().into_iter().flatten() {
+                for row in section["rows"].as_array().into_iter().flatten() {
+                    if row["code"].as_str() == Some(code) {
+                        return Some(
+                            row["amounts"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|amount| match amount {
+                                    Value::String(text) => text.clone(),
+                                    other => other.to_string(),
+                                })
+                                .collect(),
+                        );
+                    }
+                }
+            }
+        }
+        None
+    }
+    find(
+        statement["groups"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+        code,
+    )
+    .unwrap_or_else(|| panic!("no account {code} in {statement}"))
+}
+
+fn decimal_of(text: &str) -> Decimal {
+    Decimal::from_str_exact(text).expect("an amount")
+}
+
+fn amount_of(text: &str) -> i64 {
+    decimal_of(text)
+        .to_string()
+        .parse()
+        .expect("a whole amount")
 }
 
 #[tokio::main]
@@ -912,6 +1069,272 @@ async fn main() -> Outcome<()> {
     println!("== 14. The check page and its CSV show the same pair table");
     let path = HashMap::from([("id".to_string(), group.to_string())]);
     let query = HashMap::from([("period".to_string(), "2026-12".to_string())]);
+    println!("== 15. Each company keeps its own book with figures (the fixture sets them up)");
+    for company in 1..=11 {
+        give_desk(db, 1, MANAGER, company).await?;
+    }
+    let manager = sign_in(db, services, 1, MANAGER).await?;
+    let mut charts: HashMap<i64, HashMap<String, i64>> = HashMap::new();
+    for company in 1..=11 {
+        charts.insert(company, set_up(db, services, &manager, company).await?);
+    }
+    for company in 1..=9 {
+        let chart = charts[&company].clone();
+        post(
+            db,
+            services,
+            &manager,
+            company,
+            date(2026, 3, 10),
+            "Sales",
+            chart["1000"],
+            chart["4000"],
+            10_000 + company * 1_000,
+        )
+        .await?;
+    }
+    // The adjustment company holds the eliminations as ordinary entries.
+    let chart = charts[&10].clone();
+    post(
+        db,
+        services,
+        &manager,
+        10,
+        date(2026, 3, 10),
+        "Eliminate intercompany sales",
+        chart["4000"],
+        chart["1000"],
+        500,
+    )
+    .await?;
+    // The associate is never summed line by line.
+    let chart = charts[&11].clone();
+    post(
+        db,
+        services,
+        &manager,
+        11,
+        date(2026, 3, 10),
+        "Associate sales",
+        chart["1000"],
+        chart["4000"],
+        9_999,
+    )
+    .await?;
+    // A second fiscal year in Company 001, so a comparative has a prior year.
+    let ledger = services.get::<Ledger>(LEDGER)?;
+    ledger
+        .open_fiscal_year(
+            db,
+            &manager,
+            1,
+            &NewFiscalYear {
+                start_date: None,
+                end_date: None,
+            },
+        )
+        .await?;
+    let chart = charts[&1].clone();
+    post(
+        db,
+        services,
+        &manager,
+        1,
+        date(2027, 2, 1),
+        "Sales 2027",
+        chart["1000"],
+        chart["4000"],
+        7_000,
+    )
+    .await?;
+
+    println!("== 16. The consolidated profit and loss: members, adjustment, group total");
+    // The person reads every member: ledger view for all companies. User 2
+    // (the walkthrough viewer) is the person here, because the group proof's
+    // user 3 has no Person to hold a company desk.
+    for capability in [bilibi_finance_ledger::VIEW, VIEW] {
+        grants
+            .set_direct(db, &admin, 2, capability, Some(Direct::Allow(Reach::All)))
+            .await?;
+    }
+    for company in 1..=11 {
+        give_desk(db, 1, 2, company).await?;
+    }
+    let reader = sign_in(db, services, 1, 2).await?;
+    let contracts =
+        services.get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let read = contracts
+        .read(
+            db,
+            &reader,
+            CONSOLIDATED,
+            &json!({
+                "company_id": 1,
+                "group_id": group,
+                "report": "profit_and_loss",
+                "anchor": "2026-12-31",
+            }),
+        )
+        .await?;
+    let statement = &read["result"]["statement"];
+    let note = &statement["consolidation"];
+    let listed = note["members"].as_array().expect("members");
+    assert_eq!(listed.len(), 10, "{statement}");
+    assert_eq!(note["associates"].as_array().map(Vec::len), Some(1));
+    assert_eq!(note["group_total"], 10);
+    assert_eq!(listed[9]["adjustment"], true);
+    assert_eq!(
+        note["member_window"],
+        json!({"from": "2026-01-01", "to": "2026-12-31"})
+    );
+    let sales = amounts(statement, "4000");
+    assert_eq!(sales.len(), 11);
+    let mut expected = 0;
+    for company in 1..=9 {
+        let own = 10_000 + company * 1_000;
+        assert_eq!(amount_of(&sales[(company - 1) as usize]), own);
+        expected += own;
+    }
+    assert_eq!(amount_of(&sales[9]), -500, "the adjustment column");
+    expected -= 500;
+    assert_eq!(amount_of(&sales[10]), expected, "the group total");
+    assert_ne!(
+        amount_of(&sales[10]),
+        expected + 9_999,
+        "the associate is never summed"
+    );
+
+    println!("== 17. The consolidated balance sheet ties out");
+    let read = contracts
+        .read(
+            db,
+            &reader,
+            CONSOLIDATED,
+            &json!({
+                "company_id": 1,
+                "group_id": group,
+                "report": "balance_sheet",
+                "anchor": "2026-12-31",
+            }),
+        )
+        .await?;
+    let statement = &read["result"]["statement"];
+    let cash = amounts(statement, "1000");
+    assert_eq!(amount_of(&cash[10]), expected);
+    assert_eq!(
+        amount_of(statement["earnings"][10].as_str().expect("earnings")),
+        expected
+    );
+    assert_eq!(
+        amount_of(statement["total_assets"][10].as_str().expect("assets")),
+        expected
+    );
+    assert_eq!(
+        amount_of(
+            statement["total_liabilities_and_equity"][10]
+                .as_str()
+                .expect("liabilities and equity")
+        ),
+        expected
+    );
+
+    println!("== 18. A fiscal comparative layout over the group total");
+    let read = contracts
+        .read(
+            db,
+            &reader,
+            CONSOLIDATED,
+            &json!({
+                "company_id": 1,
+                "group_id": group,
+                "report": "profit_and_loss",
+                "anchor": "2027-06-30",
+                "columns": [
+                    {"kind":"actual","fiscal_offset":0,"period":"ytd","mode":"ytd"},
+                    {"kind":"actual","fiscal_offset":-1,"period":"ytd","mode":"ytd"},
+                    {"kind":"difference","left":1,"right":2},
+                    {"kind":"percent","left":1,"right":2}
+                ],
+            }),
+        )
+        .await?;
+    let statement = &read["result"]["statement"];
+    let labels = statement["comparative"]["labels"]
+        .as_array()
+        .expect("labels")
+        .len();
+    assert_eq!(labels, 4);
+    let sales = amounts(statement, "4000");
+    let current = amount_of(&sales[0]);
+    let prior = amount_of(&sales[1]);
+    assert_eq!(current, 7_000, "BASE year to date");
+    assert_eq!(prior, expected, "BASE-1 year to date is every member");
+    assert_eq!(amount_of(&sales[2]), current - prior);
+    let percent = (Decimal::from(current - prior) / Decimal::from(prior) * Decimal::ONE_HUNDRED)
+        .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
+    assert_eq!(decimal_of(&sales[3]).round_dp(2), percent);
+
+    println!("== 19. A member column drilled to its window, and to its entries");
+    let read = contracts
+        .read(
+            db,
+            &reader,
+            CONSOLIDATED,
+            &json!({
+                "company_id": 1,
+                "group_id": group,
+                "report": "profit_and_loss",
+                "anchor": "2026-12-31",
+                "members": true,
+                "member_from": "2026-01-01",
+                "member_to": "2026-06-30",
+            }),
+        )
+        .await?;
+    let statement = &read["result"]["statement"];
+    assert_eq!(
+        statement["consolidation"]["member_window"],
+        json!({"from": "2026-01-01", "to": "2026-06-30"})
+    );
+    let sales = amounts(statement, "4000");
+    assert_eq!(amount_of(&sales[0]), 11_000);
+    let reports =
+        services.get::<bilibi_finance_reports::Reports>(bilibi_finance_reports::SERVICE)?;
+    let activity = reports
+        .account_activity(
+            db,
+            &reader,
+            1,
+            charts[&1]["4000"],
+            &bilibi_finance_reports::ActivityQuery {
+                from: Some(date(2026, 1, 1)),
+                to: Some(date(2026, 6, 30)),
+                through_entry_number: None,
+                exclude_closing: true,
+                dimensions: Vec::new(),
+                limit: Some(100),
+                after: None,
+            },
+        )
+        .await?;
+    assert_eq!(
+        (activity.credits - activity.debits).amount(),
+        Decimal::from(11_000)
+    );
+
+    println!("== 20. The Consolidated view renders for the person");
+    let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
+    let client = db.get().await?;
+    let person = authentication
+        .authenticate_session(&**client, 1, 2, None, Some(1), String::new())
+        .await?;
+    let person_token = session_token(&person);
+    let report_pages = services.get::<PageService<Scope, Error>>("finance/reports.pages")?;
+    let report_query = HashMap::from([
+        ("view".to_owned(), "consolidated".to_owned()),
+        ("group".to_owned(), group.to_string()),
+        ("report".to_owned(), "profit_and_loss".to_owned()),
+    ]);
     let mut page = pages
         .0
         .mount(PageRequest {
@@ -962,6 +1385,37 @@ async fn main() -> Outcome<()> {
     assert!(csv.starts_with("Row,Template,Kind"), "{csv}");
     assert!(csv.contains("Intercompany amount due from/(to)"), "{csv}");
     assert!(csv.contains(",20,no"), "{csv}");
+
+    let mut page = report_pages
+        .0
+        .mount(PageRequest {
+            db,
+            scope: Some(&person),
+            operation: "reports",
+            path: &HashMap::new(),
+            query: &report_query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .expect("reports live state");
+    let html = page
+        .update(LiveRequest {
+            db,
+            scope: &person,
+            credential: &person_token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    assert!(html.html.contains("SBG Group"), "{}", html.html);
+    assert!(html.html.contains("Group total"), "{}", html.html);
+    assert!(html.html.contains("Consolidated"), "{}", html.html);
+    assert!(
+        html.html.contains("Members and group total"),
+        "{}",
+        html.html
+    );
+    assert!(html.html.contains("company=1"), "{}", html.html);
 
     println!("Consolidation walkthrough proof passed.");
     if std::env::args().any(|arg| arg == "serve") {

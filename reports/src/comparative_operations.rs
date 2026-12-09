@@ -1,8 +1,9 @@
 //! Agent and page contracts for fiscal comparatives and saved column layouts
 //! (ADR 01).
 use crate::{
-    comparatives, configuration::COMPARATIVE_LAYOUTS, statement_operations::refusal, ColumnSpec,
-    ComparativeKind, ComparativeLayout, ComparativeRequest, Reports, MODULE, VIEW,
+    comparatives, configuration::COMPARATIVE_LAYOUTS, statement_operations::refusal, Column,
+    ColumnSpec, ComparativeKind, ComparativeLayout, ComparativeRequest, ConsolidatedRequest,
+    Reports, MODULE, VIEW,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
@@ -276,6 +277,74 @@ impl WriteHandler for LayoutSave {
     }
 }
 
+struct ConsolidatedRead;
+impl ReadHandler for ConsolidatedRead {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = company_id(input)?;
+            bilibi_company::authorize_work_target(client, scope, company.get(), VIEW).await?;
+            let report = report_kind(input)?;
+            let group_id = input["group_id"]
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| {
+                    bilibi_agent_api::invalid("group_id", "Choose a consolidation group.")
+                })?;
+            let members = input["members"].as_bool().unwrap_or(false)
+                || (input["columns"].is_null() && input["layout"].is_null());
+            let (columns, layout) = if members {
+                (Vec::new(), None)
+            } else {
+                (
+                    resolved_columns(client, scope, company.get(), report, input).await?,
+                    input["layout"].as_str().map(str::to_owned),
+                )
+            };
+            let member_window = match report {
+                ComparativeKind::ProfitAndLoss => input["member_from"]
+                    .as_str()
+                    .and_then(|from| from.parse::<Date>().ok())
+                    .zip(input["member_to"].as_str().and_then(|to| to.parse().ok()))
+                    .map(|(from, to)| Column::Period { from, to }),
+                ComparativeKind::BalanceSheet => input["member_to"]
+                    .as_str()
+                    .and_then(|to| to.parse::<Date>().ok())
+                    .map(|as_of| Column::AsOf { as_of }),
+            };
+            let request = ConsolidatedRequest {
+                group_id,
+                company_id: company.get(),
+                report,
+                anchor: anchor(input)?,
+                columns,
+                layout,
+                member_window,
+            };
+            let statement = owner()?
+                .consolidated_on(client, scope, &request)
+                .await
+                .map_err(refusal)?;
+            let statement = match statement {
+                crate::ComparativeStatement::Profit(report) => {
+                    json!({"report": "profit_and_loss", "statement": report})
+                }
+                crate::ComparativeStatement::Balance(report) => {
+                    json!({"report": "balance_sheet", "statement": report})
+                }
+            };
+            Ok(statement.into())
+        })
+    }
+}
+
 fn company_schema() -> Value {
     json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
 }
@@ -311,6 +380,20 @@ fn save_schema() -> Value {
     schema["properties"]["columns"] = columns_schema();
     schema
 }
+fn consolidated_schema() -> Value {
+    let mut schema = company_schema();
+    schema["required"] = json!(["company_id", "group_id", "report", "anchor"]);
+    schema["properties"]["group_id"] = json!({"type":"integer","minimum":1});
+    schema["properties"]["report"] =
+        json!({"type":"string","enum":["profit_and_loss","balance_sheet"]});
+    schema["properties"]["anchor"] = json!({"type":"string","format":"date"});
+    schema["properties"]["columns"] = columns_schema();
+    schema["properties"]["layout"] = json!({"type":"string","maxLength":100});
+    schema["properties"]["members"] = json!({"type":"boolean"});
+    schema["properties"]["member_from"] = json!({"type":"string","format":"date"});
+    schema["properties"]["member_to"] = json!({"type":"string","format":"date"});
+    schema
+}
 fn output() -> Value {
     json!({"type":"object"})
 }
@@ -318,6 +401,7 @@ fn output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS, "finance/reports.comparative-operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[
         Operation { key: "finance.reports.comparatives.get", title: "Read a comparative report", summary: "Read the profit and loss or balance sheet with fiscal-year relative columns (BASE, BASE-1, ...), up to 12 monthly columns, year to date, prior fiscal year total or year-end, and calculated difference, percent and months-elapsed average columns. Give columns or a saved layout.", keywords: &["comparative", "prior year", "fiscal year", "column"], capability: VIEW, input: read_schema, output, handler: Handler::Read(&ComparativeRead), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.reports.consolidated.get", title: "Read a consolidated report", summary: "Read a consolidation group's profit and loss or balance sheet over the group sum: one column per full member, the adjustment company's column and the group total, or fiscal comparative columns of a layout over the group total. Equity-accounted associates are named, never summed line by line.", keywords: &["consolidation", "group", "subsidiary", "consolidated"], capability: VIEW, input: consolidated_schema, output, handler: Handler::Read(&ConsolidatedRead), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.reports.comparative_layout.list", title: "List saved column layouts", summary: "List the company's saved comparative column layouts.", keywords: &["comparative", "layout"], capability: VIEW, input: company_schema, output, handler: Handler::Read(&LayoutList), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.reports.comparative_layout.save", title: "Save a column layout", summary: "Keep a named comparative column layout for a report, replacing that report's layout of the same name.", keywords: &["comparative", "layout"], capability: MANAGE_ACCOUNTS, input: save_schema, output, handler: Handler::SafeWrite(&LayoutSave), channels: Channels::Every, step_up: &[] },
     ],
