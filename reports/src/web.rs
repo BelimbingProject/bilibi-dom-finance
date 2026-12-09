@@ -616,7 +616,7 @@ impl State {
                     if let Some(focus) = view.focus()? {
                         after.push(focus);
                     }
-                    after.push(consolidated::live_note()?);
+                    after.push(consolidated::View::live_note()?);
                     if let Some(empty) = view.empty()? {
                         after.push(empty);
                         after.push(consolidated::go_to_groups()?);
