@@ -267,10 +267,7 @@ pub struct RecordPanel {
 /// as `finance/payables.payment`), named `prefix-panel-<hash>`. A record page
 /// keeps the list in its `Pages` and resolves it per viewer with
 /// [`resolve_panels`].
-pub fn record_panels(
-    kind: &str,
-    prefix: &str,
-) -> bilibi_module_registry::Result<Vec<RecordPanel>> {
+pub fn record_panels(kind: &str, prefix: &str) -> bilibi_module_registry::Result<Vec<RecordPanel>> {
     let mut panels = Vec::new();
     for entry in inventory::iter::<Contribution>
         .into_iter()
@@ -374,10 +371,7 @@ pub fn header_panels(panels: &[MountedPanel], header: &str) -> Result<Html> {
     let mut html = Html::EMPTY;
     for panel in panels.iter().filter(|panel| panel.slot == header) {
         html.push(
-            &Html::render(&LivePanelAnchor {
-                id: &panel.spec.id,
-            })
-            .map_err(|_| Error::Internal)?,
+            &Html::render(&LivePanelAnchor { id: &panel.spec.id }).map_err(|_| Error::Internal)?,
         );
     }
     Ok(html)
@@ -385,11 +379,7 @@ pub fn header_panels(panels: &[MountedPanel], header: &str) -> Result<Html> {
 
 /// The stack of the other panels, after `parts` (the page's sections), so the
 /// gap above the first panel is the shared section gap. Empty when none.
-pub fn bottom_panels(
-    panels: &[MountedPanel],
-    header: &str,
-    parts: &[Html],
-) -> Result<Html> {
+pub fn bottom_panels(panels: &[MountedPanel], header: &str, parts: &[Html]) -> Result<Html> {
     let ids: Vec<&str> = panels
         .iter()
         .filter(|panel| panel.slot != header)

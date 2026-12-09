@@ -68,7 +68,6 @@ pub(crate) fn submit_refusal(error: EinvoiceError) -> String {
     messages::refusal("submit", error)
 }
 
-
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub einvoice: Arc<Einvoice>,

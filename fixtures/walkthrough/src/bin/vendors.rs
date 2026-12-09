@@ -355,14 +355,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_empty(),
         "no registered panel means no permission reads and no panels"
     );
-    let pages = services.get::<PageService<bilibi_tenancy::Scope, Error>>(
-        "finance/payables.pages",
-    )?;
+    let pages =
+        services.get::<PageService<bilibi_tenancy::Scope, Error>>("finance/payables.pages")?;
     let (html, page_panels) = embeds::mounted_panels(db, &pages, &manager, requested.id).await?;
     assert!(page_panels.iter().any(|panel| panel.id == header.spec.id));
     assert!(page_panels.iter().any(|panel| panel.id == footer.spec.id));
     for panel in [&header, &footer] {
-        assert!(html.contains(&format!("id=\"{}-slot\"", panel.spec.id)), "{html}");
+        assert!(
+            html.contains(&format!("id=\"{}-slot\"", panel.spec.id)),
+            "{html}"
+        );
         let panel_html = embeds::mount_panel(db, services, &manager, &panel.spec).await?;
         assert!(
             panel_html.contains(&format!("id=\"{}\"", panel.spec.id)),

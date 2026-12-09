@@ -152,11 +152,9 @@ pub async fn resolved_panels(
     scope: &Scope,
     fields: &[(&str, String)],
 ) -> Result<Vec<bilibi_finance_ledger::MountedPanel>> {
-    let available = bilibi_finance_ledger::record_panels(
-        "finance/payables.payment",
-        "payables-payment",
-    )
-    .map_err(|_| Error::Internal)?;
+    let available =
+        bilibi_finance_ledger::record_panels("finance/payables.payment", "payables-payment")
+            .map_err(|_| Error::Internal)?;
     bilibi_finance_ledger::resolve_panels(db, scope, &available, fields).await
 }
 

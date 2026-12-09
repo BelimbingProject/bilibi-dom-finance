@@ -8,8 +8,8 @@ use crate::{Document, Payment, PaymentRequest, PAYMENT_SOURCE, POST_PAYMENTS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{
-    bottom_panels, header_panels, resolve_panels, Account, DocumentLayout, EntryLink,
-    MinorUnits, MountedPanel, RecordAction, RecordActions, RecordPanel,
+    bottom_panels, header_panels, resolve_panels, Account, DocumentLayout, EntryLink, MinorUnits,
+    MountedPanel, RecordAction, RecordActions, RecordPanel,
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{

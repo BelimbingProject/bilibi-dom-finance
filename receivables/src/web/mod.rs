@@ -99,7 +99,6 @@ pub(crate) const SETTINGS: &str = "/finance/receivables/settings";
 /// here, so a page never asks the database for more than this.
 pub(super) const READ_LIMIT: usize = 2000;
 
-
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub contracts: Arc<PageContracts>,

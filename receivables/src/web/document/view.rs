@@ -15,7 +15,8 @@ pub(super) const HEADER_ACTION_SLOT: &str = "record.receivables_document.actions
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::{
-    bottom_panels, header_panels, DocumentLayout, DocumentTotals, Money, RecordAction, RecordActions,
+    bottom_panels, header_panels, DocumentLayout, DocumentTotals, Money, RecordAction,
+    RecordActions,
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -147,8 +148,11 @@ impl Document {
         if !self.balance_pins.is_object() {
             summary.push(&attachments_slot()?);
         }
-        let stack =
-            bottom_panels(&self.panels, HEADER_ACTION_SLOT, std::slice::from_ref(&document))?;
+        let stack = bottom_panels(
+            &self.panels,
+            HEADER_ACTION_SLOT,
+            std::slice::from_ref(&document),
+        )?;
         document.push(&stack);
         body.push(&DocumentLayout::render(
             "receivables-invoice-layout",
