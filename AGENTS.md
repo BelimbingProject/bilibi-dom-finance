@@ -247,6 +247,13 @@ they govern this code and are not copied here.
   a column is a `ColumnSpec`, saved layouts live in
   `finance.reports.comparative_layouts`, and the built-in patterns are the
   Management Reporter patterns SBG uses (`reports/README.md#fiscal-comparatives-and-saved-column-layouts`).
+- A ratio under a statement is a formula over account ranges or the named
+  lines in `reports/src/ratios.rs` (`finance.reports.ratio_rows`), never a
+  ratio hard-coded in a page or a second calculation: a company adds SBG's
+  starting set on the Ratios tab of `/finance/reports/sections` and changes
+  the ranges to its own chart, and EPS reads the dated share counts
+  (`finance.reports.share_counts`), never a hard-coded share number, days in
+  a month or a year.
 - Show a profit and loss, balance sheet, cash position, overview or a
   figure's entries through `Reports` (`reports/src/lib.rs`), never by
   arranging `account_totals` yourself: the facade reads every column at one

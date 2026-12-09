@@ -86,6 +86,7 @@ impl Reports {
             unmatched_codes: arranged.unmatched.clone(),
             groups,
             net_income,
+            ratios: Vec::new(),
         })
     }
 }

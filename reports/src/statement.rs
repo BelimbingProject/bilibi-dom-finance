@@ -62,7 +62,7 @@ pub(crate) type Column = HashMap<i64, (Money, Money)>;
 
 /// An account's balance on its type's natural side: assets and expenses as
 /// debits less credits, liabilities, equity and income as credits less debits.
-fn natural(account_type: AccountType, (debits, credits): (Money, Money)) -> Money {
+pub(crate) fn natural(account_type: AccountType, (debits, credits): (Money, Money)) -> Money {
     match account_type {
         AccountType::Asset | AccountType::Expense => debits - credits,
         _ => credits - debits,

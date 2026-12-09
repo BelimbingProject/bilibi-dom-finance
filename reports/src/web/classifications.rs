@@ -292,9 +292,9 @@ fn type_label(t: AccountType) -> &'static str {
 }
 
 pub(super) fn tab_from_query(query: &HashMap<String, String>) -> &'static str {
-    if query.get("tab").map(String::as_str) == Some("cash-flow") {
-        "cash-flow"
-    } else {
-        "sections"
+    match query.get("tab").map(String::as_str) {
+        Some("cash-flow") => "cash-flow",
+        Some("ratios") => "ratios",
+        _ => "sections",
     }
 }

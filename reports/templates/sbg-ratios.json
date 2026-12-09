@@ -1,0 +1,65 @@
+[
+  {
+    "name": "GP %",
+    "report": "profit_and_loss",
+    "format": "percent",
+    "numerator": "40101000..40301000 - 40501000..59991000",
+    "denominator": "40101000..40301000"
+  },
+  {
+    "name": "Opex %",
+    "report": "profit_and_loss",
+    "format": "percent",
+    "numerator": "60101000..79997000",
+    "denominator": "40101000..40301000"
+  },
+  {
+    "name": "EBITDA %",
+    "report": "profit_and_loss",
+    "format": "percent",
+    "numerator": "40101000..40301000 - 40501000..59991000 - 60101000..79997000 + 76101000..76997000",
+    "denominator": "40101000..40301000"
+  },
+  {
+    "name": "EPS",
+    "report": "profit_and_loss",
+    "format": "per_share",
+    "numerator": "net_income",
+    "denominator": "shares"
+  },
+  {
+    "name": "Current ratio",
+    "report": "balance_sheet",
+    "format": "ratio",
+    "numerator": "15100000..15999999",
+    "denominator": "30100000..30499999"
+  },
+  {
+    "name": "Debtor days",
+    "report": "balance_sheet",
+    "format": "days",
+    "numerator": "15201000..15209999",
+    "denominator": "flow:40101000..40301000"
+  },
+  {
+    "name": "Creditor days",
+    "report": "balance_sheet",
+    "format": "days",
+    "numerator": "30101000..30209999",
+    "denominator": "flow:40501000..59991000"
+  },
+  {
+    "name": "Inventory days",
+    "report": "balance_sheet",
+    "format": "days",
+    "numerator": "15101000..15109930",
+    "denominator": "flow:40501000..59991000"
+  },
+  {
+    "name": "Gearing",
+    "report": "balance_sheet",
+    "format": "ratio",
+    "numerator": "30300000..30399999 + 35100000..35299999",
+    "denominator": "total_equity"
+  }
+]

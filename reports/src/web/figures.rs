@@ -94,7 +94,8 @@ impl Report {
                     &r.net_income,
                     &r.header,
                 )?);
-                let empty = r.groups.iter().all(|g| g.sections.is_empty());
+                ratio_rows(&mut rows, "profit-and-loss", &r.ratios, &r.header)?;
+                let empty = r.groups.iter().all(|g| g.sections.is_empty()) && r.ratios.is_empty();
                 parts.push(statement(
                     "profit-and-loss",
                     &r.header,
@@ -152,6 +153,7 @@ impl Report {
                     &r.total_liabilities_and_equity,
                     &r.header,
                 )?);
+                ratio_rows(&mut rows, "balance-sheet", &r.ratios, &r.header)?;
                 parts.push(statement(
                     "balance-sheet",
                     &r.header,
@@ -447,6 +449,40 @@ fn extra_optional(id: &str, label: &str, values: &[Option<Money>], h: &Header) -
 #[template(source = r#"<em>{{ text }}</em>"#, ext = "html")]
 pub(super) struct Italic<'a> {
     pub(super) text: &'a str,
+}
+
+/// A statement's ratio rows, under its totals: one line per ratio, each
+/// column's figure or the blank marker.
+fn ratio_rows(
+    rows: &mut Vec<FlexRow>,
+    id: &str,
+    lines: &[crate::RatioLine],
+    h: &Header,
+) -> Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    rows.push(heading(
+        &format!("{id}-ratios-heading"),
+        "Ratios",
+        h.columns.len(),
+    )?);
+    for (index, line) in lines.iter().enumerate() {
+        let dom_id = format!("{id}-ratio-{index}");
+        let mut row = row(&dom_id).slot("account", text("", &line.name, false)?);
+        for column in 0..h.columns.len() {
+            row = row.slot(
+                &format!("v{column}"),
+                text(
+                    &format!("{dom_id}-{column}"),
+                    &line.shown(column, h.minor_units),
+                    false,
+                )?,
+            );
+        }
+        rows.push(row);
+    }
+    Ok(())
 }
 
 pub(super) fn statement(

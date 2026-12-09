@@ -190,7 +190,7 @@ bilibi_menu::contribute!(
 );
 
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, "finance/reports.section-pages", provenance!(), &bilibi_module_registry::contributions::PageWrites {
-    service:"finance/reports.section-pages",contracts:&[("save_sections","finance.reports.sections.set"),("save_classification","finance.reports.cash_flow_classifications.update")],pending:bilibi_module_registry::contributions::Pending::None,
+    service:"finance/reports.section-pages",contracts:&[("save_sections","finance.reports.sections.set"),("save_classification","finance.reports.cash_flow_classifications.update"),("save_ratios","finance.reports.ratios.set"),("save_share_counts","finance.reports.share_counts.set")],pending:bilibi_module_registry::contributions::Pending::None,
 }) }
 
 // The Finance setup page: what the current company has set up and what remains.
