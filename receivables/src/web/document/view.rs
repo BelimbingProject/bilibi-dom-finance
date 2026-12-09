@@ -12,12 +12,13 @@ use super::{
 };
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
-use bilibi_finance_ledger::{DocumentLayout, DocumentTotals, Money, RecordAction, RecordActions};
+use bilibi_finance_ledger::{
+    bottom_panels, header_panels, DocumentLayout, DocumentTotals, Money, RecordAction, RecordActions,
+};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     BackLink, Button, ButtonVariant, Card, Cell, Combobox, EmptyState, Facts, FlexRow, Header,
-    Html, InlineChoice, InlineEdit, InlineLongText, LivePanelAnchor, LivePanelStack, PageVariant,
-    SectionHeading,
+    Html, InlineChoice, InlineEdit, InlineLongText, PageVariant, SectionHeading,
 };
 use serde_json::Value;
 
@@ -144,18 +145,9 @@ impl Document {
         if !self.balance_pins.is_object() {
             summary.push(&attachments_slot()?);
         }
-        let bottom_panels: Vec<&str> = self
-            .panels
-            .iter()
-            .filter(|panel| panel.slot != HEADER_ACTION_SLOT)
-            .map(|panel| panel.spec.id.as_str())
-            .collect();
-        if !bottom_panels.is_empty() {
-            document.push(&render(LivePanelStack {
-                parts: &[],
-                panel_ids: &bottom_panels,
-            })?);
-        }
+        let stack =
+            bottom_panels(&self.panels, HEADER_ACTION_SLOT, std::slice::from_ref(&document))?;
+        document.push(&stack);
         body.push(&DocumentLayout::render(
             "receivables-invoice-layout",
             document,
@@ -262,11 +254,7 @@ impl Document {
             items,
             None,
         )?;
-        for panel in &self.panels {
-            if panel.slot == HEADER_ACTION_SLOT {
-                html.push(&render(LivePanelAnchor { id: &panel.spec.id })?);
-            }
-        }
+        html.push(&header_panels(&self.panels, HEADER_ACTION_SLOT)?);
         if let Some(primary) = primary {
             html.push(&primary);
         }

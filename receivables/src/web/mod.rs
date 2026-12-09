@@ -99,7 +99,6 @@ pub(crate) const SETTINGS: &str = "/finance/receivables/settings";
 /// here, so a page never asks the database for more than this.
 pub(super) const READ_LIMIT: usize = 2000;
 
-pub(crate) use document::panels::{record_panels, RecordPanel};
 
 #[derive(Clone)]
 pub(crate) struct Pages {
@@ -110,7 +109,7 @@ pub(crate) struct Pages {
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub records: Arc<bilibi_records::Records>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
-    pub panels: Vec<RecordPanel>,
+    pub panels: Vec<bilibi_finance_ledger::RecordPanel>,
 }
 
 bilibi_menu::contribute!(
