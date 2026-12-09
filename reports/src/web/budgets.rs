@@ -885,7 +885,7 @@ impl Screen {
         )?;
         fields.push(&render(
             Field::in_form("line", "annual")
-                .kind(InputKind::Number)
+                .attr("inputmode", "decimal")
                 .label("Annual amount *")
                 .value(&self.draft.annual)
                 .hint(
@@ -946,7 +946,7 @@ impl Screen {
                 .unwrap_or_else(|| "0".into());
             fields.push(&render(
                 Field::in_form("phases", &number.to_string())
-                    .kind(InputKind::Number)
+                    .attr("inputmode", "decimal")
                     .label(month["label"].as_str().unwrap_or("Month"))
                     .value(value)
                     .errors(
