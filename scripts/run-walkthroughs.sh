@@ -68,6 +68,7 @@ WALKTHROUGHS=(
   'receivables-companies|receivables-companies|'
   'report-controls|report-controls|'
   'reports-ui|reports-ui|'
+  'ratios|ratios|'
   'sst|sst|'
   'vendors|vendors|'
   'einvoice-ui|einvoice-ui|'
