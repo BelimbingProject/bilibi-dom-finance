@@ -1,10 +1,21 @@
 //! The e-invoice detail page's header actions, including the registered
 //! `EMBEDS` panels it mounts.
 use super::{render, ADDRESS};
+use crate::DocumentView;
 use bilibi_finance_ledger::{header_panels, MountedPanel};
 use bilibi_ui::{BackLink, Button, ButtonVariant, Html, IconButton};
 
 pub(super) const HEADER_ACTION_SLOT: &str = "record.einvoice_document.actions";
+
+/// The values a detail page's panels receive in `request.path`.
+pub(super) fn panel_fields(d: &DocumentView) -> [(&'static str, String); 4] {
+    [
+        ("id", d.document.id.to_string()),
+        ("document_type", d.document.document_type.clone()),
+        ("status", d.status.clone()),
+        ("consolidated", d.consolidated.to_string()),
+    ]
+}
 
 /// Header action bar for the e-invoice detail page, including embedded panel anchors.
 pub(super) struct Actions<'a> {

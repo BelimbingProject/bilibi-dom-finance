@@ -393,18 +393,8 @@ impl Detail {
                 .load(&d.document.lines, |l| l.line_number.to_string());
             self.sources.load(&d.sources, |s| s.document.id.to_string());
             self.events.load(&d.events, |e| e.sequence.to_string());
-            self.panels = resolve_panels(
-                db,
-                scope,
-                &self.available_panels,
-                &[
-                    ("id", d.document.id.to_string()),
-                    ("document_type", d.document.document_type.clone()),
-                    ("status", d.status.clone()),
-                    ("consolidated", d.consolidated.to_string()),
-                ],
-            )
-            .await?;
+            self.panels =
+                resolve_panels(db, scope, &self.available_panels, &panels::panel_fields(d)).await?;
         }
         Ok(())
     }

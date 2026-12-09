@@ -185,17 +185,12 @@ impl Request {
                         .map(|id| id.to_string())
                 })
                 .unwrap_or_default();
-            self.panels = resolve_panels(
-                db,
-                scope,
-                &self.available_panels,
-                &[
-                    ("id", req.id.to_string()),
-                    ("status", req.status.clone()),
-                    ("payment_id", payment_id),
-                ],
-            )
-            .await?;
+            let fields = [
+                ("id", req.id.to_string()),
+                ("status", req.status.clone()),
+                ("payment_id", payment_id),
+            ];
+            self.panels = resolve_panels(db, scope, &self.available_panels, &fields).await?;
         }
         Ok(())
     }
