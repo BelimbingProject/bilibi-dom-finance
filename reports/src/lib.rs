@@ -78,7 +78,9 @@ pub use comparatives::{
     ColumnSpec, ComparativeKind, ComparativeLayout, ComparativeNote, ComparativeRequest,
     ComparativeStatement, Mode, ReferencePair,
 };
-pub use configuration::{CASH_FLOW_CLASSIFICATIONS, COMPARATIVE_LAYOUTS, RATIO_ROWS, SECTIONS, SHARE_COUNTS};
+pub use configuration::{
+    CASH_FLOW_CLASSIFICATIONS, COMPARATIVE_LAYOUTS, RATIO_ROWS, SECTIONS, SHARE_COUNTS,
+};
 pub use contributions::{CAPABILITIES, EXPORT, ISSUE, SIGN_OFF};
 pub use equity::{ChangesInEquity, EquityAccountMovement, EquityClosingTie};
 pub use issued::{EvidencePage, IssuedReport};

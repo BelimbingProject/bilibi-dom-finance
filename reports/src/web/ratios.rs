@@ -113,8 +113,7 @@ impl View {
         if self.shares.len() >= ratios::MAX_SHARE_COUNTS {
             return;
         }
-        self.shares
-            .push(json!({"from": "", "shares": ""}));
+        self.shares.push(json!({"from": "", "shares": ""}));
         self.share_keys.push(self.next_share);
         self.next_share += 1;
     }
@@ -127,7 +126,11 @@ impl View {
             .filter_map(|row| row["name"].as_str().map(|name| name.trim().to_lowercase()))
             .collect();
         for row in &self.starting {
-            let name = row["name"].as_str().unwrap_or_default().trim().to_lowercase();
+            let name = row["name"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
             if !kept.contains(&name) && self.rows.len() < ratios::MAX_ROWS {
                 self.rows.push(row.clone());
                 self.keys.push(self.next_key);
@@ -354,10 +357,13 @@ impl View {
                         ]
                         .into_iter()
                         .map(|format| {
-                            Choice::new(format.label(), serde_json::to_value(format)
-                                .ok()
-                                .and_then(|value| value.as_str().map(str::to_owned))
-                                .unwrap_or_default())
+                            Choice::new(
+                                format.label(),
+                                serde_json::to_value(format)
+                                    .ok()
+                                    .and_then(|value| value.as_str().map(str::to_owned))
+                                    .unwrap_or_default(),
+                            )
                         })
                         .collect(),
                     ),

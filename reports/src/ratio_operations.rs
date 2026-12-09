@@ -44,7 +44,12 @@ async fn rows(
 ) -> bilibi_agent_api::Result<Vec<RatioRow>> {
     let value = owner()?
         .settings
-        .get(client.sql_client().await?, scope, Target::Company(company), RATIO_ROWS)
+        .get(
+            client.sql_client().await?,
+            scope,
+            Target::Company(company),
+            RATIO_ROWS,
+        )
         .await
         .map_err(|_| Error::Internal)?
         .value;

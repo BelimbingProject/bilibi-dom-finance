@@ -200,7 +200,10 @@ pub(crate) fn accounts_refused(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Atom {
     /// An account code, or a range of them (`from..to`).
-    Accounts { from: String, to: String },
+    Accounts {
+        from: String,
+        to: String,
+    },
     Line(Line),
 }
 
@@ -415,7 +418,9 @@ pub fn rows_refused(rows: &[RatioRow]) -> std::result::Result<(), String> {
             return Err("Each ratio needs a name with 1 to 100 characters.".into());
         }
         if !names.insert(name.to_lowercase()) {
-            return Err(format!("“{name}” is used by two ratios. Give each its own name."));
+            return Err(format!(
+                "“{name}” is used by two ratios. Give each its own name."
+            ));
         }
         row.formulas()?;
     }

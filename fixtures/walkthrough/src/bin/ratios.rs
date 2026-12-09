@@ -96,7 +96,8 @@ fn ratio(statement: &Value, name: &str) -> Vec<Option<String>> {
 fn same(actual: &Option<String>, expected: &str) {
     let actual = actual.as_deref().unwrap_or("n/a");
     assert_eq!(
-        Decimal::from_str_exact(actual.trim_end_matches('%')).unwrap_or_else(|error| panic!("{actual:?}: {error}")),
+        Decimal::from_str_exact(actual.trim_end_matches('%'))
+            .unwrap_or_else(|error| panic!("{actual:?}: {error}")),
         Decimal::from_str_exact(expected).expect("an expected amount"),
         "{actual} is not {expected}"
     );
@@ -180,17 +181,83 @@ async fn main() -> Outcome<()> {
 
     println!("== 2. Two months of postings with known figures");
     for (day, description, debit, credit, amount) in [
-        (date(2026, 1, 1), "Opening capital", "15501000", "20101000", 100_000),
-        (date(2026, 1, 5), "Inventory", "15101000", "15501000", 50_000),
-        (date(2026, 1, 10), "Sale January", "15201000", "40101000", 40_000),
-        (date(2026, 1, 12), "Cost of sales January", "40501000", "15101000", 25_000),
-        (date(2026, 1, 15), "Expenses January", "60101000", "15501000", 5_000),
-        (date(2026, 1, 20), "Depreciation January", "76101000", "30101000", 2_000),
-        (date(2026, 1, 25), "Borrowing", "15501000", "30301000", 10_000),
-        (date(2026, 2, 10), "Sale February", "15201000", "40101000", 20_000),
-        (date(2026, 2, 12), "Cost of sales February", "40501000", "15101000", 10_000),
-        (date(2026, 2, 15), "Expenses February", "60101000", "15501000", 3_000),
-        (date(2026, 2, 20), "Depreciation February", "76101000", "30101000", 1_000),
+        (
+            date(2026, 1, 1),
+            "Opening capital",
+            "15501000",
+            "20101000",
+            100_000,
+        ),
+        (
+            date(2026, 1, 5),
+            "Inventory",
+            "15101000",
+            "15501000",
+            50_000,
+        ),
+        (
+            date(2026, 1, 10),
+            "Sale January",
+            "15201000",
+            "40101000",
+            40_000,
+        ),
+        (
+            date(2026, 1, 12),
+            "Cost of sales January",
+            "40501000",
+            "15101000",
+            25_000,
+        ),
+        (
+            date(2026, 1, 15),
+            "Expenses January",
+            "60101000",
+            "15501000",
+            5_000,
+        ),
+        (
+            date(2026, 1, 20),
+            "Depreciation January",
+            "76101000",
+            "30101000",
+            2_000,
+        ),
+        (
+            date(2026, 1, 25),
+            "Borrowing",
+            "15501000",
+            "30301000",
+            10_000,
+        ),
+        (
+            date(2026, 2, 10),
+            "Sale February",
+            "15201000",
+            "40101000",
+            20_000,
+        ),
+        (
+            date(2026, 2, 12),
+            "Cost of sales February",
+            "40501000",
+            "15101000",
+            10_000,
+        ),
+        (
+            date(2026, 2, 15),
+            "Expenses February",
+            "60101000",
+            "15501000",
+            3_000,
+        ),
+        (
+            date(2026, 2, 20),
+            "Depreciation February",
+            "76101000",
+            "30101000",
+            1_000,
+        ),
         (date(2026, 2, 25), "Receipt", "15501000", "15201000", 15_000),
     ] {
         let amount = money(amount)?;
@@ -386,7 +453,10 @@ async fn main() -> Outcome<()> {
         &json!({"company_id": COMPANY}),
     )
     .await?;
-    let rows = kept["result"]["ratios"].as_array().cloned().unwrap_or_default();
+    let rows = kept["result"]["ratios"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(rows.len(), 9, "{kept}");
     assert!(rows.iter().all(|row| row["name"] != "Gearing"));
     assert!(rows.iter().any(|row| row["name"] == "Gross margin %"));
@@ -448,7 +518,10 @@ async fn main() -> Outcome<()> {
             &json!({"company_id": COMPANY, "ratios": bad}),
         )
         .await;
-        let refusal = format!("{:?}", answer.expect_err("an unmatched term must be refused"));
+        let refusal = format!(
+            "{:?}",
+            answer.expect_err("an unmatched term must be refused")
+        );
         assert!(refusal.contains(term), "{refusal}");
     }
     commit_write_operation(
@@ -481,14 +554,19 @@ async fn main() -> Outcome<()> {
 
     // A tenant default or an older stored row can name accounts this chart lacks.
     let mut stored = edited.clone();
-    stored.push(json!({"name":"Elsewhere","report":"profit_and_loss","format":"ratio",
-        "numerator":"net_income + 99999999","denominator":"40101000"}));
+    stored.push(
+        json!({"name":"Elsewhere","report":"profit_and_loss","format":"ratio",
+        "numerator":"net_income + 99999999","denominator":"40101000"}),
+    );
     {
         let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
         let settings = services.get::<bilibi_settings::Settings>("base/settings.store")?;
         let client = db.get_mut().await?;
         let mut tx = boundary
-            .begin(client, person.mutation_context("finance.walkthrough.ratios.stored"))
+            .begin(
+                client,
+                person.mutation_context("finance.walkthrough.ratios.stored"),
+            )
             .await?;
         settings
             .put(
@@ -511,7 +589,11 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     let statement = &read["result"]["statement"];
-    assert_eq!(plain(&ratio(statement, "Elsewhere")[0]), "n/a", "{statement}");
+    assert_eq!(
+        plain(&ratio(statement, "Elsewhere")[0]),
+        "n/a",
+        "{statement}"
+    );
     assert!(
         statement["ratios"]
             .as_array()
@@ -561,7 +643,11 @@ async fn main() -> Outcome<()> {
         "Save share counts",
         "Add SBG&#x27;s starting ratios",
     ] {
-        assert!(html.html.contains(expected), "missing {expected}: {}", html.html);
+        assert!(
+            html.html.contains(expected),
+            "missing {expected}: {}",
+            html.html
+        );
     }
     // Add a row on the page, then save it through the declared contract.
     let added = page
@@ -605,7 +691,9 @@ async fn main() -> Outcome<()> {
     println!("Ratio walkthrough proof passed.");
     if std::env::args().any(|arg| arg == "serve") {
         let address = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:4392".into());
-        println!("Serving {address}; sign in as manager@example.test with the walkthrough password");
+        println!(
+            "Serving {address}; sign in as manager@example.test with the walkthrough password"
+        );
         let listener = tokio::net::TcpListener::bind(&address).await?;
         axum::serve(listener, bilibi_web::staff_router(app)).await?;
     }

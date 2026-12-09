@@ -223,22 +223,20 @@ pub(crate) async fn lines_on(
                 let balance = if need_balance {
                     match (existing_basis, shared) {
                         (Basis::Balance, Some(totals)) => Some(totals.clone()),
-                        _ => {
-                            Some(
-                                read_totals(
-                                    reports,
-                                    client,
-                                    scope,
-                                    company_id,
-                                    TotalsQuery {
-                                        to: Some(column.end),
-                                        through_entry_number: Some(through_entry_number),
-                                        ..TotalsQuery::default()
-                                    },
-                                )
-                                .await?,
+                        _ => Some(
+                            read_totals(
+                                reports,
+                                client,
+                                scope,
+                                company_id,
+                                TotalsQuery {
+                                    to: Some(column.end),
+                                    through_entry_number: Some(through_entry_number),
+                                    ..TotalsQuery::default()
+                                },
                             )
-                        }
+                            .await?,
+                        ),
                     }
                 } else {
                     None
@@ -246,23 +244,21 @@ pub(crate) async fn lines_on(
                 let flow = if need_flow {
                     match (existing_basis, shared) {
                         (Basis::Flow, Some(totals)) => Some(totals.clone()),
-                        _ => {
-                            Some(
-                                read_totals(
-                                    reports,
-                                    client,
-                                    scope,
-                                    company_id,
-                                    TotalsQuery {
-                                        from: Some(column.flow_from),
-                                        to: Some(column.flow_to),
-                                        through_entry_number: Some(through_entry_number),
-                                        exclude_closing: true,
-                                    },
-                                )
-                                .await?,
+                        _ => Some(
+                            read_totals(
+                                reports,
+                                client,
+                                scope,
+                                company_id,
+                                TotalsQuery {
+                                    from: Some(column.flow_from),
+                                    to: Some(column.flow_to),
+                                    through_entry_number: Some(through_entry_number),
+                                    exclude_closing: true,
+                                },
                             )
-                        }
+                            .await?,
+                        ),
                     }
                 } else {
                     None
@@ -281,28 +277,31 @@ pub(crate) async fn lines_on(
         for (slot, amounts) in slots.iter().zip(&plan) {
             let earlier = |index: u8| raw.get(usize::from(index)).cloned().unwrap_or(Err(None));
             let value: Cell = match slot {
-                RatioSlot::Actual(_) => amounts.as_ref().ok_or(None).and_then(
-                    |(column, balance, flow)| {
-                        let side = |terms: &[Term]| {
-                            sum_terms(
-                                terms,
-                                report,
-                                *column,
-                                accounts,
-                                balance.as_ref(),
-                                flow.as_ref(),
-                                shares,
-                            )
-                        };
-                        let top = side(&numerator.0).map_err(Some)?;
-                        let bottom = side(&denominator.0).map_err(Some)?;
-                        if bottom.is_zero() {
-                            return Err(None);
-                        }
-                        let factor = row.format.factor(column.days);
-                        Ok(rounded(top / bottom * factor, places.get()))
-                    },
-                ),
+                RatioSlot::Actual(_) => {
+                    amounts
+                        .as_ref()
+                        .ok_or(None)
+                        .and_then(|(column, balance, flow)| {
+                            let side = |terms: &[Term]| {
+                                sum_terms(
+                                    terms,
+                                    report,
+                                    *column,
+                                    accounts,
+                                    balance.as_ref(),
+                                    flow.as_ref(),
+                                    shares,
+                                )
+                            };
+                            let top = side(&numerator.0).map_err(Some)?;
+                            let bottom = side(&denominator.0).map_err(Some)?;
+                            if bottom.is_zero() {
+                                return Err(None);
+                            }
+                            let factor = row.format.factor(column.days);
+                            Ok(rounded(top / bottom * factor, places.get()))
+                        })
+                }
                 RatioSlot::Calculated(CalculatedColumn::Average { source, .. }) => {
                     if has_amounts(slots, usize::from(*source)) {
                         earlier(*source)
@@ -324,10 +323,7 @@ pub(crate) async fn lines_on(
                 Money::new(*value, places).ok()
             })
             .collect();
-        let reasons = raw
-            .into_iter()
-            .map(|value| value.err().flatten())
-            .collect();
+        let reasons = raw.into_iter().map(|value| value.err().flatten()).collect();
         lines.push(RatioLine {
             name: row.name.clone(),
             format: row.format,
@@ -347,4 +343,3 @@ pub fn column(end: Date, flow_from: Date, flow_to: Date) -> RatioColumn {
         days: days_between(flow_from, flow_to),
     }
 }
-

@@ -1,6 +1,6 @@
 //! Form for report sections and inline cash flow classifications.
-use super::{classifications, ratios};
 use super::*;
+use super::{classifications, ratios};
 use askama::Template;
 use bilibi_agent_api::page::Call;
 use bilibi_ui::{
@@ -119,7 +119,8 @@ impl State {
         let mut content = render(Header {
             title: Html::text("Report sections"),
             title_actions: bilibi_ui::Html::EMPTY,
-            subtitle: "Choose headings, accounts, cash flow classifications and ratios for your reports.",
+            subtitle:
+                "Choose headings, accounts, cash flow classifications and ratios for your reports.",
             actions: render(BackLink {
                 href: PATH,
                 id: "report-sections-back",
