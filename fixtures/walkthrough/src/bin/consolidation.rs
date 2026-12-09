@@ -37,6 +37,7 @@ const ENTRY_POST: &str = "finance.consolidation.elimination.post";
 const ENTRY_REVERSE: &str = "finance.consolidation.elimination.reverse";
 const ENTRY_REJECT: &str = "finance.consolidation.elimination.reject";
 const ENTRY_LIST: &str = "finance.consolidation.elimination.list";
+const INTERCOMPANY_CHECK: &str = "finance.consolidation.intercompany.check";
 
 fn record(committed: &Value) -> &Value {
     let record = &committed["result"]["record"];
@@ -712,6 +713,266 @@ async fn main() -> Outcome<()> {
     let lines = template(&after["result"]["book"], "accounting_fee")["lines"].clone();
     assert_eq!(lines.as_array().expect("lines").len(), 4, "{lines}");
 
+    println!("== 13. The intercompany check matches one pair and shows another's difference");
+    let book_read = contracts
+        .read(db, &member, BOOK_GET, &json!({"group_id": group}))
+        .await?;
+    let book = book_read["result"]["book"].clone();
+    let fee = template(&book, "accounting_fee").clone();
+    let fee_line = |code: &str| -> i64 {
+        fee["lines"]
+            .as_array()
+            .expect("lines")
+            .iter()
+            .find(|line| line["account_code"] == code)
+            .and_then(|line| line["id"].as_i64())
+            .unwrap_or_else(|| panic!("template line {code}"))
+    };
+    commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": fee["id"],
+            "period": "2026-12",
+            "description": "Matched intercompany pair",
+            "lines": [
+                {"template_line_id": fee_line("4000"), "counterpart_member_id": member_id(&book, 1), "amount": "100"},
+                {"template_line_id": fee_line("5000"), "counterpart_member_id": member_id(&book, 2), "amount": "100"},
+            ],
+        }),
+    )
+    .await?;
+
+    let due = template(&book, "amount_due").clone();
+    let mut due_lines: Vec<Value> = due["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .map(|line| {
+            json!({"line_id": line["id"], "account_code": line["account_code"],
+                "side": line["side"], "role": line["role"]})
+        })
+        .collect();
+    due_lines.push(json!({"account_code": "1000", "side": "debit", "role": "other"}));
+    commit(
+        db,
+        services,
+        &member,
+        TEMPLATE_UPDATE,
+        &json!({
+            "template_id": due["id"],
+            "name": due["name"],
+            "active": true,
+            "lines": due_lines,
+        }),
+    )
+    .await?;
+    let book = contracts
+        .read(db, &member, BOOK_GET, &json!({"group_id": group}))
+        .await?["result"]["book"]
+        .clone();
+    let due = template(&book, "amount_due").clone();
+    let due_line = |code: &str| -> i64 {
+        due["lines"]
+            .as_array()
+            .expect("lines")
+            .iter()
+            .find(|line| line["account_code"] == code)
+            .and_then(|line| line["id"].as_i64())
+            .unwrap_or_else(|| panic!("template line {code}"))
+    };
+    commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": due["id"],
+            "period": "2026-12",
+            "description": "Mismatched intercompany pair",
+            "lines": [
+                {"template_line_id": due_line("15203000"), "counterpart_member_id": member_id(&book, 1), "amount": "120"},
+                {"template_line_id": due_line("15301500"), "counterpart_member_id": member_id(&book, 2), "amount": "100"},
+                {"template_line_id": due_line("1000"), "counterpart_member_id": member_id(&book, 2), "amount": "20"},
+            ],
+        }),
+    )
+    .await?;
+
+    let sales = template(&book, "sales_purchases").clone();
+    commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": sales["id"],
+            "period": "2026-12",
+            "description": "Three companies on one entry",
+            "lines": [
+                {"template_line_id": sales["lines"][0]["id"], "counterpart_member_id": member_id(&book, 1), "amount": "50"},
+                {"template_line_id": sales["lines"][1]["id"], "counterpart_member_id": member_id(&book, 2), "amount": "25"},
+                {"template_line_id": sales["lines"][2]["id"], "counterpart_member_id": member_id(&book, 3), "amount": "25"},
+            ],
+        }),
+    )
+    .await?;
+
+    let dividend = template(&book, "dividend").clone();
+    commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": dividend["id"],
+            "period": "2026-12",
+            "description": "Dividend",
+            "lines": [
+                {"template_line_id": dividend["lines"][0]["id"], "counterpart_member_id": member_id(&book, 1), "amount": "100"},
+                {"template_line_id": dividend["lines"][1]["id"], "counterpart_member_id": member_id(&book, 2), "amount": "100"},
+                {"template_line_id": dividend["lines"][2]["id"], "counterpart_member_id": member_id(&book, 2), "amount": "50"},
+                {"template_line_id": dividend["lines"][3]["id"], "counterpart_member_id": member_id(&book, 1), "amount": "50"},
+            ],
+        }),
+    )
+    .await?;
+
+    let read = contracts
+        .read(
+            db,
+            &member,
+            INTERCOMPANY_CHECK,
+            &json!({"group_id": group, "period": "2026-12"}),
+        )
+        .await?;
+    let check = &read["result"]["check"];
+    assert_eq!(check["period"], "2026-12");
+    assert_eq!(check["currency_code"], "MYR");
+    let pairs = check["pairs"].as_array().expect("pairs");
+    let matched = pairs
+        .iter()
+        .find(|pair| {
+            pair["template_id"] == fee["id"]
+                && pair["kind"] == "income_expense"
+                && pair["first_company_id"] == 1
+                && pair["second_company_id"] == 2
+        })
+        .unwrap_or_else(|| panic!("matched pair: {pairs:?}"));
+    assert_eq!(matched["first_role"], "Income");
+    assert_eq!(matched["first_amount"], "100");
+    assert_eq!(matched["second_role"], "Expense");
+    assert_eq!(matched["second_amount"], "100");
+    assert_eq!(matched["difference"], "0");
+    assert_eq!(matched["matched"], true);
+    let mismatched = pairs
+        .iter()
+        .find(|pair| {
+            pair["template_id"] == due["id"]
+                && pair["kind"] == "receivable_payable"
+                && pair["first_company_id"] == 1
+                && pair["second_company_id"] == 2
+        })
+        .unwrap_or_else(|| panic!("mismatched pair: {pairs:?}"));
+    assert_eq!(mismatched["first_role"], "Receivable");
+    assert_eq!(mismatched["first_amount"], "120");
+    assert_eq!(mismatched["second_role"], "Payable");
+    assert_eq!(mismatched["second_amount"], "100");
+    assert_eq!(mismatched["difference"], "20");
+    assert_eq!(mismatched["matched"], false);
+    let grouped: Vec<&Value> = pairs
+        .iter()
+        .filter(|pair| pair["template_id"] == sales["id"])
+        .collect();
+    assert_eq!(grouped.len(), 1, "one group row: {pairs:?}");
+    assert_eq!(grouped[0]["first_company_id"], 1);
+    assert_eq!(grouped[0]["second_company_id"], 0);
+    assert_eq!(grouped[0]["second_company_name"], "Company 002 + 1 more");
+    assert_eq!(grouped[0]["first_amount"], "50");
+    assert_eq!(grouped[0]["second_amount"], "50");
+    assert_eq!(grouped[0]["matched"], true);
+    let kinds: Vec<&Value> = pairs
+        .iter()
+        .filter(|pair| pair["template_id"] == dividend["id"])
+        .map(|pair| &pair["kind"])
+        .collect();
+    assert_eq!(
+        kinds,
+        ["receivable_payable"],
+        "no one-sided check: {pairs:?}"
+    );
+    assert_eq!(check["unassigned"].as_array().expect("unassigned").len(), 0);
+
+    println!("== 14. The check page and its CSV show the same pair table");
+    let path = HashMap::from([("id".to_string(), group.to_string())]);
+    let query = HashMap::from([("period".to_string(), "2026-12".to_string())]);
+    let mut page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            scope: Some(&member),
+            operation: "intercompany",
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .expect("intercompany live state");
+    let html = page
+        .update(LiveRequest {
+            db,
+            scope: &member,
+            credential: &token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    for expected in [
+        "Intercompany check",
+        "Company pairs",
+        "Download CSV",
+        "20.00",
+        "Intercompany accounting fee",
+        "Company 001 ↔ Company 002",
+        "Company 002 + 1 more",
+    ] {
+        assert!(html.html.contains(expected), "{expected}: {}", html.html);
+    }
+    let downloads = services.get::<bilibi_ui::download::DownloadService<Scope, Error>>(
+        "finance/consolidation.intercompany-downloads",
+    )?;
+    let file = downloads
+        .0
+        .serve(bilibi_ui::download::DownloadRequest {
+            operation: "intercompany",
+            scope: &member,
+            path: &path,
+            query: &query,
+            db,
+        })
+        .await?;
+    assert_eq!(file.content_type, "text/csv");
+    let csv = String::from_utf8(file.bytes).expect("UTF-8 CSV");
+    assert!(csv.starts_with("Row,Template,Kind"), "{csv}");
+    assert!(csv.contains("Intercompany amount due from/(to)"), "{csv}");
+    assert!(csv.contains(",20,no"), "{csv}");
+
     println!("Consolidation walkthrough proof passed.");
+    if std::env::args().any(|arg| arg == "serve") {
+        println!(
+            "Consolidation browser fixture: {origin}; staff@example.test; password bilibi-dev"
+        );
+        axum::serve(
+            tokio::net::TcpListener::bind(std::env::var("BIND_ADDR")?).await?,
+            bilibi_web::staff_router(app),
+        )
+        .await?;
+    }
     Ok(())
 }

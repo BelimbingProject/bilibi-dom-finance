@@ -6,8 +6,8 @@
 //!
 //! It also keeps the group's elimination book: the adjustment company's
 //! entries, their templates and the second-person approval that posts them.
-//! The intercompany check and the consolidated reports are later slices; they
-//! read `finance.consolidation.group.get` and `finance.consolidation.elimination.list`.
+//! The intercompany check reads a month's elimination lines by company pair;
+//! the consolidated reports are a later slice.
 //!
 //! Every call authorizes its capability for the scope's actor when it runs:
 //! `finance.consolidation.view` to read, `finance.consolidation.manage` to
@@ -17,6 +17,7 @@
 //! applies, because no company owns the record; member companies are proved to
 //! belong to the same tenant in that transaction.
 mod agent_eliminations;
+mod agent_intercompany;
 mod agent_operations;
 mod contributions;
 mod elimination_defaults;
@@ -24,6 +25,8 @@ mod elimination_store;
 mod elimination_types;
 mod eliminations;
 mod groups;
+mod intercompany;
+mod intercompany_types;
 mod store;
 mod web;
 
@@ -33,6 +36,7 @@ use bilibi_module_registry::{Layer, Module, Service};
 use bilibi_tenancy::{PartyProofs, Scope};
 pub use contributions::{APPROVE, CAPABILITIES, MANAGE, VIEW};
 pub use elimination_types::*;
+pub use intercompany_types::*;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -51,6 +55,7 @@ inventory::submit! { Module {
     migrations: &[
         ("finance-consolidation-001-groups", include_str!("../migrations/001-groups.sql")),
         ("finance-consolidation-002-eliminations", include_str!("../migrations/002-eliminations.sql")),
+        ("finance-consolidation-003-template-roles", include_str!("../migrations/003-template-roles.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| {
         let consolidation = Arc::new(Consolidation {
@@ -64,7 +69,11 @@ inventory::submit! { Module {
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
         directory: s.get("base/principal_directory.directory")?,
         currencies: s.get("core/currency.currencies")?,
-    })))) }],
+    })))) }, Service { id: "finance/consolidation.intercompany-downloads", factory: |s| Ok(Arc::new(
+        bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(web::Downloads {
+            contracts: s.get(bilibi_agent_api::page::SERVICE)?,
+        }))
+    )) }],
 } }
 
 /// The consolidation facade: group and member reads and writes.

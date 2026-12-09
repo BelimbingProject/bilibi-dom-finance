@@ -20,7 +20,10 @@ use std::sync::Arc;
 
 mod elimination_view;
 mod eliminations;
+mod intercompany;
 mod view;
+
+pub(crate) use intercompany::Downloads;
 
 pub(crate) const PAGES: &str = "finance/consolidation.pages";
 const GROUP: &str = "finance.group.bookkeeping";

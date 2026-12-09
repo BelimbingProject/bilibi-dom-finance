@@ -2,6 +2,7 @@
 //! operations: reads list or get a group, and writes preview their facts on the
 //! plan's transaction before committing there.
 use crate::agent_eliminations::*;
+use crate::agent_intercompany::*;
 use crate::groups::{clean_group, clean_terms};
 use crate::store;
 use crate::{
@@ -473,6 +474,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, MODULE, Provenance { module:
     Operation { key: "finance.consolidation.member.update", title: "Change a group member", summary: "Change a member's method, ownership share or adjustment flag; fields you leave out keep their value.", keywords: &["consolidation", "member", "share", "method"], capability: crate::MANAGE, input: member_change_schema, output, handler: Handler::SafeWrite(&ChangeMember), channels: Channels::Every, step_up: &[] },
     Operation { key: "finance.consolidation.member.remove", title: "Remove a group member", summary: "Take a company out of a consolidation group. Its group history stays in the audit trail.", keywords: &["consolidation", "member", "remove"], capability: crate::MANAGE, input: member_remove_schema, output, handler: Handler::SafeWrite(&RemoveMember), channels: Channels::Every, step_up: &[] },
 
+    Operation { key: "finance.consolidation.intercompany.check", title: "Intercompany check", summary: "List a group's company pairs for a month on the elimination accounts: what each side recorded against the other as income or expense and as receivable or payable, with the difference, and the lines no pair could be built from.", keywords: &["consolidation", "intercompany", "check", "reconciliation", "pair"], capability: VIEW, input: check_schema, output, handler: Handler::Read(&IntercompanyCheckRead), channels: Channels::Every, step_up: &[] },
     Operation { key: "finance.consolidation.elimination.book.get", title: "Elimination book", summary: "Read a group's adjustment book, its elimination templates and the member companies a counterpart may choose.", keywords: &["consolidation", "elimination", "adjustment", "template"], capability: VIEW, input: group_id_schema, output, handler: Handler::Read(&BookRead), channels: Channels::Every, step_up: &[] },
     Operation { key: "finance.consolidation.elimination.list", title: "Elimination entries", summary: "List a group's elimination entries by month, counterpart company and status, with their lines and totals.", keywords: &["consolidation", "elimination", "entries", "counterpart"], capability: VIEW, input: entry_list_schema, output, handler: Handler::Read(&EntryList), channels: Channels::Every, step_up: &[] },
     Operation { key: "finance.consolidation.elimination.book.open", title: "Open an elimination book", summary: "Open the group's adjustment book, owned by its adjustment company, and prefill the nine elimination templates.", keywords: &["consolidation", "elimination", "book", "open"], capability: MANAGE, input: book_open_schema, output, handler: Handler::SafeWrite(&OpenBook), channels: Channels::Every, step_up: &[] },

@@ -6,15 +6,15 @@ Keep the groups of companies that Finance reports as one, each member company's 
 
 Open **Consolidation** under Bookkeeping. Create a group with a name and the parent label its reporting tree starts from, then add the member companies. A group is the tenant's record, so every company of the tenant can be a member, and a person with a role but no company desk can still keep it.
 
-Flag one fully consolidated member as the group's **adjustment company** (the `SBCA` shape at SBG), open its adjustment book from the group, and keep the elimination templates and entries there. The group card links to **Eliminations**.
+Flag one fully consolidated member as the group's **adjustment company** (the `SBCA` shape at SBG), open its adjustment book from the group, and keep the elimination templates and entries there. The group card links to **Eliminations** and the **Intercompany check**.
 
 ## Keep in mind
 
 A group and its elimination book are the tenant's records. Keeping them needs no company desk.
 
-The intercompany check and the consolidated profit and loss and balance sheet are later slices; they read a group through `finance.consolidation.group.get` and its entries through `finance.consolidation.elimination.list`.
+The consolidated profit and loss and balance sheet are a later slice; it reads a group through `finance.consolidation.group.get` and its entries through `finance.consolidation.elimination.list`. The intercompany check already reads the same entries and is described below.
 
-Module ID: `finance/consolidation`, crate `bilibi-finance-consolidation`. The module owns the group and member tables, and the elimination book, template, template-line, entry and entry-line tables, declared by the migrations `finance-consolidation-001-groups` and `finance-consolidation-002-eliminations`. A group has a name (unique in the tenant), a parent label, and members. A member names a company of the same tenant, one consolidation method and an ownership share. At most one member of a group is flagged as its adjustment company, the member that holds eliminations and group adjustments.
+Module ID: `finance/consolidation`, crate `bilibi-finance-consolidation`. The module owns the group and member tables, and the elimination book, template, template-line, entry and entry-line tables, declared by the migrations `finance-consolidation-001-groups`, `finance-consolidation-002-eliminations` and `finance-consolidation-003-template-roles`. A group has a name (unique in the tenant), a parent label, and members. A member names a company of the same tenant, one consolidation method and an ownership share. At most one member of a group is flagged as its adjustment company, the member that holds eliminations and group adjustments.
 
 ## The group model
 
@@ -36,7 +36,7 @@ An entry has lines. Each line carries an account code, a side (debit or credit),
 
 ### Templates
 
-A template is one elimination category with its account lines. Every group edits its own copy: the name, whether it is active, and each line's account code and side. Lines can be added and removed, so a group fixes its own account list.
+A template is one elimination category with its account lines. Every group edits its own copy: the name, whether it is active, and each line's account code, side and intercompany-check role. Lines can be added and removed, so a group fixes its own account list. A line's role says what the intercompany check compares it as: a company's income or expense, its receivable or payable, or not a pair account (equity, investment, tax). The nine prefilled templates carry SBG's roles; an edited or added line is set in the template editor.
 
 | Category | Account pairs |
 | --- | --- |
@@ -60,11 +60,30 @@ The codes are SBG's main-account numbers from the AX investigation, as a startin
 4. An approver can **Discard** a prepared entry with a reason. The entry is kept as discarded and its month is free for a corrected one.
 5. A posted entry is corrected by **Prepare reversal**, which creates the opposite entry as a prepared one; a different person posts it, as with any entry. The original is then reversed and links to it. Neither entry is ever edited or deleted.
 
+## The intercompany check
+
+`/finance/consolidation/{group}/intercompany` reads one month of a group's elimination entries and lists every company pair on them, so the two sides can be compared before an elimination posts. Each row names the template, the companies on each side and one of two checks:
+
+| Check | First side | Second side | Difference |
+| --- | --- | --- | --- |
+| Income / expense | Company A's income | Company B's expense | First minus second |
+| Receivable / payable | Company A's receivable | Company B's payable | First minus second |
+
+A line's counterpart company is the company whose balance the line eliminates, the member the preparer names. So **Company 001 income** is income of Company 001 that the line removes.
+
+Rows are read entry by entry, from prepared and posted entries; discarded ones are left out. A check is made only when the template has at least one line of each of its two roles, so a template with income but no expense line shows no income / expense row. Each side adds up its role over every company that carries it. When each side names one company, the row is that company pair (or one company against itself). When a side names several, the entry gets one group row, such as **Company 001 + 2 more**, with company id `0`: it compares the two totals and says nothing about who traded with whom. A side with no line in the entry reads **No company**, also id `0`. Rows with the same template, companies and check are added up across entries.
+
+An elimination line is contra to its account's natural side, so a normal elimination reads positive: a debit on an income line, a credit on an expense line, a credit on a receivable line and a debit on a payable line. The opposite side reads negative. A pair row with a zero difference is shown as agreeing; any other is a difference to resolve before posting. Each row links to **Prepare** on the group's eliminations page, for that template and month.
+
+Counterpart companies come only from the counterpart stored on each elimination line. A line whose counterpart company is not readable is listed in an **Unassigned lines** bucket, never guessed from the entry's description. Because every elimination line must name a counterpart, the bucket is normally empty. Lines on accounts whose role is not one of the four pair kinds are counted in the summary.
+
+The page keeps the month in a filter, works with a mouse or touch, and offers **Download CSV** of the same pair table and unassigned lines. The read API is `finance.consolidation.intercompany.check` (`{group_id, period}`), which returns `{check}` with `pairs`, `unassigned`, the matched and difference counts and the other-lines total.
+
 ## Pages
 
 `/finance/consolidation` (menu Finance, Bookkeeping) is one page for the tenant's groups. It needs `finance.consolidation.view`; the controls that change anything need `finance.consolidation.manage`. Each group is a card with its members as read-first facts: method, share and adjustment flag are edited in place, while **Add member** and **New group** open one dialog each and removal asks for confirmation. With no group yet it shows an empty state with the way to create one.
 
-`/finance/consolidation/{group}/eliminations` is the group's elimination page, reached from its card. It shows the adjustment book, the templates and the entries, with a month and counterpart filter. Opening the book, editing a template, preparing an entry, repeating a month and confirming a post, discard or reversal each open one dialog. With no book it says how to open one, and with no entry it says what to do next. Both pages need no current company.
+`/finance/consolidation/{group}/eliminations` is the group's elimination page, reached from its card. It shows the adjustment book, the templates and the entries, with a month and counterpart filter. Opening the book, editing a template, preparing an entry, repeating a month and confirming a post, discard or reversal each open one dialog. With no book it says how to open one, and with no entry it says what to do next. [The intercompany check](#the-intercompany-check) has its own page. None of these pages needs a current company.
 
 ## Public API
 
@@ -87,8 +106,9 @@ The codes are SBG's main-account numbers from the AX investigation, as a startin
 | `reverse_entry(db, scope, entry_id)` | Prepares the reversing entry of a posted one. |
 | `reject_entry(db, scope, entry_id, reason)` | Discards a prepared entry with a reason, freeing its month. |
 | `list_entries(db, scope, &EntryFilter)` | Entries by group, month range, counterpart company and status, with lines and totals. |
+| `intercompany_check(db, scope, group_id, period)` | One month's [intercompany check](#the-intercompany-check). |
 
-The shared contracts are `finance.consolidation.group.list`, `.get` and `.create`, `finance.consolidation.member.add`, `.update` and `.remove`, `finance.consolidation.elimination.book.get` and `.open`, `finance.consolidation.template.update`, and `finance.consolidation.elimination.prepare`, `.repeat`, `.post`, `.reverse`, `.reject` and `.list`. Every operation serves every door. A write is a `SafeWrite` that previews its facts, and the write handler sets `requires_work_company` false because the record belongs to the tenant, not a workplace.
+The shared contracts are `finance.consolidation.group.list`, `.get` and `.create`, `finance.consolidation.member.add`, `.update` and `.remove`, `finance.consolidation.elimination.book.get` and `.open`, `finance.consolidation.template.update`, and `finance.consolidation.elimination.prepare`, `.repeat`, `.post`, `.reverse`, `.reject` and `.list`, and `finance.consolidation.intercompany.check`. Every operation serves every door. A write is a `SafeWrite` that previews its facts, and the write handler sets `requires_work_company` false because the record belongs to the tenant, not a workplace.
 
 ## Authorization and the write boundary
 
@@ -96,7 +116,7 @@ The shared contracts are `finance.consolidation.group.list`, `.get` and `.create
 
 ## Proof
 
-`fixtures/walkthrough`'s `consolidation` binary sets up the SBG-shaped group on the walkthrough fixture companies: nine full members, one adjustment company and one equity-accounted associate. It then opens the adjustment book with nine templates, prepares and repeats a month, refuses a duplicate month, refuses a preparer posting their own entry, has a second person post it and prepare its reversal, posts the reversal as another person, repeats a template line on several lines with a changed side, adds and removes template lines, discards a prepared entry and prepares its month again, and reads entries back by month and counterpart through the contracts and the mounted page. It acts as a first-time Finance person with a role and no company desk. In the mounted Platform:
+`fixtures/walkthrough`'s `consolidation` binary sets up the SBG-shaped group on the walkthrough fixture companies: nine full members, one adjustment company and one equity-accounted associate. It then opens the adjustment book with nine templates, prepares and repeats a month, refuses a duplicate month, refuses a preparer posting their own entry, has a second person post it and prepare its reversal, posts the reversal as another person, repeats a template line on several lines with a changed side, adds and removes template lines, discards a prepared entry and prepares its month again, and reads entries back by month and counterpart through the contracts and the mounted page. It also runs the intercompany check over a matched pair, a differing pair, a multi-company group row and a template with a one-sided check, then reads the check's page and CSV. It acts as a first-time Finance person with a role and no company desk. In the mounted Platform:
 
 ```sh
 DATABASE_URL=postgres://…/disposable cargo run -p bilibi-finance-walkthrough-fixture --bin consolidation
@@ -104,5 +124,4 @@ DATABASE_URL=postgres://…/disposable cargo run -p bilibi-finance-walkthrough-f
 
 ## What later slices add
 
-- The intercompany check: group income and expense, and receivable and payable, by company pair with their differences, before an elimination posts.
 - Consolidated reports: the existing statement sections over the group sum, with one column per member, the adjustment column and the group total, and drill-down to a member's entries.

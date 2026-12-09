@@ -514,6 +514,22 @@ impl Screen {
                     Choice::new("Credit", "credit"),
                 ]),
             )?);
+            body.push(&render(
+                Combobox::new(
+                    format!("elimination-template-{index}-role"),
+                    format!("template[line.{index}.role]"),
+                )
+                .label("Intercompany check")
+                .aria_label("Intercompany check role")
+                .value(&line.role)
+                .options(
+                    crate::LineRole::ALL
+                        .into_iter()
+                        .map(|role| Choice::new(role.label(), role.as_str()))
+                        .collect(),
+                )
+                .hint("What the check compares this line as: a company's income or expense, its receivable or payable, or no pair."),
+            )?);
             body.push(&render(Button {
                 id: &format!("elimination-template-{index}-remove"),
                 button_type: "button",
@@ -584,6 +600,7 @@ impl Screen {
                 .aria_label("Counterpart company")
                 .value(&line.counterpart)
                 .options(self.member_choices())
+                .hint("The company whose balance this line eliminates.")
                 .errors(self.errors("counterpart")),
             )?);
             body.push(&render(
