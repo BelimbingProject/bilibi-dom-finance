@@ -9,8 +9,9 @@
 //! billing-period details, the original document a note corrects, and the
 //! lines. It derives each line's amounts and the document's totals, so a
 //! caller sends quantities, prices, discounts and tax rates and never a
-//! total. The one exception is a consolidated document's line, whose tax is
-//! the sum of its sources' tax. The authority then checks codes and its own
+//! total. The exceptions are a consolidated document's line, whose tax is
+//! the sum of its sources' tax, and a settlement note's line, whose tax is
+//! what the receipt posted. The authority then checks codes and its own
 //! rules ([`Authority::validate`]), and [`Draft::validate`] runs both.
 //!
 //! Refusals are [`FieldError`]s in Bilimbi's changeset words, at the field's
@@ -155,8 +156,9 @@ pub struct DraftLine {
     /// A blank tax rate is refused, never zero.
     pub tax_rate: Option<Decimal>,
     pub tax_exemption_reason: Option<String>,
-    /// Only a consolidated document's line carries its tax, the sum of its
-    /// sources' tax; every other line's tax is derived from the rate.
+    /// Only a consolidated document's line (the sum of its sources' tax) and a
+    /// settlement note's line (the tax its receipt posted) carry their tax;
+    /// every other line's tax is derived from the rate.
     pub tax_amount: Option<Decimal>,
 }
 
@@ -340,11 +342,18 @@ impl Draft {
         authority: &impl Authority,
         context: &ValidationContext<'_>,
     ) -> Result<ValidDraft, Vec<FieldError>> {
-        let shape = self.check(
-            now,
-            &authority.self_billed_document_types(),
-            context.consolidated,
-        );
+        self.validate_taxed(now, authority, context, context.consolidated)
+    }
+
+    /// [`Draft::validate`], saying whether the lines carry their own tax.
+    pub(crate) fn validate_taxed(
+        &self,
+        now: Timestamp,
+        authority: &impl Authority,
+        context: &ValidationContext<'_>,
+        source_tax: bool,
+    ) -> Result<ValidDraft, Vec<FieldError>> {
+        let shape = self.check(now, &authority.self_billed_document_types(), source_tax);
         let mut errors = authority.validate(self, context);
         match shape {
             Ok(valid) if errors.is_empty() => Ok(valid),
@@ -359,8 +368,8 @@ impl Draft {
 
     /// The shape check alone (Bilimbi `Draft.changeset/3`): `self_billed_types`
     /// are the document types whose counterparty is the `supplier` rather
-    /// than the `buyer`, and `source_tax` is true only for a consolidated
-    /// document, whose lines carry their `tax_amount`.
+    /// than the `buyer`, and `source_tax` is true only for a document whose
+    /// lines carry their `tax_amount`.
     pub(crate) fn check(
         &self,
         now: Timestamp,

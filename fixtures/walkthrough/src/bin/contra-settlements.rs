@@ -164,6 +164,7 @@ async fn post_bill(
                 currency_code: fx.map(|(c, _)| c.to_owned()),
                 exchange_rate: fx.map(|(_, r)| r),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: desc.into(),
                     account_id: expense,
                     amount: amt,

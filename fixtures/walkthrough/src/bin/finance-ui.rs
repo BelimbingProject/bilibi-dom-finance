@@ -544,6 +544,7 @@ async fn main() -> Outcome<()> {
                     exchange_rate: None,
                     description: Some("Browser walkthrough".into()),
                     lines: vec![DocumentLineInput {
+                        tariff_code: None,
                         description: "Office supplies".into(),
                         account_id: account("5000")?,
                         amount: Money::parse("72.50", installed.book.minor_units)?,
@@ -629,6 +630,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: Some("Office laptop".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Laptop for the accounts team".into(),
                     account_id: cost.id,
                     amount: Money::parse("4200", installed.book.minor_units)?,

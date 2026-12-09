@@ -57,6 +57,7 @@ pub struct SourceRow {
     pub prior_period: bool,
     pub tax_code_id: i64,
     pub tax_code: String,
+    pub tariff_code: String,
     pub rate: Decimal,
     pub account_id: i64,
     pub document_count: i64,
@@ -128,6 +129,7 @@ struct Row {
     prior_period: bool,
     tax_code_id: i64,
     tax_code: String,
+    tariff_code: String,
     rate: Decimal,
     account_id: i64,
     document_count: i64,
@@ -144,10 +146,14 @@ impl Row {
         }
     }
     /// Whether the document credits its tax account: receivables' invoices
-    /// credit their tax, payables' debit notes theirs.
+    /// credit their tax, payables' debit notes theirs. A cash-discount
+    /// reversal debits it, and its restoration credits it back.
     fn credits_account(&self) -> bool {
         match self.source {
-            TaxSource::Receivables => self.document_kind == "invoice",
+            TaxSource::Receivables => matches!(
+                self.document_kind.as_str(),
+                "invoice" | "cash_discount_reversal"
+            ),
             TaxSource::Payables => self.document_kind == "debit_note",
         }
     }
@@ -166,6 +172,7 @@ impl Row {
             prior_period: self.prior_period,
             tax_code_id: self.tax_code_id,
             tax_code: self.tax_code.clone(),
+            tariff_code: self.tariff_code.clone(),
             rate: self.rate,
             account_id: self.account_id,
             document_count: self.document_count,
@@ -287,19 +294,19 @@ fn form_code(row: &Row, mappings: &Mappings, tax_type: TaxType) -> bool {
 /// finalised return's reconciliation reproduces whatever tax codes say
 /// later.
 fn reconcile(
-    accrual: &[Row],
+    rows: &[&Row],
     tax_type: TaxType,
     mappings: &Mappings,
     ledger: &HashMap<i64, (Decimal, Decimal)>,
     accounts: &HashMap<i64, (String, String)>,
 ) -> Vec<AccountReconciliation> {
     let mut seen = HashSet::new();
-    let mut rows: Vec<AccountReconciliation> = accrual
+    let mut reconciliations: Vec<AccountReconciliation> = rows
         .iter()
         .filter(|r| form_code(r, mappings, tax_type) && seen.insert(r.account_id))
         .map(|r| {
             let id = r.account_id;
-            let (debits, credits) = accrual.iter().filter(|d| d.account_id == id).fold(
+            let (debits, credits) = rows.iter().filter(|d| d.account_id == id).fold(
                 (Decimal::ZERO, Decimal::ZERO),
                 |(debits, credits), d| {
                     if d.credits_account() {
@@ -327,11 +334,11 @@ fn reconcile(
             }
         })
         .collect();
-    rows.sort_by(|a, b| a.account_code.cmp(&b.account_code));
-    for (n, row) in rows.iter_mut().enumerate() {
+    reconciliations.sort_by(|a, b| a.account_code.cmp(&b.account_code));
+    for (n, row) in reconciliations.iter_mut().enumerate() {
         row.line_number = n as i32 + 1;
     }
-    rows
+    reconciliations
 }
 
 impl Sst {
@@ -436,6 +443,20 @@ impl Sst {
         } else {
             Vec::new()
         };
+        let cash_discount = self
+            .receivables
+            .cash_discount_tax_totals_on(
+                client,
+                s,
+                company,
+                &TaxOptions {
+                    from: Some(from),
+                    to: Some(to),
+                    through_entry_number: Some(through),
+                },
+                UNPAID_MONTHS,
+            )
+            .await?;
         let chart = self.ledger.list_accounts_on(client, s, company).await?;
         let mappings = if let Some(tx) = client.transaction() {
             mappings::at(tx, s.tenant(), company, mapping_number).await?
@@ -454,6 +475,7 @@ impl Sst {
                 prior_period: r.credits_prior_period,
                 tax_code_id: r.tax_code_id,
                 tax_code: r.tax_code,
+                tariff_code: r.tariff_code,
                 rate: r.tax_rate,
                 account_id: r.account_id,
                 document_count: r.document_count,
@@ -468,6 +490,7 @@ impl Sst {
                 prior_period: false,
                 tax_code_id: r.tax_code_id,
                 tax_code: r.tax_code,
+                tariff_code: r.tariff_code,
                 rate: r.rate,
                 account_id: r.account_id,
                 document_count: r.document_count,
@@ -486,6 +509,7 @@ impl Sst {
                     prior_period: credited,
                     tax_code_id: r.tax_code_id,
                     tax_code: r.tax_code,
+                    tariff_code: r.tariff_code,
                     rate: r.tax_rate,
                     account_id: r.account_id,
                     document_count: r.document_count,
@@ -495,17 +519,54 @@ impl Sst {
                 }
             })
             .collect();
+        // The SST share of a cash discount comes off the box of the original
+        // invoice's tax code; reversing the receipt puts it back.
+        let (cash, after_due): (Vec<Row>, Vec<bool>) = cash_discount
+            .into_iter()
+            .map(|r| {
+                let restored = r.direction == "restoration";
+                let row = Row {
+                    source: TaxSource::Receivables,
+                    document_kind: if restored {
+                        "cash_discount_reversal"
+                    } else {
+                        "cash_discount"
+                    }
+                    .into(),
+                    measure: "cash_discount".into(),
+                    prior_period: false,
+                    tax_code_id: r.tax_code_id,
+                    tax_code: r.tax_code,
+                    tariff_code: r.tariff_code,
+                    rate: r.tax_rate,
+                    account_id: r.account_id,
+                    document_count: r.document_count,
+                    carried_taxable: r.taxable_amount,
+                    carried_tax: r.tax_amount,
+                    sign: if restored { 1 } else { -1 },
+                };
+                (row, r.after_unpaid_due)
+            })
+            .unzip();
 
         // On the payment basis, receivables' codes mapped to service tax
-        // boxes count what was received instead of what was invoiced.
+        // boxes count what was received instead of what was invoiced. A receipt
+        // already excludes its discount, so a discount's share counts only
+        // once the invoice's tax had fallen due unpaid.
         let read: Vec<&Row> = if payment_basis {
             accrual
                 .iter()
                 .filter(|r| !(r.source == TaxSource::Receivables && service(r, &mappings)))
                 .chain(received.iter().filter(|r| service(r, &mappings)))
+                .chain(
+                    cash.iter()
+                        .zip(&after_due)
+                        .filter(|(r, after)| **after || !service(r, &mappings))
+                        .map(|(r, _)| r),
+                )
                 .collect()
         } else {
-            accrual.iter().collect()
+            accrual.iter().chain(cash.iter()).collect()
         };
         let mut sources = Vec::new();
         let mut unmapped: Vec<UnmappedRow> = Vec::new();
@@ -562,7 +623,13 @@ impl Sst {
                 .filter(|r| r.rate_mismatch)
                 .cloned()
                 .collect(),
-            accounts: reconcile(&accrual, tax_type, &mappings, &ledger, &accounts),
+            accounts: reconcile(
+                &accrual.iter().chain(cash.iter()).collect::<Vec<_>>(),
+                tax_type,
+                &mappings,
+                &ledger,
+                &accounts,
+            ),
             boxes,
             tax_payable,
             sources,

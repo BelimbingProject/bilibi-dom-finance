@@ -918,6 +918,7 @@ pub(super) async fn prove(
                 exchange_rate: None,
                 description: Some("Later backdated membership proof".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Later backdated membership proof".into(),
                     account_id: config["expense"].as_i64().expect("expense account"),
                     amount: Money::parse("1", before.minor_units)?,

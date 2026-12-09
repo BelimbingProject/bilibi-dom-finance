@@ -29,6 +29,7 @@ struct Line {
     description: String,
     account: String,
     tax: String,
+    tariff: String,
     amount: String,
     /// What the vendor's defaults last put in `account` and `tax`.
     filled_account: String,
@@ -295,6 +296,7 @@ impl BillForm {
                     line.description = l.description.clone();
                     line.account = l.account_id.to_string();
                     line.tax = l.tax_code_id.map(|t| t.to_string()).unwrap_or_default();
+                    line.tariff = l.tariff_code.clone();
                     line.amount = l.amount.shown(doc_units);
                     for tag in &l.dimensions {
                         line.tags.insert(tag.dimension_id, tag.value_id.to_string());
@@ -348,6 +350,7 @@ impl BillForm {
                     "description" => line.description = text.into(),
                     "account" => line.account = text.into(),
                     "tax" => line.tax = text.into(),
+                    "tariff" => line.tariff = text.into(),
                     "amount" => line.amount = text.into(),
                     field if field.starts_with("dim_") => {
                         if let Ok(id) = field.trim_start_matches("dim_").parse::<i64>() {
@@ -515,6 +518,9 @@ impl BillForm {
                 if let Ok(id) = l.tax.trim().parse::<i64>() {
                     line["tax_code_id"] = json!(id);
                 }
+                if !l.tariff.trim().is_empty() {
+                    line["tariff_code"] = json!(l.tariff.trim());
+                }
                 if !l.amount.trim().is_empty() {
                     line["amount"] = json!(l.amount.trim());
                 }
@@ -600,6 +606,7 @@ impl BillForm {
                     "description" => ("description".to_owned(), "description".to_owned()),
                     "account_id" => ("account".to_owned(), "account".to_owned()),
                     "tax_code_id" => ("tax".to_owned(), "tax code".to_owned()),
+                    "tariff_code" => ("tariff".to_owned(), "tariff code".to_owned()),
                     "amount" => ("amount".to_owned(), "amount".to_owned()),
                     "dimensions" => {
                         let offer = self.dimensions.first()?;
@@ -910,6 +917,8 @@ impl BillForm {
                     .kind(InputKind::Select)
                     .prompt("No tax")
                     .options(tax_choices.clone()),
+                tariff: line_field("tariff", "tariff", "Tariff code", &l.tariff)
+                    .attr("maxlength", "32"),
                 amount: line_field("amount", "amount", "Amount", &l.amount)
                     .attr("inputmode", "decimal")
                     .attr("data-debounce", "400")
@@ -1225,6 +1234,7 @@ struct LineView {
     description: Field,
     account: Combobox,
     tax: Field,
+    tariff: Field,
     amount: Field,
     dimensions: Vec<Combobox>,
     remove: Option<Html>,

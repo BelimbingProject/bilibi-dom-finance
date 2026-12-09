@@ -55,7 +55,7 @@ pub(super) fn calculate(
         other => vec![other.clone()],
     };
     let mut lines = Vec::new();
-    let mut taxes: BTreeMap<String, Value> = BTreeMap::new();
+    let mut taxes: BTreeMap<(String, String), Value> = BTreeMap::new();
     let mut subtotal = Money::ZERO;
     let mut tax_total = Money::ZERO;
     for (index, input) in inputs.iter().enumerate() {
@@ -78,14 +78,19 @@ pub(super) fn calculate(
                 .iter()
                 .find(|c| c["id"] == id)
                 .expect("validated tax code");
+            let tariff = line["tariff_code"].as_str().unwrap_or_default().to_owned();
             let group = taxes
-                .entry(code["code"].as_str().expect("stored code").into())
+                .entry((
+                    code["code"].as_str().expect("stored code").into(),
+                    tariff.clone(),
+                ))
                 .or_insert_with(|| {
                     json!({
                         "tax_code_id": id,
                         "tax_code": code["code"],
                         "tax_rate": code["rate"],
                         "account_id": code["account_id"],
+                        "tariff_code": tariff,
                         "taxable_amount": "0",
                         "tax_amount": "0",
                     })
@@ -128,9 +133,13 @@ fn calculate_line(
             "unit_price",
             "account_id",
             "tax_code_id",
+            "tariff_code",
         ],
     )?;
     v::text(&mut line, "description", true, 500)?;
+    v::text(&mut line, "tariff_code", false, 32)?;
+    line["tariff_code"] =
+        json!(bilibi_ui::params::blank_to_none(line["tariff_code"].as_str()).unwrap_or_default());
     let limit = Decimal::from(10_000_000_000_000_000_i64);
     let quantity = v::decimal(&mut line, "quantity", true, limit, 4)?;
     let price = v::decimal(&mut line, "unit_price", false, limit, 4)?;

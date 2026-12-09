@@ -329,6 +329,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: Some("Untagged bill".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Supplies".into(),
                     account_id: cogs,
                     amount: money("25.00"),
@@ -364,6 +365,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: Some("Tagged bill".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Supplies".into(),
                     account_id: cogs,
                     amount: money("25.00"),

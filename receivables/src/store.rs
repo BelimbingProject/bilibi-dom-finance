@@ -120,6 +120,7 @@ pub(crate) const LINES: Table = Table {
         "tax_rate",
         "tax_amount",
         "dimensions",
+        "tariff_code",
     ],
     timestamps: false,
 };
@@ -136,6 +137,7 @@ pub(crate) const TAX_LINES: Table = Table {
         "functional_taxable_amount",
         "functional_tax_amount",
         "account_id",
+        "tariff_code",
     ],
     timestamps: false,
 };

@@ -147,6 +147,7 @@ fn draft_fields() -> Value {
                 "unit_price": string(40),
                 "account_id": identifier(),
                 "tax_code_id": identifier(),
+                "tariff_code": string(32),
                 "dimensions": {"type":"array","description":"Active analytical dimension values for this line. Checked against the account's requirement rules when the document posts.","items": object(&["dimension_id", "value_id"], json!({"dimension_id": identifier(), "value_id": identifier()}))}
             }))
         }

@@ -131,6 +131,7 @@ pub(super) async fn prove_payables(
                 exchange_rate: None,
                 description: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Self-billed supplies".into(),
                     account_id: account("5000")?,
                     amount: Money::parse("275.60", units)?,

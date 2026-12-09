@@ -916,6 +916,7 @@ async fn main() -> Outcome<()> {
                 currency_code: None,
                 exchange_rate: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Steel sheet".into(),
                     account_id: expense_acct,
                     amount: myr("800.00"),
@@ -1053,6 +1054,7 @@ async fn main() -> Outcome<()> {
                 currency_code: Some("USD".into()),
                 exchange_rate: Some(dec("4.60")),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Parts lot A".into(),
                     account_id: expense_acct,
                     amount: usd("400.00"),
@@ -1091,6 +1093,7 @@ async fn main() -> Outcome<()> {
                 currency_code: Some("USD".into()),
                 exchange_rate: Some(dec("4.40")),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Parts lot B".into(),
                     account_id: expense_acct,
                     amount: usd("600.00"),
@@ -1226,6 +1229,7 @@ async fn main() -> Outcome<()> {
                 currency_code: Some("USD".into()),
                 exchange_rate: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Parts".into(),
                     account_id: expense_acct,
                     amount: usd("100.00"),
@@ -1316,6 +1320,7 @@ async fn main() -> Outcome<()> {
                 currency_code: Some("USD".into()),
                 exchange_rate: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Parts".into(),
                     account_id: expense_acct,
                     amount: usd("200.00"),

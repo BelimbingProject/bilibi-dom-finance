@@ -586,6 +586,7 @@ async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services
                 description: None,
                 lines: vec![
                     DocumentLineInput {
+                        tariff_code: None,
                         description: "First cost".into(),
                         account_id: cost.id,
                         amount: money("333"),
@@ -597,6 +598,7 @@ async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services
                         dimensions: Vec::new(),
                     },
                     DocumentLineInput {
+                        tariff_code: None,
                         description: "Second cost".into(),
                         account_id: cost.id,
                         amount: money("27"),

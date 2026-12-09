@@ -1,6 +1,8 @@
 //! Company-scoped early-payment cash-discount terms, settlement rebate math,
 //! settlement facts and domain event emission.
 mod operations;
+mod tax;
+pub(crate) use tax::discount_taxes;
 
 pub(super) use operations::bind;
 
@@ -313,21 +315,6 @@ pub(crate) fn resolve_allocation_discount(
             Some(Money::new(dec, units).map_err(|e| invalid("discount_amount", e.to_string()))?)
         }
     };
-
-    let requested = explicit_term_id.is_some()
-        || apply_cash_discount
-        || explicit_discount.is_some_and(|d| d.is_positive());
-    if requested && (!invoice.tax_lines.is_empty() || invoice.tax_total.is_positive()) {
-        let field = if explicit_term_id.is_some() || apply_cash_discount {
-            "cash_discount_term_id"
-        } else {
-            "discount_amount"
-        };
-        return Err(invalid(
-            field,
-            "early-payment cash discounts are not supported on taxable invoices; issue a tax-adjusting credit note instead",
-        ));
-    }
 
     let agreed_id = agreed_term_id(invoice, customer);
     let term = if let Some(tid) = explicit_term_id {

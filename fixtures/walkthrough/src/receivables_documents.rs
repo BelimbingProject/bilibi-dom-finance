@@ -1359,7 +1359,7 @@ pub async fn run(
         "boundaries: due-today bucket zero; tax entry pins; competing settlements/reversals serialize; received-tax fractions stay unrounded"
     );
     let datasets = Receivables::evidence_datasets();
-    assert_eq!(datasets.len(), 33);
+    assert_eq!(datasets.len(), 34);
     for dataset in datasets {
         let mut after = None;
         let mut count = 0;
@@ -1395,6 +1395,7 @@ pub async fn run(
                 || matches!(
                     dataset,
                     "cash_discount_term"
+                        | "cash_discount_tax_line"
                         | "write_off"
                         | "write_off_event"
                         | "mail"

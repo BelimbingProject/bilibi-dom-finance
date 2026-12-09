@@ -62,8 +62,8 @@ pub use records::{
 };
 pub use reports::{
     AgedCustomer, AgedDocument, AgedReceivables, AgingBucket, AgingOptions, BalancePins,
-    ControlAccountTieOut, ControlAccountsTieOut, OtherPosting, ReceivedTaxOptions,
-    ReceivedTaxTotal, TaxOptions, TaxTotal,
+    CashDiscountTaxTotal, ControlAccountTieOut, ControlAccountsTieOut, OtherPosting,
+    ReceivedTaxOptions, ReceivedTaxTotal, TaxOptions, TaxTotal,
 };
 pub use returns::SalesReturn;
 pub use write_offs::{WriteOff, WriteOffEvent};
@@ -99,7 +99,8 @@ inventory::submit! {
             ("finance-receivables-019-prepayments", include_str!("../migrations/019-prepayments.sql")),
             ("finance-receivables-020-sales-deliveries", include_str!("../migrations/020-sales-deliveries.sql")),
             ("finance-receivables-021-contra-settlements", include_str!("../migrations/021-contra-settlements.sql")),
-            ("finance-receivables-022-sales-returns", include_str!("../migrations/022-sales-returns.sql"))],
+            ("finance-receivables-022-sales-returns", include_str!("../migrations/022-sales-returns.sql")),
+            ("finance-receivables-023-cash-discount-tax", include_str!("../migrations/023-cash-discount-tax.sql")), ("finance-receivables-024-tariff-code", include_str!("../migrations/024-tariff-code.sql"))],
         services: &[Service { id: SERVICE, factory: |services| {
             let receivables = Arc::new(Receivables {
                 ledger: services.get(bilibi_finance_ledger::SERVICE)?,

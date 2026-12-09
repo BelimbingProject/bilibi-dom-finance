@@ -42,6 +42,8 @@ pub(super) fn kind_name(kind: &str) -> &str {
         "credit_note" => "Credit notes",
         "bill" => "Bills",
         "debit_note" => "Debit notes",
+        "cash_discount" => "Cash discount SST reversed",
+        "cash_discount_reversal" => "Cash discount SST restored",
         other => other,
     }
 }
@@ -52,6 +54,7 @@ pub(super) fn measure_name(measure: &str) -> &str {
         "received" => "payments received",
         "unpaid" => "unpaid twelve months",
         "credited_after_due" => "credited after falling due",
+        "cash_discount" => "at settlement",
         other => other,
     }
 }

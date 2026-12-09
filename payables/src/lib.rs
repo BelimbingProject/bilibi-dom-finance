@@ -118,7 +118,7 @@ inventory::submit! { Module {
             ("finance-payables-015-payment-bank-details", include_str!("../migrations/015-payment-bank-details.sql")),
             ("finance-payables-016-prepayments", include_str!("../migrations/016-prepayments.sql")),
             ("finance-payables-017-contra-settlements", include_str!("../migrations/017-contra-settlements.sql")),
-            ("finance-payables-018-order-line-received-quantity", include_str!("../migrations/018-order-line-received-quantity.sql")),
+            ("finance-payables-018-order-line-received-quantity", include_str!("../migrations/018-order-line-received-quantity.sql")), ("finance-payables-019-tariff-code", include_str!("../migrations/019-tariff-code.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
@@ -332,6 +332,8 @@ pub struct DocumentLineInput {
     pub external_order_line_id: Option<String>,
     pub order_line_id: Option<i64>,
     pub quantity: Option<Decimal>,
+    /// The product tariff (HS) code, when the line carries one.
+    pub tariff_code: Option<String>,
     /// Active dimension values for this expense line. Empty when it has none.
     pub dimensions: Vec<LineDimensionTag>,
 }
@@ -354,6 +356,9 @@ pub struct DocumentLine {
     pub external_order_line_id: Option<String>,
     pub order_line_id: Option<i64>,
     pub quantity: Option<Decimal>,
+    /// The product tariff (HS) code, empty when the line carries none.
+    #[serde(default)]
+    pub tariff_code: String,
     /// Active dimension values stored with this expense line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dimensions: Vec<LineDimensionTag>,
@@ -374,6 +379,9 @@ pub struct TaxLine {
     pub functional_taxable_amount: Money,
     #[serde(deserialize_with = "read_money")]
     pub functional_tax_amount: Money,
+    /// The tariff code the tax lines of this code were grouped under.
+    #[serde(default)]
+    pub tariff_code: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Document {

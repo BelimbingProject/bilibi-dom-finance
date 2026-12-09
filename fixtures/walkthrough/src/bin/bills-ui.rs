@@ -121,6 +121,7 @@ async fn main() -> Outcome<()> {
             exchange_rate: None,
             description: Some("Source documents and independent review".into()),
             lines: vec![DocumentLineInput {
+                tariff_code: None,
                 description: "Paper supplies".into(),
                 account_id: account("5000")?,
                 amount: Money::parse(amount, units)?,

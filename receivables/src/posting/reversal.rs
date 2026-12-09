@@ -1,4 +1,5 @@
 //! Customer receipt reads, listing, and owned-entry reversal (`reverse_payment`).
+use super::payments::CASH_DISCOUNT_TAX;
 use super::{owner, payments::PAYMENT_READ, required_date};
 use crate::{
     authorize, invalid,
@@ -10,6 +11,7 @@ use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{EntryOwner, Reversal};
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 const REVERSALS: Table = Table {
@@ -149,10 +151,50 @@ impl Receivables {
         data["ledger_entry_number"] = json!(entry.entry_number);
         data["reversed_by_user_id"] = json!(scope.user());
         data["reversed_by_impersonator_id"] = json!(scope.impersonator().map(|s| s.user()));
+        let restoration: Vec<Value> = tx
+            .sql()
+            .query(
+                "SELECT document_id,tax_code_id,tax_code,tax_rate,account_id,taxable_amount,tax_amount,tariff_code,txn_taxable_amount,txn_tax_amount FROM finance_receivables_cash_discount_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND payment_id=$3 AND direction='reversal' ORDER BY id",
+                &[&tenant, &company, &id],
+            )
+            .await
+            .map_err(Error::from)?
+            .iter()
+            .map(|r| {
+                json!({
+                    "payment_id": id,
+                    "document_id": r.get::<_, i64>(0),
+                    "tax_code_id": r.get::<_, i64>(1),
+                    "tax_code": r.get::<_, String>(2),
+                    "tax_rate": r.get::<_, Decimal>(3),
+                    "account_id": r.get::<_, i64>(4),
+                    "direction": "restoration",
+                    "taxable_amount": r.get::<_, Decimal>(5),
+                    "tax_amount": r.get::<_, Decimal>(6),
+                    "tariff_code": r.get::<_, String>(7),
+                    "txn_taxable_amount": r.get::<_, Decimal>(8),
+                    "txn_tax_amount": r.get::<_, Decimal>(9),
+                    "entry_date": data["reversal_date"].clone(),
+                    "ledger_entry_number": entry.entry_number,
+                })
+            })
+            .collect();
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let mut changes = Vec::new();
                 store::save(sql, REVERSALS, tenant, company, None, data, &mut changes).await?;
+                for line in restoration {
+                    store::save(
+                        sql,
+                        CASH_DISCOUNT_TAX,
+                        tenant,
+                        company,
+                        None,
+                        line,
+                        &mut changes,
+                    )
+                    .await?;
+                }
                 Ok(((), changes))
             })
         })

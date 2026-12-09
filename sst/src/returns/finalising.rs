@@ -210,6 +210,7 @@ impl Sst {
                         "prior_period": r.prior_period,
                         "tax_code_id": r.tax_code_id,
                         "tax_code": r.tax_code,
+                        "tariff_code": r.tariff_code,
                         "rate": r.rate,
                         "account_id": r.account_id,
                         "box": r.box_key,

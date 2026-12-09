@@ -1120,7 +1120,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     assert_eq!(split_p3.discount_total.amount(), dec("0.01"));
 
-    // Finding 3: Receipt cash discounts are refused on taxable invoices (automatic and explicit).
+    // A cash discount on a taxable invoice reverses that invoice's SST in
+    // the payment posting, and reversing the receipt restores it.
     let tax_liab = ledger
         .create_account(
             db,
@@ -1162,8 +1163,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let inv_tax = ar.issue_document(db, &manager, 1, draft_tax.id).await?;
     assert_eq!(inv_tax.tax_total.amount(), dec("6.00"));
     assert_eq!(inv_tax.total.amount(), dec("106.00"));
-    expect_field(
-        ar.record_payment(
+    let paid_tax = ar
+        .record_payment(
             db,
             &manager,
             1,
@@ -1176,44 +1177,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "allocations": [{"document_id": inv_tax.id, "amount": "106.00", "apply_cash_discount": true}]
             }),
         )
-        .await,
-        "cash_discount_term_id",
-        "not supported on taxable invoices",
-    );
-    expect_field(
-        ar.record_payment(
+        .await?;
+    assert_eq!(paid_tax.discount_total.amount(), dec("2.12"));
+    let (tax_debit, discount_debit): (Decimal, Decimal) = {
+        let c = db.get().await?;
+        let row = c
+            .query_one(
+                "SELECT COALESCE(sum(debit) FILTER (WHERE account_id=$1),0),COALESCE(sum(debit) FILTER (WHERE account_id=$2),0) FROM finance_ledger_entry_lines WHERE entry_id=$3",
+                &[&tax_liab.id, &paid_tax.allocations[0].discount_account_id, &paid_tax.ledger_entry_id],
+            )
+            .await?;
+        (row.get(0), row.get(1))
+    };
+    assert_eq!((tax_debit, discount_debit), (dec("0.12"), dec("2.00")));
+    let reversed_tax = ar
+        .reverse_payment(
             db,
             &manager,
             1,
-            &json!({
-                "series_id": rct_series.id,
-                "customer_id": customer.id,
-                "payment_date": "2026-10-05",
-                "amount": "103.88",
-                "deposit_account_id": bank,
-                "allocations": [{"document_id": inv_tax.id, "amount": "106.00", "cash_discount_term_id": term_2_10.id, "discount_amount": "2.12"}]
-            }),
-        )
-        .await,
-        "cash_discount_term_id",
-        "not supported on taxable invoices",
-    );
-    let paid_tax = ar
-        .record_payment(
-            db,
-            &manager,
-            1,
-            &json!({
-                "series_id": rct_series.id,
-                "customer_id": customer.id,
-                "payment_date": "2026-10-05",
-                "amount": "106.00",
-                "deposit_account_id": bank,
-                "allocations": [{"document_id": inv_tax.id, "amount": "106.00"}]
-            }),
+            paid_tax.id,
+            &json!({"reversal_date": "2026-10-06", "reason": "Discount proved"}),
         )
         .await?;
-    assert_eq!(paid_tax.discount_total.amount(), dec("0.00"));
+    let directions: Vec<(String, Decimal)> = {
+        let c = db.get().await?;
+        c.query(
+            "SELECT direction,tax_amount FROM finance_receivables_cash_discount_tax_lines WHERE payment_id=$1 ORDER BY id",
+            &[&paid_tax.id],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+    };
+    assert_eq!(
+        directions,
+        [
+            ("reversal".to_owned(), dec("0.12")),
+            ("restoration".to_owned(), dec("0.12"))
+        ]
+    );
+    assert!(reversed_tax.reversal.is_some());
+    ar.record_payment(
+        db,
+        &manager,
+        1,
+        &json!({
+            "series_id": rct_series.id,
+            "customer_id": customer.id,
+            "payment_date": "2026-10-07",
+            "amount": "106.00",
+            "deposit_account_id": bank,
+            "allocations": [{"document_id": inv_tax.id, "amount": "106.00"}]
+        }),
+    )
+    .await?;
 
     // Finding 6: Bulk receipt batches term & allocation-history lookups (O(1) scan of cash_discount_terms for 8 invoices).
     let mut bulk_allocs = Vec::new();

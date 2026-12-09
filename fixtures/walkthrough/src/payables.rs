@@ -69,6 +69,7 @@ fn draft(vendor: i64, number: &str, expense: i64, tax: i64, units: MinorUnits) -
         exchange_rate: None,
         description: Some("Fixture bill".into()),
         lines: vec![DocumentLineInput {
+            tariff_code: None,
             description: "Supplies".into(),
             account_id: expense,
             amount: Money::parse("100.00", units).expect("fixture money"),

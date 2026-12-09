@@ -652,6 +652,7 @@ pub async fn prove_fx_bill_refusals(
                 exchange_rate: None,
                 description: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "EUR line".into(),
                     account_id: expense,
                     amount: usd("100.00"),
@@ -682,6 +683,7 @@ pub async fn prove_fx_bill_refusals(
                 exchange_rate: Some(dec("0")),
                 description: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Zero rate".into(),
                     account_id: expense,
                     amount: usd("100.00"),
@@ -712,6 +714,7 @@ pub async fn prove_fx_bill_refusals(
                 exchange_rate: Some(dec("1.5")),
                 description: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Book rate".into(),
                     account_id: expense,
                     amount: myr("100.00"),
@@ -742,6 +745,7 @@ pub async fn prove_fx_bill_refusals(
                 exchange_rate: None,
                 description: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Fractional yen".into(),
                     account_id: expense,
                     amount: usd("1000.50"),

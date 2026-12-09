@@ -213,6 +213,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: Some("USD hardware with 6% input tax".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Server components".into(),
                     account_id: expense,
                     amount: usd("1000.00"),
@@ -259,6 +260,7 @@ async fn main() -> Outcome<()> {
                 description: Some("Explicit rate override with multi-line rounding".into()),
                 lines: vec![
                     DocumentLineInput {
+                        tariff_code: None,
                         description: "Batch A".into(),
                         account_id: expense,
                         amount: usd("33.33"),
@@ -270,6 +272,7 @@ async fn main() -> Outcome<()> {
                         dimensions: Vec::new(),
                     },
                     DocumentLineInput {
+                        tariff_code: None,
                         description: "Batch B".into(),
                         account_id: expense,
                         amount: usd("33.33"),
@@ -281,6 +284,7 @@ async fn main() -> Outcome<()> {
                         dimensions: Vec::new(),
                     },
                     DocumentLineInput {
+                        tariff_code: None,
                         description: "Batch C".into(),
                         account_id: expense,
                         amount: usd("33.34"),
@@ -316,6 +320,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: Some("Precision tools in JPY".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Machining parts".into(),
                     account_id: expense,
                     amount: jpy("150000"),
@@ -352,6 +357,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: None,
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Mismatch".into(),
                     account_id: expense,
                     amount: usd("10.00"),
@@ -384,6 +390,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: Some("Damaged unit credit".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Return allowance".into(),
                     account_id: expense,
                     amount: usd("60.00"),
@@ -429,6 +436,7 @@ async fn main() -> Outcome<()> {
                     exchange_rate: None,
                     description: None,
                     lines: vec![DocumentLineInput {
+                        tariff_code: None,
                         description: "PO line".into(),
                         account_id: expense,
                         amount: usd("500.00"),
@@ -644,6 +652,7 @@ async fn main() -> Outcome<()> {
                 exchange_rate: None,
                 description: Some("SGD hosting fee".into()),
                 lines: vec![DocumentLineInput {
+                    tariff_code: None,
                     description: "Cloud hosting".into(),
                     account_id: expense,
                     amount: usd("200.00"),
@@ -728,6 +737,66 @@ async fn main() -> Outcome<()> {
         req1.id,
     )
     .await?;
+
+    let tariff_bill = payables
+        .create_bill(
+            db,
+            &manager,
+            COMPANY,
+            &NewDocument {
+                vendor_id: Some(usd_vendor),
+                party_document_number: Some("USD-INV-TARIFF".into()),
+                document_date: date(2026, 3, 25),
+                due_date: Some(date(2026, 4, 24)),
+                currency_code: Some("USD".into()),
+                exchange_rate: Some(dec("4.2075")),
+                description: Some("One tax code over two tariff codes".into()),
+                lines: vec![
+                    DocumentLineInput {
+                        tariff_code: Some("8471".into()),
+                        description: "Tariff 8471".into(),
+                        account_id: expense,
+                        amount: usd("10.00"),
+                        tax_code_id: Some(tax_code.id),
+                        external_order_line_id: None,
+                        order_line_id: None,
+                        quantity: None,
+                        dimensions: Vec::new(),
+                    },
+                    DocumentLineInput {
+                        tariff_code: Some("8473".into()),
+                        description: "Tariff 8473".into(),
+                        account_id: expense,
+                        amount: usd("10.00"),
+                        tax_code_id: Some(tax_code.id),
+                        external_order_line_id: None,
+                        order_line_id: None,
+                        quantity: None,
+                        dimensions: Vec::new(),
+                    },
+                ],
+                tax_lines: None,
+            },
+        )
+        .await?;
+    let tariff_bill =
+        approve_and_post(db, &payables, &approver, &manager, COMPANY, tariff_bill.id).await?;
+    let stored: Vec<_> = tariff_bill
+        .tax_lines
+        .iter()
+        .map(|t| (t.tax_amount, t.functional_tax_amount))
+        .collect();
+    assert_eq!(stored, [(usd("0.60"), myr("2.52")); 2]);
+    assert_eq!(tariff_bill.functional_total_tax, myr("5.04"));
+    let posted_tax = ledger
+        .get_entry(db, &manager, COMPANY, tariff_bill.entry_id.unwrap())
+        .await?
+        .lines
+        .iter()
+        .filter(|l| l.account_id == tax_acct)
+        .fold(dec("0"), |sum, l| sum + l.debit.amount());
+    assert_eq!(posted_tax, tariff_bill.functional_total_tax.amount());
+    println!("PASS: a foreign bill with two tariff groups reconciles to the tax account");
 
     if serve {
         let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:4385".into());

@@ -2233,6 +2233,7 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
                     exchange_rate: None,
                     description: Some("Probe 1 equipment bill".into()),
                     lines: vec![DocumentLineInput {
+                        tariff_code: None,
                         description: "Office workstation".into(),
                         account_id: equip,
                         amount: money("100.00"),
@@ -2336,6 +2337,7 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
                     exchange_rate: None,
                     description: Some("Probe 1 ordinary supplier bill".into()),
                     lines: vec![DocumentLineInput {
+                        tariff_code: None,
                         description: "Supplier goods".into(),
                         account_id: costs,
                         amount: money("60.00"),

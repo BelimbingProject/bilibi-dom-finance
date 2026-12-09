@@ -93,6 +93,7 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
         .await?
         .minor_units;
     let line = |order_line_id: Option<i64>, quantity: Option<&str>| DocumentLineInput {
+        tariff_code: None,
         description: "Ordered goods".into(),
         account_id: bill.lines[0].account_id,
         amount: Money::parse("50.00", units).expect("fixture money"),

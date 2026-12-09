@@ -1195,6 +1195,7 @@ async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Servic
         exchange_rate: None,
         description: Some("Debit note conversion-date proof".into()),
         lines: vec![DocumentLineInput {
+            tariff_code: None,
             description: "Supplier credit".into(),
             account_id: config["expense"].as_i64().expect("expense account"),
             amount: Money::parse("100", trial.minor_units).expect("fixture money"),

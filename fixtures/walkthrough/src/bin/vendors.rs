@@ -204,6 +204,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         exchange_rate: None,
         description: None,
         lines: vec![DocumentLineInput {
+            tariff_code: None,
             description: "Supplies".into(),
             account_id: expense,
             amount: money("100"),

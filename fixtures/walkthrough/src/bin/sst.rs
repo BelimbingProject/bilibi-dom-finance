@@ -643,6 +643,7 @@ async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services
         lines: lines
             .iter()
             .map(|(code, amount)| DocumentLineInput {
+                tariff_code: None,
                 description: format!("{code} purchase"),
                 account_id: expense,
                 amount: money(amount),
@@ -1297,9 +1298,18 @@ async fn run(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Services
         returns::Fixture {
             services,
             invoice_series: series[0],
+            payment_series: series[2],
             customer,
             codes: &codes,
             sales_tax_account: accounts.sales_tax,
+            income_account: ledger
+                .list_accounts(db, &admin, COMPANY)
+                .await?
+                .iter()
+                .find(|a| a.code == "4000")
+                .map(|a| a.id)
+                .ok_or(Error::NotFound)?,
+            bank_account: accounts.bank,
         },
     )
     .await
