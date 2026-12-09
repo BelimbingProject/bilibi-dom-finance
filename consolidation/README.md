@@ -62,20 +62,22 @@ The codes are SBG's main-account numbers from the AX investigation, as a startin
 
 ## The intercompany check
 
-`/finance/consolidation/{group}/intercompany` reads one month of a group's elimination entries and lists every company pair on them, so the two sides can be compared before an elimination posts. Each pair row names the template, the two companies and one of two checks:
+`/finance/consolidation/{group}/intercompany` reads one month of a group's elimination entries and lists every company pair on them, so the two sides can be compared before an elimination posts. Each row names the template, the companies on each side and one of two checks:
 
 | Check | First side | Second side | Difference |
 | --- | --- | --- | --- |
-| Income / expense | Company A's income | Company B's expense | A minus B |
-| Receivable / payable | Company A's receivable | Company B's payable | A minus B |
+| Income / expense | Company A's income | Company B's expense | First minus second |
+| Receivable / payable | Company A's receivable | Company B's payable | First minus second |
 
-Pairs are read entry by entry. An entry whose lines name exactly two counterpart companies compares those two, and an entry naming one compares that company against itself. An entry naming more than two companies cannot say who traded with whom, so it is left out of the pairs and counted in the summary. Rows for the same template, companies and check are added up across entries.
+A line's counterpart company is the company whose balance the line eliminates, the member the preparer names. So **Company 001 income** is income of Company 001 that the line removes.
+
+Rows are read entry by entry. A check is made only when the template has at least one line of each of its two roles, so a template with income but no expense line shows no income / expense row. Each side adds up its role over every company that carries it. When each side names one company, the row is that company pair (or one company against itself). When a side names several, the entry gets one group row, such as **Company 001 + 2 more**, with company id `0`: it compares the two totals and says nothing about who traded with whom. A side with no line in the entry reads **No company**, also id `0`. Rows with the same template, companies and check are added up across entries.
 
 An elimination line is contra to its account's natural side, so a normal elimination reads positive: a debit on an income line, a credit on an expense line, a credit on a receivable line and a debit on a payable line. The opposite side reads negative. A pair row with a zero difference is shown as agreeing; any other is a difference to resolve before posting. Each row links to **Prepare** on the group's eliminations page, for that template and month.
 
-Counterpart companies come only from the counterpart stored on each elimination line. A line whose counterpart company is not readable is listed in an **Unassigned lines** bucket, never guessed from the entry's description. Because every elimination line must name a counterpart, the bucket is normally empty. Lines on accounts whose role is not one of the four pair kinds are counted in the summary, so nothing disappears from the check silently.
+Counterpart companies come only from the counterpart stored on each elimination line. A line whose counterpart company is not readable is listed in an **Unassigned lines** bucket, never guessed from the entry's description. Because every elimination line must name a counterpart, the bucket is normally empty. Lines on accounts whose role is not one of the four pair kinds are counted in the summary.
 
-The page keeps the month in a filter, works with a mouse or touch, and offers **Download CSV** of the same pair table and unassigned lines. The read API is `finance.consolidation.intercompany.check` (`{group_id, period}`), which returns `{check}` with `pairs`, `unassigned`, the matched and difference counts, `unpaired_entries` and the other-lines total.
+The page keeps the month in a filter, works with a mouse or touch, and offers **Download CSV** of the same pair table and unassigned lines. The read API is `finance.consolidation.intercompany.check` (`{group_id, period}`), which returns `{check}` with `pairs`, `unassigned`, the matched and difference counts and the other-lines total.
 
 ## Pages
 

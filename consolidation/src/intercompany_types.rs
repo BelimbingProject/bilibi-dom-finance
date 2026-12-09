@@ -1,6 +1,7 @@
 //! The intercompany check's records: for a group and month, the two sides of
 //! each company pair on the elimination accounts, their difference, and the
 //! elimination lines no pair could be built from.
+use crate::elimination_types::LineRole;
 use serde::Serialize;
 use std::fmt;
 
@@ -21,6 +22,12 @@ impl PairKind {
             Self::ReceivablePayable => "receivable_payable",
         }
     }
+    pub(crate) fn roles(self) -> (LineRole, LineRole) {
+        match self {
+            Self::IncomeExpense => (LineRole::Income, LineRole::Expense),
+            Self::ReceivablePayable => (LineRole::Receivable, LineRole::Payable),
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::IncomeExpense => "Income / expense",
@@ -35,10 +42,10 @@ impl fmt::Display for PairKind {
     }
 }
 
-/// One company pair's two sides for one template and kind. The first side is
-/// what the first company recorded against the second; the second side is what
-/// the second company recorded against the first. `difference` is the first
-/// minus the second.
+/// The two sides of one template and kind: the balances eliminated for the
+/// companies carrying each role. A side naming one company has its id; a side
+/// naming several, or none, has id 0. `difference` is the first minus the
+/// second.
 #[derive(Clone, Debug, Serialize)]
 pub struct IntercompanyPair {
     pub template_id: i64,
@@ -98,8 +105,6 @@ pub struct IntercompanyCheck {
     pub matched_count: usize,
     /// How many pair rows differ.
     pub difference_count: usize,
-    /// Entries naming more than two companies, which no pair row includes.
-    pub unpaired_entries: usize,
     /// The lines on accounts outside the four pair kinds (equity, unknown),
     /// counted so nothing disappears silently from the check.
     pub other_lines: usize,

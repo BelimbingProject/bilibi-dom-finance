@@ -341,18 +341,6 @@ impl Screen {
                 "rows have"
             },
         ));
-        let unpaired = check["unpaired_entries"].as_u64().unwrap_or(0);
-        if unpaired > 0 {
-            body.push(&Html::text(&format!(
-                " {unpaired} {} more than two companies, so {} left out of the pairs.",
-                if unpaired == 1 {
-                    "entry names"
-                } else {
-                    "entries name"
-                },
-                if unpaired == 1 { "it is" } else { "they are" },
-            )));
-        }
         let other = check["other_lines"].as_u64().unwrap_or(0);
         if other > 0 {
             body.push(&Html::text(&format!(
@@ -419,11 +407,15 @@ impl Screen {
         .cell("template", Cell::text(text_of(pair, "template_name")))
         .cell(
             "pair",
-            Cell::text(if first == second {
-                format!("{first} against itself")
-            } else {
-                format!("{first} ↔ {second}")
-            }),
+            Cell::text(
+                if id_of(pair, "first_company_id") != 0
+                    && id_of(pair, "first_company_id") == id_of(pair, "second_company_id")
+                {
+                    format!("{first} against itself")
+                } else {
+                    format!("{first} ↔ {second}")
+                },
+            ),
         )
         .cell("kind", Cell::text(text_of(pair, "kind_label")))
         .cell(

@@ -823,6 +823,27 @@ async fn main() -> Outcome<()> {
     )
     .await?;
 
+    let dividend = template(&book, "dividend").clone();
+    commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": dividend["id"],
+            "period": "2026-12",
+            "description": "Dividend",
+            "lines": [
+                {"template_line_id": dividend["lines"][0]["id"], "counterpart_member_id": member_id(&book, 1), "amount": "100"},
+                {"template_line_id": dividend["lines"][1]["id"], "counterpart_member_id": member_id(&book, 2), "amount": "100"},
+                {"template_line_id": dividend["lines"][2]["id"], "counterpart_member_id": member_id(&book, 2), "amount": "50"},
+                {"template_line_id": dividend["lines"][3]["id"], "counterpart_member_id": member_id(&book, 1), "amount": "50"},
+            ],
+        }),
+    )
+    .await?;
+
     let read = contracts
         .read(
             db,
@@ -865,10 +886,26 @@ async fn main() -> Outcome<()> {
     assert_eq!(mismatched["second_amount"], "100");
     assert_eq!(mismatched["difference"], "20");
     assert_eq!(mismatched["matched"], false);
-    assert_eq!(check["unpaired_entries"], 1);
-    assert!(
-        pairs.iter().all(|pair| pair["template_id"] != sales["id"]),
-        "no invented pairs: {pairs:?}"
+    let grouped: Vec<&Value> = pairs
+        .iter()
+        .filter(|pair| pair["template_id"] == sales["id"])
+        .collect();
+    assert_eq!(grouped.len(), 1, "one group row: {pairs:?}");
+    assert_eq!(grouped[0]["first_company_id"], 1);
+    assert_eq!(grouped[0]["second_company_id"], 0);
+    assert_eq!(grouped[0]["second_company_name"], "Company 002 + 1 more");
+    assert_eq!(grouped[0]["first_amount"], "50");
+    assert_eq!(grouped[0]["second_amount"], "50");
+    assert_eq!(grouped[0]["matched"], true);
+    let kinds: Vec<&Value> = pairs
+        .iter()
+        .filter(|pair| pair["template_id"] == dividend["id"])
+        .map(|pair| &pair["kind"])
+        .collect();
+    assert_eq!(
+        kinds,
+        ["receivable_payable"],
+        "no one-sided check: {pairs:?}"
     );
     assert_eq!(check["unassigned"].as_array().expect("unassigned").len(), 0);
 
@@ -903,7 +940,7 @@ async fn main() -> Outcome<()> {
         "20.00",
         "Intercompany accounting fee",
         "Company 001 ↔ Company 002",
-        "more than two companies",
+        "Company 002 + 1 more",
     ] {
         assert!(html.html.contains(expected), "{expected}: {}", html.html);
     }

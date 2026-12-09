@@ -1,6 +1,6 @@
-//! The intercompany check: for one consolidation group and month, each pair
-//! of member companies' two sides on the elimination accounts, with the
-//! difference between them. The counterpart of an elimination line is the
+//! The intercompany check: for one consolidation group and month, the two
+//! sides recorded on the elimination accounts, company pair by company pair or
+//! as a group comparison, with the difference between them. The counterpart of an elimination line is the
 //! member company stored on it; a line whose counterpart company is not
 //! readable goes to the unassigned bucket, never guessed from its text.
 use crate::elimination_store as store;
@@ -15,28 +15,35 @@ use bilibi_finance_ledger::{dates, MinorUnits, Money};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tokio_postgres::GenericClient;
 
-/// What one entry eliminates against one company. An elimination line is contra
-/// to its account's natural side, so a normal elimination reads positive.
-#[derive(Clone, Copy, Debug, Default)]
-struct Sides {
-    income: Decimal,
-    expense: Decimal,
-    receivable: Decimal,
-    payable: Decimal,
+/// An elimination line is contra to its account's natural side, so a normal
+/// elimination reads positive.
+fn eliminated(role: LineRole, debit_positive: Decimal) -> Decimal {
+    match role {
+        LineRole::Income | LineRole::Payable => debit_positive,
+        LineRole::Expense | LineRole::Receivable => -debit_positive,
+        LineRole::Other => Decimal::ZERO,
+    }
 }
 
-impl Sides {
-    fn add(&mut self, role: LineRole, debit_positive: Decimal) {
-        match role {
-            LineRole::Income => self.income += debit_positive,
-            LineRole::Expense => self.expense -= debit_positive,
-            LineRole::Receivable => self.receivable -= debit_positive,
-            LineRole::Payable => self.payable += debit_positive,
-            LineRole::Other => {}
-        }
+/// One side of a row: the companies carrying its role, and their total.
+#[derive(Default)]
+struct Side {
+    companies: BTreeSet<i64>,
+    amount: Decimal,
+}
+
+fn named(companies: &BTreeSet<i64>, names: &HashMap<i64, String>) -> (i64, String) {
+    let first = companies.first().copied();
+    let name = first
+        .and_then(|id| names.get(&id).cloned())
+        .unwrap_or_else(|| "No company".to_owned());
+    match companies.len() {
+        1 => (first.unwrap_or(0), name),
+        0 => (0, name),
+        count => (0, format!("{name} + {} more", count - 1)),
     }
 }
 
@@ -155,8 +162,10 @@ impl Consolidation {
             })
             .collect();
 
-        let mut totals: BTreeMap<(i64, i64, i64, PairKind), (Decimal, Decimal)> = BTreeMap::new();
-        let mut unpaired_entries = 0usize;
+        let mut totals: BTreeMap<
+            (i64, BTreeSet<i64>, BTreeSet<i64>, PairKind),
+            (Decimal, Decimal),
+        > = BTreeMap::new();
         let mut other_lines = 0usize;
         let mut other_total = Decimal::ZERO;
         for entry in &entries {
@@ -167,7 +176,7 @@ impl Consolidation {
                 .template_id
                 .or_else(|| template_of_reversal.get(&entry.id).copied())
                 .unwrap_or(0);
-            let mut sides: BTreeMap<i64, Sides> = BTreeMap::new();
+            let mut lines = Vec::new();
             for line in &entry.lines {
                 let signed = match line.side {
                     crate::LineSide::Debit => line.amount,
@@ -181,39 +190,38 @@ impl Consolidation {
                     other_lines += 1;
                     other_total += signed;
                 }
-                sides
-                    .entry(line.counterpart_company_id)
-                    .or_default()
-                    .add(role, signed);
+                lines.push((role, line.counterpart_company_id, eliminated(role, signed)));
             }
-            let companies: Vec<(i64, Sides)> = sides.into_iter().collect();
-            let orientations = match companies[..] {
-                [only] => vec![(only, only)],
-                [a, b] => vec![(a, b), (b, a)],
-                [_, _, _, ..] => {
-                    unpaired_entries += 1;
-                    Vec::new()
+            let side = |wanted: LineRole| {
+                let mut side = Side::default();
+                for &(_, company, amount) in lines.iter().filter(|line| line.0 == wanted) {
+                    side.companies.insert(company);
+                    side.amount += amount;
                 }
-                [] => Vec::new(),
+                side
             };
-            for ((a, first), (b, second)) in orientations {
-                for (kind, left, right) in [
-                    (PairKind::IncomeExpense, first.income, second.expense),
-                    (
-                        PairKind::ReceivablePayable,
-                        first.receivable,
-                        second.payable,
-                    ),
-                ] {
-                    let total = totals.entry((template, a, b, kind)).or_default();
-                    total.0 += left;
-                    total.1 += right;
+            for kind in [PairKind::IncomeExpense, PairKind::ReceivablePayable] {
+                let (first_role, second_role) = kind.roles();
+                let compared = templates.iter().any(|candidate| {
+                    candidate.id == template
+                        && [first_role, second_role]
+                            .iter()
+                            .all(|role| candidate.lines.iter().any(|line| line.role == *role))
+                });
+                if !compared {
+                    continue;
                 }
+                let (first, second) = (side(first_role), side(second_role));
+                let total = totals
+                    .entry((template, first.companies, second.companies, kind))
+                    .or_default();
+                total.0 += first.amount;
+                total.1 += second.amount;
             }
         }
 
         let mut pairs = Vec::new();
-        for ((template, a, b, kind), (first, second)) in totals {
+        for ((template, first_companies, second_companies, kind), (first, second)) in totals {
             if first.is_zero() && second.is_zero() {
                 continue;
             }
@@ -221,19 +229,16 @@ impl Consolidation {
                 .get(&template)
                 .map(String::as_str)
                 .unwrap_or("Reversal");
-            let name_a = names.get(&a).map(String::as_str).unwrap_or("Company");
-            let name_b = names.get(&b).map(String::as_str).unwrap_or("Company");
-            let (first_role, second_role) = match kind {
-                PairKind::IncomeExpense => ("Income", "Expense"),
-                PairKind::ReceivablePayable => ("Receivable", "Payable"),
-            };
+            let (first_id, first_name) = named(&first_companies, &names);
+            let (second_id, second_name) = named(&second_companies, &names);
+            let (first_role, second_role) = kind.roles();
             pairs.push(pair_row(
                 template,
                 template_name,
                 kind,
                 units,
-                (a, name_a, first, first_role),
-                (b, name_b, second, second_role),
+                (first_id, &first_name, first, first_role.label()),
+                (second_id, &second_name, second, second_role.label()),
             ));
         }
         pairs.sort_by(|left, right| {
@@ -277,7 +282,6 @@ impl Consolidation {
             unassigned,
             matched_count,
             difference_count,
-            unpaired_entries,
             other_lines,
             other_display: display(other_total, units),
         })

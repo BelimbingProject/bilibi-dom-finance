@@ -600,6 +600,7 @@ impl Screen {
                 .aria_label("Counterpart company")
                 .value(&line.counterpart)
                 .options(self.member_choices())
+                .hint("The company whose balance this line eliminates.")
                 .errors(self.errors("counterpart")),
             )?);
             body.push(&render(
