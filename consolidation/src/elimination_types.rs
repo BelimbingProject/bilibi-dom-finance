@@ -99,6 +99,58 @@ impl fmt::Display for EntryStatus {
     }
 }
 
+/// What a template line stands for in the intercompany check: a company's
+/// income or expense, its receivable or payable, or an account the check does
+/// not pair (equity, investment, tax).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineRole {
+    Income,
+    Expense,
+    Receivable,
+    Payable,
+    Other,
+}
+
+impl LineRole {
+    pub const ALL: [LineRole; 5] = [
+        Self::Income,
+        Self::Expense,
+        Self::Receivable,
+        Self::Payable,
+        Self::Other,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Income => "income",
+            Self::Expense => "expense",
+            Self::Receivable => "receivable",
+            Self::Payable => "payable",
+            Self::Other => "other",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Income => "Income",
+            Self::Expense => "Expense",
+            Self::Receivable => "Receivable",
+            Self::Payable => "Payable",
+            Self::Other => "Not a pair account",
+        }
+    }
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|role| role.as_str() == text.trim())
+    }
+}
+
+impl fmt::Display for LineRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A member company a counterpart may name.
 #[derive(Clone, Debug, Serialize)]
 pub struct EliminationMember {
@@ -116,6 +168,9 @@ pub struct TemplateLine {
     pub account_code: String,
     pub side: LineSide,
     pub side_label: String,
+    /// What the intercompany check compares this line as.
+    pub role: LineRole,
+    pub role_label: &'static str,
 }
 
 /// One elimination category kept by a group.
@@ -207,6 +262,8 @@ pub struct TemplateLineChange {
     pub line_id: Option<i64>,
     pub account_code: String,
     pub side: LineSide,
+    /// The intercompany check's role; a new line is `Other` when left out.
+    pub role: Option<LineRole>,
 }
 
 /// A template's full new state, edited per group.

@@ -138,6 +138,12 @@ impl Screen {
             body: Html::text("Eliminations"),
             ..bilibi_ui::ActionLink::default()
         })?);
+        body.push(&render(bilibi_ui::ActionLink {
+            id: &format!("consolidation-intercompany-{id}"),
+            href: &format!("/finance/consolidation/{id}/intercompany"),
+            body: Html::text("Intercompany check"),
+            ..bilibi_ui::ActionLink::default()
+        })?);
         if self.can_manage {
             let group_value = id.to_string();
             body.push(&render(Button {

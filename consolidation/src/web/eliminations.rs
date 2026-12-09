@@ -43,6 +43,7 @@ pub(super) struct TemplateLineDraft {
     pub line_id: i64,
     pub account_code: String,
     pub side: String,
+    pub role: String,
 }
 
 /// One line of a prepared entry while the dialog holds it.
@@ -99,6 +100,8 @@ pub(super) struct Screen {
     pub alert: String,
     pub field_errors: HashMap<String, String>,
     pub currency_choices: Vec<bilibi_ui::Choice>,
+    /// A prepare dialog a link from another page asks for, applied after load.
+    pending_prepare: Option<(i64, Option<String>)>,
 }
 
 impl Screen {
@@ -120,7 +123,12 @@ impl Screen {
             alert: String::new(),
             field_errors: HashMap::new(),
             currency_choices: Vec::new(),
+            pending_prepare: None,
         }
+    }
+
+    pub(super) fn prepare_from_link(&mut self, template_id: i64, period: Option<String>) {
+        self.pending_prepare = Some((template_id, period));
     }
 
     pub(super) fn member_choices(&self) -> Vec<bilibi_ui::Choice> {
@@ -183,6 +191,7 @@ impl Screen {
                             match field {
                                 "account_code" => line.account_code = value,
                                 "side" => line.side = value,
+                                "role" => line.role = value,
                                 _ => {}
                             }
                         }
@@ -326,6 +335,7 @@ impl Screen {
                                 line_id: line["id"].as_i64().unwrap_or(0),
                                 account_code: text(line, "account_code"),
                                 side: text(line, "side"),
+                                role: text(line, "role"),
                             })
                             .collect()
                     })
@@ -338,6 +348,7 @@ impl Screen {
                     line_id: 0,
                     account_code: String::new(),
                     side: LineSide::Debit.as_str().into(),
+                    role: crate::LineRole::Other.as_str().into(),
                 });
             }
             "remove_template_line" => {
@@ -383,31 +394,7 @@ impl Screen {
                 let Some(id) = payload_id(payload, "template") else {
                     return Err(Error::Invalid);
                 };
-                let Some(template) = self.template(id).cloned() else {
-                    return Err(Error::Invalid);
-                };
-                self.draft.period = if self.draft.filter_month.is_empty() {
-                    String::new()
-                } else {
-                    self.draft.filter_month.clone()
-                };
-                self.draft.description = text(&template, "name");
-                self.draft.entry_lines = template["lines"]
-                    .as_array()
-                    .map(|lines| {
-                        lines
-                            .iter()
-                            .map(|line| EntryLineDraft {
-                                template_line_id: line["id"].as_i64().unwrap_or(0),
-                                account_code: text(line, "account_code"),
-                                side: text(line, "side"),
-                                counterpart: String::new(),
-                                amount: String::new(),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                self.dialog = Some(EliminationDialog::Prepare { template_id: id });
+                self.open_prepare(id, None);
             }
             "submit_entry" => self.submit_entry(db, scope, credential).await,
             "repeat_dialog" => {
@@ -533,7 +520,8 @@ impl Screen {
             .template_lines
             .iter()
             .map(|line| {
-                let mut input = json!({"account_code": line.account_code, "side": line.side});
+                let mut input = json!({"account_code": line.account_code,
+                    "side": line.side, "role": line.role});
                 if line.line_id > 0 {
                     input["line_id"] = json!(line.line_id);
                 }
@@ -696,6 +684,34 @@ impl Screen {
         }
     }
 
+    /// Opens the prepare dialog for a template, with the month a link asked
+    /// for or the page's filtered month.
+    fn open_prepare(&mut self, id: i64, period: Option<String>) {
+        let Some(template) = self.template(id).cloned() else {
+            return;
+        };
+        self.draft.period = period
+            .filter(|period| !period.is_empty())
+            .unwrap_or_else(|| self.draft.filter_month.clone());
+        self.draft.description = text(&template, "name");
+        self.draft.entry_lines = template["lines"]
+            .as_array()
+            .map(|lines| {
+                lines
+                    .iter()
+                    .map(|line| EntryLineDraft {
+                        template_line_id: line["id"].as_i64().unwrap_or(0),
+                        account_code: text(line, "account_code"),
+                        side: text(line, "side"),
+                        counterpart: String::new(),
+                        amount: String::new(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.dialog = Some(EliminationDialog::Prepare { template_id: id });
+    }
+
     fn note_dialog(&mut self, error: ConsolidationError) {
         match error {
             ConsolidationError::Invalid(fields) => {
@@ -746,6 +762,9 @@ impl LiveState<Scope, Error> for Screen {
             if let Err(error) = self.load(request.db, scope).await {
                 self.note_inline("page".into(), error);
             }
+            if let Some((template, period)) = self.pending_prepare.take() {
+                self.open_prepare(template, period);
+            }
             let mut html = render(FlashGroup {
                 id: "elimination-flash",
                 flash: FlashMap {
@@ -774,16 +793,37 @@ impl LiveState<Scope, Error> for Screen {
 
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
-        Some(if operation == "eliminations" {
-            "Eliminations"
-        } else {
-            "Consolidation"
+        Some(match operation {
+            "eliminations" => "Eliminations",
+            "intercompany" => "Intercompany check",
+            _ => "Consolidation",
         })
     }
     fn render<'a>(&'a self, request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
-            let html = if request.operation == "eliminations" {
+            let html = if request.operation == "intercompany" {
+                let group_id = request
+                    .path
+                    .get("id")
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::NotFound)?;
+                let mut state = super::intercompany::Screen::new(
+                    self.clone(),
+                    group_id,
+                    request.query.get("period").cloned(),
+                );
+                state
+                    .update(LiveRequest {
+                        db: request.db,
+                        scope,
+                        credential: "",
+                        input: LiveInput::Refresh,
+                    })
+                    .await?
+                    .html
+            } else if request.operation == "eliminations" {
                 let group_id = request
                     .path
                     .get("id")
@@ -824,6 +864,19 @@ impl Page<Scope, Error> for Pages {
         request: PageRequest<'a, Scope>,
     ) -> bilibi_ui::page::MountFuture<'a, Scope, Error> {
         Box::pin(async move {
+            if request.operation == "intercompany" {
+                let group_id = request
+                    .path
+                    .get("id")
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    .ok_or(Error::NotFound)?;
+                return Ok(Some(Box::new(super::intercompany::Screen::new(
+                    self.clone(),
+                    group_id,
+                    request.query.get("period").cloned(),
+                )) as Box<dyn LiveState<Scope, Error>>));
+            }
             if request.operation == "eliminations" {
                 let group_id = request
                     .path
@@ -831,8 +884,16 @@ impl Page<Scope, Error> for Pages {
                     .and_then(|id| id.parse::<i64>().ok())
                     .filter(|id| *id > 0)
                     .ok_or(Error::NotFound)?;
-                return Ok(Some(Box::new(Screen::new(self.clone(), group_id))
-                    as Box<dyn LiveState<Scope, Error>>));
+                let mut state = Screen::new(self.clone(), group_id);
+                if let Some(template) = request
+                    .query
+                    .get("prepare")
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                {
+                    state.prepare_from_link(template, request.query.get("period").cloned());
+                }
+                return Ok(Some(Box::new(state) as Box<dyn LiveState<Scope, Error>>));
             }
             Ok(Some(
                 Box::new(GroupScreen::new(self.clone())) as Box<dyn LiveState<Scope, Error>>
@@ -918,6 +979,7 @@ fn template_input(template: &Value, active: bool) -> Value {
             "line_id": id_of(line, "id"),
             "account_code": text(line, "account_code"),
             "side": text(line, "side"),
+            "role": text(line, "role"),
         })).collect::<Vec<_>>()).unwrap_or_default(),
     })
 }

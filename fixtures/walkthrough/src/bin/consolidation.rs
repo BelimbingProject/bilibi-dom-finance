@@ -37,6 +37,7 @@ const ENTRY_POST: &str = "finance.consolidation.elimination.post";
 const ENTRY_REVERSE: &str = "finance.consolidation.elimination.reverse";
 const ENTRY_REJECT: &str = "finance.consolidation.elimination.reject";
 const ENTRY_LIST: &str = "finance.consolidation.elimination.list";
+const INTERCOMPANY_CHECK: &str = "finance.consolidation.intercompany.check";
 
 fn record(committed: &Value) -> &Value {
     let record = &committed["result"]["record"];
@@ -712,6 +713,201 @@ async fn main() -> Outcome<()> {
     let lines = template(&after["result"]["book"], "accounting_fee")["lines"].clone();
     assert_eq!(lines.as_array().expect("lines").len(), 4, "{lines}");
 
+    println!("== 13. The intercompany check matches one pair and shows another's difference");
+    let book_read = contracts
+        .read(db, &member, BOOK_GET, &json!({"group_id": group}))
+        .await?;
+    let book = book_read["result"]["book"].clone();
+    let fee = template(&book, "accounting_fee").clone();
+    let fee_line = |code: &str| -> i64 {
+        fee["lines"]
+            .as_array()
+            .expect("lines")
+            .iter()
+            .find(|line| line["account_code"] == code)
+            .and_then(|line| line["id"].as_i64())
+            .unwrap_or_else(|| panic!("template line {code}"))
+    };
+    commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": fee["id"],
+            "period": "2026-12",
+            "description": "Matched intercompany pair",
+            "lines": [
+                {"template_line_id": fee_line("4000"), "counterpart_member_id": member_id(&book, 1), "side": "credit", "amount": "100"},
+                {"template_line_id": fee_line("5000"), "counterpart_member_id": member_id(&book, 2), "side": "debit", "amount": "100"},
+            ],
+        }),
+    )
+    .await?;
+
+    let sales = template(&book, "sales_purchases").clone();
+    let sales_lines = sales["lines"].as_array().expect("lines").clone();
+    commit(
+        db,
+        services,
+        &member,
+        TEMPLATE_UPDATE,
+        &json!({
+            "template_id": sales["id"],
+            "name": sales["name"],
+            "active": true,
+            "lines": [
+                {"line_id": sales_lines[0]["id"], "account_code": "1100", "side": "debit", "role": "receivable"},
+                {"line_id": sales_lines[1]["id"], "account_code": "2000", "side": "credit", "role": "payable"},
+                {"account_code": "1000", "side": "credit", "role": "other"},
+            ],
+        }),
+    )
+    .await?;
+    let book = contracts
+        .read(db, &member, BOOK_GET, &json!({"group_id": group}))
+        .await?["result"]["book"]
+        .clone();
+    let sales = template(&book, "sales_purchases").clone();
+    let sales_line = |code: &str| -> i64 {
+        sales["lines"]
+            .as_array()
+            .expect("lines")
+            .iter()
+            .find(|line| line["account_code"] == code)
+            .and_then(|line| line["id"].as_i64())
+            .unwrap_or_else(|| panic!("template line {code}"))
+    };
+    commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": sales["id"],
+            "period": "2026-12",
+            "description": "Mismatched intercompany pair",
+            "lines": [
+                {"template_line_id": sales_line("1100"), "counterpart_member_id": member_id(&book, 1), "amount": "120"},
+                {"template_line_id": sales_line("2000"), "counterpart_member_id": member_id(&book, 2), "amount": "100"},
+                {"template_line_id": sales_line("1000"), "counterpart_member_id": member_id(&book, 3), "amount": "20"},
+            ],
+        }),
+    )
+    .await?;
+
+    let read = contracts
+        .read(
+            db,
+            &member,
+            INTERCOMPANY_CHECK,
+            &json!({"group_id": group, "period": "2026-12"}),
+        )
+        .await?;
+    let check = &read["result"]["check"];
+    assert_eq!(check["period"], "2026-12");
+    assert_eq!(check["currency_code"], "MYR");
+    let pairs = check["pairs"].as_array().expect("pairs");
+    let matched = pairs
+        .iter()
+        .find(|pair| {
+            pair["template_id"] == fee["id"]
+                && pair["kind"] == "income_expense"
+                && pair["first_company_id"] == 1
+                && pair["second_company_id"] == 2
+        })
+        .unwrap_or_else(|| panic!("matched pair: {pairs:?}"));
+    assert_eq!(matched["first_role"], "Income");
+    assert_eq!(matched["first_amount"], "100");
+    assert_eq!(matched["second_role"], "Expense");
+    assert_eq!(matched["second_amount"], "100");
+    assert_eq!(matched["difference"], "0");
+    assert_eq!(matched["matched"], true);
+    let mismatched = pairs
+        .iter()
+        .find(|pair| {
+            pair["template_id"] == sales["id"]
+                && pair["kind"] == "receivable_payable"
+                && pair["first_company_id"] == 1
+                && pair["second_company_id"] == 2
+        })
+        .unwrap_or_else(|| panic!("mismatched pair: {pairs:?}"));
+    assert_eq!(mismatched["first_role"], "Receivable");
+    assert_eq!(mismatched["first_amount"], "120");
+    assert_eq!(mismatched["second_role"], "Payable");
+    assert_eq!(mismatched["second_amount"], "100");
+    assert_eq!(mismatched["difference"], "20");
+    assert_eq!(mismatched["matched"], false);
+    assert_eq!(check["unassigned"].as_array().expect("unassigned").len(), 0);
+
+    println!("== 14. The check page and its CSV show the same pair table");
+    let path = HashMap::from([("id".to_string(), group.to_string())]);
+    let query = HashMap::from([("period".to_string(), "2026-12".to_string())]);
+    let mut page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            scope: Some(&member),
+            operation: "intercompany",
+            path: &path,
+            query: &query,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .expect("intercompany live state");
+    let html = page
+        .update(LiveRequest {
+            db,
+            scope: &member,
+            credential: &token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    for expected in [
+        "Intercompany check",
+        "Company pairs",
+        "Download CSV",
+        "20.00",
+        "Intercompany accounting fee",
+        "Company 001 ↔ Company 002",
+    ] {
+        assert!(html.html.contains(expected), "{expected}: {}", html.html);
+    }
+    let downloads = services.get::<bilibi_ui::download::DownloadService<Scope, Error>>(
+        "finance/consolidation.intercompany-downloads",
+    )?;
+    let file = downloads
+        .0
+        .serve(bilibi_ui::download::DownloadRequest {
+            operation: "intercompany",
+            scope: &member,
+            path: &path,
+            query: &query,
+            db,
+        })
+        .await?;
+    assert_eq!(file.content_type, "text/csv");
+    let csv = String::from_utf8(file.bytes).expect("UTF-8 CSV");
+    assert!(csv.starts_with("Row,Template,Kind"), "{csv}");
+    assert!(
+        csv.contains("Intercompany sales and cost of sales/purchases"),
+        "{csv}"
+    );
+    assert!(csv.contains(",20,no"), "{csv}");
+
     println!("Consolidation walkthrough proof passed.");
+    if std::env::args().any(|arg| arg == "serve") {
+        println!(
+            "Consolidation browser fixture: {origin}; staff@example.test; password bilibi-dev"
+        );
+        axum::serve(
+            tokio::net::TcpListener::bind(std::env::var("BIND_ADDR")?).await?,
+            bilibi_web::staff_router(app),
+        )
+        .await?;
+    }
     Ok(())
 }

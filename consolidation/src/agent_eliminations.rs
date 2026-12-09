@@ -4,7 +4,7 @@
 use crate::agent_operations::{failure, flag, id, owner, preview_connection, text};
 use crate::elimination_store as store;
 use crate::elimination_types::{
-    parse_period, EntryFilter, EntryStatus, LineSide, NewBook, NewEntry, NewEntryLine,
+    parse_period, EntryFilter, EntryStatus, LineRole, LineSide, NewBook, NewEntry, NewEntryLine,
     TemplateChange, TemplateLineChange,
 };
 use crate::{ConsolidationError, APPROVE, MANAGE, MODULE};
@@ -48,6 +48,15 @@ fn template_change(input: &Value) -> crate::Result<TemplateChange> {
                     .filter(|id| *id > 0),
                 account_code: text(line, "account_code")?,
                 side: side(line)?,
+                role: line
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .map(|role| {
+                        LineRole::parse(role).ok_or_else(|| {
+                            crate::invalid("role", "Choose what the line stands for.")
+                        })
+                    })
+                    .transpose()?,
             })
         })
         .collect::<crate::Result<Vec<_>>>()?;
@@ -148,7 +157,8 @@ pub(crate) fn template_update_schema() -> Value {
         "lines": {"type": "array", "items": {"type": "object", "required": ["account_code", "side"], "properties": {
             "line_id": {"type": "integer", "minimum": 1, "description": "An existing line; leave out for a new one"},
             "account_code": {"type": "string", "maxLength": 40},
-            "side": {"type": "string", "enum": ["debit", "credit"]}
+            "side": {"type": "string", "enum": ["debit", "credit"]},
+            "role": {"type": "string", "enum": ["income", "expense", "receivable", "payable", "other"], "description": "What the intercompany check compares the line as; an existing line keeps its role when left out"}
         }}}
     }})
 }

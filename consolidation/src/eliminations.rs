@@ -211,7 +211,7 @@ impl Consolidation {
                     )
                     .await?;
                     let mut lines = Vec::new();
-                    for (index, (account, side)) in seed.lines.iter().enumerate() {
+                    for (index, (account, side, role)) in seed.lines.iter().enumerate() {
                         let line_id = store::insert_template_line(
                             sql,
                             tenant,
@@ -219,11 +219,11 @@ impl Consolidation {
                             index as i32 + 1,
                             account,
                             *side,
+                            *role,
                         )
                         .await?;
-                        lines.push(
-                            json!({"id": line_id, "account_code": account, "side": side.as_str()}),
-                        );
+                        lines.push(json!({"id": line_id, "account_code": account,
+                            "side": side.as_str(), "role": role.as_str()}));
                     }
                     changes.push(Change {
                         kind: "finance.consolidation.template".into(),
@@ -288,7 +288,18 @@ impl Consolidation {
         let mut lines = Vec::new();
         for change in &input.lines {
             let account = text("account_code", &change.account_code, "account code", 40)?;
-            lines.push((change.line_id, account, change.side));
+            let role = change
+                .role
+                .or_else(|| {
+                    change.line_id.and_then(|id| {
+                        old.lines
+                            .iter()
+                            .find(|line| line.id == id)
+                            .map(|line| line.role)
+                    })
+                })
+                .unwrap_or(crate::LineRole::Other);
+            lines.push((change.line_id, account, change.side, role));
         }
         let active = input.active;
         let (user, impersonator) = actor(scope);
@@ -296,8 +307,9 @@ impl Consolidation {
         let after = json!({
             "id": old.id, "book_id": old.book_id, "code": old.code, "name": name,
             "active": active,
-            "lines": lines.iter().enumerate().map(|(index, (id, account, side))| json!({
-                "id": id, "position": index + 1, "account_code": account, "side": side.as_str(),
+            "lines": lines.iter().enumerate().map(|(index, (id, account, side, role))| json!({
+                "id": id, "position": index + 1, "account_code": account,
+                "side": side.as_str(), "role": role.as_str(),
             })).collect::<Vec<_>>(),
         });
         let template_id = old.id;
@@ -305,7 +317,7 @@ impl Consolidation {
         tx.mutate(|sql| {
             Box::pin(async move {
                 store::shift_template_lines(sql, tenant, template_id).await?;
-                for (index, (id, account, side)) in lines.iter().enumerate() {
+                for (index, (id, account, side, role)) in lines.iter().enumerate() {
                     match id {
                         Some(id) => {
                             store::update_template_line(
@@ -315,6 +327,7 @@ impl Consolidation {
                                 index as i32 + 1,
                                 account,
                                 *side,
+                                *role,
                             )
                             .await?;
                         }
@@ -326,6 +339,7 @@ impl Consolidation {
                                 index as i32 + 1,
                                 account,
                                 *side,
+                                *role,
                             )
                             .await?;
                         }
@@ -970,6 +984,8 @@ fn template_view(template: TemplateRow) -> EliminationTemplate {
                 account_code: line.account_code,
                 side: line.side,
                 side_label: line.side.label().into(),
+                role: line.role,
+                role_label: line.role.label(),
             })
             .collect(),
     }
@@ -981,6 +997,7 @@ fn template_snapshot(template: &TemplateRow) -> Value {
         "name": template.name, "active": template.active,
         "lines": template.lines.iter().map(|line| json!({
             "id": line.id, "account_code": line.account_code, "side": line.side.as_str(),
+            "role": line.role.as_str(),
         })).collect::<Vec<_>>(),
     })
 }

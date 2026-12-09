@@ -23,6 +23,7 @@ pub(crate) struct TemplateLineRow {
     pub position: i32,
     pub account_code: String,
     pub side: LineSide,
+    pub role: crate::LineRole,
 }
 
 #[derive(Clone, Debug)]
@@ -179,7 +180,7 @@ pub(crate) async fn templates(
     let rows = client
         .query(
             "SELECT t.id, t.book_id, t.code, t.name, t.active, \
-               l.id, l.position, l.account_code, l.side \
+               l.id, l.position, l.account_code, l.side, l.role \
              FROM finance_consolidation_templates t \
              LEFT JOIN finance_consolidation_template_lines l \
                ON l.tenant_id = t.tenant_id AND l.template_id = t.id \
@@ -213,6 +214,8 @@ pub(crate) async fn templates(
             position: row.get(6),
             account_code: row.get(7),
             side: side.parse().map_err(|_| internal())?,
+            role: crate::LineRole::parse(&row.get::<_, String>(9))
+                .unwrap_or(crate::LineRole::Other),
         });
     }
     Ok(templates)
@@ -607,18 +610,20 @@ pub(crate) async fn insert_template_line(
     position: i32,
     account_code: &str,
     side: LineSide,
+    role: crate::LineRole,
 ) -> bilibi_database::Result<i64> {
     Ok(client
         .query_one(
             "INSERT INTO finance_consolidation_template_lines \
-               (tenant_id, template_id, position, account_code, side) \
-             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+               (tenant_id, template_id, position, account_code, side, role) \
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
             &[
                 &tenant,
                 &template_id,
                 &position,
                 &account_code,
                 &side.as_str(),
+                &role.as_str(),
             ],
         )
         .await?
@@ -655,13 +660,21 @@ pub(crate) async fn update_template_line(
     position: i32,
     account_code: &str,
     side: LineSide,
+    role: crate::LineRole,
 ) -> bilibi_database::Result<()> {
     client
         .execute(
             "UPDATE finance_consolidation_template_lines \
-             SET position = $3, account_code = $4, side = $5 \
+             SET position = $3, account_code = $4, side = $5, role = $6 \
              WHERE tenant_id = $1 AND id = $2",
-            &[&tenant, &id, &position, &account_code, &side.as_str()],
+            &[
+                &tenant,
+                &id,
+                &position,
+                &account_code,
+                &side.as_str(),
+                &role.as_str(),
+            ],
         )
         .await?;
     Ok(())
@@ -828,4 +841,66 @@ pub(crate) async fn mark_discarded(
         )
         .await?;
     Ok(())
+}
+
+/// One elimination line whose counterpart company is not readable: the member
+/// row is missing, so no pair can be built from it. The check lists it as
+/// unassigned instead of guessing a company from the entry's text.
+#[derive(Clone, Debug)]
+pub(crate) struct UnassignedLine {
+    pub entry_id: i64,
+    pub period: String,
+    pub description: String,
+    pub template_name: String,
+    pub account_code: String,
+    pub side: String,
+    pub amount: Decimal,
+    pub counterpart_member_id: i64,
+    pub counterpart_company_id: Option<i64>,
+    pub counterpart_company_name: Option<String>,
+}
+
+/// The month's lines no pair could be built from, bounded by the book.
+pub(crate) async fn unassigned_lines(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    book_id: i64,
+    period: jiff::civil::Date,
+) -> Result<Vec<UnassignedLine>> {
+    let from = period.to_string();
+    Ok(client
+        .query(
+            "SELECT e.id, to_char(e.period, 'YYYY-MM'), e.description, \
+               COALESCE(t.name, ''), l.account_code, l.side, l.amount, \
+               l.counterpart_member_id, m.company_id, c.name \
+             FROM finance_consolidation_entries e \
+             JOIN finance_consolidation_books b \
+               ON b.tenant_id = e.tenant_id AND b.id = e.book_id \
+             JOIN finance_consolidation_entry_lines l \
+               ON l.tenant_id = e.tenant_id AND l.entry_id = e.id \
+             LEFT JOIN finance_consolidation_templates t \
+               ON t.tenant_id = e.tenant_id AND t.id = e.template_id \
+             LEFT JOIN finance_consolidation_members m \
+               ON m.tenant_id = l.tenant_id AND m.id = l.counterpart_member_id \
+             LEFT JOIN companies c ON c.tenant_id = m.tenant_id AND c.id = m.company_id \
+             WHERE e.tenant_id = $1 AND b.id = $2 AND e.status <> 'discarded' \
+               AND e.period = $3::text::date AND m.id IS NULL \
+             ORDER BY e.id, l.position",
+            &[&tenant, &book_id, &from],
+        )
+        .await?
+        .into_iter()
+        .map(|row| UnassignedLine {
+            entry_id: row.get(0),
+            period: row.get(1),
+            description: row.get(2),
+            template_name: row.get(3),
+            account_code: row.get(4),
+            side: row.get(5),
+            amount: row.get(6),
+            counterpart_member_id: row.get(7),
+            counterpart_company_id: row.get(8),
+            counterpart_company_name: row.get(9),
+        })
+        .collect())
 }
