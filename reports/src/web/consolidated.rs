@@ -147,7 +147,7 @@ impl View {
             let layout = resolve_layout(&self.layouts, self.report, &self.token);
             (layout.columns, Some(layout.name))
         };
-        let member_window = self.members().then(|| match self.report {
+        let member_window = self.members().then_some(match self.report {
             ComparativeKind::ProfitAndLoss => Column::Period { from, to },
             ComparativeKind::BalanceSheet => Column::AsOf { as_of: to },
         });

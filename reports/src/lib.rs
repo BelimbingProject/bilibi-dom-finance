@@ -82,9 +82,6 @@ pub use comparatives::{
 pub use configuration::{
     CASH_FLOW_CLASSIFICATIONS, COMPARATIVE_LAYOUTS, RATIO_ROWS, SECTIONS, SHARE_COUNTS,
 };
-pub use configuration::{
-    CASH_FLOW_CLASSIFICATIONS, COMPARATIVE_LAYOUTS, RATIO_ROWS, SECTIONS, SHARE_COUNTS,
-};
 pub use consolidated::{ConsolidatedMember, ConsolidatedRequest, ConsolidationNote};
 pub use contributions::{CAPABILITIES, EXPORT, ISSUE, SIGN_OFF};
 pub use equity::{ChangesInEquity, EquityAccountMovement, EquityClosingTie};

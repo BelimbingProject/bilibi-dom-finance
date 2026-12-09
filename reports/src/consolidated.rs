@@ -410,6 +410,7 @@ impl Reports {
                     unmatched_codes: arranged.unmatched,
                     groups,
                     net_income,
+                    ratios: Vec::new(),
                 })
             }
             ComparativeKind::BalanceSheet => {
@@ -502,6 +503,7 @@ impl Reports {
                     earlier_years_earnings: earlier,
                     total_assets: sheet.total_assets,
                     total_liabilities_and_equity: sheet.total_liabilities_and_equity,
+                    ratios: Vec::new(),
                 })
             }
         };

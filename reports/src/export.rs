@@ -256,7 +256,7 @@ impl Sheet {
         for row in &self.rows {
             csv.push_str(&write_row((row, false)));
         }
-        for row in &note {
+        if let Some(row) = &note {
             csv.push_str(&write_row((row, true)));
         }
         csv.into_bytes()
@@ -616,7 +616,7 @@ impl Downloads {
                 (Vec::new(), None)
             }
         };
-        let member_window = columns.is_empty().then(|| match report {
+        let member_window = columns.is_empty().then_some(match report {
             crate::ComparativeKind::ProfitAndLoss => crate::Column::Period {
                 from: period.from,
                 to: period.to,
