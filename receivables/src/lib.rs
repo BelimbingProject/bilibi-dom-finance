@@ -133,7 +133,10 @@ inventory::submit! {
             parties: services.get("base/tenancy.parties")?,
             records: services.get(bilibi_records::SERVICE)?,
             directory: services.get(bilibi_finance_ledger::PEOPLE)?,
-            panels: web::record_panels()?,
+            panels: bilibi_finance_ledger::record_panels(
+                "finance/receivables.document",
+                "receivables-document",
+            )?,
         })))) }],
     }
 }

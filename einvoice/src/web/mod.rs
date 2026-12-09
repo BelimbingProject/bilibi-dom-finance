@@ -68,8 +68,6 @@ pub(crate) fn submit_refusal(error: EinvoiceError) -> String {
     messages::refusal("submit", error)
 }
 
-pub(crate) use panels::{record_panels, RecordPanel};
-
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub einvoice: Arc<Einvoice>,
@@ -77,7 +75,7 @@ pub(crate) struct Pages {
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
-    pub panels: Vec<RecordPanel>,
+    pub panels: Vec<bilibi_finance_ledger::RecordPanel>,
 }
 
 impl Pages {

@@ -9,8 +9,17 @@
 //! with the summary first in the markup, so it takes the right column at `lg`;
 //! both children are `dir="ltr"` so their content reads left to right.
 use askama::Template;
-use bilibi_database::{Error, Result};
-use bilibi_ui::{AddToItem, AddToMenu, Button, Html, IconButton};
+use bilibi_database::{Db, Error, Result};
+use bilibi_module_registry::{
+    contributions::{Access, Embed, EmbedContext, Viewer, EMBEDS},
+    Contribution,
+};
+use bilibi_tenancy::Scope;
+use bilibi_ui::{
+    page::PanelSpec, AddToItem, AddToMenu, Button, Html, IconButton, LivePanelAnchor,
+    LivePanelStack,
+};
+use std::collections::HashMap;
 
 /// The document and its summary side by side at `lg`, summary first below it.
 #[derive(Template)]
@@ -241,4 +250,147 @@ impl AccountName<'_> {
             None => Ok(Html::text(label)),
         }
     }
+}
+
+/// One registered embed (`EMBEDS`) a record page may mount, read once at boot:
+/// the element id its panel mounts under, the slot it belongs in, the embed
+/// and the access it needs.
+#[derive(Clone)]
+pub struct RecordPanel {
+    pub id: String,
+    pub slot: &'static str,
+    pub embed: &'static str,
+    pub access: Access,
+}
+
+/// Every embed registered for the record type `kind` (the descriptor id, such
+/// as `finance/payables.payment`), named `prefix-panel-<hash>`. A record page
+/// keeps the list in its `Pages` and resolves it per viewer with
+/// [`resolve_panels`].
+pub fn record_panels(kind: &str, prefix: &str) -> bilibi_module_registry::Result<Vec<RecordPanel>> {
+    let mut panels = Vec::new();
+    for entry in inventory::iter::<Contribution>
+        .into_iter()
+        .filter(|entry| entry.consumer == EMBEDS)
+    {
+        let embed = entry.get::<Embed>()?;
+        if matches!(embed.context, EmbedContext::Record { kind: k } if k == kind) {
+            panels.push(RecordPanel {
+                id: panel_id(prefix, entry.id),
+                slot: embed.slot,
+                embed: entry.id,
+                access: embed.access,
+            });
+        }
+    }
+    panels.sort_by(|a, b| a.embed.cmp(b.embed));
+    Ok(panels)
+}
+
+/// The element id of a contribution's panel: a short, stable digest of the
+/// whole contribution id. The host refuses a page whose panel id is over 128
+/// characters or repeats another, and sanitising `a.b` and `a/b` to `a-b`
+/// would collide; a hash keeps distinct ids distinct and short.
+fn panel_id(prefix: &str, contribution: &str) -> String {
+    // FNV-1a, so the id does not depend on Rust's hasher implementation.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in contribution.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{prefix}-panel-{hash:016x}")
+}
+
+/// A registered panel this viewer may see, with the spec the host mounts.
+#[derive(Clone)]
+pub struct MountedPanel {
+    pub slot: &'static str,
+    pub spec: PanelSpec,
+}
+
+/// Resolves `available` for the viewer, filling each panel's `request.path`
+/// with `fields` (the record's own facts, such as `id` and `status`) plus
+/// `company_id` and `panel`. Empty when nothing is registered, before any
+/// permission read. The values are an address, not proof: the panel must read
+/// the record itself.
+pub async fn resolve_panels(
+    db: &Db,
+    scope: &Scope,
+    available: &[RecordPanel],
+    fields: &[(&str, String)],
+) -> Result<Vec<MountedPanel>> {
+    if available.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (held, is_operator, is_owner) = {
+        let c = db.get().await?;
+        let held = bilibi_authz::effective_capabilities(&**c, scope).await?;
+        let is_operator = match bilibi_tenancy::prove_operator(&**c, scope).await {
+            Ok(_) => true,
+            Err(Error::Forbidden) => false,
+            Err(error) => return Err(error),
+        };
+        let is_owner = match bilibi_tenancy::prove_owner(&**c, scope).await {
+            Ok(_) => true,
+            Err(Error::Forbidden) => false,
+            Err(error) => return Err(error),
+        };
+        (held, is_operator, is_owner)
+    };
+    let viewer = Viewer {
+        capabilities: &held,
+        operator: is_operator,
+        owner: is_owner,
+    };
+    let company_id = scope.current_company().map_or(0, |c| c.get());
+    Ok(available
+        .iter()
+        .filter(|panel| panel.access.admits(&viewer))
+        .map(|panel| {
+            let mut path: HashMap<String, String> = fields
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                .collect();
+            path.insert("company_id".into(), company_id.to_string());
+            path.insert("panel".into(), panel.id.clone());
+            MountedPanel {
+                slot: panel.slot,
+                spec: PanelSpec {
+                    id: panel.id.clone(),
+                    embed: panel.embed.into(),
+                    path,
+                    query: HashMap::new(),
+                },
+            }
+        })
+        .collect())
+}
+
+/// The anchors of the panels whose slot is `header`, for a page's action bar.
+pub fn header_panels(panels: &[MountedPanel], header: &str) -> Result<Html> {
+    let mut html = Html::EMPTY;
+    for panel in panels.iter().filter(|panel| panel.slot == header) {
+        html.push(
+            &Html::render(&LivePanelAnchor { id: &panel.spec.id }).map_err(|_| Error::Internal)?,
+        );
+    }
+    Ok(html)
+}
+
+/// `sections` followed by the other panels in one stack, so the gap above the
+/// first panel is the shared section gap. `sections` unchanged when none.
+pub fn bottom_panels(panels: &[MountedPanel], header: &str, sections: Html) -> Result<Html> {
+    let ids: Vec<&str> = panels
+        .iter()
+        .filter(|panel| panel.slot != header)
+        .map(|panel| panel.spec.id.as_str())
+        .collect();
+    if ids.is_empty() {
+        return Ok(sections);
+    }
+    Html::render(&LivePanelStack {
+        parts: std::slice::from_ref(&sections),
+        panel_ids: &ids,
+    })
+    .map_err(|_| Error::Internal)
 }

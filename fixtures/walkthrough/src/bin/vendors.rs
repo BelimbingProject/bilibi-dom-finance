@@ -7,7 +7,13 @@ use bilibi_finance_payables::{
     PayablesError, Settings, SettingsInput, VendorInput,
 };
 use bilibi_finance_walkthrough_fixture::{install, sign_in, vendors::vendor};
+use bilibi_ui::page::PageService;
 use jiff::civil::date;
+
+// Linked into this binary only: a binary that verifies the composition refuses
+// an Extensions descriptor of no mounted module crate.
+#[path = "../embeds.rs"]
+mod embeds;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
@@ -319,6 +325,66 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     assert_eq!(requested.vendor_id, Some(id));
+    // Embed slots: the payment page draws a header panel and one below for
+    // the manager, and a viewer without the header panel's capability sees
+    // only the below one.
+    let fields = [("id", requested.id.to_string())];
+    let manager_panels = embeds::resolved_panels(db, &manager, &fields).await?;
+    let viewer_panels = embeds::resolved_panels(db, &viewer, &fields).await?;
+    let named = |panels: &[bilibi_finance_ledger::MountedPanel], embed: &str| {
+        panels
+            .iter()
+            .find(|panel| panel.spec.embed == embed)
+            .cloned()
+    };
+    let header =
+        named(&manager_panels, embeds::HEADER_EMBED).expect("the manager sees the header panel");
+    let footer =
+        named(&manager_panels, embeds::FOOTER_EMBED).expect("the manager sees the footer panel");
+    assert!(
+        named(&viewer_panels, embeds::HEADER_EMBED).is_none(),
+        "a viewer without the capability sees no header panel"
+    );
+    assert!(
+        named(&viewer_panels, embeds::FOOTER_EMBED).is_some(),
+        "a signed-in viewer sees the footer panel"
+    );
+    assert!(
+        header.spec.id.len() <= 128
+            && footer.spec.id.len() <= 128
+            && header.spec.id != footer.spec.id,
+        "panel ids are short and distinct"
+    );
+    assert!(
+        bilibi_finance_ledger::resolve_panels(db, &viewer, &[], &fields)
+            .await?
+            .is_empty(),
+        "no registered panel means no permission reads and no panels"
+    );
+    let pages =
+        services.get::<PageService<bilibi_tenancy::Scope, Error>>("finance/payables.pages")?;
+    let (html, page_panels) = embeds::mounted_panels(db, &pages, &manager, requested.id).await?;
+    assert!(page_panels.iter().any(|panel| panel.id == header.spec.id));
+    assert!(page_panels.iter().any(|panel| panel.id == footer.spec.id));
+    for section in ["payables-payment-request", "payables-payment-bills"] {
+        assert_eq!(
+            html.matches(&format!("id=\"{section}\"")).count(),
+            1,
+            "{html}"
+        );
+    }
+    for panel in [&header, &footer] {
+        assert!(
+            html.contains(&format!("id=\"{}-slot\"", panel.spec.id)),
+            "{html}"
+        );
+        let panel_html = embeds::mount_panel(db, services, &manager, &panel.spec).await?;
+        assert!(
+            panel_html.contains(&format!("id=\"{}\"", panel.spec.id)),
+            "{panel_html}"
+        );
+    }
+    println!("embeds: the payment page draws its header and footer panel for the manager, only the footer for a viewer, and both mount");
     refused(
         p.submit_payment(
             db,

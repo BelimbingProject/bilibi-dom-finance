@@ -3,22 +3,24 @@
 //! someone other than the submitter approves (or rejects with a reason), and
 //! a posted payment is reversed by date.
 use super::payment_dialog::{dialog_view, Dialog};
-use super::payment_panels::{resolve_panels, PaymentPanel, HEADER_ACTION_SLOT};
-use super::{company, format as f, render, Pages, RecordPanel, Written, PAYMENTS};
+use super::{company, format as f, render, Pages, Written, PAYMENTS};
 use crate::{Document, Payment, PaymentRequest, PAYMENT_SOURCE, POST_PAYMENTS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{
-    Account, DocumentLayout, EntryLink, MinorUnits, RecordAction, RecordActions,
+    bottom_panels, header_panels, resolve_panels, Account, DocumentLayout, EntryLink, MinorUnits,
+    MountedPanel, RecordAction, RecordActions, RecordPanel,
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
     params, Alert, BackLink, BuiltinColumn, ButtonVariant, Cell, EmptyState, Facts, FlashMap,
-    FlexRow, FlexTable, Html, ListColumns, LivePanelAnchor, LivePanelStack, StatusKind, NO_FLASH,
+    FlexRow, FlexTable, Html, ListColumns, StatusKind, NO_FLASH,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+const HEADER_ACTION_SLOT: &str = "record.payables_payment.actions";
 
 pub(super) struct Request {
     pages: Pages,
@@ -44,7 +46,7 @@ pub(super) struct Request {
     requested: Option<String>,
     allocations: ListColumns,
     available_panels: Vec<RecordPanel>,
-    panels: Vec<PaymentPanel>,
+    panels: Vec<MountedPanel>,
 }
 
 impl Request {
@@ -172,14 +174,23 @@ impl Request {
         self.allocations
             .load(&request.allocations, |a| a.line_number.to_string());
         if let Some(req) = &self.request {
-            self.panels = resolve_panels(
-                db,
-                scope,
-                &self.available_panels,
-                req,
-                self.payment.as_ref(),
-            )
-            .await?;
+            let payment_id = self
+                .payment
+                .as_ref()
+                .map(|p| p.id.to_string())
+                .or_else(|| {
+                    req.decision
+                        .as_ref()
+                        .and_then(|d| d.payment_id)
+                        .map(|id| id.to_string())
+                })
+                .unwrap_or_default();
+            let fields = [
+                ("id", req.id.to_string()),
+                ("status", req.status.clone()),
+                ("payment_id", payment_id),
+            ];
+            self.panels = resolve_panels(db, scope, &self.available_panels, &fields).await?;
         }
         Ok(())
     }
@@ -468,19 +479,11 @@ impl Request {
                 ))
             })
             .transpose()?;
-        let bottom_panels: Vec<&str> = self
-            .panels
-            .iter()
-            .filter(|panel| panel.slot != HEADER_ACTION_SLOT)
-            .map(|panel| panel.spec.id.as_str())
-            .collect();
-        let mut sections = render(Sections { facts, allocations })?;
-        if !bottom_panels.is_empty() {
-            sections.push(&render(LivePanelStack {
-                parts: &[],
-                panel_ids: &bottom_panels,
-            })?);
-        }
+        let sections = bottom_panels(
+            &self.panels,
+            HEADER_ACTION_SLOT,
+            render(Sections { facts, allocations })?,
+        )?;
         let title = format!("Payment #{}", r.request_number);
         let mut parts = Html::EMPTY;
         if self.awaits_someone_else {
@@ -573,11 +576,7 @@ impl Request {
             items,
             None,
         )?;
-        for panel in &self.panels {
-            if panel.slot == HEADER_ACTION_SLOT {
-                html.push(&render(LivePanelAnchor { id: &panel.spec.id })?);
-            }
-        }
+        html.push(&header_panels(&self.panels, HEADER_ACTION_SLOT)?);
         if let Some(primary) = primary {
             html.push(&primary);
         }

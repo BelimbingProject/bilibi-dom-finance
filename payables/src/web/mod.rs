@@ -16,7 +16,6 @@ mod payment;
 mod payment_batch;
 mod payment_dialog;
 mod payment_form;
-mod payment_panels;
 mod payments;
 mod setup;
 mod vendors;
@@ -34,7 +33,7 @@ use bilibi_datetime::{Clock, DisplayContext, DisplayPolicy};
 use bilibi_finance_ledger::Ledger;
 use bilibi_locale::Locales;
 use bilibi_module_registry::{
-    contributions::{Access, Embed, EmbedContext, Method, Route, EMBEDS, ROUTES},
+    contributions::{Access, Method, Route, ROUTES},
     Contribution, Provenance,
 };
 use bilibi_tenancy::Scope;
@@ -75,42 +74,6 @@ const AGED: &str = "/finance/payables/aged";
 const SETUP: &str = "/finance/payables/setup";
 
 #[derive(Clone)]
-pub(crate) struct RecordPanel {
-    pub(crate) id: String,
-    pub(crate) slot: &'static str,
-    pub(crate) embed: &'static str,
-    pub(crate) access: Access,
-}
-
-pub(crate) fn record_panels() -> bilibi_module_registry::Result<Vec<RecordPanel>> {
-    let mut panels = Vec::new();
-    for entry in inventory::iter::<Contribution>
-        .into_iter()
-        .filter(|entry| entry.consumer == EMBEDS)
-    {
-        let embed = entry.get::<Embed>()?;
-        if matches!(
-            embed.context,
-            EmbedContext::Record {
-                kind: "finance/payables.payment"
-            }
-        ) {
-            panels.push(RecordPanel {
-                id: format!(
-                    "payables-payment-panel-{}",
-                    entry.id.replace(['.', '/'], "-")
-                ),
-                slot: embed.slot,
-                embed: entry.id,
-                access: embed.access,
-            });
-        }
-    }
-    panels.sort_by(|a, b| a.embed.cmp(b.embed));
-    Ok(panels)
-}
-
-#[derive(Clone)]
 pub(crate) struct Pages {
     pub records: Arc<bilibi_records::Records>,
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
@@ -121,7 +84,7 @@ pub(crate) struct Pages {
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
-    pub panels: Vec<RecordPanel>,
+    pub panels: Vec<bilibi_finance_ledger::RecordPanel>,
 }
 
 // Menu group (a bookkeeper's section of the Finance menu); its pages sit under it.

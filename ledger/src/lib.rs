@@ -4380,5 +4380,6 @@ pub use party_picker::{
     Reviewed as PartyReview,
 };
 pub use record_page::{
-    AccountName, DocumentLayout, EntryLink, RecordAction, RecordActions, DO as RECORD_DO,
+    bottom_panels, header_panels, record_panels, resolve_panels, AccountName, DocumentLayout,
+    EntryLink, MountedPanel, RecordAction, RecordActions, RecordPanel, DO as RECORD_DO,
 };

@@ -8,7 +8,6 @@
 //! `?do=discard` or `?do=write_off` (its local icon buttons) opens that dialog.
 mod dialogs;
 mod live;
-pub(super) mod panels;
 mod summary;
 mod view;
 
@@ -17,16 +16,15 @@ use super::{
     fx,
     issue::{self, Asked, Issue},
     lines::Lines,
-    Account, Flash, Pages, RecordPanel, Written, INVOICES,
+    Account, Flash, Pages, Written, INVOICES,
 };
 use crate::{
     Customer, Document as Record, Payment, Series, TaxCode, ISSUE, MANAGE_DOCUMENTS, POST_PAYMENTS,
 };
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::RecordActions;
+use bilibi_finance_ledger::{resolve_panels, MountedPanel, RecordActions, RecordPanel};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{params, CommitStates, CommitStatus, ListColumns, StatusKind};
-use panels::{DocPanel, HEADER_ACTION_SLOT};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -81,7 +79,7 @@ pub(super) struct Document {
     write_offs: super::write_offs::Journals,
     credit_actions: super::credits::Credits,
     available_panels: Vec<RecordPanel>,
-    panels: Vec<DocPanel>,
+    panels: Vec<MountedPanel>,
 }
 
 impl Document {
@@ -290,7 +288,13 @@ impl Document {
         self.can_contra = false;
         let Some(d) = &self.record else { return Ok(()) };
         if !historical {
-            self.panels = panels::resolve_panels(db, scope, &self.available_panels, d).await?;
+            let fields = [
+                ("id", d.id.to_string()),
+                ("kind", d.kind.clone()),
+                ("status", d.status.clone()),
+                ("opening", d.opening.is_some().to_string()),
+            ];
+            self.panels = resolve_panels(db, scope, &self.available_panels, &fields).await?;
         }
         if !historical {
             self.credit_actions

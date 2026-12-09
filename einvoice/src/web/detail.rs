@@ -1,7 +1,7 @@
 //! Bilimbi `Web.DocumentLive`: immutable snapshots and freshly authorized actions.
 use super::*;
 use crate::{Attention, DocumentView, PartySnapshot, StatusEvent, CANCEL, SUBMIT, VIEW};
-use bilibi_finance_ledger::Money;
+use bilibi_finance_ledger::{bottom_panels, resolve_panels, Money, MountedPanel, RecordPanel};
 use bilibi_ui::{
     params, BuiltinColumn, ConfirmDialog, EmptyState, Fact, Facts, Field, FlashMap, Fold,
     InputKind, Modal, RecordLink, StatusKind, NO_FLASH,
@@ -18,8 +18,8 @@ pub(super) struct Detail {
     lines: ListColumns,
     sources: ListColumns,
     events: ListColumns,
-    available_panels: Vec<panels::RecordPanel>,
-    panels: Vec<panels::DocPanel>,
+    available_panels: Vec<RecordPanel>,
+    panels: Vec<MountedPanel>,
     framed: bool,
     cancelling: bool,
     confirming: bool,
@@ -393,7 +393,8 @@ impl Detail {
                 .load(&d.document.lines, |l| l.line_number.to_string());
             self.sources.load(&d.sources, |s| s.document.id.to_string());
             self.events.load(&d.events, |e| e.sequence.to_string());
-            self.panels = panels::resolve_panels(db, scope, &self.available_panels, d).await?;
+            self.panels =
+                resolve_panels(db, scope, &self.available_panels, &panels::panel_fields(d)).await?;
         }
         Ok(())
     }
@@ -618,7 +619,8 @@ impl Detail {
                 panels: &self.panels,
             }
             .render()?;
-            view.bottom_panels = panels::render_bottom_panels(&self.panels)?;
+            view.bottom_panels =
+                bottom_panels(&self.panels, panels::HEADER_ACTION_SLOT, Html::EMPTY)?;
             let at = |element, at: Option<jiff::Timestamp>| -> Result<Html> {
                 at.map_or(Ok(Html::text("—")), |at| {
                     render(Time {
