@@ -215,8 +215,7 @@ pub(crate) async fn lines_on(
     let (need_balance, need_flow) = needs(&owned, report);
     // The statement already read one kind of total per column: reuse it
     // instead of reading the same window again.
-    let mut plan: Vec<Option<PlannedColumn>> =
-        Vec::with_capacity(slots.len());
+    let mut plan: Vec<Option<PlannedColumn>> = Vec::with_capacity(slots.len());
     let mut existing = existing.iter();
     for slot in slots {
         match slot {
