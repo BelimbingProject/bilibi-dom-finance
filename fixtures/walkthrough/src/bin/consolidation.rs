@@ -739,29 +739,34 @@ async fn main() -> Outcome<()> {
             "period": "2026-12",
             "description": "Matched intercompany pair",
             "lines": [
-                {"template_line_id": fee_line("4000"), "counterpart_member_id": member_id(&book, 1), "side": "credit", "amount": "100"},
-                {"template_line_id": fee_line("5000"), "counterpart_member_id": member_id(&book, 2), "side": "debit", "amount": "100"},
+                {"template_line_id": fee_line("4000"), "counterpart_member_id": member_id(&book, 1), "amount": "100"},
+                {"template_line_id": fee_line("5000"), "counterpart_member_id": member_id(&book, 2), "amount": "100"},
             ],
         }),
     )
     .await?;
 
-    let sales = template(&book, "sales_purchases").clone();
-    let sales_lines = sales["lines"].as_array().expect("lines").clone();
+    let due = template(&book, "amount_due").clone();
+    let mut due_lines: Vec<Value> = due["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .map(|line| {
+            json!({"line_id": line["id"], "account_code": line["account_code"],
+                "side": line["side"], "role": line["role"]})
+        })
+        .collect();
+    due_lines.push(json!({"account_code": "1000", "side": "debit", "role": "other"}));
     commit(
         db,
         services,
         &member,
         TEMPLATE_UPDATE,
         &json!({
-            "template_id": sales["id"],
-            "name": sales["name"],
+            "template_id": due["id"],
+            "name": due["name"],
             "active": true,
-            "lines": [
-                {"line_id": sales_lines[0]["id"], "account_code": "1100", "side": "debit", "role": "receivable"},
-                {"line_id": sales_lines[1]["id"], "account_code": "2000", "side": "credit", "role": "payable"},
-                {"account_code": "1000", "side": "credit", "role": "other"},
-            ],
+            "lines": due_lines,
         }),
     )
     .await?;
@@ -769,9 +774,9 @@ async fn main() -> Outcome<()> {
         .read(db, &member, BOOK_GET, &json!({"group_id": group}))
         .await?["result"]["book"]
         .clone();
-    let sales = template(&book, "sales_purchases").clone();
-    let sales_line = |code: &str| -> i64 {
-        sales["lines"]
+    let due = template(&book, "amount_due").clone();
+    let due_line = |code: &str| -> i64 {
+        due["lines"]
             .as_array()
             .expect("lines")
             .iter()
@@ -786,13 +791,33 @@ async fn main() -> Outcome<()> {
         ENTRY_PREPARE,
         &json!({
             "group_id": group,
-            "template_id": sales["id"],
+            "template_id": due["id"],
             "period": "2026-12",
             "description": "Mismatched intercompany pair",
             "lines": [
-                {"template_line_id": sales_line("1100"), "counterpart_member_id": member_id(&book, 1), "amount": "120"},
-                {"template_line_id": sales_line("2000"), "counterpart_member_id": member_id(&book, 2), "amount": "100"},
-                {"template_line_id": sales_line("1000"), "counterpart_member_id": member_id(&book, 3), "amount": "20"},
+                {"template_line_id": due_line("15203000"), "counterpart_member_id": member_id(&book, 1), "amount": "120"},
+                {"template_line_id": due_line("15301500"), "counterpart_member_id": member_id(&book, 2), "amount": "100"},
+                {"template_line_id": due_line("1000"), "counterpart_member_id": member_id(&book, 2), "amount": "20"},
+            ],
+        }),
+    )
+    .await?;
+
+    let sales = template(&book, "sales_purchases").clone();
+    commit(
+        db,
+        services,
+        &member,
+        ENTRY_PREPARE,
+        &json!({
+            "group_id": group,
+            "template_id": sales["id"],
+            "period": "2026-12",
+            "description": "Three companies on one entry",
+            "lines": [
+                {"template_line_id": sales["lines"][0]["id"], "counterpart_member_id": member_id(&book, 1), "amount": "50"},
+                {"template_line_id": sales["lines"][1]["id"], "counterpart_member_id": member_id(&book, 2), "amount": "25"},
+                {"template_line_id": sales["lines"][2]["id"], "counterpart_member_id": member_id(&book, 3), "amount": "25"},
             ],
         }),
     )
@@ -828,7 +853,7 @@ async fn main() -> Outcome<()> {
     let mismatched = pairs
         .iter()
         .find(|pair| {
-            pair["template_id"] == sales["id"]
+            pair["template_id"] == due["id"]
                 && pair["kind"] == "receivable_payable"
                 && pair["first_company_id"] == 1
                 && pair["second_company_id"] == 2
@@ -840,6 +865,11 @@ async fn main() -> Outcome<()> {
     assert_eq!(mismatched["second_amount"], "100");
     assert_eq!(mismatched["difference"], "20");
     assert_eq!(mismatched["matched"], false);
+    assert_eq!(check["unpaired_entries"], 1);
+    assert!(
+        pairs.iter().all(|pair| pair["template_id"] != sales["id"]),
+        "no invented pairs: {pairs:?}"
+    );
     assert_eq!(check["unassigned"].as_array().expect("unassigned").len(), 0);
 
     println!("== 14. The check page and its CSV show the same pair table");
@@ -873,6 +903,7 @@ async fn main() -> Outcome<()> {
         "20.00",
         "Intercompany accounting fee",
         "Company 001 ↔ Company 002",
+        "more than two companies",
     ] {
         assert!(html.html.contains(expected), "{expected}: {}", html.html);
     }
@@ -892,10 +923,7 @@ async fn main() -> Outcome<()> {
     assert_eq!(file.content_type, "text/csv");
     let csv = String::from_utf8(file.bytes).expect("UTF-8 CSV");
     assert!(csv.starts_with("Row,Template,Kind"), "{csv}");
-    assert!(
-        csv.contains("Intercompany sales and cost of sales/purchases"),
-        "{csv}"
-    );
+    assert!(csv.contains("Intercompany amount due from/(to)"), "{csv}");
     assert!(csv.contains(",20,no"), "{csv}");
 
     println!("Consolidation walkthrough proof passed.");

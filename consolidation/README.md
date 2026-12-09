@@ -69,11 +69,13 @@ The codes are SBG's main-account numbers from the AX investigation, as a startin
 | Income / expense | Company A's income | Company B's expense | A minus B |
 | Receivable / payable | Company A's receivable | Company B's payable | A minus B |
 
-A company's side is the net of the elimination lines that name it as counterpart, read in the natural direction of each line's role: a credit on an income line is income, a debit on an expense line is expense, a debit on a receivable line is a receivable and a credit on a payable line is a payable. A pair row with a zero difference is shown as agreeing; any other is a difference to resolve before posting. Each row links to **Prepare** on the group's eliminations page, for that template and month.
+Pairs are read entry by entry. An entry whose lines name exactly two counterpart companies compares those two, and an entry naming one compares that company against itself. An entry naming more than two companies cannot say who traded with whom, so it is left out of the pairs and counted in the summary. Rows for the same template, companies and check are added up across entries.
+
+An elimination line is contra to its account's natural side, so a normal elimination reads positive: a debit on an income line, a credit on an expense line, a credit on a receivable line and a debit on a payable line. The opposite side reads negative. A pair row with a zero difference is shown as agreeing; any other is a difference to resolve before posting. Each row links to **Prepare** on the group's eliminations page, for that template and month.
 
 Counterpart companies come only from the counterpart stored on each elimination line. A line whose counterpart company is not readable is listed in an **Unassigned lines** bucket, never guessed from the entry's description. Because every elimination line must name a counterpart, the bucket is normally empty. Lines on accounts whose role is not one of the four pair kinds are counted in the summary, so nothing disappears from the check silently.
 
-The page keeps the month in a filter, works with a mouse or touch, and offers **Download CSV** of the same pair table and unassigned lines. The read API is `finance.consolidation.intercompany.check` (`{group_id, period}`), which returns `{check}` with `pairs`, `unassigned`, the matched and difference counts and the other-lines total.
+The page keeps the month in a filter, works with a mouse or touch, and offers **Download CSV** of the same pair table and unassigned lines. The read API is `finance.consolidation.intercompany.check` (`{group_id, period}`), which returns `{check}` with `pairs`, `unassigned`, the matched and difference counts, `unpaired_entries` and the other-lines total.
 
 ## Pages
 

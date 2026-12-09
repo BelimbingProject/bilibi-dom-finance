@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::fmt;
 
 /// What a pair row compares.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PairKind {
     /// One company's income against the other's expense.
@@ -42,7 +42,6 @@ impl fmt::Display for PairKind {
 #[derive(Clone, Debug, Serialize)]
 pub struct IntercompanyPair {
     pub template_id: i64,
-    pub template_code: String,
     pub template_name: String,
     pub kind: PairKind,
     pub kind_label: &'static str,
@@ -99,6 +98,8 @@ pub struct IntercompanyCheck {
     pub matched_count: usize,
     /// How many pair rows differ.
     pub difference_count: usize,
+    /// Entries naming more than two companies, which no pair row includes.
+    pub unpaired_entries: usize,
     /// The lines on accounts outside the four pair kinds (equity, unknown),
     /// counted so nothing disappears silently from the check.
     pub other_lines: usize,

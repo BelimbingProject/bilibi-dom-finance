@@ -62,7 +62,14 @@ impl bilibi_ui::download::Download<Scope, Error> for Downloads {
                     &json!({"group_id": group_id, "period": period}),
                 )
                 .await
-                .map_err(|_| Error::NotFound)?;
+                .map_err(|error| match error {
+                    bilibi_agent_api::Error::InvalidInput(fields)
+                        if fields.iter().any(|(field, _)| field == "group_id") =>
+                    {
+                        Error::NotFound
+                    }
+                    _ => Error::Internal,
+                })?;
             let check = &result["result"]["check"];
             Ok(FileBody::attachment(
                 csv(check).into_bytes(),
@@ -197,6 +204,11 @@ impl Screen {
         {
             Ok(result) => result.get("check").cloned(),
             Err(ConsolidationError::NotFound) => None,
+            Err(ConsolidationError::Invalid(fields))
+                if fields.iter().any(|error| error.field == "group_id") =>
+            {
+                None
+            }
             Err(error) => return Err(error),
         };
         self.can_manage = self.pages.can(db, scope, MANAGE).await?;
@@ -329,6 +341,18 @@ impl Screen {
                 "rows have"
             },
         ));
+        let unpaired = check["unpaired_entries"].as_u64().unwrap_or(0);
+        if unpaired > 0 {
+            body.push(&Html::text(&format!(
+                " {unpaired} {} more than two companies, so {} left out of the pairs.",
+                if unpaired == 1 {
+                    "entry names"
+                } else {
+                    "entries name"
+                },
+                if unpaired == 1 { "it is" } else { "they are" },
+            )));
+        }
         let other = check["other_lines"].as_u64().unwrap_or(0);
         if other > 0 {
             body.push(&Html::text(&format!(
@@ -386,10 +410,11 @@ impl Screen {
         let first = text_of(pair, "first_company_name");
         let second = text_of(pair, "second_company_name");
         let mut row = FlexRow::new(format!(
-            "{}-{}-{}",
+            "{}-{}-{}-{}",
             id_of(pair, "template_id"),
             id_of(pair, "first_company_id"),
-            id_of(pair, "second_company_id")
+            id_of(pair, "second_company_id"),
+            text_of(pair, "kind")
         ))
         .cell("template", Cell::text(text_of(pair, "template_name")))
         .cell(
