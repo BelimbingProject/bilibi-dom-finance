@@ -305,6 +305,7 @@ impl Reports {
             None
         };
 
+        let mut pins = HashMap::new();
         let read = if let Some(window) = member_window {
             self.member_read(
                 client,
@@ -327,6 +328,7 @@ impl Reports {
                 &members,
                 &layout,
                 resolved.as_ref().ok_or(ReportsError::InvalidOption)?,
+                &mut pins,
                 currency,
                 units,
             )
@@ -428,9 +430,13 @@ impl Reports {
                             if !member.has_book {
                                 continue;
                             }
+                            let mut query = (*window).clone();
+                            if let Some(through) = pins.get(&member.company_id) {
+                                query.through_entry_number = Some(*through);
+                            }
                             let totals = self
                                 .ledger
-                                .account_totals_on(client, scope, member.company_id, window)
+                                .account_totals_on(client, scope, member.company_id, &query)
                                 .await?;
                             for row in &totals.rows {
                                 if matches!(
@@ -645,6 +651,7 @@ impl Reports {
         members: &[ConsolidatedMember],
         layout: &Value,
         resolved: &Resolved,
+        pins: &mut HashMap<i64, i64>,
         currency: String,
         units: MinorUnits,
     ) -> Result<crate::Read> {
@@ -656,22 +663,31 @@ impl Reports {
                 if !member.has_book {
                     continue;
                 }
+                let mut query = (*window).clone();
+                if let Some(through) = pins.get(&member.company_id) {
+                    query.through_entry_number = Some(*through);
+                }
                 let totals = self
                     .ledger
-                    .account_totals_on(client, scope, member.company_id, window)
+                    .account_totals_on(client, scope, member.company_id, &query)
                     .await?;
+                pins.entry(member.company_id)
+                    .or_insert(totals.through_entry_number);
                 merged.add(member.company_id, &totals.rows, &mut total);
             }
             columns.push(total);
         }
-        let through = match windows.first() {
-            Some(window) => {
-                self.ledger
-                    .account_totals_on(client, scope, request.company_id, window)
-                    .await?
-                    .through_entry_number
-            }
-            None => return Err(ReportsError::InvalidOption),
+        let through = match pins.get(&request.company_id) {
+            Some(through) => *through,
+            None => match windows.first() {
+                Some(window) => {
+                    self.ledger
+                        .account_totals_on(client, scope, request.company_id, window)
+                        .await?
+                        .through_entry_number
+                }
+                None => return Err(ReportsError::InvalidOption),
+            },
         };
         Ok(crate::Read {
             company_id: request.company_id,
@@ -718,6 +734,8 @@ impl Reports {
         for member in members {
             let mut current = Money::ZERO;
             if member.has_book {
+                let mut query = query.clone();
+                query.through_entry_number = member.through_entry_number;
                 let totals = self
                     .ledger
                     .account_totals_on(client, scope, member.company_id, &query)

@@ -298,9 +298,12 @@ impl State {
             None
         };
         self.cross_company = match activity_company {
-            Some(target) if Some(target) != scope.current_company().map(|c| c.get()) => {
-                self.pages.company_name(db, scope, target).await.ok()
-            }
+            Some(target) if Some(target) != scope.current_company().map(|c| c.get()) => Some(
+                self.pages
+                    .company_name(db, scope, target)
+                    .await
+                    .unwrap_or_else(|_| format!("Company {target}")),
+            ),
             _ => None,
         };
         self.loaded = Some(if self.activity {
