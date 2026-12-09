@@ -10,8 +10,6 @@ use super::{
     },
     Document,
 };
-
-pub(super) const HEADER_ACTION_SLOT: &str = "record.receivables_document.actions";
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::{
@@ -24,6 +22,8 @@ use bilibi_ui::{
     Html, InlineChoice, InlineEdit, InlineLongText, PageVariant, SectionHeading,
 };
 use serde_json::Value;
+
+pub(super) const HEADER_ACTION_SLOT: &str = "record.receivables_document.actions";
 
 impl Document {
     pub(super) async fn body(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
