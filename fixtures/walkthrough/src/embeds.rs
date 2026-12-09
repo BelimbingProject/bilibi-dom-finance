@@ -32,7 +32,7 @@ pub const HEADER_EMBED: &str = "walkthrough.finance.payment-header";
 /// The footer embed and its id.
 pub const FOOTER_EMBED: &str = "walkthrough.finance.payment-footer";
 /// The capability the header embed needs; the manager holds it, the viewer not.
-pub const HEADER_CAPABILITY: &str = "finance.payables.post";
+pub const HEADER_CAPABILITY: &str = "finance.payables.payments.post";
 
 struct Panels;
 
