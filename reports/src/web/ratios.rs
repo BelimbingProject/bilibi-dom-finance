@@ -339,7 +339,6 @@ impl View {
                             RatioFormat::Percent,
                             RatioFormat::Ratio,
                             RatioFormat::Days,
-                            RatioFormat::Amount,
                             RatioFormat::PerShare,
                         ]
                         .into_iter()

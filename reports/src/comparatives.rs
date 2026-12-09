@@ -504,7 +504,11 @@ fn resolve(years: &[FiscalYear], request: &ComparativeRequest) -> Result<Resolve
                     Mode::Periodic => start,
                     Mode::Ytd => year.start_date,
                 };
-                ratio_slots.push(ratios::RatioSlot::Actual(ratios::column(end, from, end)));
+                let flow_from = match request.report {
+                    ComparativeKind::ProfitAndLoss => from,
+                    ComparativeKind::BalanceSheet => start,
+                };
+                ratio_slots.push(ratios::RatioSlot::Actual(ratios::column(end, flow_from, end)));
                 slots.push(match request.report {
                     ComparativeKind::ProfitAndLoss => Slot::Actual(
                         TotalsQuery {

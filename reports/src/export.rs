@@ -163,8 +163,10 @@ impl Sheet {
     fn ratios(&mut self, lines: &[crate::RatioLine], h: &Header) {
         for line in lines {
             let mut row = vec![line.name.clone()];
+            row.extend((0..h.columns.len()).map(|i| line.exported(i, h.minor_units)));
+            self.rows.push(row);
+            let mut row = vec![line.name.clone()];
             row.extend((0..h.columns.len()).map(|i| line.shown(i, h.minor_units)));
-            self.rows.push(row.clone());
             self.pdf_rows.push(row);
         }
     }

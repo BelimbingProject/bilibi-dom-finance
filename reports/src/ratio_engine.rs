@@ -1,9 +1,9 @@
 //! Evaluation of the report ratio rows: one figure per column from the
-//! ledger's account totals, with the layout's calculated columns applied to
-//! the ratio's own figures.
+//! ledger's account totals. An average column recomputes from averaged
+//! movements; a difference or percent column subtracts the ratio's figures.
 
 use crate::ratios::{
-    Atom, Basis, Line, RatioLine, RatioReport, RatioRow, ShareCount, Term,
+    Atom, Basis, Line, RatioFormat, RatioLine, RatioReport, RatioRow, ShareCount, Term,
 };
 use crate::statement::{natural, Column as Totals};
 use crate::{CalculatedColumn, Reports, ReportsError, Result};
@@ -110,9 +110,6 @@ fn sum_line(accounts: &[Account], totals: &Totals, line: Line) -> Decimal {
     };
     match line {
         Line::NetIncome => by_type(AccountType::Income) - by_type(AccountType::Expense),
-        Line::TotalAssets => by_type(AccountType::Asset),
-        Line::TotalLiabilities => by_type(AccountType::Liability),
-        Line::Earnings => by_type(AccountType::Income) - by_type(AccountType::Expense),
         Line::TotalEquity => {
             by_type(AccountType::Equity) + by_type(AccountType::Income)
                 - by_type(AccountType::Expense)
@@ -130,53 +127,29 @@ fn sum_terms(
     balance: Option<&Totals>,
     flow: Option<&Totals>,
     shares: &[ShareCount],
+    months: Decimal,
 ) -> Decimal {
     let empty = Totals::new();
     let mut sum = Decimal::ZERO;
     for term in terms {
+        let averaged = |basis: Basis| match basis {
+            Basis::Balance => (balance.unwrap_or(&empty), Decimal::ONE),
+            Basis::Flow => (flow.unwrap_or(&empty), months),
+        };
         let value = match &term.atom {
             Atom::Accounts { from, to } => {
-                let basis = term.basis.unwrap_or(report.default_basis());
-                let totals = match basis {
-                    Basis::Balance => balance.unwrap_or(&empty),
-                    Basis::Flow => flow.unwrap_or(&empty),
-                };
-                sum_accounts(accounts, totals, from, to)
+                let (totals, over) = averaged(term.basis.unwrap_or(report.default_basis()));
+                sum_accounts(accounts, totals, from, to) / over
             }
             Atom::Line(Line::Shares) => shares_on(shares, column.end).unwrap_or(Decimal::ZERO),
             Atom::Line(line) => {
-                let totals = match line.basis() {
-                    Basis::Balance => balance.unwrap_or(&empty),
-                    Basis::Flow => flow.unwrap_or(&empty),
-                };
-                sum_line(accounts, totals, *line)
+                let (totals, over) = averaged(line.basis());
+                sum_line(accounts, totals, *line) / over
             }
         };
         sum += Decimal::from(term.sign) * value;
     }
     sum
-}
-
-fn recalculate(
-    calculated: CalculatedColumn,
-    values: &[Option<Decimal>],
-) -> Option<Decimal> {
-    let value = |index: u8| values.get(usize::from(index)).copied().flatten();
-    match calculated {
-        CalculatedColumn::Difference { left, right } => {
-            Some(value(left)? - value(right)?)
-        }
-        CalculatedColumn::Percent { left, right } => {
-            let base = value(right)?;
-            if base.is_zero() {
-                return None;
-            }
-            Some((value(left)? - base) / base * Decimal::from(100))
-        }
-        CalculatedColumn::Average { source, months } => {
-            Some(value(source)? / Decimal::from(months))
-        }
-    }
 }
 
 async fn read_totals(
@@ -222,12 +195,14 @@ pub(crate) async fn lines_on(
     let (need_balance, need_flow) = needs(&owned, report);
     // The statement already read one kind of total per column: reuse it
     // instead of reading the same window again.
-    let mut plan: Vec<(Option<Totals>, Option<Totals>)> = Vec::with_capacity(slots.len());
-    for (index, slot) in slots.iter().enumerate() {
+    let mut plan: Vec<Option<(RatioColumn, Option<Totals>, Option<Totals>)>> =
+        Vec::with_capacity(slots.len());
+    let mut existing = existing.iter();
+    for slot in slots {
         match slot {
-            RatioSlot::Calculated(_) => plan.push((None, None)),
+            RatioSlot::Calculated(_) => plan.push(None),
             RatioSlot::Actual(column) => {
-                let shared = existing.get(index);
+                let shared = existing.next();
                 let balance = if need_balance {
                     match (existing_basis, shared) {
                         (Basis::Balance, Some(totals)) => Some(totals.clone()),
@@ -275,49 +250,78 @@ pub(crate) async fn lines_on(
                 } else {
                     None
                 };
-                plan.push((balance, flow));
+                plan.push(Some((*column, balance, flow)));
             }
         }
+    }
+    // The actual column each slot's amounts come from, and the months they are
+    // averaged over.
+    let mut readings: Vec<Option<(usize, u8)>> = Vec::with_capacity(slots.len());
+    for (index, slot) in slots.iter().enumerate() {
+        readings.push(match slot {
+            RatioSlot::Actual(_) => Some((index, 1)),
+            RatioSlot::Calculated(CalculatedColumn::Average { source, months }) => readings
+                .get(usize::from(*source))
+                .copied()
+                .flatten()
+                .map(|(actual, over)| (actual, over.saturating_mul(*months))),
+            RatioSlot::Calculated(_) => None,
+        });
     }
     let mut lines = Vec::with_capacity(owned.len());
     for row in &owned {
         let (numerator, denominator) = row
             .formulas()
             .map_err(|message| invalid("ratios", format!("{}: {message}", row.name)))?;
+        let places = row.format.places(units);
         let mut raw: Vec<Option<Decimal>> = Vec::with_capacity(slots.len());
-        for (slot, (balance, flow)) in slots.iter().zip(&plan) {
-            match slot {
-                RatioSlot::Calculated(calculated) => {
-                    raw.push(recalculate(*calculated, &raw));
+        for (slot, reading) in slots.iter().zip(&readings) {
+            let value = match (slot, reading) {
+                (_, Some((actual, months))) => {
+                    plan[*actual].as_ref().and_then(|(column, balance, flow)| {
+                        let months = Decimal::from(*months);
+                        let side = |terms: &[Term]| {
+                            sum_terms(
+                                terms,
+                                report,
+                                *column,
+                                accounts,
+                                balance.as_ref(),
+                                flow.as_ref(),
+                                shares,
+                                months,
+                            )
+                        };
+                        let bottom = side(&denominator.0);
+                        if bottom.is_zero() {
+                            return None;
+                        }
+                        let mut factor = row.format.factor(column.days);
+                        if row.format == RatioFormat::Days {
+                            factor /= months;
+                        }
+                        Some(rounded(side(&numerator.0) / bottom * factor, places.get()))
+                    })
                 }
-                RatioSlot::Actual(column) => {
-                    let balance = balance.as_ref();
-                    let flow = flow.as_ref();
-                    let top = sum_terms(
-                        &numerator.0, report, *column, accounts, balance, flow, shares,
-                    );
-                    let bottom = sum_terms(
-                        &denominator.0, report, *column, accounts, balance, flow, shares,
-                    );
-                    if bottom.is_zero() {
-                        raw.push(None);
-                        continue;
-                    }
-                    let places = row.format.places(units);
-                    raw.push(Some(rounded(
-                        top / bottom * row.format.factor(column.days),
-                        places,
-                    )));
+                (
+                    RatioSlot::Calculated(
+                        CalculatedColumn::Difference { left, right }
+                        | CalculatedColumn::Percent { left, right },
+                    ),
+                    None,
+                ) => {
+                    let value = |index: u8| raw.get(usize::from(index)).copied().flatten();
+                    value(*left)
+                        .zip(value(*right))
+                        .map(|(left, right)| left - right)
                 }
-            }
+                _ => None,
+            };
+            raw.push(value);
         }
         let values: Vec<Option<Money>> = raw
             .iter()
-            .map(|value| {
-                let places = row.format.places(units);
-                let minor = MinorUnits::new(i64::from(places)).unwrap_or(units);
-                value.and_then(|value| Money::new(rounded(value, places), minor).ok())
-            })
+            .map(|value| value.and_then(|value| Money::new(value, places).ok()))
             .collect();
         lines.push(RatioLine {
             name: row.name.clone(),

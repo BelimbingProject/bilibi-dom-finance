@@ -10,7 +10,7 @@ use bilibi_agent_api::{
     WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
-use bilibi_finance_ledger::MANAGE_ACCOUNTS;
+use bilibi_finance_ledger::{Money, MANAGE_ACCOUNTS};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
@@ -105,13 +105,18 @@ fn ratio_input(input: &Value) -> bilibi_agent_api::Result<Vec<RatioRow>> {
 }
 
 fn share_input(input: &Value) -> bilibi_agent_api::Result<Vec<ShareCount>> {
-    let counts: Vec<ShareCount> = serde_json::from_value(input["share_counts"].clone())
-        .map_err(|_| {
-            bilibi_agent_api::invalid(
-                "share_counts",
-                "Give each share count a date and a number of shares.",
-            )
-        })?;
+    let mut typed = input["share_counts"].clone();
+    for count in typed.as_array_mut().into_iter().flatten() {
+        if let Some(plain) = count["shares"].as_str().and_then(Money::ungrouped) {
+            count["shares"] = json!(plain);
+        }
+    }
+    let counts: Vec<ShareCount> = serde_json::from_value(typed).map_err(|_| {
+        bilibi_agent_api::invalid(
+            "share_counts",
+            "Give each share count a date and a number of shares, such as 3,150,003.",
+        )
+    })?;
     ratios::share_counts_refused(&counts)
         .map_err(|message| bilibi_agent_api::invalid("share_counts", message))?;
     Ok(counts)
@@ -244,7 +249,7 @@ fn ratios_schema() -> Value {
     schema["properties"]["ratios"] = json!({"type":"array","items":{"type":"object","required":["name","report","format","numerator","denominator"],"properties":{
         "name":{"type":"string","maxLength":100},
         "report":{"type":"string","enum":["profit_and_loss","balance_sheet"]},
-        "format":{"type":"string","enum":["percent","ratio","days","amount","per_share"]},
+        "format":{"type":"string","enum":["percent","ratio","days","per_share"]},
         "numerator":{"type":"string","maxLength":500},
         "denominator":{"type":"string","maxLength":500}}}});
     schema

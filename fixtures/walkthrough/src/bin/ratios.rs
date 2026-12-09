@@ -238,7 +238,7 @@ async fn main() -> Outcome<()> {
         );
     }
     let shares = json!([
-        {"from": "2026-01-01", "shares": "1000"},
+        {"from": "2026-01-01", "shares": "1,000"},
         {"from": "2026-02-15", "shares": "2000"}
     ]);
     commit_write_operation(
@@ -294,7 +294,9 @@ async fn main() -> Outcome<()> {
                 {"kind":"actual","fiscal_offset":0,"period":"ytd","mode":"ytd"},
                 {"kind":"actual","fiscal_offset":0,"period":"3","mode":"periodic"},
                 {"kind":"difference","left":2,"right":1},
-                {"kind":"percent","left":2,"right":1}
+                {"kind":"percent","left":2,"right":1},
+                {"kind":"average","source":3},
+                {"kind":"actual","fiscal_offset":0,"period":"2","mode":"periodic"}
             ]
         }),
     )
@@ -307,9 +309,11 @@ async fn main() -> Outcome<()> {
     same(&gp[2], "41.67");
     // March has no revenue: the divisor is zero, so the cell is the blank marker.
     assert_eq!(plain(&gp[3]), "n/a", "{gp:?}");
-    // The calculated columns work on the ratio's own figures.
+    // Difference and percent columns subtract the ratio's own figures.
     same(&gp[4], "12.50"); // 50.00 - 37.50
-    same(&gp[5], "33.33"); // (50 - 37.5) / 37.5
+    same(&gp[5], "12.50");
+    same(&gp[6], "41.67"); // an average month keeps the ratio
+    same(&gp[7], "50.00"); // an actual column after calculated ones reads its own month
     let opex = ratio(statement, "Opex %");
     same(&opex[0], "17.50");
     same(&opex[1], "20.00");
@@ -322,6 +326,7 @@ async fn main() -> Outcome<()> {
     same(&eps[0], "8.00"); // 8,000 / 1,000 shares
     same(&eps[1], "3.00"); // 6,000 / 2,000 shares from 15 February
     same(&eps[2], "7.00"); // 14,000 / 2,000
+    same(&eps[6], "3.50"); // 14,000 / 2 months / 2,000
 
     println!("== 5. The balance-sheet ratios, from calendar days in the period");
     let read = read_op(
@@ -333,7 +338,10 @@ async fn main() -> Outcome<()> {
             "company_id": COMPANY,
             "report": "balance_sheet",
             "anchor": "2026-02-28",
-            "columns": [{"kind":"actual","fiscal_offset":0,"period":"ytd","mode":"ytd"}]
+            "columns": [
+                {"kind":"actual","fiscal_offset":0,"period":"ytd","mode":"ytd"},
+                {"kind":"actual","fiscal_offset":0,"period":"2","mode":"ytd"}
+            ]
         }),
     )
     .await?;
@@ -344,6 +352,7 @@ async fn main() -> Outcome<()> {
     same(&ratio(sheet, "Creditor days")[0], "5"); // 3,000 / 35,000 × 59
     same(&ratio(sheet, "Inventory days")[0], "25"); // 15,000 / 35,000 × 59
     same(&ratio(sheet, "Gearing")[0], "0.09"); // 10,000 / 114,000
+    same(&ratio(sheet, "Debtor days")[1], "63"); // 45,000 / February's 20,000 × 28
 
     println!("== 6. Finance edits the set: add, change and remove a row");
     let mut edited = set.clone();

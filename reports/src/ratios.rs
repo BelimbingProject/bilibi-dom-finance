@@ -73,8 +73,6 @@ pub enum RatioFormat {
     Ratio,
     /// A turnover in calendar days (`Debtor days`).
     Days,
-    /// A money amount.
-    Amount,
     /// A money amount per share (`EPS`).
     PerShare,
 }
@@ -85,15 +83,14 @@ impl RatioFormat {
             Self::Percent => "Percent",
             Self::Ratio => "Ratio",
             Self::Days => "Days",
-            Self::Amount => "Amount",
             Self::PerShare => "Per share",
         }
     }
-    pub(crate) fn places(self, units: MinorUnits) -> u8 {
+    pub(crate) fn places(self, units: MinorUnits) -> MinorUnits {
         match self {
-            Self::Percent | Self::Ratio => 2,
-            Self::Days => 0,
-            Self::Amount | Self::PerShare => units.get(),
+            Self::Percent | Self::Ratio => MinorUnits::new(2).unwrap_or(units),
+            Self::Days => MinorUnits::new(0).unwrap_or(units),
+            Self::PerShare => units,
         }
     }
     pub(crate) fn factor(self, days: u32) -> Decimal {
@@ -101,12 +98,6 @@ impl RatioFormat {
             Self::Percent => Decimal::from(100),
             Self::Days => Decimal::from(days),
             _ => Decimal::ONE,
-        }
-    }
-    fn suffix(self) -> &'static str {
-        match self {
-            Self::Percent => "%",
-            _ => "",
         }
     }
 }
@@ -124,14 +115,8 @@ pub enum Basis {
 pub enum Line {
     /// Income less expense over the column.
     NetIncome,
-    /// Asset account balances at the column's end.
-    TotalAssets,
-    /// Liability account balances at the column's end.
-    TotalLiabilities,
     /// Equity account balances plus unclosed earnings at the column's end.
     TotalEquity,
-    /// Income less expense not yet closed, at the column's end.
-    Earnings,
     /// The shares outstanding at the column's end (a dated setting).
     Shares,
 }
@@ -140,10 +125,7 @@ impl Line {
     pub fn parse(text: &str) -> Option<Self> {
         Some(match text.trim() {
             "net_income" => Self::NetIncome,
-            "total_assets" => Self::TotalAssets,
-            "total_liabilities" => Self::TotalLiabilities,
             "total_equity" => Self::TotalEquity,
-            "earnings" => Self::Earnings,
             "shares" => Self::Shares,
             _ => return None,
         })
@@ -151,20 +133,14 @@ impl Line {
     pub fn name(self) -> &'static str {
         match self {
             Self::NetIncome => "net_income",
-            Self::TotalAssets => "total_assets",
-            Self::TotalLiabilities => "total_liabilities",
             Self::TotalEquity => "total_equity",
-            Self::Earnings => "earnings",
             Self::Shares => "shares",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Self::NetIncome => "Net income",
-            Self::TotalAssets => "Total assets",
-            Self::TotalLiabilities => "Total liabilities",
             Self::TotalEquity => "Total equity",
-            Self::Earnings => "Earnings",
             Self::Shares => "Shares outstanding",
         }
     }
@@ -197,98 +173,96 @@ pub struct Term {
 pub struct Formula(pub Vec<Term>);
 
 impl Formula {
-    /// Reads `40101000..40301000 - 40501000..59991000 + net_income`.
+    /// Reads `40101000..40301000 - 40501000..59991000 + net_income`. A `+` or
+    /// `-` joins terms only with spaces around it, because a code may hold one.
     pub fn parse(text: &str) -> std::result::Result<Self, String> {
+        const DANGLING: &str = "Write a term after each sign.";
         let mut terms = Vec::new();
-        let mut rest = text.trim();
-        if rest.is_empty() {
+        let mut sign: i8 = 1;
+        let mut words: Vec<&str> = Vec::new();
+        let mut dangling = false;
+        for token in text.split_whitespace() {
+            let next = match token {
+                "+" => 1,
+                "-" => -1,
+                _ => {
+                    words.push(token);
+                    dangling = false;
+                    continue;
+                }
+            };
+            if dangling {
+                return Err(DANGLING.into());
+            }
+            if !words.is_empty() {
+                terms.push(Term::parse(sign, &words.join(" "))?);
+                words.clear();
+            }
+            sign = next;
+            dangling = true;
+        }
+        if dangling {
+            return Err(DANGLING.into());
+        }
+        if words.is_empty() {
             return Err("Enter a formula.".into());
         }
-        let mut sign: i8 = 1;
-        loop {
-            rest = rest.trim_start();
-            if rest.is_empty() {
-                break;
+        terms.push(Term::parse(sign, &words.join(" "))?);
+        Ok(Self(terms))
+    }
+}
+
+impl Term {
+    fn parse(sign: i8, word: &str) -> std::result::Result<Self, String> {
+        let (basis, word) = match word.split_once(':') {
+            Some(("flow", tail)) => (Some(Basis::Flow), tail.trim()),
+            Some(("balance", tail)) => (Some(Basis::Balance), tail.trim()),
+            Some((other, _)) => {
+                return Err(format!(
+                    "“{other}” is not a basis. Write flow: or balance: before an account range."
+                ));
             }
-            if let Some(tail) = rest.strip_prefix('+') {
-                sign = 1;
-                rest = tail;
-                if rest.trim().is_empty() {
-                    return Err("Write a term after each sign.".into());
+            None => (None, word),
+        };
+        let atom = match word.split_once("..") {
+            Some((from, to)) => {
+                let (from, to) = (from.trim(), to.trim());
+                if from.is_empty() || to.is_empty() {
+                    return Err("A range needs a first and a last account code.".into());
                 }
-                continue;
-            }
-            if let Some(tail) = rest.strip_prefix('-') {
-                sign = -sign;
-                rest = tail;
-                if rest.trim().is_empty() {
-                    return Err("Write a term after each sign.".into());
+                if from > to {
+                    return Err(format!("The range {from}..{to} ends before it starts."));
                 }
-                continue;
-            }
-            let end = rest.find(['+', '-']).unwrap_or(rest.len());
-            let word = rest[..end].trim();
-            rest = &rest[end..];
-            if word.is_empty() {
-                return Err("Write a term after each sign.".into());
-            }
-            let (basis, word) = match word.split_once(':') {
-                Some(("flow", tail)) => (Some(Basis::Flow), tail.trim()),
-                Some(("balance", tail)) => (Some(Basis::Balance), tail.trim()),
-                Some((other, _)) => {
-                    return Err(format!(
-                        "“{other}” is not a basis. Write flow: or balance: before an account range."
-                    ));
+                Atom::Accounts {
+                    from: from.to_owned(),
+                    to: to.to_owned(),
                 }
-                None => (None, word),
-            };
-            let atom = match word.split_once("..") {
-                Some((from, to)) => {
-                    let (from, to) = (from.trim(), to.trim());
-                    if from.is_empty() || to.is_empty() {
-                        return Err("A range needs a first and a last account code.".into());
-                    }
-                    if from > to {
+            }
+            None => match Line::parse(word) {
+                Some(line) => {
+                    if basis.is_some() {
                         return Err(format!(
-                            "The range {from}..{to} ends before it starts."
+                            "{} is always read its own way; remove the basis.",
+                            line.label()
                         ));
                     }
-                    Atom::Accounts {
-                        from: from.to_owned(),
-                        to: to.to_owned(),
-                    }
+                    Atom::Line(line)
                 }
-                None => match Line::parse(word) {
-                    Some(line) => {
-                        if basis.is_some() {
-                            return Err(format!(
-                                "{} is always read its own way; remove the basis.",
-                                line.label()
-                            ));
-                        }
-                        Atom::Line(line)
-                    }
-                    None => Atom::Accounts {
-                        from: word.to_owned(),
-                        to: word.to_owned(),
-                    },
+                None => Atom::Accounts {
+                    from: word.to_owned(),
+                    to: word.to_owned(),
                 },
-            };
-            if let Atom::Accounts { from, .. } = &atom {
-                if from.is_empty() {
-                    return Err("Enter an account code.".into());
-                }
-                if from.chars().count() > 50 {
-                    return Err("An account code is at most 50 characters.".into());
-                }
+            },
+        };
+        if let Atom::Accounts { from, .. } = &atom {
+            if from.is_empty() {
+                return Err("Enter an account code.".into());
             }
-            terms.push(Term { sign, basis, atom });
-            sign = 1;
+            if from.chars().count() > 50 {
+                return Err("An account code is at most 50 characters.".into());
+            }
         }
-        if terms.is_empty() {
-            return Err("Enter a formula.".into());
-        }
-        Ok(Self(terms))
+        Ok(Self { sign, basis, atom })
     }
 }
 
@@ -333,16 +307,22 @@ pub struct RatioLine {
 impl RatioLine {
     /// One cell as a person reads it.
     pub fn shown(&self, index: usize, units: MinorUnits) -> String {
-        match self.values.get(index).copied().flatten() {
-            None => BLANK.into(),
-            Some(value) => match self.format {
-                RatioFormat::Percent => format!(
-                    "{}{}",
-                    Money::display_decimal(value.amount(), MinorUnits::new(2)),
-                    self.format.suffix()
-                ),
-                _ => value.display(units),
-            },
+        self.values
+            .get(index)
+            .copied()
+            .flatten()
+            .map_or_else(|| BLANK.into(), |value| match self.format {
+                RatioFormat::Percent => format!("{}%", value.display(self.format.places(units))),
+                _ => value.display(self.format.places(units)),
+            })
+    }
+    /// One cell as a spreadsheet reads it: ungrouped, as statement rows are.
+    pub(crate) fn exported(&self, index: usize, units: MinorUnits) -> String {
+        match (self.format, self.values.get(index).copied().flatten()) {
+            (RatioFormat::Days | RatioFormat::Ratio | RatioFormat::PerShare, Some(value)) => {
+                value.shown(self.format.places(units))
+            }
+            _ => self.shown(index, units),
         }
     }
 }
@@ -397,7 +377,7 @@ pub fn share_counts_refused(counts: &[ShareCount]) -> std::result::Result<(), St
     }
     let mut dates = HashSet::new();
     for count in counts {
-        if !count.shares.is_sign_positive() {
+        if count.shares <= Decimal::ZERO {
             return Err(format!(
                 "The shares from {} must be more than zero.",
                 bilibi_finance_ledger::dates::display(count.from)
@@ -472,7 +452,7 @@ impl Reports {
 
 /// The formula hint the page shows.
 pub fn formula_hint() -> &'static str {
-    "Account codes or ranges (40101000..40301000), joined by + and -, and the lines \
-     net_income, total_assets, total_liabilities, total_equity, earnings or shares. \
-     Put flow: or balance: before a range to choose the movement or the balance."
+    "Account codes or ranges (40101000..40301000), and the lines net_income, total_equity \
+     or shares, joined by + and - with a space on each side (a sign with no space is part \
+     of the code). Put flow: or balance: before a range to choose the movement or the balance."
 }
