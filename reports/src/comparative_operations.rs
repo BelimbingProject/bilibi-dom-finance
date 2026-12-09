@@ -54,6 +54,16 @@ fn anchor(input: &Value) -> bilibi_agent_api::Result<Date> {
         .ok_or_else(|| bilibi_agent_api::invalid("anchor", "Enter a date."))
 }
 
+fn member_date(input: &Value, field: &'static str) -> bilibi_agent_api::Result<Option<Date>> {
+    match input[field].as_str() {
+        Some(text) => text
+            .parse()
+            .map(Some)
+            .map_err(|_| bilibi_agent_api::invalid(field, "Enter a date.")),
+        None => Ok(None),
+    }
+}
+
 fn through_entry(input: &Value) -> bilibi_agent_api::Result<Option<i64>> {
     match &input["through_entry_number"] {
         Value::Null => Ok(None),
@@ -308,17 +318,34 @@ impl ReadHandler for ConsolidatedRead {
                     input["layout"].as_str().map(str::to_owned),
                 )
             };
-            let member_window = match report {
-                ComparativeKind::ProfitAndLoss => input["member_from"]
-                    .as_str()
-                    .and_then(|from| from.parse::<Date>().ok())
-                    .zip(input["member_to"].as_str().and_then(|to| to.parse().ok()))
-                    .map(|(from, to)| Column::Period { from, to }),
-                ComparativeKind::BalanceSheet => input["member_to"]
-                    .as_str()
-                    .and_then(|to| to.parse::<Date>().ok())
-                    .map(|as_of| Column::AsOf { as_of }),
-            };
+            let member_from = member_date(input, "member_from")?;
+            let member_to = member_date(input, "member_to")?;
+            let member_window =
+                match report {
+                    ComparativeKind::ProfitAndLoss => {
+                        match (member_from, member_to) {
+                            (Some(from), Some(to)) => Some(Column::Period { from, to }),
+                            (None, None) => None,
+                            (Some(_), None) => return Err(bilibi_agent_api::invalid(
+                                "member_to",
+                                "Enter both the member window's start and end dates, or neither.",
+                            )),
+                            (None, Some(_)) => return Err(bilibi_agent_api::invalid(
+                                "member_from",
+                                "Enter both the member window's start and end dates, or neither.",
+                            )),
+                        }
+                    }
+                    ComparativeKind::BalanceSheet => {
+                        if member_from.is_some() {
+                            return Err(bilibi_agent_api::invalid(
+                                "member_from",
+                                "The balance sheet takes only the member window's end date.",
+                            ));
+                        }
+                        member_to.map(|as_of| Column::AsOf { as_of })
+                    }
+                };
             let request = ConsolidatedRequest {
                 group_id,
                 company_id: company.get(),
