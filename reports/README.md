@@ -47,6 +47,7 @@ Reports remain labelled as management reports until notes to the accounts are bu
 | `changes_in_equity` | Statement of changes in equity for one to four periods: opening equity, profit or loss, year-end closing transfers tied to closing entries, other movements, and closing equity |
 | `comparative` | A profit and loss or balance sheet laid out by [fiscal columns](#fiscal-comparatives-and-saved-column-layouts) |
 | `saved_layouts`, `saved_layout` | The company's saved column layouts |
+| `budget_book`, `save_budget_line`, `remove_budget_line`, `import_budget` | One fiscal year's [budget book](#budgets) and the writes that change it |
 | `overview` | Headline figures for a period and `previous_year` of it |
 | `overview_compared` | Headline figures for a period and an explicit comparison period |
 | `account_activity` | One account's debits and credits over a window, and the entries behind them, paged |
@@ -139,7 +140,7 @@ Not yet covered: ratio rows, consolidated group columns, quarterly comparison, a
 
 **Download template** in the import dialog gives the headings for the chosen company and fiscal year: `account`, then one column per fiscal month as `YYYY-MM` (for example `account,2025-07,2025-08,...,2026-06`). Only those headings are accepted; an unknown, duplicated or missing one refuses the table and is named. `account` is an account code, or a name when only one account has it. A blank month is zero, and every row needs at least one month. Amounts may carry thousands commas (quoted in a CSV), a currency symbol and a decimal comma or point. A row may be updated or added; importing the same account again replaces its line. The whole import is one write: one unknown account or unreadable amount refuses every row and keeps nothing.
 
-Limits: one book holds at most 5,000 lines, one import at most 1,000 rows, and a fiscal year has its own number of months (up to 24). Budgets are by account only: a split by analytical dimension is not kept in a budget, and no budget version, approval workflow or forecast is built. A budget is current plan data, not evidence: it changes in place and the mutation audit keeps its history.
+Limits: one import holds at most 1,000 rows and is refused when its rows plus the book's existing lines (replaced ones included) exceed 5,000, and a fiscal year has its own number of months (up to 24). Budgets are by account only: a split by analytical dimension is not kept in a budget, and no budget version, approval workflow or forecast is built. A budget is current plan data, not evidence: it changes in place and the mutation audit keeps its history.
 
 The contracts are `finance.reports.budget.get` (one year's book), `finance.reports.budget.line.save` (annual or explicit months), `finance.reports.budget.import` (each row an account and its months), and `finance.reports.budget.line.remove`. Every read needs `finance.ledger.view`; every write needs `finance.ledger.accounts.manage` and holds the company's lock.
 
