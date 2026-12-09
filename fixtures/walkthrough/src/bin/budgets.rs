@@ -27,7 +27,6 @@ type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 const COMPANY: i64 = 2;
 const COMPARATIVES: &str = "finance.reports.comparatives.get";
 const BUDGET: &str = "finance.reports.budget.get";
-const FIGURES: &str = "finance.reports.budget.figures.get";
 const SAVE_LINE: &str = "finance.reports.budget.line.save";
 const IMPORT: &str = "finance.reports.budget.import";
 
@@ -303,7 +302,9 @@ async fn main() -> Outcome<()> {
         .expect("the sales line");
     assert_eq!(sales_line["phases"].as_array().map(Vec::len), Some(12));
     assert_text(sales_line["phases"][11].as_str().unwrap(), "10000");
-    assert_text(book["total_annual"].as_str().unwrap(), "180000");
+    assert_text(book["income_annual"].as_str().unwrap(), "120000");
+    assert_text(book["expense_annual"].as_str().unwrap(), "60000");
+    assert_text(book["net_annual"].as_str().unwrap(), "60000");
 
     println!("== 4. Budget YTD and actual against budget");
     let read = read_op(
@@ -356,35 +357,22 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     assert_eq!(saved["result"]["line"]["annual"].as_str(), Some("130000"));
-    let figures = read_op(
+    let saved = commit_write_operation(
         db,
         services,
         &person,
-        FIGURES,
-        &json!({"company_id":COMPANY,"fiscal_year_id":base,"from_month":6,"to_month":6}),
+        SAVE_LINE,
+        &json!({"company_id":COMPANY,"fiscal_year_id":base,"account_id":sales,"annual":"65000"}),
     )
     .await?;
-    let figures = &figures["result"]["figures"];
-    let sales_figures = figures["lines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|line| line["code"].as_str() == Some("4000"))
-        .expect("the sales figures");
-    assert_text(sales_figures["amount"].as_str().unwrap(), "20000");
-    assert_text(sales_figures["ytd"].as_str().unwrap(), "70000");
-    let cost_figures = figures["lines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|line| line["code"].as_str() == Some("5000"))
-        .expect("the cost figures");
-    assert_text(cost_figures["amount"].as_str().unwrap(), "5000");
-    assert_text(cost_figures["ytd"].as_str().unwrap(), "30000");
+    let scaled = &saved["result"]["line"]["phases"];
+    assert_text(scaled[0].as_str().unwrap(), "5000");
+    assert_text(scaled[5].as_str().unwrap(), "10000");
+    assert_text(scaled[11].as_str().unwrap(), "5000");
 
     println!("== 6. Import a budget table; one bad row keeps nothing");
     let rows = json!([
-        {"account":"6000","annual":"24000"},
+        {"account":"6000","months":["2000","2000","2000","2000","2000","2000","2000","2000","2000","2000","2000","2000"]},
         {"account":"Cost of sales","months":["1000","1000","1000","1000","1000","1000","1000","1000","1000","1000","1000","1000"]}
     ]);
     let kept = commit_write_operation(
@@ -421,8 +409,8 @@ async fn main() -> Outcome<()> {
         &person,
         IMPORT,
         &json!({"company_id":COMPANY,"fiscal_year_id":base,"rows":[
-            {"account":"6000","annual":"100"},
-            {"account":"no such account","annual":"100"}
+            {"account":"6000","months":["100","0","0","0","0","0","0","0","0","0","0","0"]},
+            {"account":"no such account","months":["100","0","0","0","0","0","0","0","0","0","0","0"]}
         ]}),
     )
     .await;
@@ -480,6 +468,24 @@ async fn main() -> Outcome<()> {
         })
         .await?;
     assert!(import.html.contains("Import a budget"), "{}", import.html);
+    let months = "2026-07,2026-08,2026-09,2026-10,2026-11,2026-12,2027-01,2027-02,2027-03,2027-04,2027-05,2027-06";
+    let table = format!("account,{months}\n6000{}\n", ",2000".repeat(12));
+    let refused = page
+        .update(LiveRequest {
+            db,
+            scope: &person,
+            credential: &token,
+            input: LiveInput::Event(&json!({
+                "type":"check_import",
+                "import[csv]":"account,Annual\n6000,24000\n"
+            })),
+        })
+        .await?;
+    assert!(
+        refused.html.contains("Unknown: Annual."),
+        "{}",
+        refused.html
+    );
     let checked = page
         .update(LiveRequest {
             db,
@@ -487,11 +493,28 @@ async fn main() -> Outcome<()> {
             credential: &token,
             input: LiveInput::Event(&json!({
                 "type":"check_import",
-                "import[csv]":"Account,Annual\n6000,24000\n"
+                "import[csv]":table
             })),
         })
         .await?;
     assert!(checked.html.contains("ready to import"), "{}", checked.html);
+    let table = table.replace(",2000", ",3000");
+    let edited = page
+        .update(LiveRequest {
+            db,
+            scope: &person,
+            credential: &token,
+            input: LiveInput::Event(&json!({"type":"edit_import","import[csv]":table})),
+        })
+        .await?;
+    assert!(!edited.html.contains("ready to import"), "{}", edited.html);
+    page.update(LiveRequest {
+        db,
+        scope: &person,
+        credential: &token,
+        input: LiveInput::Event(&json!({"type":"check_import","import[csv]":table})),
+    })
+    .await?;
     let imported = page
         .update(LiveRequest {
             db,

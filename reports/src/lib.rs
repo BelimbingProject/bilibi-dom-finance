@@ -64,8 +64,7 @@ pub use activity::{AccountActivity, ActivityEntry, ActivityQuery};
 pub use auditor_pack::AuditorPack;
 pub use bilibi_finance_ledger::{PostingEvent, PostingSubscription};
 pub use budget::{
-    BudgetBook, BudgetFigure, BudgetFigures, BudgetImportRow, BudgetLine, BudgetLineInput,
-    BudgetMonth, SavedBudgetLine,
+    BudgetBook, BudgetImportRow, BudgetLine, BudgetLineInput, BudgetMonth, SavedBudgetLine,
 };
 pub use cash_flow::{
     AccountCashFlowClassification, CashFlow, CashFlowAmbiguousEntry, CashFlowClassification,
@@ -1166,22 +1165,31 @@ impl Reports {
         action: &str,
     ) -> Result<MutationTransaction<'c>> {
         authorize(&*client, scope, company_id, capability).await?;
-        let tx = self
+        let mut tx = self
             .mutations
             .begin(client, scope.mutation_context(action))
             .await?;
-        bilibi_company::require_writable(tx.sql(), scope, company_id, true)
-            .await
-            .map_err(|error| match error {
-                WriteError::NotFound => ReportsError::CompanyNotFound,
-                WriteError::Archived => ReportsError::CompanyArchived,
-                WriteError::Access(error) => refusal(error),
-                WriteError::InUse | WriteError::Stale | WriteError::Invalid(_) => {
-                    ReportsError::Failed(Error::Internal)
-                }
-            })?;
+        lock_company(&mut tx, scope, company_id).await?;
         Ok(tx)
     }
+}
+
+async fn lock_company(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+) -> Result<()> {
+    bilibi_company::require_writable(tx.sql(), scope, company_id, true)
+        .await
+        .map(|_| ())
+        .map_err(|error| match error {
+            WriteError::NotFound => ReportsError::CompanyNotFound,
+            WriteError::Archived => ReportsError::CompanyArchived,
+            WriteError::Access(error) => refusal(error),
+            WriteError::InUse | WriteError::Stale | WriteError::Invalid(_) => {
+                ReportsError::Failed(Error::Internal)
+            }
+        })
 }
 
 // Income and expense over a period leave out year-end closing entries, or a

@@ -136,6 +136,10 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::DO
     path: "/finance/reports/export", service: "finance/reports.export-downloads", operation: "export", access: Access::Capability(crate::VIEW),
 }) }
 
+inventory::submit! { Contribution::new(bilibi_module_registry::contributions::DOWNLOADS, "finance/reports.budget-template", provenance!(), &bilibi_module_registry::contributions::Download {
+    path: "/finance/reports/budgets/{fiscal_year_id}/template.csv", service: "finance/reports.export-downloads", operation: "budget-template", access: Access::Capability(crate::VIEW),
+}) }
+
 // Bilimbi Reports.Web.AuditorPackController: every click reauthorizes the artifact.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::DOWNLOADS, "finance/reports.auditor-pack", provenance!(), &bilibi_module_registry::contributions::Download {
     path: "/finance/reports/auditor-packs/{artifact_id}", service: "finance/reports.downloads",

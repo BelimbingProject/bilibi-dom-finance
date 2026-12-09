@@ -810,9 +810,43 @@ impl Downloads {
         }
     }
 }
+impl Downloads {
+    /// The import's headings for one fiscal year: `account`, then each month.
+    async fn budget_template(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        path: &HashMap<String, String>,
+    ) -> Result<FileBody, Error> {
+        let year = bilibi_ui::params::positive_id(path.get("fiscal_year_id").map(String::as_str))
+            .ok_or(Error::NotFound)?;
+        let company = scope.current_company().ok_or(Error::NotFound)?;
+        let book = self
+            .reports
+            .budget_book(db, scope, company.get(), year)
+            .await
+            .map_err(download_error)?;
+        let mut headings = vec!["account".to_owned()];
+        headings.extend(
+            book.months
+                .iter()
+                .map(|month| month.from.strftime("%Y-%m").to_string()),
+        );
+        Ok(FileBody::attachment(
+            format!("{}\r\n", headings.join(",")).into_bytes(),
+            "text/csv",
+            "budget-template.csv",
+        ))
+    }
+}
 impl Download<Scope, Error> for Downloads {
     fn serve<'a>(&'a self, request: DownloadRequest<'a, Scope>) -> DownloadFuture<'a, Error> {
         Box::pin(async move {
+            if request.operation == "budget-template" {
+                return self
+                    .budget_template(request.db, request.scope, request.path)
+                    .await;
+            }
             let sheet = self.sheet(request.db, request.scope, request.query).await?;
             match request.query.get("format").map(String::as_str) {
                 Some("csv") => Ok(FileBody::attachment(sheet.csv(), "text/csv", "report.csv")),

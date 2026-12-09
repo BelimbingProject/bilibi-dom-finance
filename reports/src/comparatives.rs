@@ -313,7 +313,6 @@ enum Slot {
         from: u8,
         to: u8,
         ytd: bool,
-        months: usize,
         column: Column,
     },
     Calculated(CalculatedColumn),
@@ -563,7 +562,6 @@ fn resolve(years: &[FiscalYear], request: &ComparativeRequest) -> Result<Resolve
                     from,
                     to,
                     ytd,
-                    months: usize::from(length),
                     column: Column::Budget {
                         from: if ytd { year.start_date } else { start },
                         to: end,
@@ -836,7 +834,6 @@ impl Reports {
                 from,
                 to,
                 ytd,
-                months,
                 ..
             } = slot
             else {
@@ -846,7 +843,7 @@ impl Reports {
             if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(key) {
                 let amounts = self
                     .budget_by_account_on(
-                        client, scope, company_id, key.0, key.1, key.2, key.3, *months, units,
+                        client, scope, company_id, key.0, key.1, key.2, key.3, units,
                     )
                     .await?;
                 entry.insert(amounts);

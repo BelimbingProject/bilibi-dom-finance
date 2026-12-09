@@ -1,6 +1,5 @@
 //! Agent and page contracts for budget books (ADR 01): read a company's
-//! budget for a fiscal year or a range of its months, and keep, remove or
-//! import its lines.
+//! budget for a fiscal year, and keep, remove or import its lines.
 use crate::{
     statement_operations::refusal, BudgetImportRow, BudgetLineInput, Reports, MODULE, VIEW,
 };
@@ -80,9 +79,13 @@ fn months(value: &Value) -> bilibi_agent_api::Result<Vec<Decimal>> {
         .as_array()
         .ok_or_else(|| bilibi_agent_api::invalid("months", "Give one amount per month."))?
         .iter()
-        .map(|amount| {
+        .enumerate()
+        .map(|(index, amount)| {
             decimal(amount).ok_or_else(|| {
-                bilibi_agent_api::invalid("months", "Each month is a number, like 1,250.00.")
+                bilibi_agent_api::invalid(
+                    &format!("months.{}", index + 1),
+                    "Each month is a number, like 1,250.00.",
+                )
             })
         })
         .collect()
@@ -115,39 +118,10 @@ fn import_rows(input: &Value) -> bilibi_agent_api::Result<Vec<BudgetImportRow>> 
                     bilibi_agent_api::invalid("rows", "Each row names its account by code or name.")
                 })?
                 .to_owned();
-            let annual = match row.get("annual") {
-                None | Some(Value::Null) => None,
-                Some(value) => decimal(value).map(Some).ok_or_else(|| {
-                    bilibi_agent_api::invalid("rows", "Each annual amount is a number.")
-                })?,
-            };
-            let phases = row
-                .get("months")
-                .filter(|value| !value.is_null())
-                .map(|value| {
-                    value
-                        .as_array()
-                        .ok_or_else(|| {
-                            bilibi_agent_api::invalid("rows", "Months are a list of amounts.")
-                        })?
-                        .iter()
-                        .map(|amount| match amount {
-                            Value::Null => Ok(None),
-                            other => decimal(other).map(Some).ok_or_else(|| {
-                                bilibi_agent_api::invalid(
-                                    "rows",
-                                    "Each month is a number or empty.",
-                                )
-                            }),
-                        })
-                        .collect::<bilibi_agent_api::Result<Vec<Option<Decimal>>>>()
-                })
-                .transpose()?;
-            Ok(BudgetImportRow {
-                account,
-                annual,
-                phases,
-            })
+            let phases = months(&row["months"]).map_err(|_| {
+                bilibi_agent_api::invalid("rows", "Each row gives a number for every month.")
+            })?;
+            Ok(BudgetImportRow { account, phases })
         })
         .collect()
 }
@@ -176,37 +150,6 @@ impl ReadHandler for BookRead {
                 .await
                 .map_err(refusal)?;
             Ok(json!({"book": book}).into())
-        })
-    }
-}
-
-struct FiguresRead;
-impl ReadHandler for FiguresRead {
-    fn owner(&self) -> &'static str {
-        MODULE
-    }
-    fn call<'a>(
-        &'a self,
-        client: &'a dyn OperationClient,
-        scope: &'a Scope,
-        input: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let company = company_id(input)?;
-            bilibi_company::authorize_work_target(client, scope, company.get(), VIEW).await?;
-            let month = |key: &str| input[key].as_i64().and_then(|m| u8::try_from(m).ok());
-            let figures = owner()?
-                .budget_figures_on(
-                    client.sql_client().await?,
-                    scope,
-                    company.get(),
-                    fiscal_year(input)?,
-                    month("from_month"),
-                    month("to_month"),
-                )
-                .await
-                .map_err(refusal)?;
-            Ok(json!({"figures": figures}).into())
         })
     }
 }
@@ -351,7 +294,7 @@ fn line_schema() -> Value {
     let mut schema = company_schema();
     schema["required"] = json!(["company_id", "fiscal_year_id", "account_id"]);
     schema["properties"]["account_id"] = json!({"type":"integer","minimum":1});
-    schema["properties"]["annual"] = json!({"type":"string","description":"The annual amount; phased evenly when months is absent."});
+    schema["properties"]["annual"] = json!({"type":"string","description":"The annual amount. Without months, an existing line's phasing is scaled to it and a new line is phased evenly."});
     schema["properties"]["months"] = json!({"type":"array","items":{"type":"string"},"description":"One amount per fiscal month; their total becomes the annual amount."});
     schema
 }
@@ -364,20 +307,13 @@ fn remove_schema() -> Value {
     }
     schema
 }
-fn figures_schema() -> Value {
-    let mut schema = company_schema();
-    schema["properties"]["from_month"] = json!({"type":"integer","minimum":1,"maximum":24});
-    schema["properties"]["to_month"] = json!({"type":"integer","minimum":1,"maximum":24});
-    schema
-}
 fn import_schema() -> Value {
     let mut schema = company_schema();
     schema["required"] = json!(["company_id", "fiscal_year_id", "rows"]);
     schema["properties"]["rows"] = json!({"type":"array","items":{
-        "type":"object","required":["account"],"properties":{
+        "type":"object","required":["account","months"],"properties":{
             "account":{"type":"string","maxLength":200},
-            "annual":{"type":"string"},
-            "months":{"type":"array","items":{"type":"string","nullable":true}}}}});
+            "months":{"type":"array","items":{"type":"string"},"description":"One amount per fiscal month."}}}});
     schema
 }
 
@@ -388,8 +324,7 @@ fn output() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS, "finance/reports.budget-operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[
         Operation { key: "finance.reports.budget.get", title: "Read a budget book", summary: "Read one company's budget for a fiscal year: a line per account with its annual amount and monthly phasing, in the book's money.", keywords: &["budget", "plan"], capability: VIEW, input: company_schema, output, handler: Handler::Read(&BookRead), channels: Channels::Every, step_up: &[] },
-        Operation { key: "finance.reports.budget.figures.get", title: "Read budget figures", summary: "Read one company's budget figures by account for a range of fiscal months: the range's amount, the year-to-date amount and the annual amount, with totals.", keywords: &["budget", "figures"], capability: VIEW, input: figures_schema, output, handler: Handler::Read(&FiguresRead), channels: Channels::Every, step_up: &[] },
-        Operation { key: "finance.reports.budget.line.save", title: "Keep a budget line", summary: "Keep one account's budget: an annual amount phased evenly, or explicit monthly amounts whose total becomes the annual amount.", keywords: &["budget"], capability: MANAGE_ACCOUNTS, input: line_schema, output, handler: Handler::SafeWrite(&LineSave), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.reports.budget.line.save", title: "Keep a budget line", summary: "Keep one account's budget: explicit monthly amounts whose total becomes the annual amount, or an annual amount that scales the existing phasing (a new line is phased evenly).", keywords: &["budget"], capability: MANAGE_ACCOUNTS, input: line_schema, output, handler: Handler::SafeWrite(&LineSave), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.reports.budget.line.remove", title: "Remove a budget line", summary: "Remove one account's budget line from a fiscal year's budget.", keywords: &["budget"], capability: MANAGE_ACCOUNTS, input: remove_schema, output, handler: Handler::SafeWrite(&LineRemove), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.reports.budget.import", title: "Import budget lines", summary: "Keep many budget lines in one write, naming each account by code or name; all rows are checked first, so one bad row changes nothing.", keywords: &["budget", "import", "CSV"], capability: MANAGE_ACCOUNTS, input: import_schema, output, handler: Handler::SafeWrite(&ImportSave), channels: Channels::Every, step_up: &[] },
     ],

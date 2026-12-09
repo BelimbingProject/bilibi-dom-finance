@@ -4,15 +4,15 @@
 //! shared operation contracts, never the Reports facade.
 use super::{company, render, Pages};
 use bilibi_database::{Db, Error};
-use bilibi_finance_ledger::columns::{by_words, decimal_mark, number, Role, Sheet};
+use bilibi_finance_ledger::columns::{decimal_mark, number, Sheet};
 use bilibi_finance_ledger::{dates, MinorUnits, Money, MANAGE_ACCOUNTS};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, BuiltinColumn, Button, ButtonVariant, Card, Choice, Combobox, CommitStates,
-    CommitStatus, ConfirmDialog, EmptyState, Field, FilterToolbar, FlashGroup, FlexRow, FlexTable,
-    Form, Header, Html, IconButton, InlineEdit, InlineField, InputKind, ListColumns, Modal,
-    PageVariant, StatusKind, ToolbarControl,
+    CommitStatus, ConfirmDialog, EmptyState, Field, FilterToolbar, FlashGroup, FlexColumn, FlexRow,
+    FlexTable, Form, Header, Html, IconButton, InlineEdit, InlineField, InputKind, ListColumns,
+    Modal, PageVariant, StatusKind, ToolbarControl,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -39,10 +39,23 @@ struct Draft {
     csv: String,
 }
 
+/// A refusal's messages by input path; `base` has no field.
+type Refusal = Vec<(String, String)>;
+
+fn whole(message: &str) -> Refusal {
+    vec![("base".into(), message.into())]
+}
+
+fn sentence(refusal: &Refusal) -> String {
+    refusal
+        .iter()
+        .map(|(_, message)| message.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[derive(Clone, Debug, Default)]
 struct ImportPreview {
-    columns: Vec<String>,
-    sample: Vec<Vec<String>>,
     rows: Vec<Value>,
     errors: Vec<String>,
 }
@@ -155,7 +168,7 @@ impl Screen {
         event: &str,
         contract: &'static str,
         input: Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Refusal> {
         let call = bilibi_agent_api::page::Call {
             scope,
             credential,
@@ -166,18 +179,52 @@ impl Screen {
         match self.pages.contracts.submit(db, &call, input).await {
             Ok(value) => Ok(value["result"].clone()),
             Err(bilibi_agent_api::Error::InvalidInput(fields)) => Err(fields
-                .values()
-                .flatten()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" ")),
+                .into_iter()
+                .map(|(field, messages)| (field, messages.join(" ")))
+                .collect()),
             Err(bilibi_agent_api::Error::Forbidden) => {
-                Err("You do not have permission to do that.".into())
+                Err(whole("You do not have permission to do that."))
             }
             Err(bilibi_agent_api::Error::NotFound) => {
-                Err("That record could not be found. Reload the page.".into())
+                Err(whole("That record could not be found. Reload the page."))
             }
-            Err(_) => Err("Nothing was changed. Reload the page and try again.".into()),
+            Err(_) => Err(whole("Nothing was changed. Reload the page and try again.")),
+        }
+    }
+
+    /// Puts each message beside its field when the open dialog draws it, and
+    /// the rest in the dialog's alert.
+    fn refuse(&mut self, refusal: Refusal) {
+        let months = self.month_count();
+        let mut rest = Vec::new();
+        for (field, message) in refusal {
+            let drawn = match self.dialog {
+                Some(Dialog::Line) => field == "account_id" || field == "annual",
+                Some(Dialog::Months { .. }) => field
+                    .strip_prefix("months.")
+                    .and_then(|number| number.parse::<usize>().ok())
+                    .is_some_and(|number| (1..=months).contains(&number)),
+                _ => false,
+            };
+            if drawn {
+                self.field_errors.insert(field, message);
+            } else {
+                rest.push((field, message));
+            }
+        }
+        self.alert = sentence(&rest);
+    }
+
+    fn open_months(&mut self, account_id: i64) {
+        if let Some(line) = self.line(account_id) {
+            self.draft.phases = line["phases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|amount| amount.as_str().unwrap_or_default().to_owned())
+                .collect();
+            self.draft.account_id = account_id.to_string();
+            self.dialog = Some(Dialog::Months { account_id });
         }
     }
 
@@ -303,16 +350,7 @@ impl Screen {
                 else {
                     return Ok(());
                 };
-                if let Some(line) = self.line(account_id) {
-                    self.draft.phases = line["phases"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|amount| amount.as_str().unwrap_or_default().to_owned())
-                        .collect();
-                    self.draft.account_id = account_id.to_string();
-                    self.dialog = Some(Dialog::Months { account_id });
-                }
+                self.open_months(account_id);
             }
             "open_import" => {
                 self.dialog = Some(Dialog::Import);
@@ -336,6 +374,7 @@ impl Screen {
             "submit_phases" => self.submit_phases(db, scope, credential, payload).await,
             "save_annual" => self.save_annual(db, scope, credential, payload).await,
             "confirm_remove" => self.remove_line(db, scope, credential).await,
+            "edit_import" => self.edit_import(payload),
             "check_import" => self.check_import(payload),
             "import_budget" => self.import_budget(db, scope, credential).await,
             _ => {}
@@ -349,6 +388,17 @@ impl Screen {
         };
         let account = values.get("account_id").cloned().unwrap_or_default();
         let annual = values.get("annual").cloned().unwrap_or_default();
+        self.draft.account_id = account.clone();
+        self.draft.annual = annual.clone();
+        if let Some(account_id) = account
+            .parse::<i64>()
+            .ok()
+            .filter(|id| self.line(*id).is_some())
+        {
+            self.open_months(account_id);
+            self.alert = "That account already has a budget line. Change it here.".into();
+            return;
+        }
         match self
             .script(
                 db,
@@ -363,7 +413,7 @@ impl Screen {
             )
             .await
         {
-            Some(message) => self.alert = message,
+            Some(refusal) => self.refuse(refusal),
             None => {
                 self.success = "The budget line is kept.".into();
                 self.dialog = None;
@@ -393,6 +443,7 @@ impl Screen {
                     .unwrap_or_else(|| "0".into())
             })
             .collect();
+        self.draft.phases = months.clone();
         match self
             .script(
                 db,
@@ -407,7 +458,7 @@ impl Screen {
             )
             .await
         {
-            Some(message) => self.alert = message,
+            Some(refusal) => self.refuse(refusal),
             None => {
                 self.success = "The monthly phasing is kept.".into();
                 self.dialog = None;
@@ -425,7 +476,7 @@ impl Screen {
         };
         let value = values.get("value").cloned().unwrap_or_default();
         let key = format!("line-{account_id}-annual");
-        if let Some(message) = self
+        if let Some(refusal) = self
             .script(
                 db,
                 scope,
@@ -439,6 +490,7 @@ impl Screen {
             )
             .await
         {
+            let message = sentence(&refusal);
             self.statuses.put(key, CommitStatus::Error(message.clone()));
             self.alert = message;
         } else {
@@ -451,7 +503,7 @@ impl Screen {
         let Some(Dialog::Remove { account_id, .. }) = self.dialog else {
             return;
         };
-        if let Some(message) = self
+        if let Some(refusal) = self
             .script(
                 db,
                 scope,
@@ -464,7 +516,7 @@ impl Screen {
             )
             .await
         {
-            self.alert = message;
+            self.refuse(refusal);
         } else {
             self.success = "The budget line is removed.".into();
             self.dialog = None;
@@ -479,7 +531,7 @@ impl Screen {
         scope: &Scope,
         credential: &str,
         input: Value,
-    ) -> Option<String> {
+    ) -> Option<Refusal> {
         let (event, contract) = if input.get("months").is_some() || input.get("annual").is_some() {
             ("submit_line", SAVE_LINE)
         } else {
@@ -490,19 +542,25 @@ impl Screen {
             .err()
     }
 
-    fn check_import(&mut self, payload: &Value) {
+    /// Keeps the typed table; a changed one must be checked again.
+    fn edit_import(&mut self, payload: &Value) {
         let Ok(values) = params::form_values_checked(payload, "import", 256 * 1024) else {
+            self.preview = None;
             self.alert = "The pasted table is too long. Keep it under 128 KiB.".into();
             return;
         };
         let text = values.get("csv").cloned().unwrap_or_default();
-        self.draft.csv = text.clone();
-        let months = self.month_count();
-        let labels: Vec<String> = self
-            .months()
-            .iter()
-            .map(|month| month["label"].as_str().unwrap_or_default().to_owned())
-            .collect();
+        if text != self.draft.csv {
+            self.draft.csv = text;
+            self.preview = None;
+        }
+    }
+
+    fn check_import(&mut self, payload: &Value) {
+        self.edit_import(payload);
+        if !self.alert.is_empty() {
+            return;
+        }
         let accounts: Vec<(String, String)> = self
             .accounts
             .iter()
@@ -513,16 +571,28 @@ impl Screen {
                 ))
             })
             .collect();
-        match read_table(&text, months, &labels, &accounts) {
-            Ok(preview) => {
-                self.preview = Some(preview);
-                self.alert.clear();
-            }
+        match read_table(&self.draft.csv, &self.month_headings(), &accounts) {
+            Ok(preview) => self.preview = Some(preview),
             Err(message) => {
                 self.preview = None;
                 self.alert = message;
             }
         }
+    }
+
+    /// Each month's import heading, `YYYY-MM`.
+    fn month_headings(&self) -> Vec<String> {
+        self.months()
+            .iter()
+            .map(|month| {
+                month["from"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(7)
+                    .collect()
+            })
+            .collect()
     }
 
     async fn import_budget(&mut self, db: &mut Db, scope: &Scope, credential: &str) {
@@ -549,7 +619,7 @@ impl Screen {
                 self.preview = None;
                 let _ = self.load(db, scope).await;
             }
-            Err(message) => self.alert = message,
+            Err(refusal) => self.refuse(refusal),
         }
     }
 
@@ -589,7 +659,7 @@ impl Screen {
         } else if self.lines().is_empty() {
             let mut empty = EmptyState::missing(
                 "No budget for this year yet.",
-                "Enter one line per account, or paste a CSV with an account and its annual amount or monthly amounts.",
+                "Enter one line per account, or import a CSV of monthly amounts from the template.",
             )
             .id("budget-empty");
             if self.can_manage {
@@ -681,7 +751,7 @@ impl Screen {
 
     fn summary(&self, units: MinorUnits) -> Result<Html, Error> {
         let lines = self.lines().len();
-        let annual = money_text(self.book.as_ref().map(|b| &b["total_annual"]), units);
+        let total = |key: &str| money_text(self.book.as_ref().map(|book| &book[key]), units);
         let currency = self
             .book
             .as_ref()
@@ -689,10 +759,13 @@ impl Screen {
             .unwrap_or_default();
         render(Card {
             id: "budget-summary",
-            title: "Budget total",
+            title: "Annual budget",
             body: Html::raw(format!(
-                "<p class=\"text-sm text-ink-muted\">{lines} account{} · annual total <span class=\"font-medium text-ink\">{annual} {currency}</span></p>",
-                if lines == 1 { "" } else { "s" }
+                "<p class=\"text-sm text-ink-muted\">{lines} account{} · income <span class=\"font-medium text-ink\">{} {currency}</span> · expense <span class=\"font-medium text-ink\">{} {currency}</span> · net result <span class=\"font-medium text-ink\">{} {currency}</span></p>",
+                if lines == 1 { "" } else { "s" },
+                total("income_annual"),
+                total("expense_annual"),
+                total("net_annual"),
             )),
             ..Card::default()
         })
@@ -898,7 +971,7 @@ impl Screen {
                     .value(value)
                     .errors(
                         self.field_errors
-                            .get(&format!("phases.{number}"))
+                            .get(&format!("months.{number}"))
                             .cloned()
                             .into_iter()
                             .collect(),
@@ -935,18 +1008,20 @@ impl Screen {
                 .kind(InputKind::Textarea)
                 .label("Budget CSV *")
                 .value(&self.draft.csv)
-                .hint("First row headings: Account and Annual, or one column per month (July, August, ...). Amounts may have thousands commas.")
-                .attr("rows", "10")
-                .errors(
-                    self.field_errors
-                        .get("csv")
-                        .cloned()
-                        .into_iter()
-                        .collect(),
-                ),
+                .hint("Use the template's headings: account, then one column per month. A blank month is zero.")
+                .attr("rows", "10"),
         )?;
+        fields.push(&render(Button {
+            id: "budget-import-template",
+            href: &format!(
+                "/finance/reports/budgets/{}/template.csv",
+                self.year_id.unwrap_or_default()
+            ),
+            body: Html::text("Download template"),
+            ..Button::default()
+        })?);
         if let Some(preview) = &self.preview {
-            fields.push(&render_import_preview(preview)?);
+            fields.push(&render_import_preview(preview, &self.month_headings())?);
         }
         let mut body = self.alert_html("budget-import-alert")?;
         body.push(&fields);
@@ -992,14 +1067,16 @@ impl Screen {
             description:
                 "Paste a CSV: it is checked first and nothing is kept until you import it.",
             cancel_event: "cancel_dialog",
-            body: render(Form {
+            body: Form {
                 id: "budget-import-form",
-                event: "check_import",
+                event: "edit_import",
+                change: true,
                 class: "mt-4",
                 body,
                 actions: actions_row(actions)?,
-                ..Form::default()
-            })?,
+            }
+            .submit_event("check_import")
+            .map_err(|_| Error::Internal)?,
             ..Modal::default()
         })
     }
@@ -1136,24 +1213,41 @@ fn phasing_text(phases: &[String], labels: &[String], units: MinorUnits) -> Stri
     parts.join(" · ")
 }
 
-fn render_import_preview(preview: &ImportPreview) -> Result<Html, Error> {
+fn render_import_preview(preview: &ImportPreview, months: &[String]) -> Result<Html, Error> {
     let mut html = Html::EMPTY;
-    if !preview.columns.is_empty() {
-        html.push(&Html::raw(format!(
-            "<p class=\"text-sm text-ink-muted\">Columns: {}</p>",
-            Html::text(&preview.columns.join(" · "))
-        )));
-    }
-    if !preview.sample.is_empty() {
+    if !preview.rows.is_empty() {
+        let columns = std::iter::once("account")
+            .chain(months.iter().map(String::as_str))
+            .enumerate()
+            .map(|(index, heading)| {
+                let mut column = FlexColumn::new(&format!("c{index}"), heading, heading);
+                column.sortable = false;
+                column.removable = false;
+                column.align_right = index > 0;
+                column
+            })
+            .collect();
         let rows = preview
-            .sample
+            .rows
             .iter()
-            .map(|row| format!("<li>{}</li>", Html::text(&row.join(" · "))))
-            .collect::<Vec<_>>()
-            .join("");
-        html.push(&Html::raw(format!(
-            "<ul class=\"text-sm text-ink-muted\">{rows}</ul>"
-        )));
+            .enumerate()
+            .map(|(index, line)| {
+                let mut row = FlexRow::new(index.to_string());
+                let cells = std::iter::once(&line["account"])
+                    .chain(line["months"].as_array().into_iter().flatten());
+                for (column, cell) in cells.enumerate() {
+                    row.slots.insert(
+                        format!("c{column}"),
+                        Html::text(cell.as_str().unwrap_or_default()),
+                    );
+                }
+                row
+            })
+            .collect();
+        let mut table = FlexTable::new("budget-import-preview", columns, rows);
+        table.caption = "Rows to import";
+        table.framed = false;
+        html.push(&render(table)?);
     }
     if preview.errors.is_empty() {
         html.push(&Html::raw(format!(
@@ -1175,70 +1269,80 @@ fn render_import_preview(preview: &ImportPreview) -> Result<Html, Error> {
     Ok(html)
 }
 
+/// Reads a table with exactly the template's headings; `months` are its month
+/// headings in order, whatever order the table has them in.
 fn read_table(
     text: &str,
-    months: usize,
-    labels: &[String],
+    months: &[String],
     accounts: &[(String, String)],
 ) -> Result<ImportPreview, String> {
     if text.trim().is_empty() {
         return Err("Paste the budget table first.".into());
     }
     let sheet = Sheet::read(text).map_err(|error| error.to_string())?;
-    if sheet.rows.is_empty() {
+    let Some((headings, data)) = sheet.rows.split_first() else {
         return Err("The table has no rows.".into());
+    };
+    let expected: Vec<&str> = std::iter::once("account")
+        .chain(months.iter().map(String::as_str))
+        .collect();
+    let (mut unknown, mut duplicated) = (Vec::new(), Vec::new());
+    for (index, heading) in headings.iter().enumerate() {
+        if !expected.contains(&heading.as_str()) {
+            unknown.push(if heading.is_empty() {
+                "(blank)"
+            } else {
+                heading
+            });
+        } else if headings[..index].contains(heading) {
+            duplicated.push(heading.as_str());
+        }
     }
-    let headed = sheet.looks_headed();
-    let names = sheet.names(headed);
-    let roles = [
-        Role {
-            key: "account",
-            words: &["account", "code"],
-        },
-        Role {
-            key: "annual",
-            words: &["annual", "budget", "amount"],
-        },
-    ];
-    let found = by_words(&names, &roles);
-    let account_column = found.get("account").copied().unwrap_or(0);
-    let annual_column = found.get("annual").copied();
+    let missing: Vec<&str> = expected
+        .iter()
+        .copied()
+        .filter(|wanted| !headings.iter().any(|heading| heading == wanted))
+        .collect();
+    let wrong: Vec<String> = [
+        ("Unknown", unknown),
+        ("Duplicated", duplicated),
+        ("Missing", missing),
+    ]
+    .into_iter()
+    .filter(|(_, names)| !names.is_empty())
+    .map(|(kind, names)| format!("{kind}: {}.", names.join(", ")))
+    .collect();
+    if !wrong.is_empty() {
+        return Err(format!("Use the template's headings. {}", wrong.join(" ")));
+    }
+    if data.is_empty() {
+        return Err("The table has headings but no lines.".into());
+    }
+    let columns: Vec<usize> = expected
+        .iter()
+        .filter_map(|wanted| headings.iter().position(|heading| heading == wanted))
+        .collect();
     let mark = decimal_mark(
-        sheet
-            .rows
-            .iter()
-            .flatten()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
+        data.iter()
+            .flat_map(|row| columns[1..].iter().filter_map(|column| row.get(*column)))
+            .map(String::as_str),
     );
-    let mut month_columns: Vec<Option<usize>> = Vec::with_capacity(months);
-    for (index, label) in labels.iter().enumerate().take(months) {
-        let short = label.chars().take(3).collect::<String>().to_lowercase();
-        let found = names.iter().position(|name| {
-            let lower = name.to_lowercase();
-            lower == label.to_lowercase()
-                || lower.starts_with(&short)
-                || lower == format!("month {}", index + 1)
-                || lower == (index + 1).to_string()
-        });
-        month_columns.push(found.filter(|column| Some(*column) != annual_column));
-    }
-    if annual_column.is_none() && month_columns.iter().all(Option::is_none) {
-        return Err("Name a column Annual (or Budget), or one column per month.".into());
-    }
-    let data = sheet.data(headed);
     let mut rows = Vec::new();
     let mut errors = Vec::new();
-    let mut sample = Vec::new();
     for (index, row) in data.iter().enumerate() {
         let line_number = index + 1;
         if row.iter().all(|cell| cell.is_empty()) {
             continue;
         }
-        if sample.len() < 5 {
-            sample.push(row.clone());
+        if row.len() != headings.len() {
+            errors.push(format!(
+                "Row {line_number}: it has {} cells and the headings have {}. Put an amount with commas in quotes.",
+                row.len(),
+                headings.len()
+            ));
+            continue;
         }
-        let account = row.get(account_column).cloned().unwrap_or_default();
+        let account = row[columns[0]].clone();
         if account.is_empty() {
             errors.push(format!("Row {line_number}: the account is blank."));
             continue;
@@ -1251,52 +1355,19 @@ fn read_table(
             ));
             continue;
         }
-        let annual = match annual_column.and_then(|column| row.get(column)) {
-            Some(cell) if !cell.is_empty() => match number(cell, mark) {
-                Ok(Some(amount)) => Some(amount.to_string()),
-                _ => {
-                    errors.push(format!("Row {line_number}: “{cell}” is not an amount."));
-                    continue;
-                }
-            },
-            _ => None,
-        };
-        let mut phases: Vec<Option<String>> = Vec::new();
-        let mut any_month = false;
-        for column in &month_columns {
-            match column.and_then(|column| row.get(column)) {
-                Some(cell) if !cell.is_empty() => match number(cell, mark) {
-                    Ok(Some(amount)) => {
-                        any_month = true;
-                        phases.push(Some(amount.to_string()));
-                    }
-                    _ => {
-                        errors.push(format!("Row {line_number}: “{cell}” is not an amount."));
-                        phases.push(None);
-                    }
-                },
-                _ => phases.push(None),
+        let mut amounts = Vec::with_capacity(months.len());
+        for column in &columns[1..] {
+            let cell = &row[*column];
+            match number(cell, mark) {
+                Ok(amount) => amounts.push(amount.unwrap_or_default().to_string()),
+                Err(_) => errors.push(format!("Row {line_number}: “{cell}” is not an amount.")),
             }
         }
-        if annual.is_none() && !any_month {
-            errors.push(format!(
-                "Row {line_number}: give an annual amount or a month."
-            ));
+        if columns[1..].iter().all(|column| row[*column].is_empty()) {
+            errors.push(format!("Row {line_number}: give at least one month."));
             continue;
         }
-        let mut row = json!({"account": account, "annual": annual});
-        if any_month {
-            row["months"] = json!(phases);
-        }
-        rows.push(row);
+        rows.push(json!({"account": account, "months": amounts}));
     }
-    if data.is_empty() {
-        return Err("The table has headings but no lines.".into());
-    }
-    Ok(ImportPreview {
-        columns: names,
-        sample,
-        rows,
-        errors,
-    })
+    Ok(ImportPreview { rows, errors })
 }

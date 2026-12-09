@@ -8,10 +8,11 @@
 //! order, so a July-June company phases July first and a short year has as
 //! many months as it really has.
 
-use crate::{authorize, Reports, ReportsError, Result, VIEW};
+use crate::{authorize, lock_company, Reports, ReportsError, Result, VIEW};
 use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{
-    dates, Account, FieldError, FiscalYear, LedgerError, MinorUnits, Money, MANAGE_ACCOUNTS,
+    dates, Account, AccountType, FieldError, FiscalYear, LedgerError, MinorUnits, Money,
+    MANAGE_ACCOUNTS,
 };
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -26,6 +27,34 @@ pub const LINES_MAX: usize = 5_000;
 pub const IMPORT_ROWS_MAX: usize = 1_000;
 
 const CHANGE_KIND: &str = "finance.reports.budget_line";
+
+/// The input path of each month a fiscal year can have.
+const MONTH_FIELDS: [&str; 24] = [
+    "months.1",
+    "months.2",
+    "months.3",
+    "months.4",
+    "months.5",
+    "months.6",
+    "months.7",
+    "months.8",
+    "months.9",
+    "months.10",
+    "months.11",
+    "months.12",
+    "months.13",
+    "months.14",
+    "months.15",
+    "months.16",
+    "months.17",
+    "months.18",
+    "months.19",
+    "months.20",
+    "months.21",
+    "months.22",
+    "months.23",
+    "months.24",
+];
 
 fn invalid(field: &'static str, message: impl Into<String>) -> ReportsError {
     ReportsError::Ledger(LedgerError::Invalid(vec![FieldError::new(field, message)]))
@@ -65,38 +94,17 @@ pub struct BudgetBook {
     pub minor_units: MinorUnits,
     pub months: Vec<BudgetMonth>,
     pub lines: Vec<BudgetLine>,
-    pub total_annual: Money,
-    pub total_phases: Vec<Money>,
+    /// The annual amounts of the income lines.
+    pub income_annual: Money,
+    /// The annual amounts of the expense lines.
+    pub expense_annual: Money,
+    /// Income less expense. Balance-sheet lines are in no total.
+    pub net_annual: Money,
 }
 
-/// One account's budget figures for a range of fiscal months.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct BudgetFigure {
-    pub account_id: i64,
-    pub code: String,
-    pub name: String,
-    pub annual: Money,
-    /// The months from `from` to `to`.
-    pub amount: Money,
-    /// The months from the first to `to`.
-    pub ytd: Money,
-}
-
-/// What [`Reports::budget_figures`] answers.
-#[derive(Clone, Debug, Serialize)]
-pub struct BudgetFigures {
-    pub company_id: i64,
-    pub fiscal_year_id: i64,
-    pub from: BudgetMonth,
-    pub to: BudgetMonth,
-    pub lines: Vec<BudgetFigure>,
-    pub total_annual: Money,
-    pub total_amount: Money,
-    pub total_ytd: Money,
-}
-
-/// A budget line to keep: the annual amount (phased evenly when no months are
-/// given), or explicit months that become its annual total.
+/// A budget line to keep: explicit months that become its annual total, or the
+/// annual amount alone, which scales the line's months in proportion (a new
+/// line is phased evenly).
 #[derive(Clone, Debug, Default)]
 pub struct BudgetLineInput {
     pub fiscal_year_id: i64,
@@ -105,13 +113,11 @@ pub struct BudgetLineInput {
     pub phases: Option<Vec<Decimal>>,
 }
 
-/// One row of a budget import: an account by code or name, and its annual
-/// amount or its months.
+/// One row of a budget import: an account by code or name, and its months.
 #[derive(Clone, Debug)]
 pub struct BudgetImportRow {
     pub account: String,
-    pub annual: Option<Decimal>,
-    pub phases: Option<Vec<Option<Decimal>>>,
+    pub phases: Vec<Decimal>,
 }
 
 /// A saved budget line, as the write answers it.
@@ -178,6 +184,31 @@ fn sum(parts: &[Money]) -> Money {
     parts.iter().copied().sum()
 }
 
+/// A line's months scaled to a new annual amount, the last month taking the
+/// rounding remainder. Months that add up to zero have no proportion to keep,
+/// so the amount is split evenly.
+fn scaled(annual: Money, old: &StoredLine, units: MinorUnits) -> Result<Vec<Money>> {
+    if old.annual.is_zero() {
+        return Ok(split_evenly(annual, old.phases.len(), units));
+    }
+    let places = u32::from(units.get());
+    let mut parts = Vec::with_capacity(old.phases.len());
+    for phase in &old.phases {
+        let part = phase
+            .checked_mul(annual.amount())
+            .and_then(|product| product.checked_div(old.annual))
+            .map(|part| part.round_dp_with_strategy(places, RoundingStrategy::ToZero))
+            .and_then(|part| Money::new(part, units).ok())
+            .ok_or_else(|| invalid("annual", "That amount is too large."))?;
+        parts.push(part);
+    }
+    let remainder = annual - sum(&parts);
+    if let Some(last) = parts.last_mut() {
+        *last = *last + remainder;
+    }
+    Ok(parts)
+}
+
 impl Reports {
     /// A company's budget book for one fiscal year (`finance.ledger.view`).
     pub async fn budget_book(
@@ -208,30 +239,27 @@ impl Reports {
             .await?;
         let months = months_of(&year);
         let stored = lines(client, scope.tenant(), company_id, fiscal_year_id).await?;
+        let (mut income_annual, mut expense_annual) = (Money::ZERO, Money::ZERO);
         let mut lines: Vec<BudgetLine> = stored
             .iter()
             .filter_map(|line| {
                 let account = accounts.iter().find(|a| a.id == line.account_id)?;
-                let phases = phased(line.annual, &line.phases, months.len(), book.minor_units);
+                let annual = money(line.annual, book.minor_units);
+                match account.account_type {
+                    AccountType::Income => income_annual = income_annual + annual,
+                    AccountType::Expense => expense_annual = expense_annual + annual,
+                    AccountType::Asset | AccountType::Liability | AccountType::Equity => {}
+                }
                 Some(BudgetLine {
                     account_id: account.id,
                     code: account.code.clone(),
                     name: account.name.clone(),
-                    annual: Money::new(line.annual, book.minor_units).unwrap_or(Money::ZERO),
-                    phases,
+                    annual,
+                    phases: phased(&line.phases, book.minor_units),
                 })
             })
             .collect();
         lines.sort_by(|a, b| a.code.cmp(&b.code).then(a.account_id.cmp(&b.account_id)));
-        let total_annual = lines.iter().map(|line| line.annual).sum();
-        let total_phases = (0..months.len())
-            .map(|index| {
-                lines
-                    .iter()
-                    .filter_map(|line| line.phases.get(index).copied())
-                    .sum()
-            })
-            .collect();
         Ok(BudgetBook {
             company_id,
             fiscal_year_id,
@@ -241,71 +269,9 @@ impl Reports {
             minor_units: book.minor_units,
             months,
             lines,
-            total_annual,
-            total_phases,
-        })
-    }
-
-    /// One account's budget figures for a range of fiscal months
-    /// (`finance.ledger.view`). `from` and `to` are 1-based month numbers;
-    /// both default to the whole year.
-    pub async fn budget_figures(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-        fiscal_year_id: i64,
-        from: Option<u8>,
-        to: Option<u8>,
-    ) -> Result<BudgetFigures> {
-        let client = db.get().await.map_err(Error::from)?;
-        self.budget_figures_on(&**client, scope, company_id, fiscal_year_id, from, to)
-            .await
-    }
-
-    pub(crate) async fn budget_figures_on(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        company_id: i64,
-        fiscal_year_id: i64,
-        from: Option<u8>,
-        to: Option<u8>,
-    ) -> Result<BudgetFigures> {
-        let book = self
-            .budget_book_on(client, scope, company_id, fiscal_year_id)
-            .await?;
-        let length = book.months.len();
-        let from = from.unwrap_or(1);
-        let to = to.unwrap_or(u8::try_from(length).unwrap_or(u8::MAX));
-        if from < 1 || to < from || usize::from(to) > length {
-            return Err(invalid(
-                "months",
-                format!("Choose months 1 to {length}, from the first to the last."),
-            ));
-        }
-        let (first, last) = (usize::from(from) - 1, usize::from(to));
-        let lines: Vec<BudgetFigure> = book
-            .lines
-            .iter()
-            .map(|line| BudgetFigure {
-                account_id: line.account_id,
-                code: line.code.clone(),
-                name: line.name.clone(),
-                annual: line.annual,
-                amount: line.phases[first..last].iter().copied().sum(),
-                ytd: line.phases[..last].iter().copied().sum(),
-            })
-            .collect();
-        Ok(BudgetFigures {
-            company_id,
-            fiscal_year_id,
-            from: book.months[first].clone(),
-            to: book.months[last - 1].clone(),
-            total_annual: book.total_annual,
-            total_amount: lines.iter().map(|line| line.amount).sum(),
-            total_ytd: lines.iter().map(|line| line.ytd).sum(),
-            lines,
+            income_annual,
+            expense_annual,
+            net_annual: income_annual - expense_annual,
         })
     }
 
@@ -320,27 +286,22 @@ impl Reports {
         from: u8,
         to: u8,
         ytd: bool,
-        months: usize,
         units: MinorUnits,
     ) -> Result<std::collections::HashMap<i64, Money>> {
         let stored = lines(client, scope.tenant(), company_id, fiscal_year_id).await?;
         let mut amounts = std::collections::HashMap::new();
         for line in &stored {
-            let phases = phased(line.annual, &line.phases, months, units);
-            let (first, last) = if ytd {
-                (0, usize::from(to))
-            } else {
-                (usize::from(from) - 1, usize::from(to))
-            };
-            if first < last && last <= phases.len() {
-                amounts.insert(line.account_id, phases[first..last].iter().copied().sum());
+            let phases = phased(&line.phases, units);
+            let first = if ytd { 0 } else { usize::from(from) - 1 };
+            if let Some(range) = phases.get(first..usize::from(to)) {
+                amounts.insert(line.account_id, sum(range));
             }
         }
         Ok(amounts)
     }
 
-    /// Keep one budget line: its annual amount phased evenly, or explicit
-    /// months (`finance.ledger.accounts.manage`).
+    /// Keep one budget line: explicit months, or an annual amount over the
+    /// line's existing phasing (`finance.ledger.accounts.manage`).
     pub async fn save_budget_line(
         &self,
         db: &mut Db,
@@ -373,11 +334,11 @@ impl Reports {
         input: &BudgetLineInput,
     ) -> Result<SavedBudgetLine> {
         authorize(tx.sql(), scope, company_id, MANAGE_ACCOUNTS).await?;
+        lock_company(tx, scope, company_id).await?;
         let year = fiscal_year(self, tx.sql(), scope, company_id, input.fiscal_year_id).await?;
         let account = postable(self, tx.sql(), scope, company_id, input.account_id).await?;
         let book = self.ledger.get_book_on(tx.sql(), scope, company_id).await?;
         let months = year.periods.len();
-        let (annual, phases) = phasing(input, months, book.minor_units)?;
         let old = lock_line(
             tx.sql(),
             scope.tenant(),
@@ -386,6 +347,7 @@ impl Reports {
             input.account_id,
         )
         .await?;
+        let (annual, phases) = phasing(input, old.as_ref(), months, book.minor_units)?;
         let before = old
             .as_ref()
             .map(StoredLine::snapshot)
@@ -400,7 +362,7 @@ impl Reports {
             tx.sql(),
             scope.tenant(),
             company_id,
-            &year,
+            year.id,
             input.account_id,
             annual,
             &phases,
@@ -426,11 +388,8 @@ impl Reports {
             account_id: account.id,
             code: account.code,
             name: account.name,
-            annual: Money::new(annual, book.minor_units).unwrap_or(Money::ZERO),
-            phases: phases
-                .iter()
-                .map(|amount| Money::new(*amount, book.minor_units).unwrap_or(Money::ZERO))
-                .collect(),
+            annual: money(annual, book.minor_units),
+            phases: phased(&phases, book.minor_units),
         })
     }
 
@@ -468,6 +427,7 @@ impl Reports {
         account_id: i64,
     ) -> Result<()> {
         authorize(tx.sql(), scope, company_id, MANAGE_ACCOUNTS).await?;
+        lock_company(tx, scope, company_id).await?;
         let old = lock_line(
             tx.sql(),
             scope.tenant(),
@@ -536,6 +496,7 @@ impl Reports {
         rows: &[BudgetImportRow],
     ) -> Result<usize> {
         authorize(tx.sql(), scope, company_id, MANAGE_ACCOUNTS).await?;
+        lock_company(tx, scope, company_id).await?;
         if rows.is_empty() {
             return Err(invalid("rows", "Paste at least one budget line."));
         }
@@ -575,15 +536,10 @@ impl Reports {
             let input = BudgetLineInput {
                 fiscal_year_id,
                 account_id: account.id,
-                annual: row.annual,
-                phases: row.phases.as_ref().map(|phases| {
-                    phases
-                        .iter()
-                        .map(|amount| amount.unwrap_or(Decimal::ZERO))
-                        .collect()
-                }),
+                annual: None,
+                phases: Some(row.phases.clone()),
             };
-            let (annual, phases) = phasing(&input, months, book.minor_units)
+            let (annual, phases) = phasing(&input, None, months, book.minor_units)
                 .map_err(|error| row_error(index, error))?;
             planned.push((account.clone(), annual, phases));
         }
@@ -612,7 +568,7 @@ impl Reports {
                 tx.sql(),
                 tenant,
                 company_id,
-                &year,
+                year.id,
                 account.id,
                 *annual,
                 phases,
@@ -721,27 +677,29 @@ fn pick_account<'a>(
 
 fn phasing(
     input: &BudgetLineInput,
+    old: Option<&StoredLine>,
     months: usize,
     units: MinorUnits,
 ) -> Result<(Decimal, Vec<Decimal>)> {
+    let places = |field| {
+        invalid(
+            field,
+            format!("An amount has at most {} decimal places.", units.get()),
+        )
+    };
     match (&input.phases, input.annual) {
         (Some(phases), annual) => {
             if phases.is_empty() || phases.len() != months {
                 return Err(invalid(
-                    "phases",
+                    "months",
                     format!("Give one amount for each of the {months} months."),
                 ));
             }
-            let mut money = Vec::with_capacity(phases.len());
-            for amount in phases {
-                money.push(Money::new(*amount, units).map_err(|_| {
-                    invalid(
-                        "phases",
-                        format!("An amount has at most {} decimal places.", units.get()),
-                    )
-                })?);
+            let mut parts = Vec::with_capacity(phases.len());
+            for (amount, field) in phases.iter().zip(MONTH_FIELDS) {
+                parts.push(Money::new(*amount, units).map_err(|_| places(field))?);
             }
-            let total = sum(&money);
+            let total = sum(&parts);
             if let Some(annual) = annual {
                 if Money::new(annual, units).ok() != Some(total) {
                     return Err(invalid(
@@ -756,13 +714,11 @@ fn phasing(
             Ok((total.amount(), phases.clone()))
         }
         (None, Some(annual)) => {
-            let annual = Money::new(annual, units).map_err(|_| {
-                invalid(
-                    "annual",
-                    format!("An amount has at most {} decimal places.", units.get()),
-                )
-            })?;
-            let parts = split_evenly(annual, months, units);
+            let annual = Money::new(annual, units).map_err(|_| places("annual"))?;
+            let parts = match old {
+                Some(old) => scaled(annual, old, units)?,
+                None => split_evenly(annual, months, units),
+            };
             Ok((
                 annual.amount(),
                 parts.iter().map(|part| part.amount()).collect(),
@@ -775,20 +731,12 @@ fn phasing(
     }
 }
 
-/// A stored line's months at the year's length: a line whose stored months no
-/// longer fit the fiscal year is phased evenly again from its annual amount.
-fn phased(annual: Decimal, stored: &[Decimal], months: usize, units: MinorUnits) -> Vec<Money> {
-    if stored.len() == months {
-        return stored
-            .iter()
-            .map(|amount| Money::new(*amount, units).unwrap_or(Money::ZERO))
-            .collect();
-    }
-    split_evenly(
-        Money::new(annual, units).unwrap_or(Money::ZERO),
-        months,
-        units,
-    )
+fn money(amount: Decimal, units: MinorUnits) -> Money {
+    Money::new(amount, units).unwrap_or(Money::ZERO)
+}
+
+fn phased(stored: &[Decimal], units: MinorUnits) -> Vec<Money> {
+    stored.iter().map(|amount| money(*amount, units)).collect()
 }
 
 async fn lines(
@@ -872,7 +820,7 @@ async fn upsert(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
-    year: &FiscalYear,
+    fiscal_year_id: i64,
     account_id: i64,
     annual: Decimal,
     phases: &[Decimal],
@@ -888,9 +836,8 @@ async fn upsert(
     Ok(client
         .query_one(
             "INSERT INTO finance_reports_budget_lines(tenant_id, company_id, fiscal_year_id, \
-             fiscal_year_start, fiscal_year_end, account_id, annual_amount, phases, \
-             updated_by_user_id, updated_by_impersonator_id) \
-             VALUES($1,$2,$3,$4::text::date,$5::text::date,$6,$7,$8,$9,$10) \
+             account_id, annual_amount, phases, updated_by_user_id, updated_by_impersonator_id) \
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
              ON CONFLICT (tenant_id, company_id, fiscal_year_id, account_id) DO UPDATE \
              SET annual_amount = EXCLUDED.annual_amount, phases = EXCLUDED.phases, \
                  updated_by_user_id = EXCLUDED.updated_by_user_id, \
@@ -900,9 +847,7 @@ async fn upsert(
             &[
                 &tenant,
                 &company_id,
-                &year.id,
-                &year.start_date.to_string(),
-                &year.end_date.to_string(),
+                &fiscal_year_id,
                 &account_id,
                 &annual,
                 &phases,
