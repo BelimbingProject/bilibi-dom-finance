@@ -18,6 +18,9 @@ use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tokio_postgres::GenericClient;
 
+/// One comparison row: template, first-side companies, second-side companies, kind.
+type RowKey = (i64, BTreeSet<i64>, BTreeSet<i64>, PairKind);
+
 /// An elimination line is contra to its account's natural side, so a normal
 /// elimination reads positive.
 fn eliminated(role: LineRole, debit_positive: Decimal) -> Decimal {
@@ -162,10 +165,7 @@ impl Consolidation {
             })
             .collect();
 
-        let mut totals: BTreeMap<
-            (i64, BTreeSet<i64>, BTreeSet<i64>, PairKind),
-            (Decimal, Decimal),
-        > = BTreeMap::new();
+        let mut totals: BTreeMap<RowKey, (Decimal, Decimal)> = BTreeMap::new();
         let mut other_lines = 0usize;
         let mut other_total = Decimal::ZERO;
         for entry in &entries {

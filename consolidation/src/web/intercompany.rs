@@ -325,7 +325,6 @@ impl Screen {
             change: true,
             body: fields,
             actions,
-            ..Form::default()
         })
     }
 
