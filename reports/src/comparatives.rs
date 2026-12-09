@@ -766,7 +766,7 @@ impl Reports {
                     .budget_columns(client, scope, company_id, &read.accounts, units, &resolved)
                     .await?;
                 let arranged = read.arrange("profit_and_loss");
-                let statement_columns = resolved.columns(read.columns, budgets);
+                let statement_columns = resolved.columns(read.columns.clone(), budgets);
                 let (mut groups, net_income) = crate::statement::profit_and_loss(
                     &read.accounts,
                     &arranged.sections,
