@@ -10,8 +10,8 @@
 //! comparative report is the ordinary report with more columns.
 
 use crate::{
-    configuration::COMPARATIVE_LAYOUTS, statement::Column as Totals, CalculatedColumn, Column,
-    Group, Header, ProfitAndLoss, Reports, ReportsError, Result,
+    configuration::COMPARATIVE_LAYOUTS, ratios, statement::Column as Totals, CalculatedColumn,
+    Column, Group, Header, ProfitAndLoss, RatioLine, RatioReport, Reports, ReportsError, Result,
 };
 use bilibi_finance_ledger::{FieldError, FiscalYear, LedgerError, MinorUnits, Money, TotalsQuery};
 use jiff::civil::Date;
@@ -352,6 +352,9 @@ fn rounded(amount: Decimal, places: u8) -> Money {
 
 struct Resolved {
     slots: Vec<Slot>,
+    /// Each slot as a ratio reads it: a column's window and days, or the
+    /// calculation over the columns before it.
+    ratio_slots: Vec<ratios::RatioSlot>,
     /// A balance sheet's current-year earnings window per actual column.
     earnings: Vec<TotalsQuery>,
 }
@@ -457,6 +460,7 @@ fn resolve(years: &[FiscalYear], request: &ComparativeRequest) -> Result<Resolve
         })?;
     let elapsed = month_of(sorted[base], request.anchor);
     let mut slots = Vec::with_capacity(request.columns.len());
+    let mut ratio_slots = Vec::with_capacity(request.columns.len());
     let mut earnings = Vec::new();
     // The months each column covers; none for a calculated one.
     let mut covered: Vec<Option<u8>> = Vec::with_capacity(request.columns.len());
@@ -500,6 +504,7 @@ fn resolve(years: &[FiscalYear], request: &ComparativeRequest) -> Result<Resolve
                     Mode::Periodic => start,
                     Mode::Ytd => year.start_date,
                 };
+                ratio_slots.push(ratios::RatioSlot::Actual(ratios::column(end, from, end)));
                 slots.push(match request.report {
                     ComparativeKind::ProfitAndLoss => Slot::Actual(
                         TotalsQuery {
@@ -570,17 +575,21 @@ fn resolve(years: &[FiscalYear], request: &ComparativeRequest) -> Result<Resolve
             }
             ColumnSpec::Difference(pair) => {
                 covered.push(None);
-                slots.push(Slot::Calculated(CalculatedColumn::Difference {
+                let calculated = CalculatedColumn::Difference {
                     left: (pair.left - 1) as u8,
                     right: (pair.right - 1) as u8,
-                }));
+                };
+                ratio_slots.push(ratios::RatioSlot::Calculated(calculated));
+                slots.push(Slot::Calculated(calculated));
             }
             ColumnSpec::Percent(pair) => {
                 covered.push(None);
-                slots.push(Slot::Calculated(CalculatedColumn::Percent {
+                let calculated = CalculatedColumn::Percent {
                     left: (pair.left - 1) as u8,
                     right: (pair.right - 1) as u8,
-                }));
+                };
+                ratio_slots.push(ratios::RatioSlot::Calculated(calculated));
+                slots.push(Slot::Calculated(calculated));
             }
             ColumnSpec::Average(average) => {
                 let months = average
@@ -588,14 +597,20 @@ fn resolve(years: &[FiscalYear], request: &ComparativeRequest) -> Result<Resolve
                     .or(covered[average.source - 1])
                     .unwrap_or(elapsed);
                 covered.push(None);
-                slots.push(Slot::Calculated(CalculatedColumn::Average {
+                let calculated = CalculatedColumn::Average {
                     source: (average.source - 1) as u8,
                     months,
-                }));
+                };
+                ratio_slots.push(ratios::RatioSlot::Calculated(calculated));
+                slots.push(Slot::Calculated(calculated));
             }
         }
     }
-    Ok(Resolved { slots, earnings })
+    Ok(Resolved {
+        slots,
+        ratio_slots,
+        earnings,
+    })
 }
 
 /// The header columns of a comparative layout and their headings: each
@@ -714,6 +729,12 @@ impl Reports {
             .list_fiscal_years_on(client, scope, company_id)
             .await?;
         let resolved = resolve(&years, request)?;
+        let ratio_rows = self.ratio_rows_on(client, scope, company_id).await?;
+        let share_counts = if ratio_rows.is_empty() {
+            Vec::new()
+        } else {
+            self.share_counts_on(client, scope, company_id).await?
+        };
         let mut windows = resolved.windows();
         let actual_count = windows.len();
         // A balance column's earnings split reads from its fiscal year's start
@@ -731,6 +752,7 @@ impl Reports {
             .unwrap_or_else(|| "Custom columns".into());
         header.comparative = Some(ComparativeNote { layout, labels });
         let units = read.minor_units;
+        let through = read.through_entry_number;
         match request.report {
             ComparativeKind::ProfitAndLoss => {
                 let budgets = self
@@ -746,11 +768,28 @@ impl Reports {
                 );
                 extend_groups(&mut groups, &resolved, units);
                 let net_income = resolved.extend(&net_income, units);
+                let ratios: Vec<RatioLine> = ratios::lines_on(
+                    self,
+                    client,
+                    scope,
+                    company_id,
+                    RatioReport::ProfitAndLoss,
+                    &resolved.ratio_slots,
+                    &ratio_rows,
+                    &share_counts,
+                    &read.accounts,
+                    &read.columns,
+                    ratios::Basis::Flow,
+                    units,
+                    through,
+                )
+                .await?;
                 Ok(ComparativeStatement::Profit(ProfitAndLoss {
                     header,
                     unmatched_codes: arranged.unmatched,
                     groups,
                     net_income,
+                    ratios,
                 }))
             }
             ComparativeKind::BalanceSheet => {
@@ -798,6 +837,22 @@ impl Reports {
                 let total_assets = resolved.extend(&sheet.total_assets, units);
                 let total_liabilities_and_equity =
                     resolved.extend(&sheet.total_liabilities_and_equity, units);
+                let ratios: Vec<RatioLine> = ratios::lines_on(
+                    self,
+                    client,
+                    scope,
+                    company_id,
+                    RatioReport::BalanceSheet,
+                    &resolved.ratio_slots,
+                    &ratio_rows,
+                    &share_counts,
+                    &read.accounts,
+                    &read.columns,
+                    ratios::Basis::Balance,
+                    units,
+                    through,
+                )
+                .await?;
                 Ok(ComparativeStatement::Balance(crate::BalanceSheet {
                     header,
                     unmatched_codes: arranged.unmatched,
@@ -807,6 +862,7 @@ impl Reports {
                     earlier_years_earnings: earlier,
                     total_assets,
                     total_liabilities_and_equity,
+                    ratios,
                 }))
             }
         }

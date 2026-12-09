@@ -23,6 +23,10 @@ name = "budgets"
 path = "src/bin/budgets.rs"
 
 [[bin]]
+name = "ratios"
+path = "src/bin/ratios.rs"
+
+[[bin]]
 name = "bilibi-finance-walkthrough-fixture"
 path = "src/main.rs"
 

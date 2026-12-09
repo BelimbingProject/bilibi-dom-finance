@@ -158,6 +158,16 @@ impl Sheet {
         );
         self.pdf_rows.push(row);
     }
+    /// Ratio rows under a statement: the name and each column's figure or the
+    /// blank marker.
+    fn ratios(&mut self, lines: &[crate::RatioLine], h: &Header) {
+        for line in lines {
+            let mut row = vec![line.name.clone()];
+            row.extend((0..h.columns.len()).map(|i| line.shown(i, h.minor_units)));
+            self.rows.push(row.clone());
+            self.pdf_rows.push(row);
+        }
+    }
     fn heading(&mut self, title: &str, h: &Header) {
         let mut row = vec![title.into()];
         row.resize(h.columns.len() + 1, String::new());
@@ -430,6 +440,7 @@ impl Downloads {
             crate::ComparativeStatement::Profit(r) => {
                 sheet.groups(&r.groups, &r.header);
                 sheet.line("Net income", &r.net_income, &r.header);
+                sheet.ratios(&r.ratios, &r.header);
             }
             crate::ComparativeStatement::Balance(r) => {
                 for group in &r.groups {
@@ -457,6 +468,7 @@ impl Downloads {
                     &r.total_liabilities_and_equity,
                     &r.header,
                 );
+                sheet.ratios(&r.ratios, &r.header);
             }
         }
         Ok(sheet)

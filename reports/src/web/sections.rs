@@ -1,5 +1,5 @@
 //! Form for report sections and inline cash flow classifications.
-use super::classifications;
+use super::{classifications, ratios};
 use super::*;
 use askama::Template;
 use bilibi_agent_api::page::Call;
@@ -17,6 +17,7 @@ pub(super) struct State {
     next_key: usize,
     accounts: Vec<Choice>,
     classifications: classifications::View,
+    ratios: ratios::View,
     flash: Option<(StatusKind, String)>,
     errors: HashMap<String, Vec<String>>,
 }
@@ -70,6 +71,10 @@ impl State {
         if tab == "cash-flow" {
             cf.load(db, &pages, scope).await?;
         }
+        let mut ratio_view = ratios::View::empty();
+        if tab == "ratios" {
+            ratio_view.load(db, &pages, scope).await?;
+        }
         Ok(Self {
             pages,
             tab,
@@ -78,6 +83,7 @@ impl State {
             next_key,
             accounts,
             classifications: cf,
+            ratios: ratio_view,
             flash: None,
             errors: HashMap::new(),
         })
@@ -113,7 +119,7 @@ impl State {
         let mut content = render(Header {
             title: Html::text("Report sections"),
             title_actions: bilibi_ui::Html::EMPTY,
-            subtitle: "Choose headings, accounts and cash flow classifications for your reports.",
+            subtitle: "Choose headings, accounts, cash flow classifications and ratios for your reports.",
             actions: render(BackLink {
                 href: PATH,
                 id: "report-sections-back",
@@ -136,10 +142,17 @@ impl State {
                     "Cash flow classifications",
                     self.tab == "cash-flow",
                 ),
+                Tab::patch(
+                    "/finance/reports/sections?tab=ratios",
+                    "Ratios",
+                    self.tab == "ratios",
+                ),
             ],
         })?);
         if self.tab == "cash-flow" {
             content.push(&self.classifications.render()?);
+        } else if self.tab == "ratios" {
+            content.push(&self.ratios.render()?);
         } else {
             self.render_sections(&mut content)?;
         }
@@ -297,10 +310,35 @@ impl LiveState<Scope, Error> for State {
                         self.classifications
                             .load(request.db, &self.pages, request.scope)
                             .await?;
+                    } else if self.tab == "ratios" {
+                        self.ratios
+                            .load(request.db, &self.pages, request.scope)
+                            .await?;
                     }
                 }
                 LiveInput::Event(value) => {
                     let event = value["type"].as_str().unwrap_or_default();
+                    if self.tab == "ratios" {
+                        if let Some(flash) = self
+                            .ratios
+                            .handle(
+                                request.db,
+                                &self.pages,
+                                request.scope,
+                                request.credential,
+                                event,
+                                value,
+                            )
+                            .await?
+                        {
+                            self.flash = Some(flash);
+                        }
+                        return Ok(LiveBody {
+                            html: self.render()?,
+                            query: HashMap::from([("tab".into(), self.tab.into())]),
+                            ..LiveBody::default()
+                        });
+                    }
                     match event {
                         "layout_change" => {
                             self.capture(value);

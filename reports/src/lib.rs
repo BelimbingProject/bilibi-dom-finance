@@ -52,6 +52,9 @@ mod export;
 mod issued;
 mod layout;
 mod pack_owner;
+mod ratio_engine;
+mod ratio_operations;
+mod ratios;
 mod setup;
 mod setup_page;
 mod source_period;
@@ -75,10 +78,14 @@ pub use comparatives::{
     ColumnSpec, ComparativeKind, ComparativeLayout, ComparativeNote, ComparativeRequest,
     ComparativeStatement, Mode, ReferencePair,
 };
-pub use configuration::{CASH_FLOW_CLASSIFICATIONS, COMPARATIVE_LAYOUTS, SECTIONS};
+pub use configuration::{CASH_FLOW_CLASSIFICATIONS, COMPARATIVE_LAYOUTS, RATIO_ROWS, SECTIONS, SHARE_COUNTS};
 pub use contributions::{CAPABILITIES, EXPORT, ISSUE, SIGN_OFF};
 pub use equity::{ChangesInEquity, EquityAccountMovement, EquityClosingTie};
 pub use issued::{EvidencePage, IssuedReport};
+pub use ratios::{
+    starting_json, starting_rows, Formula, Line, RatioFormat, RatioLine, RatioReport, RatioRow,
+    ShareCount, BLANK, MAX_ROWS as MAX_RATIO_ROWS, MAX_SHARE_COUNTS,
+};
 pub use setup::{SetupArea, SetupOverview, SetupState};
 pub use statement::{previous_period, previous_year};
 
@@ -145,7 +152,7 @@ inventory::submit! {
                 fixed_assets: services.get(bilibi_finance_fixed_assets::SERVICE)?,
                 revaluation: services.get(bilibi_finance_revaluation::SERVICE)?,
             },
-        }); agent_operations::bind(reports.clone())?; statement_operations::bind(reports.clone())?; comparative_operations::bind(reports.clone())?; budget_operations::bind(reports.clone())?; Ok(reports) } }, Service { id: "finance/reports.pages", factory: |services| {
+        }); agent_operations::bind(reports.clone())?; statement_operations::bind(reports.clone())?; comparative_operations::bind(reports.clone())?; budget_operations::bind(reports.clone())?; ratio_operations::bind(reports.clone())?; Ok(reports) } }, Service { id: "finance/reports.pages", factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
                 reports: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
@@ -417,6 +424,10 @@ pub struct ProfitAndLoss {
     pub unmatched_codes: Vec<String>,
     pub groups: Vec<Group>,
     pub net_income: Vec<Money>,
+    /// Ratio rows under the statement, one value per column. Empty when the
+    /// company keeps no ratio for this report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ratios: Vec<RatioLine>,
 }
 /// Assets, liabilities and equity. `earnings` is income less expense not yet
 /// closed into an equity account; it is counted in equity's totals, so
@@ -434,6 +445,10 @@ pub struct BalanceSheet {
     pub earlier_years_earnings: Vec<Option<Money>>,
     pub total_assets: Vec<Money>,
     pub total_liabilities_and_equity: Vec<Money>,
+    /// Ratio rows under the statement, one value per column. Empty when the
+    /// company keeps no ratio for this report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ratios: Vec<RatioLine>,
 }
 /// Every account the cash sections cover, by section, and the total. Without
 /// configured cash sections it lists nothing.
@@ -872,6 +887,7 @@ impl Reports {
             unmatched_codes: arranged.unmatched.clone(),
             groups,
             net_income,
+            ratios: Vec::new(),
         };
         Ok((report, read, arranged))
     }
@@ -949,6 +965,7 @@ impl Reports {
             earnings: sheet.earnings,
             total_assets: sheet.total_assets,
             total_liabilities_and_equity: sheet.total_liabilities_and_equity,
+            ratios: Vec::new(),
         };
         Ok((report, read, arranged))
     }

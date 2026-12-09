@@ -132,7 +132,21 @@ A **budget** column (`{"kind": "budget", "fiscal_offset": 0, "period": "ytd", "m
 
 The column headings say what each column is: a month ("July 2026"), a year-to-date column ("YTD December 2026"), a prior-year column with its offset ("1 Jul 2025 – 30 Jun 2026 (BASE-1)"), a balance ("As of 30 Jun 2026 (BASE-1)") and a calculated column ("G − H", "G ÷ H − 1", "G ÷ 6"). Each ledger column's figure links to the entries behind it; a calculated column does not. Print, Save a copy and Export spreadsheet keep the same columns and headings. The issue-snapshot action is not offered on a comparative view.
 
-Not yet covered: ratio rows, consolidated group columns, quarterly comparison, a ten-year trend and a USD reporting-currency column. They are separate slices; see [Consolidation](../consolidation/README.md) for the group and members already built.
+Not yet covered: consolidated group columns, quarterly comparison, a ten-year trend and a USD reporting-currency column. They are separate slices; see [Consolidation](../consolidation/README.md) for the group and members already built.
+
+## Ratio rows
+
+The Comparatives view can show a block of ratio rows under the profit and loss or the balance sheet. Each ratio is a row with a name, the report it belongs to, a format and a numerator and denominator formula; the block is shown in **every column** of the layout, calculated columns included, so a ratio reads beside the figures it is derived from. A column whose divisor is zero shows `n/a`, never an error.
+
+A formula is account codes or ranges joined by `+` and `-`, such as `40101000..40301000 - 40501000..59991000`, mixed with the statement lines `net_income`, `total_assets`, `total_liabilities`, `total_equity`, `earnings` and `shares`. An account term reads the movement over its column on a profit and loss and the balance at its end on a balance sheet; `flow:` or `balance:` before a range chooses the other on purpose (days ratios divide a balance by a movement). Account amounts are on their type's natural side, the same as the statement rows.
+
+Formats are `percent` (a share of a whole, shown with a percent sign), `ratio` (two decimal places), `days` (whole calendar days), `amount` (the book's money) and `per_share` (the book's money per share, for EPS). A `days` ratio is multiplied by the calendar days the column covers: a month's own length, or the fiscal year to date for a year-to-date column. Months and days come from the calendar, never a fixed 30 or 365.
+
+EPS divides net income by the shares outstanding at the column's end. The shares come from the company's dated share counts (`finance.reports.share_counts`): the latest count on or before that date is used, so a share issue changes the ratio from its date, not the whole year. A ratio with no share count in effect shows `n/a`.
+
+Ratio rows and share counts are the company's data, kept in `finance.reports.ratio_rows` and `finance.reports.share_counts` (Base Settings, tenant or company scope). They are edited on the Ratios tab of `/finance/reports/sections` by holders of `finance.ledger.accounts.manage`, and read with `finance.ledger.view` through the shared contracts `finance.reports.ratios.get`, `finance.reports.ratios.set` and `finance.reports.share_counts.set`. The tab offers SBG's starting set (GP %, Opex %, EBITDA %, Current ratio, Debtor days, Creditor days, Inventory days, Gearing, EPS) which a company adds and then changes to its own chart; no chart is seeded. Its account ranges are SBG's main-account numbers from the AX investigation, as the Consolidation templates are.
+
+The ratios also appear in the Comparatives CSV and PDF exports, after the statement's own rows. `fixtures/walkthrough`'s `ratios` binary proves the block on a disposable database.
 
 ## Budgets
 
