@@ -28,7 +28,7 @@ CREATE TABLE finance_receivables_cash_discount_tax_lines (
   tax_amount numeric(20, 4) NOT NULL,
   entry_date date NOT NULL,
   ledger_entry_number bigint NOT NULL,
-  recorded_at timestamp(6) NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'),
+  recorded_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT finance_receivables_cash_discount_tax_lines_payment_fkey
     FOREIGN KEY (payment_id, company_id)
     REFERENCES finance_receivables_payments (id, company_id) ON DELETE RESTRICT,

@@ -542,8 +542,8 @@ pub(crate) async fn verify_review_regressions(
         )
         .await?;
     let tax_cd_inv = ar.issue_document(db, manager, 1, tax_cd_draft.id).await?;
-    expect_field(
-        ar.record_payment(
+    let tax_cd_receipt = ar
+        .record_payment(
             db,
             manager,
             1,
@@ -558,11 +558,8 @@ pub(crate) async fn verify_review_regressions(
                 "allocations": [{"document_id": tax_cd_inv.id, "amount": "106.00", "apply_cash_discount": true}]
             }),
         )
-        .await,
-        "cash_discount_term_id",
-        "taxable",
-    );
-    settle_usd(db, ctx, "2026-10-12", None, tax_cd_inv.id, "106.00").await?;
+        .await?;
+    assert_eq!(tax_cd_receipt.discount_total.amount(), dec("2.12"));
 
     let cap_draft = ar
         .create_draft(
