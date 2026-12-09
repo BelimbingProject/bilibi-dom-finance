@@ -14,7 +14,7 @@ use crate::{
     configuration::{RATIO_ROWS, SHARE_COUNTS},
     Reports, ReportsError, Result,
 };
-use bilibi_finance_ledger::{MinorUnits, Money};
+use bilibi_finance_ledger::{Account, MinorUnits, Money};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,8 @@ pub(crate) use crate::ratio_engine::{column, lines_on, RatioSlot};
 pub const MAX_ROWS: usize = 64;
 /// The most dated share counts a company may keep.
 pub const MAX_SHARE_COUNTS: usize = 200;
-/// What a cell shows when the divisor is zero or a source is missing.
+/// What a cell shows when the divisor is zero or a source is missing; a
+/// missing source also says which.
 pub const BLANK: &str = "n/a";
 
 const SBG_SET: &str = include_str!("../templates/sbg-ratios.json");
@@ -151,6 +152,48 @@ impl Line {
             _ => Basis::Balance,
         }
     }
+}
+
+/// The accounts a code or range names; an account group holds no figures.
+pub(crate) fn matched<'a>(
+    accounts: &'a [Account],
+    from: &'a str,
+    to: &'a str,
+) -> impl Iterator<Item = &'a Account> {
+    accounts.iter().filter(move |account| {
+        !account.is_group && account.code.as_str() >= from && account.code.as_str() <= to
+    })
+}
+
+/// An account code or range as a person typed it.
+pub(crate) fn accounts_text(from: &str, to: &str) -> String {
+    if from == to {
+        from.to_owned()
+    } else {
+        format!("{from}..{to}")
+    }
+}
+
+/// Which term of the rows names no account of the chart, in a person's words.
+pub(crate) fn accounts_refused(
+    rows: &[RatioRow],
+    accounts: &[Account],
+) -> std::result::Result<(), String> {
+    for row in rows {
+        let (numerator, denominator) = row.formulas()?;
+        for term in numerator.0.iter().chain(&denominator.0) {
+            if let Atom::Accounts { from, to } = &term.atom {
+                if matched(accounts, from, to).next().is_none() {
+                    return Err(format!(
+                        "{}: “{}” matches no account in the chart. Use account codes, or net_income, total_equity or shares.",
+                        row.name,
+                        accounts_text(from, to)
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One signed part of a formula.
@@ -314,19 +357,23 @@ pub struct RatioLine {
     pub name: String,
     pub format: RatioFormat,
     pub values: Vec<Option<Money>>,
+    /// Why a column is blank, when a source is missing.
+    pub reasons: Vec<Option<String>>,
 }
 
 impl RatioLine {
     /// One cell as a person reads it.
     pub fn shown(&self, index: usize, units: MinorUnits) -> String {
-        self.values
-            .get(index)
-            .copied()
-            .flatten()
-            .map_or_else(|| BLANK.into(), |value| match self.format {
-                RatioFormat::Percent => format!("{}%", value.display(self.format.places(units))),
-                _ => value.display(self.format.places(units)),
-            })
+        match self.values.get(index).copied().flatten() {
+            Some(value) if self.format == RatioFormat::Percent => {
+                format!("{}%", value.display(self.format.places(units)))
+            }
+            Some(value) => value.display(self.format.places(units)),
+            None => match self.reasons.get(index).and_then(Option::as_deref) {
+                Some(reason) => format!("{BLANK} ({reason})"),
+                None => BLANK.into(),
+            },
+        }
     }
     /// One cell as a spreadsheet reads it: ungrouped, as statement rows are.
     pub(crate) fn exported(&self, index: usize, units: MinorUnits) -> String {

@@ -3,7 +3,7 @@
 //! difference or percent column subtracts the ratio's figures.
 
 use crate::ratios::{
-    Atom, Basis, Line, RatioLine, RatioReport, RatioRow, ShareCount, Term,
+    accounts_text, matched, Atom, Basis, Line, RatioLine, RatioReport, RatioRow, ShareCount, Term,
 };
 use crate::statement::{natural, Column as Totals};
 use crate::{CalculatedColumn, Reports, ReportsError, Result};
@@ -76,23 +76,20 @@ fn rounded(amount: Decimal, places: u8) -> Decimal {
     amount.round_dp_with_strategy(u32::from(places), RoundingStrategy::MidpointAwayFromZero)
 }
 
-fn sum_accounts(
-    accounts: &[Account],
-    totals: &Totals,
-    from: &str,
-    to: &str,
-) -> Decimal {
-    accounts
-        .iter()
-        .filter(|account| account.code.as_str() >= from && account.code.as_str() <= to)
-        .map(|account| {
-            let amount = totals
-                .get(&account.id)
-                .map(|pair| natural(account.account_type, *pair))
-                .unwrap_or(Money::ZERO);
-            amount.amount()
-        })
-        .sum()
+fn sum_accounts(accounts: &[Account], totals: &Totals, from: &str, to: &str) -> Option<Decimal> {
+    let mut matched = matched(accounts, from, to).peekable();
+    matched.peek()?;
+    Some(
+        matched
+            .map(|account| {
+                totals
+                    .get(&account.id)
+                    .map(|pair| natural(account.account_type, *pair))
+                    .unwrap_or(Money::ZERO)
+                    .amount()
+            })
+            .sum(),
+    )
 }
 
 fn sum_line(accounts: &[Account], totals: &Totals, line: Line) -> Decimal {
@@ -127,7 +124,7 @@ fn sum_terms(
     balance: Option<&Totals>,
     flow: Option<&Totals>,
     shares: &[ShareCount],
-) -> Decimal {
+) -> std::result::Result<Decimal, String> {
     let empty = Totals::new();
     let mut sum = Decimal::ZERO;
     for term in terms {
@@ -139,8 +136,11 @@ fn sum_terms(
                     Basis::Flow => flow.unwrap_or(&empty),
                 };
                 sum_accounts(accounts, totals, from, to)
+                    .ok_or_else(|| format!("no account {}", accounts_text(from, to)))?
             }
-            Atom::Line(Line::Shares) => shares_on(shares, column.end).unwrap_or(Decimal::ZERO),
+            Atom::Line(Line::Shares) => {
+                shares_on(shares, column.end).ok_or_else(|| "no share count".to_owned())?
+            }
             Atom::Line(line) => {
                 let totals = match line.basis() {
                     Basis::Balance => balance.unwrap_or(&empty),
@@ -151,8 +151,11 @@ fn sum_terms(
         };
         sum += Decimal::from(term.sign) * value;
     }
-    sum
+    Ok(sum)
 }
+
+/// A column's figure, or why it is blank (`None` for a zero divisor).
+type Cell = std::result::Result<Decimal, Option<String>>;
 
 /// Whether a slot's ratio comes from a numerator and a denominator, which an
 /// average divides alike, leaving the ratio as it was.
@@ -274,49 +277,62 @@ pub(crate) async fn lines_on(
             .formulas()
             .map_err(|message| invalid("ratios", format!("{}: {message}", row.name)))?;
         let places = row.format.places(units);
-        let mut raw: Vec<Option<Decimal>> = Vec::with_capacity(slots.len());
+        let mut raw: Vec<Cell> = Vec::with_capacity(slots.len());
         for (slot, amounts) in slots.iter().zip(&plan) {
-            let earlier = |index: u8| raw.get(usize::from(index)).copied().flatten();
-            let value = match slot {
-                RatioSlot::Actual(_) => amounts.as_ref().and_then(|(column, balance, flow)| {
-                    let side = |terms: &[Term]| {
-                        sum_terms(
-                            terms,
-                            report,
-                            *column,
-                            accounts,
-                            balance.as_ref(),
-                            flow.as_ref(),
-                            shares,
-                        )
-                    };
-                    let bottom = side(&denominator.0);
-                    if bottom.is_zero() {
-                        return None;
-                    }
-                    let factor = row.format.factor(column.days);
-                    Some(rounded(side(&numerator.0) / bottom * factor, places.get()))
-                }),
+            let earlier = |index: u8| raw.get(usize::from(index)).cloned().unwrap_or(Err(None));
+            let value: Cell = match slot {
+                RatioSlot::Actual(_) => amounts.as_ref().ok_or(None).and_then(
+                    |(column, balance, flow)| {
+                        let side = |terms: &[Term]| {
+                            sum_terms(
+                                terms,
+                                report,
+                                *column,
+                                accounts,
+                                balance.as_ref(),
+                                flow.as_ref(),
+                                shares,
+                            )
+                        };
+                        let top = side(&numerator.0).map_err(Some)?;
+                        let bottom = side(&denominator.0).map_err(Some)?;
+                        if bottom.is_zero() {
+                            return Err(None);
+                        }
+                        let factor = row.format.factor(column.days);
+                        Ok(rounded(top / bottom * factor, places.get()))
+                    },
+                ),
                 RatioSlot::Calculated(CalculatedColumn::Average { source, .. }) => {
-                    earlier(*source).filter(|_| has_amounts(slots, usize::from(*source)))
+                    if has_amounts(slots, usize::from(*source)) {
+                        earlier(*source)
+                    } else {
+                        Err(None)
+                    }
                 }
                 RatioSlot::Calculated(
                     CalculatedColumn::Difference { left, right }
                     | CalculatedColumn::Percent { left, right },
-                ) => earlier(*left)
-                    .zip(earlier(*right))
-                    .map(|(left, right)| left - right),
+                ) => earlier(*left).and_then(|left| Ok(left - earlier(*right)?)),
             };
             raw.push(value);
         }
         let values: Vec<Option<Money>> = raw
             .iter()
-            .map(|value| value.and_then(|value| Money::new(value, places).ok()))
+            .map(|value| {
+                let value = value.as_ref().ok()?;
+                Money::new(*value, places).ok()
+            })
+            .collect();
+        let reasons = raw
+            .into_iter()
+            .map(|value| value.err().flatten())
             .collect();
         lines.push(RatioLine {
             name: row.name.clone(),
             format: row.format,
             values,
+            reasons,
         });
     }
     Ok(lines)

@@ -2,7 +2,7 @@
 //! `finance/reports`: SBG's starting ratio set, dated share counts, calculated
 //! columns, a zero divisor and the settings page, read as a first-time Finance
 //! person.
-use bilibi_database::Error;
+use bilibi_database::{Error, MutationBoundary};
 use bilibi_finance_ledger::{
     AccountType, Ledger, MinorUnits, Money, NewAccount, NewEntry, NewFiscalYear, NewLine,
     PostOptions, SERVICE as LEDGER,
@@ -148,6 +148,7 @@ async fn main() -> Outcome<()> {
         ("20101000", "Share capital", AccountType::Equity),
         ("30101000", "Trade payables", AccountType::Liability),
         ("30301000", "Borrowings", AccountType::Liability),
+        ("35101000", "Long-term loans", AccountType::Liability),
         ("40101000", "Sales", AccountType::Income),
         ("40501000", "Cost of sales", AccountType::Expense),
         ("60101000", "Administrative expenses", AccountType::Expense),
@@ -433,6 +434,101 @@ async fn main() -> Outcome<()> {
         assert!(answer.is_err(), "{formula} must be refused");
     }
 
+    for (term, numerator) in [
+        ("net_incme", "net_incme"),
+        ("90000000..99999999", "net_income + 90000000..99999999"),
+    ] {
+        let bad = json!([{"name":"Broken","report":"profit_and_loss","format":"ratio",
+            "numerator":numerator,"denominator":"shares"}]);
+        let answer = commit_write_operation(
+            db,
+            services,
+            &person,
+            RATIOS_SET,
+            &json!({"company_id": COMPANY, "ratios": bad}),
+        )
+        .await;
+        let refusal = format!("{:?}", answer.expect_err("an unmatched term must be refused"));
+        assert!(refusal.contains(term), "{refusal}");
+    }
+    commit_write_operation(
+        db,
+        services,
+        &person,
+        SHARES_SET,
+        &json!({"company_id": COMPANY, "share_counts": [{"from": "2026-02-15", "shares": "2000"}]}),
+    )
+    .await?;
+    let read = read_op(
+        db,
+        services,
+        &person,
+        COMPARATIVES,
+        &json!({"company_id": COMPANY, "report": "profit_and_loss", "anchor": "2026-02-28",
+            "columns": [{"kind":"actual","fiscal_offset":0,"period":"1","mode":"periodic"}]}),
+    )
+    .await?;
+    let statement = &read["result"]["statement"];
+    assert_eq!(plain(&ratio(statement, "EPS")[0]), "n/a", "{statement}");
+    assert!(
+        statement["ratios"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| row["name"] == "EPS" && row["reasons"][0] == "no share count"),
+        "{statement}"
+    );
+
+    // A tenant default or an older stored row can name accounts this chart lacks.
+    let mut stored = edited.clone();
+    stored.push(json!({"name":"Elsewhere","report":"profit_and_loss","format":"ratio",
+        "numerator":"net_income + 99999999","denominator":"40101000"}));
+    {
+        let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
+        let settings = services.get::<bilibi_settings::Settings>("base/settings.store")?;
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(client, person.mutation_context("finance.walkthrough.ratios.stored"))
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                &person,
+                bilibi_settings::Target::Company(bilibi_party_ids::OrganisationId::new(COMPANY)?),
+                "finance.reports.ratio_rows",
+                json!(stored),
+            )
+            .await?;
+        tx.commit().await?;
+    }
+    let read = read_op(
+        db,
+        services,
+        &person,
+        COMPARATIVES,
+        &json!({"company_id": COMPANY, "report": "profit_and_loss", "anchor": "2026-02-28",
+            "columns": [{"kind":"actual","fiscal_offset":0,"period":"2","mode":"periodic"}]}),
+    )
+    .await?;
+    let statement = &read["result"]["statement"];
+    assert_eq!(plain(&ratio(statement, "Elsewhere")[0]), "n/a", "{statement}");
+    assert!(
+        statement["ratios"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| row["name"] == "Elsewhere" && row["reasons"][0] == "no account 99999999"),
+        "{statement}"
+    );
+    commit_write_operation(
+        db,
+        services,
+        &person,
+        RATIOS_SET,
+        &json!({"company_id": COMPANY, "ratios": edited}),
+    )
+    .await?;
+
     println!("== 8. The mounted settings page shows the rows for mouse and touch");
     let pages = services.get::<PageService<Scope, Error>>("finance/reports.section-pages")?;
     let query = HashMap::from([("tab".into(), "ratios".into())]);
@@ -501,7 +597,7 @@ async fn main() -> Outcome<()> {
         .await?;
     assert!(saved.html.contains("Ratio rows saved."), "{}", saved.html);
     assert!(
-        saved.html.contains("report-share-2-from"),
+        saved.html.contains("report-share-1-from"),
         "saving ratios keeps the unsaved share count: {}",
         saved.html
     );

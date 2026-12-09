@@ -70,6 +70,21 @@ async fn counts(
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+async fn chart_checked(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company: OrganisationId,
+    rows: &[RatioRow],
+) -> bilibi_agent_api::Result<()> {
+    let accounts = owner()?
+        .ledger
+        .list_accounts_for_on(client, scope, company.get(), MANAGE_ACCOUNTS)
+        .await
+        .map_err(|_| Error::Internal)?;
+    ratios::accounts_refused(rows, &accounts)
+        .map_err(|message| bilibi_agent_api::invalid("ratios", message))
+}
+
 async fn lock_company(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -163,6 +178,7 @@ impl WriteHandler for RatiosSave {
                 .await?;
             let before = rows(client, scope, company).await?;
             let after = ratio_input(input)?;
+            chart_checked(client, scope, company, &after).await?;
             Ok(json!({"before": before, "after": after}).into())
         })
     }
@@ -178,6 +194,7 @@ impl WriteHandler for RatiosSave {
                 .await?;
             lock_company(tx, scope, company).await?;
             let ratios = ratio_input(input)?;
+            chart_checked(tx.sql(), scope, company, &ratios).await?;
             owner()?
                 .settings
                 .put(

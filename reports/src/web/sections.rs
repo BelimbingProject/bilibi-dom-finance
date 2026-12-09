@@ -319,19 +319,20 @@ impl LiveState<Scope, Error> for State {
                 LiveInput::Event(value) => {
                     let event = value["type"].as_str().unwrap_or_default();
                     if self.tab == "ratios" {
-                        if let Some(flash) = self
-                            .ratios
-                            .handle(
-                                request.db,
-                                &self.pages,
-                                request.scope,
-                                request.credential,
-                                event,
-                                value,
-                            )
-                            .await?
-                        {
-                            self.flash = Some(flash);
+                        if event == "clear-flash" {
+                            clear_flash(&mut self.flash, value);
+                        } else {
+                            self.flash = self
+                                .ratios
+                                .handle(
+                                    request.db,
+                                    &self.pages,
+                                    request.scope,
+                                    request.credential,
+                                    event,
+                                    value,
+                                )
+                                .await?;
                         }
                         return Ok(LiveBody {
                             html: self.render()?,
