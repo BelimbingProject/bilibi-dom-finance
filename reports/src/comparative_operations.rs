@@ -75,7 +75,7 @@ fn columns(input: &Value, report: ComparativeKind) -> bilibi_agent_api::Result<V
         serde_json::from_value(input["columns"].clone()).map_err(|_| {
             bilibi_agent_api::invalid(
                 "columns",
-                "Give each column a kind: actual, difference, percent or average.",
+                "Give each column a kind: actual, budget, difference, percent or average.",
             )
         })?;
     comparatives::columns_refused(report, &columns)
@@ -281,7 +281,7 @@ fn company_schema() -> Value {
 }
 fn columns_schema() -> Value {
     json!({"type":"array","items":{"type":"object","required":["kind"],"properties":{
-        "kind":{"type":"string","enum":["actual","difference","percent","average"]},
+        "kind":{"type":"string","enum":["actual","budget","difference","percent","average"]},
         "fiscal_offset":{"type":"integer","minimum":-20,"maximum":0},
         "period":{"type":"string","maxLength":8},
         "mode":{"type":"string","enum":["periodic","ytd"]},

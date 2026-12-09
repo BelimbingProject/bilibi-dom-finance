@@ -46,6 +46,7 @@ WALKTHROUGHS=(
   'cash-discount-einvoice|cash-discount-einvoice|'
   'chart-templates|chart-templates|'
   'comparatives|comparatives|'
+  'budgets|budgets|'
   'exchange-rates|exchange-rates||seed'
   'fx-revaluation|fx-revaluation||seed'
   'dimensions|dimensions|'

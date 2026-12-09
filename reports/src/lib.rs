@@ -32,6 +32,8 @@
 mod activity;
 mod agent_operations;
 mod auditor_pack;
+mod budget;
+mod budget_operations;
 mod cash_flow;
 mod cash_flow_engine;
 mod cash_flow_evidence;
@@ -61,14 +63,18 @@ mod web;
 pub use activity::{AccountActivity, ActivityEntry, ActivityQuery};
 pub use auditor_pack::AuditorPack;
 pub use bilibi_finance_ledger::{PostingEvent, PostingSubscription};
+pub use budget::{
+    BudgetBook, BudgetFigure, BudgetFigures, BudgetImportRow, BudgetLine, BudgetLineInput,
+    BudgetMonth, SavedBudgetLine,
+};
 pub use cash_flow::{
     AccountCashFlowClassification, CashFlow, CashFlowAmbiguousEntry, CashFlowClassification,
     CashFlowDifference, CashFlowDirection, CashFlowRow,
 };
 pub use comparatives::{
-    default_layout, pattern, patterns, resolve_layout, ActualColumn, AverageColumn, ColumnSpec,
-    ComparativeKind, ComparativeLayout, ComparativeNote, ComparativeRequest, ComparativeStatement,
-    Mode, ReferencePair,
+    default_layout, pattern, patterns, resolve_layout, ActualColumn, AverageColumn, BudgetColumn,
+    ColumnSpec, ComparativeKind, ComparativeLayout, ComparativeNote, ComparativeRequest,
+    ComparativeStatement, Mode, ReferencePair,
 };
 pub use configuration::{CASH_FLOW_CLASSIFICATIONS, COMPARATIVE_LAYOUTS, SECTIONS};
 pub use contributions::{CAPABILITIES, EXPORT, ISSUE, SIGN_OFF};
@@ -122,6 +128,7 @@ inventory::submit! {
             ("finance-reports-002-conversion-signoffs", include_str!("../migrations/002-conversion-signoffs.sql")),
             ("finance-reports-003-conversion-signoff-attestation", include_str!("../migrations/003-conversion-signoff-attestation.sql")),
             ("finance-reports-004-source-period-corrections", include_str!("../migrations/004-source-period-corrections.sql")),
+            ("finance-reports-005-budgets", include_str!("../migrations/005-budgets.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| { let reports = Arc::new(Reports {
             mutations: services.get("base/database.mutations")?,
@@ -139,7 +146,7 @@ inventory::submit! {
                 fixed_assets: services.get(bilibi_finance_fixed_assets::SERVICE)?,
                 revaluation: services.get(bilibi_finance_revaluation::SERVICE)?,
             },
-        }); agent_operations::bind(reports.clone())?; statement_operations::bind(reports.clone())?; comparative_operations::bind(reports.clone())?; Ok(reports) } }, Service { id: "finance/reports.pages", factory: |services| {
+        }); agent_operations::bind(reports.clone())?; statement_operations::bind(reports.clone())?; comparative_operations::bind(reports.clone())?; budget_operations::bind(reports.clone())?; Ok(reports) } }, Service { id: "finance/reports.pages", factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
                 reports: services.get(SERVICE)?,
                 contracts: services.get(bilibi_agent_api::page::SERVICE)?,
@@ -235,6 +242,11 @@ pub enum ReportsError {
     #[error(transparent)]
     Failed(#[from] Error),
 }
+impl From<tokio_postgres::Error> for ReportsError {
+    fn from(error: tokio_postgres::Error) -> Self {
+        Self::Failed(error.into())
+    }
+}
 impl From<LedgerError> for ReportsError {
     fn from(error: LedgerError) -> Self {
         match error {
@@ -285,6 +297,14 @@ pub enum Column {
     /// A calculated column of a comparative report (a difference, a percent
     /// change or an average): it has no date window of its own.
     Calculated(CalculatedColumn),
+    /// A budget column of a comparative profit and loss: the budget book's
+    /// amounts for the same months. It links to no ledger entries.
+    Budget {
+        #[serde(rename = "budget_from", serialize_with = "as_text")]
+        from: Date,
+        #[serde(rename = "budget_to", serialize_with = "as_text")]
+        to: Date,
+    },
 }
 
 /// A calculated column of a comparative layout, naming the columns it uses

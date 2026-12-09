@@ -2,6 +2,7 @@
 //! Page state owns navigation and posting invalidation; figures remain in Reports.
 mod actions;
 mod activity;
+mod budgets;
 mod classifications;
 mod comparatives;
 mod figures;
@@ -641,14 +642,32 @@ impl Pages {
 
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
-        Some(if operation == "activity" {
-            "Account entries"
-        } else {
-            "Reports"
+        Some(match operation {
+            "activity" => "Account entries",
+            "budgets" => "Budgets",
+            "sections" => "Report sections",
+            _ => "Reports",
         })
     }
     fn render<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
+            if request.operation == "budgets" {
+                let mut screen = budgets::state(self.clone()).with_query(request.query.clone());
+                let html = screen
+                    .update(LiveRequest {
+                        db: request.db,
+                        scope: request.scope.ok_or(Error::Unauthorized)?,
+                        credential: "",
+                        input: LiveInput::Refresh,
+                    })
+                    .await?
+                    .html;
+                return Ok(PageBody {
+                    html,
+                    live: true,
+                    title: Some("Budgets".into()),
+                });
+            }
             if request.operation == "sections" {
                 let state = sections::State::new(
                     request.db,
@@ -676,6 +695,10 @@ impl Page<Scope, Error> for Pages {
     }
     fn mount<'a>(&'a self, mut request: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
+            if request.operation == "budgets" {
+                let screen = budgets::state(self.clone()).with_query(request.query.clone());
+                return Ok(Some(Box::new(screen) as Box<dyn LiveState<Scope, Error>>));
+            }
             if request.operation == "sections" {
                 return Ok(Some(Box::new(
                     sections::State::new(

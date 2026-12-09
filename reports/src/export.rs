@@ -80,6 +80,11 @@ impl Sheet {
                     format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
                 }
                 Column::Calculated(calculated) => calculated.label(),
+                Column::Budget { from, to } => format!(
+                    "Budget {} – {}",
+                    bilibi_finance_ledger::dates::display(*from),
+                    bilibi_finance_ledger::dates::display(*to)
+                ),
             }
         }));
         Self {

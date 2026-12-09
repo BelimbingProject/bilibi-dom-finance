@@ -19,6 +19,10 @@ name = "comparatives"
 path = "src/bin/comparatives.rs"
 
 [[bin]]
+name = "budgets"
+path = "src/bin/budgets.rs"
+
+[[bin]]
 name = "bilibi-finance-walkthrough-fixture"
 path = "src/main.rs"
 

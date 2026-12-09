@@ -10,8 +10,8 @@
 //! comparative report is the ordinary report with more columns.
 
 use crate::{
-    configuration::COMPARATIVE_LAYOUTS, CalculatedColumn, Column, Group, Header, ProfitAndLoss,
-    Reports, ReportsError, Result,
+    configuration::COMPARATIVE_LAYOUTS, statement::Column as Totals, CalculatedColumn, Column,
+    Group, Header, ProfitAndLoss, Reports, ReportsError, Result,
 };
 use bilibi_finance_ledger::{FieldError, FiscalYear, LedgerError, MinorUnits, Money, TotalsQuery};
 use jiff::civil::Date;
@@ -78,6 +78,8 @@ pub enum ColumnSpec {
     /// A ledger column: fiscal year `BASE + fiscal_offset` (0 is BASE, -1 is
     /// BASE-1), months `period` within it, as a movement or year to date.
     Actual(ActualColumn),
+    /// A budget book column for the same months, on the profit and loss.
+    Budget(BudgetColumn),
     /// `left - right`.
     Difference(ReferencePair),
     /// `(left - right) / right`, as a percentage.
@@ -90,6 +92,18 @@ pub enum ColumnSpec {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActualColumn {
+    pub fiscal_offset: i32,
+    /// `"1"` to `"24"`, `"1-3"` for a range, `"ytd"` for months 1 to the
+    /// anchor's elapsed month, or `"full"` for the whole fiscal year.
+    pub period: String,
+    pub mode: Mode,
+}
+
+/// A budget column: the company's budget book for the same fiscal months as
+/// an actual column, read as a movement or year to date.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetColumn {
     pub fiscal_offset: i32,
     /// `"1"` to `"24"`, `"1-3"` for a range, `"ytd"` for months 1 to the
     /// anchor's elapsed month, or `"full"` for the whole fiscal year.
@@ -196,6 +210,24 @@ pub fn columns_refused(
                     ));
                 }
             }
+            ColumnSpec::Budget(budget) => {
+                if report != ComparativeKind::ProfitAndLoss {
+                    return Err(format!(
+                        "Column {position}: a budget column is only on the profit and loss."
+                    ));
+                }
+                if !(MAX_OFFSET..=0).contains(&budget.fiscal_offset) {
+                    return Err(format!(
+                        "Column {position}: the fiscal offset is BASE-{} to BASE.",
+                        MAX_OFFSET.abs()
+                    ));
+                }
+                if parse_period(&budget.period).is_none() {
+                    return Err(format!(
+                        "Column {position}: the period is 1 to {MAX_MONTHS}, a range like 1-3, ytd or full."
+                    ));
+                }
+            }
             ColumnSpec::Difference(pair) | ColumnSpec::Percent(pair) => {
                 for reference in [pair.left, pair.right] {
                     if reference < 1 || reference > index {
@@ -272,10 +304,18 @@ fn parse_period(text: &str) -> Option<Months> {
     }
 }
 
-/// One slot of the resolved layout: an actual column, or a calculation over
-/// the columns before it.
+/// One slot of the resolved layout: an actual or budget column, or a
+/// calculation over the columns before it.
 enum Slot {
     Actual(TotalsQuery, Column),
+    Budget {
+        fiscal_year_id: i64,
+        from: u8,
+        to: u8,
+        ytd: bool,
+        months: usize,
+        column: Column,
+    },
     Calculated(CalculatedColumn),
 }
 
@@ -323,16 +363,33 @@ impl Resolved {
             .iter()
             .filter_map(|slot| match slot {
                 Slot::Actual(window, _) => Some(window.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+    /// The statement columns in display order: each actual and budget column
+    /// from `actuals` and `budgets`, skipping the calculated slots, which
+    /// [`Resolved::extend`] fills afterwards.
+    fn columns(&self, actuals: Vec<Totals>, budgets: Vec<Totals>) -> Vec<Totals> {
+        let mut actuals = actuals.into_iter();
+        let mut budgets = budgets.into_iter();
+        self.slots
+            .iter()
+            .filter_map(|slot| match slot {
+                Slot::Actual(..) => actuals.next(),
+                Slot::Budget { .. } => budgets.next(),
                 Slot::Calculated(_) => None,
             })
             .collect()
     }
     fn extend(&self, values: &[Money], units: MinorUnits) -> Vec<Money> {
         let mut full: Vec<Money> = Vec::with_capacity(self.slots.len());
-        let mut actual = values.iter();
+        let mut given = values.iter();
         for slot in &self.slots {
             match slot {
-                Slot::Actual(..) => full.push(actual.next().copied().unwrap_or(Money::ZERO)),
+                Slot::Actual(..) | Slot::Budget { .. } => {
+                    full.push(given.next().copied().unwrap_or(Money::ZERO))
+                }
                 Slot::Calculated(calculated) => full.push(evaluate(*calculated, &full, units)),
             }
         }
@@ -470,6 +527,49 @@ fn resolve(years: &[FiscalYear], request: &ComparativeRequest) -> Result<Resolve
                     }
                 });
             }
+            ColumnSpec::Budget(budget) => {
+                let target = base as i64 + i64::from(budget.fiscal_offset);
+                let year = usize::try_from(target)
+                    .ok()
+                    .and_then(|target| sorted.get(target))
+                    .ok_or_else(|| {
+                        invalid(
+                            "columns",
+                            format!("Column {position}: that fiscal year is not defined."),
+                        )
+                    })?;
+                let months = parse_period(&budget.period).ok_or_else(|| {
+                    invalid("columns", format!("Column {position}: choose a period."))
+                })?;
+                let length = month_of(year, year.end_date);
+                let (from, to) = match months {
+                    Months::One(month) => (month, month),
+                    Months::Range(from, to) => (from, to),
+                    Months::Ytd => (1, elapsed),
+                    Months::Full => (1, length),
+                };
+                if to > length {
+                    return Err(invalid(
+                        "columns",
+                        format!("Column {position}: that fiscal year has only {length} months."),
+                    ));
+                }
+                let ytd = budget.mode == Mode::Ytd;
+                covered.push(Some(if ytd { to } else { to - from + 1 }));
+                let start = month_start(year, from);
+                let end = month_start(year, to).last_of_month();
+                slots.push(Slot::Budget {
+                    fiscal_year_id: year.id,
+                    from,
+                    to,
+                    ytd,
+                    months: usize::from(length),
+                    column: Column::Budget {
+                        from: if ytd { year.start_date } else { start },
+                        to: end,
+                    },
+                });
+            }
             ColumnSpec::Difference(pair) => {
                 covered.push(None);
                 slots.push(Slot::Calculated(CalculatedColumn::Difference {
@@ -513,6 +613,12 @@ fn display_columns(columns: &[ColumnSpec], resolved: &Resolved) -> (Vec<Column>,
                 }
                 out.push(*display);
             }
+            Slot::Budget { column, .. } => {
+                if let ColumnSpec::Budget(budget) = spec {
+                    labels.push(budget_label(budget, column));
+                }
+                out.push(*column);
+            }
             Slot::Calculated(calculated) => {
                 labels.push(calculated.label());
                 out.push(Column::Calculated(*calculated));
@@ -523,7 +629,14 @@ fn display_columns(columns: &[ColumnSpec], resolved: &Resolved) -> (Vec<Column>,
 }
 
 fn actual_label(actual: &ActualColumn, column: &Column) -> String {
-    let offset = actual.fiscal_offset;
+    column_label(actual.mode, actual.fiscal_offset, column)
+}
+
+fn budget_label(budget: &BudgetColumn, column: &Column) -> String {
+    column_label(budget.mode, budget.fiscal_offset, column)
+}
+
+fn column_label(mode: Mode, offset: i32, column: &Column) -> String {
     let named = |text: String| {
         if offset == 0 {
             text
@@ -531,26 +644,31 @@ fn actual_label(actual: &ActualColumn, column: &Column) -> String {
             format!("{text} (BASE{offset})")
         }
     };
+    let range = |from: &jiff::civil::Date, to: &jiff::civil::Date| {
+        if from == &from.first_of_month() && to == &from.last_of_month() {
+            bilibi_finance_ledger::dates::month(*from)
+        } else {
+            format!(
+                "{} – {}",
+                bilibi_finance_ledger::dates::display(*from),
+                bilibi_finance_ledger::dates::display(*to)
+            )
+        }
+    };
     match column {
-        Column::Period { from, to } if actual.mode == Mode::Ytd => {
+        Column::Period { from, to } if mode == Mode::Ytd => {
             named(format!("YTD {}", bilibi_finance_ledger::dates::month(*to)))
         }
-        Column::Period { from, to } => {
-            let range = if from == &from.first_of_month() && to == &from.last_of_month() {
-                bilibi_finance_ledger::dates::month(*from)
-            } else {
-                format!(
-                    "{} – {}",
-                    bilibi_finance_ledger::dates::display(*from),
-                    bilibi_finance_ledger::dates::display(*to)
-                )
-            };
-            named(range)
-        }
+        Column::Period { from, to } => named(range(from, to)),
         Column::AsOf { as_of } => named(format!(
             "As of {}",
             bilibi_finance_ledger::dates::display(*as_of)
         )),
+        Column::Budget { from, to } if mode == Mode::Ytd => named(format!(
+            "Budget YTD {}",
+            bilibi_finance_ledger::dates::month(*to)
+        )),
+        Column::Budget { from, to } => named(format!("Budget {}", range(from, to))),
         _ => String::new(),
     }
 }
@@ -617,12 +735,16 @@ impl Reports {
         let units = read.minor_units;
         match request.report {
             ComparativeKind::ProfitAndLoss => {
+                let budgets = self
+                    .budget_columns(client, scope, company_id, &read.accounts, units, &resolved)
+                    .await?;
                 let arranged = read.arrange("profit_and_loss");
+                let statement_columns = resolved.columns(read.columns, budgets);
                 let (mut groups, net_income) = crate::statement::profit_and_loss(
                     &read.accounts,
                     &arranged.sections,
                     &arranged.membership,
-                    &read.columns,
+                    &statement_columns,
                 );
                 extend_groups(&mut groups, &resolved, units);
                 let net_income = resolved.extend(&net_income, units);
@@ -690,6 +812,66 @@ impl Reports {
                 }))
             }
         }
+    }
+
+    /// The statement totals of each budget slot: the budget book's amounts by
+    /// account, on the side each account type is naturally read.
+    async fn budget_columns(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &bilibi_tenancy::Scope,
+        company_id: i64,
+        accounts: &[bilibi_finance_ledger::Account],
+        units: MinorUnits,
+        resolved: &Resolved,
+    ) -> Result<Vec<Totals>> {
+        let mut cache: std::collections::HashMap<
+            (i64, u8, u8, bool),
+            std::collections::HashMap<i64, Money>,
+        > = std::collections::HashMap::new();
+        let mut out = Vec::new();
+        for slot in &resolved.slots {
+            let Slot::Budget {
+                fiscal_year_id,
+                from,
+                to,
+                ytd,
+                months,
+                ..
+            } = slot
+            else {
+                continue;
+            };
+            let key = (*fiscal_year_id, *from, *to, *ytd);
+            if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(key) {
+                let amounts = self
+                    .budget_by_account_on(
+                        client, scope, company_id, key.0, key.1, key.2, key.3, *months, units,
+                    )
+                    .await?;
+                entry.insert(amounts);
+            }
+            let amounts = &cache[&key];
+            let mut totals = Totals::new();
+            for account in accounts {
+                let amount = amounts.get(&account.id).copied().unwrap_or(Money::ZERO);
+                if amount.is_zero() {
+                    continue;
+                }
+                totals.insert(
+                    account.id,
+                    match account.account_type {
+                        bilibi_finance_ledger::AccountType::Income
+                        | bilibi_finance_ledger::AccountType::Liability
+                        | bilibi_finance_ledger::AccountType::Equity => (Money::ZERO, amount),
+                        bilibi_finance_ledger::AccountType::Asset
+                        | bilibi_finance_ledger::AccountType::Expense => (amount, Money::ZERO),
+                    },
+                );
+            }
+            out.push(totals);
+        }
+        Ok(out)
     }
 
     /// The company's saved comparative layouts, in stored order.
@@ -761,6 +943,13 @@ pub fn pattern(report: ComparativeKind, name: &str) -> Option<ComparativeLayout>
     let percent = |left: usize, right: usize| ColumnSpec::Percent(ReferencePair { left, right });
     let average =
         |source: usize, months: Option<u8>| ColumnSpec::Average(AverageColumn { source, months });
+    let budget = |offset: i32, period: &str, mode: Mode| {
+        ColumnSpec::Budget(BudgetColumn {
+            fiscal_offset: offset,
+            period: period.into(),
+            mode,
+        })
+    };
     let (title, columns) = match (report, name) {
         (ComparativeKind::ProfitAndLoss, "monthly-is") => {
             let mut columns: Vec<ColumnSpec> = (1..=12)
@@ -781,6 +970,25 @@ pub fn pattern(report: ComparativeKind, name: &str) -> Option<ComparativeLayout>
                 percent(1, 2),
             ],
         ),
+        (ComparativeKind::ProfitAndLoss, "budget-summary") => (
+            "Budget against actual",
+            vec![
+                actual(0, "ytd", Mode::Ytd),
+                budget(0, "ytd", Mode::Ytd),
+                difference(1, 2),
+                percent(1, 2),
+            ],
+        ),
+        (ComparativeKind::ProfitAndLoss, "monthly-budget") => {
+            let mut columns: Vec<ColumnSpec> = (1..=12)
+                .map(|month| budget(0, &month.to_string(), Mode::Periodic))
+                .collect();
+            columns.push(budget(0, "ytd", Mode::Ytd));
+            columns.push(actual(0, "ytd", Mode::Ytd));
+            columns.push(difference(14, 13));
+            columns.push(percent(14, 13));
+            ("Monthly budget", columns)
+        }
         (ComparativeKind::ProfitAndLoss, "average-month") => (
             "Average month",
             vec![
@@ -822,7 +1030,13 @@ pub fn pattern(report: ComparativeKind, name: &str) -> Option<ComparativeLayout>
 /// The built-in patterns a report offers, as (token, layout).
 pub fn patterns(report: ComparativeKind) -> Vec<(&'static str, ComparativeLayout)> {
     let tokens: &[&str] = match report {
-        ComparativeKind::ProfitAndLoss => &["monthly-is", "ytd-vs-prior", "average-month"],
+        ComparativeKind::ProfitAndLoss => &[
+            "monthly-is",
+            "ytd-vs-prior",
+            "average-month",
+            "budget-summary",
+            "monthly-budget",
+        ],
         ComparativeKind::BalanceSheet => &["monthly-bs", "average-bs"],
     };
     tokens

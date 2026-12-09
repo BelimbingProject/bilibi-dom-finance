@@ -322,7 +322,7 @@ fn sections(
                 })?,
             );
             for (i, value) in a.amounts.iter().enumerate() {
-                if let Column::Calculated(_) = h.columns[i] {
+                if matches!(h.columns[i], Column::Calculated(_) | Column::Budget { .. }) {
                     row = row.slot(
                         &format!("v{i}"),
                         text(&format!("{dom_id}-{i}"), &figure(h, i, *value), false)?,
@@ -331,7 +331,7 @@ fn sections(
                 }
                 let mut q = HashMap::from([("through".into(), h.through_entry_number.to_string())]);
                 match h.columns[i] {
-                    Column::Calculated(_) => {}
+                    Column::Calculated(_) | Column::Budget { .. } => {}
                     Column::Period { from, to } => {
                         q.insert("from".into(), from.to_string());
                         q.insert("to".into(), to.to_string());
@@ -652,6 +652,11 @@ fn column_label(c: &Column, h: &Header, display: &DisplayContext, index: usize) 
             format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
         }
         Column::Calculated(calculated) => calculated.label(),
+        Column::Budget { from, to } => format!(
+            "Budget {} – {}",
+            bilibi_finance_ledger::dates::display(*from),
+            bilibi_finance_ledger::dates::display(*to)
+        ),
     }
 }
 pub(super) fn amount(m: Money, u: MinorUnits) -> String {
