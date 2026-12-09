@@ -63,6 +63,7 @@ impl bilibi_ui::download::Download<Scope, Error> for Downloads {
                 )
                 .await
                 .map_err(|error| match error {
+                    bilibi_agent_api::Error::NotFound => Error::NotFound,
                     bilibi_agent_api::Error::InvalidInput(fields)
                         if fields.iter().any(|(field, _)| field == "group_id") =>
                     {
@@ -319,6 +320,7 @@ impl Screen {
         })?;
         render(Form {
             id: "intercompany-filter",
+            class: "mt-4",
             event: "filter",
             change: true,
             body: fields,
@@ -367,7 +369,6 @@ impl Screen {
                 bilibi_ui::BuiltinColumn::new("first", "First side"),
                 bilibi_ui::BuiltinColumn::new("second", "Second side"),
                 bilibi_ui::BuiltinColumn::new("difference", "Difference"),
-                bilibi_ui::BuiltinColumn::new("actions", "Actions"),
             ],
         )
         .map_err(|_| Error::Internal)?;
