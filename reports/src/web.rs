@@ -624,7 +624,8 @@ impl State {
                     .as_ref()
                     .is_some_and(|view| view.groups.is_empty());
             if !explained {
-                let comparative = !self.activity && self.view() == "comparatives";
+                let comparative =
+                    !self.activity && matches!(self.view(), "comparatives" | "consolidated");
                 after.push(header::refusal(error, self.activity, comparative)?);
             }
         }

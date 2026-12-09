@@ -41,6 +41,10 @@ struct Sheet {
     percent: Vec<bool>,
     /// What the figures were narrowed to and split by, when they were.
     note: String,
+    /// Whether the CSV starts with the sheet's title.
+    csv_title: bool,
+    /// The download's name without its extension.
+    file_name: String,
 }
 impl Sheet {
     fn new(title: &str, h: &Header, display: &DisplayContext) -> Self {
@@ -121,6 +125,8 @@ impl Sheet {
                 .map(crate::web::narrowing_text)
                 .map(|text| format!("Dimensions — {text}"))
                 .unwrap_or_default(),
+            csv_title: false,
+            file_name: "report".into(),
         }
     }
     fn line(&mut self, name: &str, values: &[Money], h: &Header) {
@@ -233,6 +239,7 @@ impl Sheet {
             format!("\"{}\"", text.replace('"', "\"\""))
         }
         let note = (!self.note.is_empty()).then(|| vec![self.note.clone()]);
+        let title = self.csv_title.then(|| vec![self.title.clone()]);
         let write_row = |(row, all_textual): (&Vec<String>, bool)| {
             row.iter()
                 .enumerate()
@@ -241,12 +248,18 @@ impl Sheet {
                 .join(",")
                 + "\r\n"
         };
-        std::iter::once((&self.headers, true))
-            .chain(self.rows.iter().map(|row| (row, false)))
-            .chain(note.iter().map(|row| (row, true)))
-            .map(write_row)
-            .collect::<String>()
-            .into_bytes()
+        let mut csv = String::new();
+        if let Some(row) = &title {
+            csv.push_str(&write_row((row, true)));
+        }
+        csv.push_str(&write_row((&self.headers, true)));
+        for row in &self.rows {
+            csv.push_str(&write_row((row, false)));
+        }
+        for row in &note {
+            csv.push_str(&write_row((row, true)));
+        }
+        csv.into_bytes()
     }
 }
 fn type_label(kind: bilibi_finance_ledger::AccountType) -> &'static str {
@@ -359,6 +372,23 @@ fn statement_sheet(
     sheet
 }
 
+fn slug(text: &str) -> String {
+    let mut slug = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            slug.extend(ch.to_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        "report".into()
+    } else {
+        slug.into()
+    }
+}
+
 impl Downloads {
     /// The trial balance as of `to`, narrowed and split by dimension as the
     /// address says, at the page's entry cutoff.
@@ -420,6 +450,8 @@ impl Downloads {
             } else {
                 format!("Dimensions — {}", crate::web::narrowing_text(&note))
             },
+            csv_title: false,
+            file_name: "report".into(),
         };
         let both = |sheet: &mut Sheet, name: String, cells: Vec<Money>| {
             sheet.rows.push(
@@ -609,12 +641,35 @@ impl Downloads {
             .consolidated(db, scope, &request)
             .await
             .map_err(download_error)?;
-        let title = query
-            .get("columns")
-            .cloned()
-            .or_else(|| member_window.map(|_| "Members".to_owned()))
-            .unwrap_or_else(|| "Group".to_owned());
-        Ok(statement_sheet(&title, statement, display))
+        let note = match &statement {
+            crate::ComparativeStatement::Profit(report) => report.header.consolidation.as_ref(),
+            crate::ComparativeStatement::Balance(report) => report.header.consolidation.as_ref(),
+        };
+        let title = match note {
+            Some(note) => match note.member_window {
+                Some(crate::Column::Period { from, to }) => format!(
+                    "{} · Members · {} to {}",
+                    note.group_name,
+                    bilibi_finance_ledger::dates::display(from),
+                    bilibi_finance_ledger::dates::display(to)
+                ),
+                Some(crate::Column::AsOf { as_of }) => format!(
+                    "{} · Members · As of {}",
+                    note.group_name,
+                    bilibi_finance_ledger::dates::display(as_of)
+                ),
+                _ => format!(
+                    "{} · {}",
+                    note.group_name,
+                    note.layout.as_deref().unwrap_or("Group total")
+                ),
+            },
+            None => "Group".to_owned(),
+        };
+        let mut sheet = statement_sheet(&title, statement, display);
+        sheet.csv_title = true;
+        sheet.file_name = slug(&sheet.title);
+        Ok(sheet)
     }
 
     async fn sheet(
@@ -1009,7 +1064,11 @@ impl Download<Scope, Error> for Downloads {
             }
             let sheet = self.sheet(request.db, request.scope, request.query).await?;
             match request.query.get("format").map(String::as_str) {
-                Some("csv") => Ok(FileBody::attachment(sheet.csv(), "text/csv", "report.csv")),
+                Some("csv") => Ok(FileBody::attachment(
+                    sheet.csv(),
+                    "text/csv",
+                    &format!("{}.csv", sheet.file_name),
+                )),
                 Some("pdf" | "save") => {
                     let html = sheet.render().map_err(|_| Error::Internal)?;
                     let owner = Printable { html };
@@ -1039,13 +1098,13 @@ impl Download<Scope, Error> for Downloads {
                         Ok(FileBody::attachment(
                             file.bytes,
                             "application/pdf",
-                            "report.pdf",
+                            &format!("{}.pdf", sheet.file_name),
                         ))
                     } else {
                         Ok(FileBody::inline(
                             file.bytes,
                             "application/pdf",
-                            "report.pdf",
+                            &format!("{}.pdf", sheet.file_name),
                         ))
                     }
                 }
