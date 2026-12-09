@@ -3,6 +3,7 @@
 //! import of a whole budget. Everything is read and written through the
 //! shared operation contracts, never the Reports facade.
 use super::{company, render, Pages};
+use crate::budget::pick_account;
 use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::columns::{decimal_mark, number, Sheet};
 use bilibi_finance_ledger::{dates, MinorUnits, Money, MANAGE_ACCOUNTS};
@@ -16,7 +17,7 @@ use bilibi_ui::{
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const GET: &str = "finance.reports.budget.get";
 const SAVE_LINE: &str = "finance.reports.budget.line.save";
@@ -400,10 +401,12 @@ impl Screen {
             return;
         }
         match self
-            .script(
+            .submit(
                 db,
                 scope,
                 credential,
+                "submit_line",
+                SAVE_LINE,
                 json!({
                     "company_id": company(scope).unwrap_or_default(),
                     "fiscal_year_id": self.year_id.unwrap_or_default(),
@@ -413,8 +416,8 @@ impl Screen {
             )
             .await
         {
-            Some(refusal) => self.refuse(refusal),
-            None => {
+            Err(refusal) => self.refuse(refusal),
+            Ok(_) => {
                 self.success = "The budget line is kept.".into();
                 self.dialog = None;
                 let _ = self.load(db, scope).await;
@@ -445,10 +448,12 @@ impl Screen {
             .collect();
         self.draft.phases = months.clone();
         match self
-            .script(
+            .submit(
                 db,
                 scope,
                 credential,
+                "submit_phases",
+                SAVE_LINE,
                 json!({
                     "company_id": company(scope).unwrap_or_default(),
                     "fiscal_year_id": self.year_id.unwrap_or_default(),
@@ -458,8 +463,8 @@ impl Screen {
             )
             .await
         {
-            Some(refusal) => self.refuse(refusal),
-            None => {
+            Err(refusal) => self.refuse(refusal),
+            Ok(_) => {
                 self.success = "The monthly phasing is kept.".into();
                 self.dialog = None;
                 let _ = self.load(db, scope).await;
@@ -476,11 +481,13 @@ impl Screen {
         };
         let value = values.get("value").cloned().unwrap_or_default();
         let key = format!("line-{account_id}-annual");
-        if let Some(refusal) = self
-            .script(
+        if let Err(refusal) = self
+            .submit(
                 db,
                 scope,
                 credential,
+                "save_annual",
+                SAVE_LINE,
                 json!({
                     "company_id": company(scope).unwrap_or_default(),
                     "fiscal_year_id": self.year_id.unwrap_or_default(),
@@ -503,11 +510,13 @@ impl Screen {
         let Some(Dialog::Remove { account_id, .. }) = self.dialog else {
             return;
         };
-        if let Some(refusal) = self
-            .script(
+        if let Err(refusal) = self
+            .submit(
                 db,
                 scope,
                 credential,
+                "confirm_remove",
+                REMOVE_LINE,
                 json!({
                     "company_id": company(scope).unwrap_or_default(),
                     "fiscal_year_id": self.year_id.unwrap_or_default(),
@@ -516,30 +525,13 @@ impl Screen {
             )
             .await
         {
+            self.dialog = None;
             self.refuse(refusal);
         } else {
             self.success = "The budget line is removed.".into();
             self.dialog = None;
             let _ = self.load(db, scope).await;
         }
-    }
-
-    /// Submits one budget write; `Some(message)` is a refusal to show.
-    async fn script(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        credential: &str,
-        input: Value,
-    ) -> Option<Refusal> {
-        let (event, contract) = if input.get("months").is_some() || input.get("annual").is_some() {
-            ("submit_line", SAVE_LINE)
-        } else {
-            ("confirm_remove", REMOVE_LINE)
-        };
-        self.submit(db, scope, credential, event, contract, input)
-            .await
-            .err()
     }
 
     /// Keeps the typed table; a changed one must be checked again.
@@ -561,17 +553,7 @@ impl Screen {
         if !self.alert.is_empty() {
             return;
         }
-        let accounts: Vec<(String, String)> = self
-            .accounts
-            .iter()
-            .filter_map(|account| {
-                Some((
-                    account["code"].as_str()?.to_owned(),
-                    account["name"].as_str()?.to_owned(),
-                ))
-            })
-            .collect();
-        match read_table(&self.draft.csv, &self.month_headings(), &accounts) {
+        match read_table(&self.draft.csv, &self.month_headings(), &self.accounts) {
             Ok(preview) => self.preview = Some(preview),
             Err(message) => {
                 self.preview = None;
@@ -878,9 +860,7 @@ impl Screen {
         let choices: Vec<Choice> = self
             .accounts
             .iter()
-            .filter(|a| {
-                a["is_group"].as_bool() != Some(true) && a["active"].as_bool() != Some(false)
-            })
+            .filter(|a| postable(a))
             .filter_map(|a| {
                 Some(
                     Choice::new(a["name"].as_str()?, a["id"].as_i64()?.to_string())
@@ -1213,6 +1193,10 @@ fn phasing_text(phases: &[String], labels: &[String], units: MinorUnits) -> Stri
     parts.join(" · ")
 }
 
+fn postable(account: &Value) -> bool {
+    account["is_group"].as_bool() != Some(true) && account["active"].as_bool() != Some(false)
+}
+
 fn render_import_preview(preview: &ImportPreview, months: &[String]) -> Result<Html, Error> {
     let mut html = Html::EMPTY;
     if !preview.rows.is_empty() {
@@ -1271,11 +1255,7 @@ fn render_import_preview(preview: &ImportPreview, months: &[String]) -> Result<H
 
 /// Reads a table with exactly the template's headings; `months` are its month
 /// headings in order, whatever order the table has them in.
-fn read_table(
-    text: &str,
-    months: &[String],
-    accounts: &[(String, String)],
-) -> Result<ImportPreview, String> {
+fn read_table(text: &str, months: &[String], accounts: &[Value]) -> Result<ImportPreview, String> {
     if text.trim().is_empty() {
         return Err("Paste the budget table first.".into());
     }
@@ -1329,11 +1309,12 @@ fn read_table(
     );
     let mut rows = Vec::new();
     let mut errors = Vec::new();
-    for (index, row) in data.iter().enumerate() {
+    let mut named = HashSet::new();
+    let filled = data
+        .iter()
+        .filter(|row| row.iter().any(|cell| !cell.is_empty()));
+    for (index, row) in filled.enumerate() {
         let line_number = index + 1;
-        if row.iter().all(|cell| cell.is_empty()) {
-            continue;
-        }
         if row.len() != headings.len() {
             errors.push(format!(
                 "Row {line_number}: it has {} cells and the headings have {}. Put an amount with commas in quotes.",
@@ -1343,16 +1324,27 @@ fn read_table(
             continue;
         }
         let account = row[columns[0]].clone();
-        if account.is_empty() {
-            errors.push(format!("Row {line_number}: the account is blank."));
+        let found = match pick_account(
+            accounts,
+            &account,
+            |a| a["code"].as_str().unwrap_or_default(),
+            |a| a["name"].as_str().unwrap_or_default(),
+        ) {
+            Ok(found) => found,
+            Err(message) => {
+                errors.push(format!("Row {line_number}: {message}"));
+                continue;
+            }
+        };
+        let code = found["code"].as_str().unwrap_or_default();
+        if !postable(found) {
+            errors.push(format!(
+                "Row {line_number}: {code} is an account group or inactive; choose an account that takes postings."
+            ));
             continue;
         }
-        if !accounts.iter().any(|(code, name)| {
-            code.eq_ignore_ascii_case(&account) || name.eq_ignore_ascii_case(&account)
-        }) {
-            errors.push(format!(
-                "Row {line_number}: no account has the code or name “{account}”."
-            ));
+        if !named.insert(code) {
+            errors.push(format!("Row {line_number}: {code} appears twice."));
             continue;
         }
         let mut amounts = Vec::with_capacity(months.len());
@@ -1360,7 +1352,10 @@ fn read_table(
             let cell = &row[*column];
             match number(cell, mark) {
                 Ok(amount) => amounts.push(amount.unwrap_or_default().to_string()),
-                Err(_) => errors.push(format!("Row {line_number}: “{cell}” is not an amount.")),
+                Err(_) => {
+                    amounts.push(cell.clone());
+                    errors.push(format!("Row {line_number}: “{cell}” is not an amount."));
+                }
             }
         }
         if columns[1..].iter().all(|column| row[*column].is_empty()) {

@@ -645,7 +645,6 @@ impl Page<Scope, Error> for Pages {
         Some(match operation {
             "activity" => "Account entries",
             "budgets" => "Budgets",
-            "sections" => "Report sections",
             _ => "Reports",
         })
     }

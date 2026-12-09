@@ -515,7 +515,7 @@ impl Reports {
         let months = year.periods.len();
         let mut planned: Vec<(Account, Decimal, Vec<Decimal>)> = Vec::new();
         for (index, row) in rows.iter().enumerate() {
-            let account = pick_account(&accounts, &row.account)
+            let account = pick_account(&accounts, &row.account, |a| &a.code, |a| &a.name)
                 .map_err(|message| invalid("rows", format!("Row {}: {message}", index + 1)))?;
             if !account.postable() {
                 return Err(invalid(
@@ -652,20 +652,22 @@ async fn postable(
 }
 
 /// The account a CSV row names: by code first, then by a unique name.
-fn pick_account<'a>(
-    accounts: &'a [Account],
+pub(crate) fn pick_account<'a, T>(
+    accounts: &'a [T],
     cell: &str,
-) -> std::result::Result<&'a Account, String> {
+    code: impl Fn(&T) -> &str,
+    name: impl Fn(&T) -> &str,
+) -> std::result::Result<&'a T, String> {
     let cell = cell.trim();
     if cell.is_empty() {
         return Err("the account is blank.".into());
     }
-    if let Some(account) = accounts.iter().find(|account| account.code == cell) {
+    if let Some(account) = accounts.iter().find(|account| code(account) == cell) {
         return Ok(account);
     }
     let mut named = accounts
         .iter()
-        .filter(|account| account.name.eq_ignore_ascii_case(cell));
+        .filter(|account| name(account).eq_ignore_ascii_case(cell));
     match (named.next(), named.next()) {
         (Some(account), None) => Ok(account),
         (Some(_), Some(_)) => Err(format!(

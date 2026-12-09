@@ -486,6 +486,34 @@ async fn main() -> Outcome<()> {
         "{}",
         refused.html
     );
+    let misread = page
+        .update(LiveRequest {
+            db,
+            scope: &person,
+            credential: &token,
+            input: LiveInput::Event(&json!({
+                "type":"check_import",
+                "import[csv]":format!("{table}6000,abc{}\n", ",100".repeat(11))
+            })),
+        })
+        .await?;
+    assert!(
+        misread.html.contains("Row 2: 6000 appears twice."),
+        "{}",
+        misread.html
+    );
+    let misread = page
+        .update(LiveRequest {
+            db,
+            scope: &person,
+            credential: &token,
+            input: LiveInput::Event(&json!({
+                "type":"check_import",
+                "import[csv]":format!("account,{months}\n6000,abc{}\n", ",100".repeat(11))
+            })),
+        })
+        .await?;
+    assert!(misread.html.contains(">abc<"), "{}", misread.html);
     let checked = page
         .update(LiveRequest {
             db,
@@ -530,6 +558,24 @@ async fn main() -> Outcome<()> {
     );
 
     println!("== 8. Refusals name what is wrong");
+    for kind in ["ask_remove", "confirm_remove"] {
+        let removed = page
+            .update(LiveRequest {
+                db,
+                scope: &person,
+                credential: &token,
+                input: LiveInput::Event(&json!({"type":kind,"account":cash.to_string()})),
+            })
+            .await?;
+        if kind == "confirm_remove" {
+            assert!(
+                removed.html.contains("That account has no budget line.")
+                    && !removed.html.contains("budget-remove-modal"),
+                "{}",
+                removed.html
+            );
+        }
+    }
     for (key, input) in [
         (
             BUDGET,
