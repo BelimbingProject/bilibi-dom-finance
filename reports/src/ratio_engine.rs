@@ -31,6 +31,8 @@ pub struct RatioColumn {
 pub enum RatioSlot {
     Actual(RatioColumn),
     Calculated(CalculatedColumn),
+    /// A budget column: a plan has no ratio, so it shows n/a.
+    Budget,
 }
 
 fn days_between(from: Date, to: Date) -> u32 {
@@ -219,7 +221,7 @@ pub(crate) async fn lines_on(
     let mut existing = existing.iter();
     for slot in slots {
         match slot {
-            RatioSlot::Calculated(_) => plan.push(None),
+            RatioSlot::Calculated(_) | RatioSlot::Budget => plan.push(None),
             RatioSlot::Actual(column) => {
                 let shared = existing.next();
                 let balance = if need_balance {
@@ -304,6 +306,7 @@ pub(crate) async fn lines_on(
                             Ok(rounded(top / bottom * factor, places.get()))
                         })
                 }
+                RatioSlot::Budget => Err(None),
                 RatioSlot::Calculated(CalculatedColumn::Average { source, .. }) => {
                     if has_amounts(slots, usize::from(*source)) {
                         earlier(*source)

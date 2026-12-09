@@ -568,6 +568,7 @@ fn resolve(years: &[FiscalYear], request: &ComparativeRequest) -> Result<Resolve
                 covered.push(Some(if ytd { to } else { to - from + 1 }));
                 let start = month_start(year, from);
                 let end = month_start(year, to).last_of_month();
+                ratio_slots.push(ratios::RatioSlot::Budget);
                 slots.push(Slot::Budget {
                     fiscal_year_id: year.id,
                     from,
