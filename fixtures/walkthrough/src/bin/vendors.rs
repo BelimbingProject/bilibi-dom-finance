@@ -6,9 +6,14 @@ use bilibi_finance_payables::{
     AgingQuery, AllocationInput, DocumentLineInput, NewDocument, NewPayment, Payables,
     PayablesError, Settings, SettingsInput, VendorInput,
 };
-use bilibi_finance_walkthrough_fixture::{embeds, install, sign_in, vendors::vendor};
+use bilibi_finance_walkthrough_fixture::{install, sign_in, vendors::vendor};
 use bilibi_ui::page::PageService;
 use jiff::civil::date;
+
+// Linked into this binary only: a binary that verifies the composition refuses
+// an Extensions descriptor of no mounted module crate.
+#[path = "../embeds.rs"]
+mod embeds;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
