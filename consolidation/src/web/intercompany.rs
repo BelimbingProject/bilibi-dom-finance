@@ -385,7 +385,7 @@ impl Screen {
     fn pair_row(&self, pair: &Value) -> Result<FlexRow, Error> {
         let first = text_of(pair, "first_company_name");
         let second = text_of(pair, "second_company_name");
-        let mut row = FlexRow::new(&format!(
+        let mut row = FlexRow::new(format!(
             "{}-{}-{}",
             id_of(pair, "template_id"),
             id_of(pair, "first_company_id"),
