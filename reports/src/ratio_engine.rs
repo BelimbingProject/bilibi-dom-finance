@@ -13,6 +13,9 @@ use bilibi_finance_ledger::{
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 
+/// One actual column with the balance and flow totals its ratios need.
+type PlannedColumn = (RatioColumn, Option<Totals>, Option<Totals>);
+
 /// One column of a comparative layout, as a ratio reads it: its end date, the
 /// window a movement covers, and the calendar days in that window.
 #[derive(Clone, Copy, Debug)]
@@ -212,7 +215,7 @@ pub(crate) async fn lines_on(
     let (need_balance, need_flow) = needs(&owned, report);
     // The statement already read one kind of total per column: reuse it
     // instead of reading the same window again.
-    let mut plan: Vec<Option<(RatioColumn, Option<Totals>, Option<Totals>)>> =
+    let mut plan: Vec<Option<PlannedColumn>> =
         Vec::with_capacity(slots.len());
     let mut existing = existing.iter();
     for slot in slots {
