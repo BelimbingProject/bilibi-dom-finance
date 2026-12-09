@@ -112,13 +112,14 @@ inventory::submit! { Contribution::new(EMBEDS, FOOTER_EMBED, Provenance { module
     access: Access::SignedIn,
 }) }
 
-/// Reads a mounted page once, as a signed-in person, and answers its panels.
+/// Reads a mounted payment page once, as a signed-in person, and answers its
+/// body HTML with its panels.
 pub async fn mounted_panels(
     db: &mut Db,
     pages: &PageService<Scope, Error>,
     scope: &Scope,
     id: i64,
-) -> Result<Vec<bilibi_ui::page::PanelSpec>> {
+) -> Result<(String, Vec<bilibi_ui::page::PanelSpec>)> {
     let path = std::collections::HashMap::from([("id".to_string(), id.to_string())]);
     let mut state = pages
         .0
@@ -133,7 +134,7 @@ pub async fn mounted_panels(
         })
         .await?
         .ok_or(Error::Internal)?;
-    state
+    let body = state
         .update(LiveRequest {
             db,
             scope,
@@ -141,7 +142,22 @@ pub async fn mounted_panels(
             input: bilibi_ui::page::LiveInput::Refresh,
         })
         .await?;
-    Ok(state.panels())
+    Ok((body.html, state.panels()))
+}
+
+/// Resolves the registered payment-page panels for `scope` directly, as the
+/// page does, without rendering it.
+pub async fn resolved_panels(
+    db: &Db,
+    scope: &Scope,
+    fields: &[(&str, String)],
+) -> Result<Vec<bilibi_finance_ledger::MountedPanel>> {
+    let available = bilibi_finance_ledger::record_panels(
+        "finance/payables.payment",
+        "payables-payment",
+    )
+    .map_err(|_| Error::Internal)?;
+    bilibi_finance_ledger::resolve_panels(db, scope, &available, fields).await
 }
 
 /// Mounts one panel spec through the proof service and answers its first render.
