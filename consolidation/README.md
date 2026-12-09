@@ -71,7 +71,7 @@ The codes are SBG's main-account numbers from the AX investigation, as a startin
 
 A line's counterpart company is the company whose balance the line eliminates, the member the preparer names. So **Company 001 income** is income of Company 001 that the line removes.
 
-Rows are read entry by entry. A check is made only when the template has at least one line of each of its two roles, so a template with income but no expense line shows no income / expense row. Each side adds up its role over every company that carries it. When each side names one company, the row is that company pair (or one company against itself). When a side names several, the entry gets one group row, such as **Company 001 + 2 more**, with company id `0`: it compares the two totals and says nothing about who traded with whom. A side with no line in the entry reads **No company**, also id `0`. Rows with the same template, companies and check are added up across entries.
+Rows are read entry by entry, from prepared and posted entries; discarded ones are left out. A check is made only when the template has at least one line of each of its two roles, so a template with income but no expense line shows no income / expense row. Each side adds up its role over every company that carries it. When each side names one company, the row is that company pair (or one company against itself). When a side names several, the entry gets one group row, such as **Company 001 + 2 more**, with company id `0`: it compares the two totals and says nothing about who traded with whom. A side with no line in the entry reads **No company**, also id `0`. Rows with the same template, companies and check are added up across entries.
 
 An elimination line is contra to its account's natural side, so a normal elimination reads positive: a debit on an income line, a credit on an expense line, a credit on a receivable line and a debit on a payable line. The opposite side reads negative. A pair row with a zero difference is shown as agreeing; any other is a difference to resolve before posting. Each row links to **Prepare** on the group's eliminations page, for that template and month.
 
@@ -83,7 +83,7 @@ The page keeps the month in a filter, works with a mouse or touch, and offers **
 
 `/finance/consolidation` (menu Finance, Bookkeeping) is one page for the tenant's groups. It needs `finance.consolidation.view`; the controls that change anything need `finance.consolidation.manage`. Each group is a card with its members as read-first facts: method, share and adjustment flag are edited in place, while **Add member** and **New group** open one dialog each and removal asks for confirmation. With no group yet it shows an empty state with the way to create one.
 
-`/finance/consolidation/{group}/eliminations` is the group's elimination page, reached from its card. It shows the adjustment book, the templates and the entries, with a month and counterpart filter. Opening the book, editing a template, preparing an entry, repeating a month and confirming a post, discard or reversal each open one dialog. With no book it says how to open one, and with no entry it says what to do next. Both pages need no current company.
+`/finance/consolidation/{group}/eliminations` is the group's elimination page, reached from its card. It shows the adjustment book, the templates and the entries, with a month and counterpart filter. Opening the book, editing a template, preparing an entry, repeating a month and confirming a post, discard or reversal each open one dialog. With no book it says how to open one, and with no entry it says what to do next. [The intercompany check](#the-intercompany-check) has its own page. None of these pages needs a current company.
 
 ## Public API
 
@@ -106,8 +106,9 @@ The page keeps the month in a filter, works with a mouse or touch, and offers **
 | `reverse_entry(db, scope, entry_id)` | Prepares the reversing entry of a posted one. |
 | `reject_entry(db, scope, entry_id, reason)` | Discards a prepared entry with a reason, freeing its month. |
 | `list_entries(db, scope, &EntryFilter)` | Entries by group, month range, counterpart company and status, with lines and totals. |
+| `intercompany_check(db, scope, group_id, period)` | One month's [intercompany check](#the-intercompany-check). |
 
-The shared contracts are `finance.consolidation.group.list`, `.get` and `.create`, `finance.consolidation.member.add`, `.update` and `.remove`, `finance.consolidation.elimination.book.get` and `.open`, `finance.consolidation.template.update`, and `finance.consolidation.elimination.prepare`, `.repeat`, `.post`, `.reverse`, `.reject` and `.list`. Every operation serves every door. A write is a `SafeWrite` that previews its facts, and the write handler sets `requires_work_company` false because the record belongs to the tenant, not a workplace.
+The shared contracts are `finance.consolidation.group.list`, `.get` and `.create`, `finance.consolidation.member.add`, `.update` and `.remove`, `finance.consolidation.elimination.book.get` and `.open`, `finance.consolidation.template.update`, and `finance.consolidation.elimination.prepare`, `.repeat`, `.post`, `.reverse`, `.reject` and `.list`, and `finance.consolidation.intercompany.check`. Every operation serves every door. A write is a `SafeWrite` that previews its facts, and the write handler sets `requires_work_company` false because the record belongs to the tenant, not a workplace.
 
 ## Authorization and the write boundary
 
@@ -115,7 +116,7 @@ The shared contracts are `finance.consolidation.group.list`, `.get` and `.create
 
 ## Proof
 
-`fixtures/walkthrough`'s `consolidation` binary sets up the SBG-shaped group on the walkthrough fixture companies: nine full members, one adjustment company and one equity-accounted associate. It then opens the adjustment book with nine templates, prepares and repeats a month, refuses a duplicate month, refuses a preparer posting their own entry, has a second person post it and prepare its reversal, posts the reversal as another person, repeats a template line on several lines with a changed side, adds and removes template lines, discards a prepared entry and prepares its month again, and reads entries back by month and counterpart through the contracts and the mounted page. It acts as a first-time Finance person with a role and no company desk. In the mounted Platform:
+`fixtures/walkthrough`'s `consolidation` binary sets up the SBG-shaped group on the walkthrough fixture companies: nine full members, one adjustment company and one equity-accounted associate. It then opens the adjustment book with nine templates, prepares and repeats a month, refuses a duplicate month, refuses a preparer posting their own entry, has a second person post it and prepare its reversal, posts the reversal as another person, repeats a template line on several lines with a changed side, adds and removes template lines, discards a prepared entry and prepares its month again, and reads entries back by month and counterpart through the contracts and the mounted page. It also runs the intercompany check over a matched pair, a differing pair, a multi-company group row and a template with a one-sided check, then reads the check's page and CSV. It acts as a first-time Finance person with a role and no company desk. In the mounted Platform:
 
 ```sh
 DATABASE_URL=postgres://…/disposable cargo run -p bilibi-finance-walkthrough-fixture --bin consolidation
