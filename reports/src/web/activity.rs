@@ -8,7 +8,7 @@ use bilibi_datetime::{Clock, DisplayContext, FinancialYears, Format, Period, Pre
 use bilibi_finance_ledger::People;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    params, Button, Card, Choice, EmptyState, Fact, Facts, FilterToolbar, FlashMap, Html,
+    params, Alert, Button, Card, Choice, EmptyState, Fact, Facts, FilterToolbar, FlashMap, Html,
     ListColumns, ListState, StatusKind, ToolbarControl,
 };
 use serde_json::Value;
@@ -36,6 +36,7 @@ pub(super) fn window(a: &AccountActivity) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn activity(
     a: &AccountActivity,
     columns: &mut HashMap<String, ListColumns>,
@@ -43,6 +44,7 @@ pub(super) fn activity(
     query: &HashMap<String, String>,
     display: &DisplayContext,
     names: &People,
+    cross_company: Option<&str>,
 ) -> Result<Vec<Html>> {
     let units = a.minor_units;
     let totals = fig_render(Facts {
@@ -95,15 +97,20 @@ pub(super) fn activity(
             by: &names.who(Some(e.posted_by_user_id), e.posted_by_impersonator_id),
             compact,
         })?;
+        let entry = match cross_company {
+            Some(_) => text(
+                &format!("activity-entry-{}-number", e.id),
+                &e.entry_number.to_string(),
+                false,
+            )?,
+            None => fig_render(EntryLink {
+                id: e.id,
+                number: e.entry_number,
+            })?,
+        };
         rows.push(
             row(&format!("activity-entry-{}", e.id))
-                .slot(
-                    "entry",
-                    fig_render(EntryLink {
-                        id: e.id,
-                        number: e.entry_number,
-                    })?,
-                )
+                .slot("entry", entry)
                 .slot(
                     "date",
                     Html::text(&bilibi_finance_ledger::dates::display(e.entry_date)),
@@ -140,16 +147,25 @@ pub(super) fn activity(
         columns,
         list,
     )?;
-    let mut parts = vec![
-        totals,
-        fig_render(Card {
-            id: "activity-entries-card",
-            class: "mt-4",
-            inner_class: "p-0",
-            body: t,
-            ..Card::default()
-        })?,
-    ];
+    let mut parts = Vec::new();
+    if let Some(name) = cross_company {
+        parts.push(fig_render(Alert {
+            id: "activity-other-company",
+            kind: StatusKind::Info,
+            body: Html::text(&format!(
+                "These entries belong to {name}. Choose it in the top bar to open an entry."
+            )),
+            ..Alert::default()
+        })?);
+    }
+    parts.push(totals);
+    parts.push(fig_render(Card {
+        id: "activity-entries-card",
+        class: "mt-4",
+        inner_class: "p-0",
+        body: t,
+        ..Card::default()
+    })?);
     if a.more {
         if let Some(last) = a.entries.last() {
             let mut q = HashMap::from([
@@ -165,6 +181,9 @@ pub(super) fn activity(
             }
             if query.get("closing").is_some_and(|v| v == "excluded") {
                 q.insert("closing".into(), "excluded".into());
+            }
+            if let Some(company) = query.get("company") {
+                q.insert("company".into(), company.clone());
             }
             bilibi_finance_ledger::DimensionControls::keep_drill_keys(query, &mut q);
             parts.push(fig_render(Button {
@@ -183,11 +202,12 @@ pub(super) async fn financial_years(
     db: &mut Db,
     scope: &Scope,
     today: jiff::civil::Date,
+    company: i64,
 ) -> Result<Option<FinancialYears>> {
     let mut after: Option<String> = None;
     let mut previous: Option<(jiff::civil::Date, jiff::civil::Date)> = None;
     loop {
-        let mut input = serde_json::json!({"company_id": company(scope)?, "page_size": 100});
+        let mut input = serde_json::json!({"company_id": company, "page_size": 100});
         if let Some(cursor) = &after {
             input["after_start_date"] = cursor.clone().into();
         }
@@ -236,12 +256,18 @@ pub(super) async fn financial_years(
     }
 }
 
-pub(super) async fn display(pages: &Pages, db: &Db, scope: &Scope) -> Result<DisplayContext> {
+pub(super) async fn display(
+    pages: &Pages,
+    db: &Db,
+    scope: &Scope,
+    company: i64,
+) -> Result<DisplayContext> {
     let client = db.get().await?;
     let locale = pages.locales.resolve(&**client, scope, None).await?.locale;
+    let target = bilibi_party_ids::OrganisationId::new(company).ok();
     pages
         .display
-        .display(&**client, scope, scope.current_company(), locale)
+        .display(&**client, scope, target, locale)
         .await
 }
 

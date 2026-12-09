@@ -40,6 +40,7 @@ mod cash_flow_evidence;
 mod comparative_operations;
 mod comparatives;
 mod configuration;
+mod consolidated;
 mod contributions;
 mod controls;
 mod conversion;
@@ -81,6 +82,7 @@ pub use comparatives::{
 pub use configuration::{
     CASH_FLOW_CLASSIFICATIONS, COMPARATIVE_LAYOUTS, RATIO_ROWS, SECTIONS, SHARE_COUNTS,
 };
+pub use consolidated::{ConsolidatedMember, ConsolidatedRequest, ConsolidationNote};
 pub use contributions::{CAPABILITIES, EXPORT, ISSUE, SIGN_OFF};
 pub use equity::{ChangesInEquity, EquityAccountMovement, EquityClosingTie};
 pub use issued::{EvidencePage, IssuedReport};
@@ -129,6 +131,7 @@ inventory::submit! {
             "finance/attachments", "finance/receivables", "finance/payables",
             "finance/reconciliation", "finance/einvoice", "finance/payroll",
             "finance/sst", "finance/fixed_assets", "finance/revaluation",
+            "finance/consolidation",
         ],
         migrations: &[
             ("finance-reports-001-issued", include_str!("../migrations/001-issued.sql")),
@@ -142,6 +145,7 @@ inventory::submit! {
             mutations: services.get("base/database.mutations")?,
             settings: services.get("base/settings.store")?,
             ledger: services.get(bilibi_finance_ledger::SERVICE)?,
+            consolidation: services.get(bilibi_finance_consolidation::SERVICE)?,
             artifacts: services.get("base/artifacts.store")?,
             sources: auditor_pack::Sources {
                 attachments: services.get(bilibi_finance_attachments::SERVICE)?,
@@ -161,6 +165,7 @@ inventory::submit! {
                 display: services.get("base/datetime.display")?,
                 locales: services.get("base/locale.locales")?,
                 directory: services.get(bilibi_finance_ledger::PEOPLE)?,
+                parties: services.get("base/tenancy.parties")?,
             }))))
         } }, Service { id: "finance/reports.section-pages", factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
@@ -169,6 +174,7 @@ inventory::submit! {
                 display: services.get("base/datetime.display")?,
                 locales: services.get("base/locale.locales")?,
                 directory: services.get(bilibi_finance_ledger::PEOPLE)?,
+                parties: services.get("base/tenancy.parties")?,
             }))))
         } }, Service { id: "finance/reports.control-pages", factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(controls::Pages {
@@ -313,6 +319,9 @@ pub enum Column {
         #[serde(rename = "budget_to", serialize_with = "as_text")]
         to: Date,
     },
+    /// One member company's column of a consolidated report: its own figures
+    /// for the report's member window (`Header::consolidation`).
+    Member { company_id: i64, adjustment: bool },
 }
 
 /// A calculated column of a comparative layout, naming the columns it uses
@@ -379,6 +388,10 @@ pub struct Header {
     /// columns came from a comparative layout. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comparative: Option<ComparativeNote>,
+    /// The group a consolidated report covers and the members behind its
+    /// columns. Absent for a single company's report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consolidation: Option<ConsolidationNote>,
 }
 
 /// The dimension view of a report: see [`Header::dimensions`].
@@ -399,6 +412,11 @@ pub struct Row {
     pub parent_id: Option<i64>,
     pub active: bool,
     pub amounts: Vec<Money>,
+    /// A consolidated report: each column's account in that column's own
+    /// company (absent when that company has no such account), so a member
+    /// cell drills into the right chart. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_accounts: Option<Vec<Option<i64>>>,
 }
 /// A configured section's rows and totals; `name` is `None` for the accounts
 /// no section covers, listed after the named sections.
@@ -510,6 +528,7 @@ pub struct Reports {
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     ledger: Arc<Ledger>,
+    consolidation: Arc<bilibi_finance_consolidation::Consolidation>,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
     sources: auditor_pack::Sources,
 }
@@ -538,6 +557,7 @@ impl Read {
             columns,
             dimensions: self.dimensions.clone(),
             comparative: None,
+            consolidation: None,
         }
     }
     /// One report's sections, each account's section and the unmatched codes.

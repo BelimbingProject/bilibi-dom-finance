@@ -48,6 +48,7 @@ impl Report {
             Self::Activity(_) => None,
         }
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render(
         &self,
         columns: &mut HashMap<String, ListColumns>,
@@ -56,6 +57,7 @@ impl Report {
         display: &DisplayContext,
         names: &People,
         framed: bool,
+        cross_company: Option<&str>,
     ) -> Result<Vec<Html>> {
         let mut parts = Vec::new();
         let unmatched = match self {
@@ -78,7 +80,15 @@ impl Report {
         }
         match self {
             Self::Overview(r) => parts.extend(overview(r, columns, list, query, display)?),
-            Self::Activity(r) => parts.extend(activity(r, columns, list, query, display, names)?),
+            Self::Activity(r) => parts.extend(activity(
+                r,
+                columns,
+                list,
+                query,
+                display,
+                names,
+                cross_company,
+            )?),
             Self::CashFlow(r) => parts.extend(render_cash_flow(r, columns, list, display, framed)?),
             Self::Equity(r) => {
                 parts.extend(render_changes_in_equity(r, columns, list, display, framed)?)
@@ -86,7 +96,7 @@ impl Report {
             Self::Profit(r) => {
                 let mut rows = Vec::new();
                 for g in &r.groups {
-                    group(&mut rows, "profit-and-loss", g, &r.header, framed)?;
+                    group(&mut rows, "profit-and-loss", g, &r.header, framed, query)?;
                 }
                 rows.push(total(
                     "profit-and-loss-net-income",
@@ -114,7 +124,7 @@ impl Report {
                 for g in &r.groups {
                     // Earnings are already included in the facade's equity total.
                     let mut grouped = Vec::new();
-                    group(&mut grouped, "balance-sheet", g, &r.header, framed)?;
+                    group(&mut grouped, "balance-sheet", g, &r.header, framed, query)?;
                     if g.account_type == AccountType::Equity {
                         let last = grouped.pop().expect("group total");
                         grouped.push(extra_optional(
@@ -173,6 +183,7 @@ impl Report {
                     &r.sections,
                     &r.header,
                     framed,
+                    query,
                 )?;
                 rows.push(total(
                     "cash-position-cash-total",
@@ -282,14 +293,21 @@ fn overview(
     ])
 }
 
-fn group(rows: &mut Vec<FlexRow>, id: &str, g: &Group, h: &Header, framed: bool) -> Result<()> {
+fn group(
+    rows: &mut Vec<FlexRow>,
+    id: &str,
+    g: &Group,
+    h: &Header,
+    framed: bool,
+    query: &HashMap<String, String>,
+) -> Result<()> {
     let key = g.account_type.as_str();
     rows.push(heading(
         &format!("{id}-{key}"),
         type_label(g.account_type),
         h.columns.len(),
     )?);
-    sections(rows, id, key, &g.sections, h, framed)?;
+    sections(rows, id, key, &g.sections, h, framed, query)?;
     rows.push(total(
         &format!("{id}-{key}-total"),
         &format!("Total {}", type_label(g.account_type).to_lowercase()),
@@ -305,6 +323,7 @@ fn sections(
     sections: &[Section],
     h: &Header,
     framed: bool,
+    query: &HashMap<String, String>,
 ) -> Result<()> {
     for (index, section) in sections.iter().enumerate() {
         if let Some(name) = &section.name {
@@ -331,9 +350,72 @@ fn sections(
                     );
                     continue;
                 }
+                if h.consolidation.as_ref().and_then(|note| note.group_total) == Some(i) {
+                    row = row.slot(
+                        &format!("v{i}"),
+                        text(&format!("{dom_id}-{i}"), &figure(h, i, *value), false)?,
+                    );
+                    continue;
+                }
+                if let Some((href, group)) = member_breakdown(h, &h.columns[i], i, query) {
+                    row = row.slot(
+                        &format!("v{i}"),
+                        render(RecordLink {
+                            workspace: framed,
+                            kind: "finance/consolidation",
+                            record_id: &group.to_string(),
+                            href: &href,
+                            class: "tabular-nums text-link hover:underline",
+                            body: text(
+                                &format!("{dom_id}-{i}"),
+                                &amount(*value, h.minor_units),
+                                false,
+                            )?,
+                        })?,
+                    );
+                    continue;
+                }
                 let mut q = HashMap::from([("through".into(), h.through_entry_number.to_string())]);
+                let mut account = Some(a.account_id);
                 match h.columns[i] {
                     Column::Calculated(_) | Column::Budget { .. } => {}
+                    Column::Member { company_id, .. } => {
+                        account = a
+                            .member_accounts
+                            .as_ref()
+                            .and_then(|ids| ids.get(i))
+                            .copied()
+                            .flatten();
+                        q.insert("company".into(), company_id.to_string());
+                        // Entry numbers count per company: the member's own pin,
+                        // never the arranging company's.
+                        match h
+                            .consolidation
+                            .as_ref()
+                            .and_then(|note| {
+                                note.members.iter().find(|m| m.company_id == company_id)
+                            })
+                            .and_then(|member| member.through_entry_number)
+                        {
+                            Some(through) => {
+                                q.insert("through".into(), through.to_string());
+                            }
+                            None => {
+                                q.remove("through");
+                            }
+                        }
+                        match h.consolidation.as_ref().and_then(|note| note.member_window) {
+                            Some(Column::Period { from, to }) => {
+                                q.insert("from".into(), from.to_string());
+                                q.insert("to".into(), to.to_string());
+                                q.insert("closing".into(), "excluded".into());
+                            }
+                            Some(Column::AsOf { as_of }) => {
+                                q.insert("to".into(), as_of.to_string());
+                            }
+                            _ => {}
+                        }
+                    }
                     Column::Period { from, to } => {
                         q.insert("from".into(), from.to_string());
                         q.insert("to".into(), to.to_string());
@@ -382,19 +464,23 @@ fn sections(
                         }
                     }
                 }
-                let link = render(RecordLink {
-                    workspace: framed,
-                    kind: "finance/ledger",
-                    record_id: &a.account_id.to_string(),
-                    href: &params::address(&format!("{PATH}/accounts/{}", a.account_id), &q),
-                    class: "tabular-nums text-link hover:underline",
-                    body: text(
-                        &format!("{dom_id}-{i}"),
-                        &amount(*value, h.minor_units),
-                        false,
-                    )?,
-                })?;
-                row = row.slot(&format!("v{i}"), link);
+                let body = text(
+                    &format!("{dom_id}-{i}"),
+                    &amount(*value, h.minor_units),
+                    false,
+                )?;
+                let cell = match account {
+                    Some(account) => render(RecordLink {
+                        workspace: framed,
+                        kind: "finance/ledger",
+                        record_id: &account.to_string(),
+                        href: &params::address(&format!("{PATH}/accounts/{account}"), &q),
+                        class: "tabular-nums text-link hover:underline",
+                        body,
+                    })?,
+                    None => body,
+                };
+                row = row.slot(&format!("v{i}"), cell);
             }
             rows.push(row);
         }
@@ -516,6 +602,7 @@ pub(super) fn statement(
         // A breakdown has a column per value and a comparative layout its own
         // column set, so each arrangement is its own.
         let own = h.comparative.is_some()
+            || h.consolidation.is_some()
             || h.dimensions
                 .as_ref()
                 .is_some_and(|note| !note.columns.is_empty());
@@ -528,7 +615,15 @@ pub(super) fn statement(
             format!("{id}:{cols}")
         });
         body.push(&table_keyed(
-            id, key, &labels, rows, title, None, columns, list,
+            id,
+            key,
+            &labels,
+            rows,
+            title,
+            None,
+            columns,
+            list,
+            h.consolidation.as_ref().and_then(|note| note.group_total),
         )?);
     }
     // The unframed FlexTable notch rises above its card. Keep the label
@@ -556,7 +651,7 @@ pub(super) fn table(
     columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
 ) -> Result<Html> {
-    table_keyed(id, None, labels, rows, caption, empty, columns, list)
+    table_keyed(id, None, labels, rows, caption, empty, columns, list, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -569,6 +664,7 @@ fn table_keyed(
     empty: Option<EmptyState>,
     columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
+    phone_group: Option<usize>,
 ) -> Result<Html> {
     // Different comparison widths have different columns; each keeps its own arrangement.
     let key = key_override.unwrap_or_else(|| {
@@ -609,7 +705,17 @@ fn table_keyed(
             c.short_label = label.clone();
         }
     }
+    // A phone card keeps the account and the group total: the members behind it
+    // are a table's job, not a card's.
+    let phone: Vec<String> = match phone_group {
+        Some(index) => vec![labels[0].0.clone(), labels[index + 1].0.clone()],
+        None => Vec::new(),
+    };
+    let phone: Vec<&str> = phone.iter().map(String::as_str).collect();
     let mut t = FlexTable::new(id, flex, rows).sorted(list.sort_by.as_deref(), list.sort_dir);
+    if !phone.is_empty() {
+        t = t.phone_columns(&phone);
+    }
     let event = format!("grid:{key}");
     t.event = &event;
     t.caption = caption;
@@ -654,7 +760,46 @@ pub(super) fn view_words(view: &bilibi_finance_ledger::ViewSummary) -> String {
     parts.join("; ")
 }
 
+fn member_breakdown(
+    h: &Header,
+    column: &Column,
+    index: usize,
+    query: &HashMap<String, String>,
+) -> Option<(String, i64)> {
+    let note = h.consolidation.as_ref()?;
+    if note.member_window.is_some() {
+        return None;
+    }
+    let window = match column {
+        Column::Period { from, to } => format!(
+            "{} to {}",
+            bilibi_finance_ledger::dates::display(*from),
+            bilibi_finance_ledger::dates::display(*to)
+        ),
+        Column::AsOf { as_of } => {
+            format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
+        }
+        _ => return None,
+    };
+    let label = h
+        .comparative
+        .as_ref()
+        .and_then(|note| note.labels.get(index))
+        .cloned()
+        .unwrap_or(window);
+    let mut q = query.clone();
+    q.remove("focus");
+    q.insert("view".into(), "consolidated".into());
+    q.insert("group".into(), note.group_id.to_string());
+    q.insert("report".into(), note.report.as_str().to_owned());
+    q.insert("members".into(), "1".into());
+    q.insert("focus".into(), label);
+    Some((params::address(PATH, &q), note.group_id))
+}
 fn column_label(c: &Column, h: &Header, display: &DisplayContext, index: usize) -> String {
+    if h.consolidation.as_ref().and_then(|note| note.group_total) == Some(index) {
+        return "Group total".into();
+    }
     if let Some(label) = h
         .comparative
         .as_ref()
@@ -686,6 +831,24 @@ fn column_label(c: &Column, h: &Header, display: &DisplayContext, index: usize) 
         ),
         Column::AsOf { as_of } => {
             format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
+        }
+        Column::Member {
+            company_id,
+            adjustment,
+        } => {
+            let name = h
+                .consolidation
+                .as_ref()
+                .and_then(|note| note.members.iter().find(|m| m.company_id == *company_id))
+                .map_or_else(
+                    || format!("Company {company_id}"),
+                    |m| m.company_name.clone(),
+                );
+            if *adjustment {
+                format!("{name} (adjustment)")
+            } else {
+                name
+            }
         }
         Column::Calculated(calculated) => calculated.label(),
         Column::Budget { from, to } => format!(

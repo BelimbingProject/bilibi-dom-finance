@@ -41,6 +41,10 @@ struct Sheet {
     percent: Vec<bool>,
     /// What the figures were narrowed to and split by, when they were.
     note: String,
+    /// Whether the CSV starts with the sheet's title.
+    csv_title: bool,
+    /// The download's name without its extension.
+    file_name: String,
 }
 impl Sheet {
     fn new(title: &str, h: &Header, display: &DisplayContext) -> Self {
@@ -52,6 +56,9 @@ impl Sheet {
             .collect();
         let split = h.dimensions.as_ref().is_some_and(|d| !d.columns.is_empty());
         headers.extend(h.columns.iter().enumerate().map(|(index, c)| {
+            if h.consolidation.as_ref().and_then(|note| note.group_total) == Some(index) {
+                return "Group total".to_owned();
+            }
             if let Some(label) = h
                 .comparative
                 .as_ref()
@@ -79,6 +86,24 @@ impl Sheet {
                 Column::AsOf { as_of } => {
                     format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
                 }
+                Column::Member {
+                    company_id,
+                    adjustment,
+                } => {
+                    let name = h
+                        .consolidation
+                        .as_ref()
+                        .and_then(|note| note.members.iter().find(|m| m.company_id == *company_id))
+                        .map_or_else(
+                            || format!("Company {company_id}"),
+                            |m| m.company_name.clone(),
+                        );
+                    if *adjustment {
+                        format!("{name} (adjustment)")
+                    } else {
+                        name
+                    }
+                }
                 Column::Calculated(calculated) => calculated.label(),
                 Column::Budget { from, to } => format!(
                     "Budget {} – {}",
@@ -100,6 +125,8 @@ impl Sheet {
                 .map(crate::web::narrowing_text)
                 .map(|text| format!("Dimensions — {text}"))
                 .unwrap_or_default(),
+            csv_title: false,
+            file_name: "report".into(),
         }
     }
     fn line(&mut self, name: &str, values: &[Money], h: &Header) {
@@ -212,6 +239,7 @@ impl Sheet {
             format!("\"{}\"", text.replace('"', "\"\""))
         }
         let note = (!self.note.is_empty()).then(|| vec![self.note.clone()]);
+        let title = self.csv_title.then(|| vec![self.title.clone()]);
         let write_row = |(row, all_textual): (&Vec<String>, bool)| {
             row.iter()
                 .enumerate()
@@ -220,12 +248,18 @@ impl Sheet {
                 .join(",")
                 + "\r\n"
         };
-        std::iter::once((&self.headers, true))
-            .chain(self.rows.iter().map(|row| (row, false)))
-            .chain(note.iter().map(|row| (row, true)))
-            .map(write_row)
-            .collect::<String>()
-            .into_bytes()
+        let mut csv = String::new();
+        if let Some(row) = &title {
+            csv.push_str(&write_row((row, true)));
+        }
+        csv.push_str(&write_row((&self.headers, true)));
+        for row in &self.rows {
+            csv.push_str(&write_row((row, false)));
+        }
+        if let Some(row) = &note {
+            csv.push_str(&write_row((row, true)));
+        }
+        csv.into_bytes()
     }
 }
 fn type_label(kind: bilibi_finance_ledger::AccountType) -> &'static str {
@@ -290,6 +324,71 @@ fn download_error(error: crate::ReportsError) -> Error {
     }
 }
 
+/// One comparative or consolidated statement as a sheet: every column the
+/// report has, headings included.
+fn statement_sheet(
+    title: &str,
+    statement: crate::ComparativeStatement,
+    display: &DisplayContext,
+) -> Sheet {
+    let (kind, header) = match &statement {
+        crate::ComparativeStatement::Profit(r) => ("Profit and loss", &r.header),
+        crate::ComparativeStatement::Balance(r) => ("Balance sheet", &r.header),
+    };
+    let mut sheet = Sheet::new(&format!("{kind} · {title}"), header, display);
+    match statement {
+        crate::ComparativeStatement::Profit(r) => {
+            sheet.groups(&r.groups, &r.header);
+            sheet.line("Net income", &r.net_income, &r.header);
+        }
+        crate::ComparativeStatement::Balance(r) => {
+            for group in &r.groups {
+                sheet.sections(&group.sections, &r.header);
+                if group.account_type == bilibi_finance_ledger::AccountType::Equity {
+                    sheet.line_optional(
+                        "Current year earnings",
+                        &r.current_year_earnings,
+                        &r.header,
+                    );
+                    sheet.line_optional(
+                        "Earlier years' earnings, not yet closed",
+                        &r.earlier_years_earnings,
+                        &r.header,
+                    );
+                }
+                sheet.line(
+                    &format!("Total {}", type_label(group.account_type)),
+                    &group.totals,
+                    &r.header,
+                );
+            }
+            sheet.line(
+                "Total liabilities and equity",
+                &r.total_liabilities_and_equity,
+                &r.header,
+            );
+        }
+    }
+    sheet
+}
+
+fn slug(text: &str) -> String {
+    let mut slug = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            slug.extend(ch.to_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        "report".into()
+    } else {
+        slug.into()
+    }
+}
+
 impl Downloads {
     /// The trial balance as of `to`, narrowed and split by dimension as the
     /// address says, at the page's entry cutoff.
@@ -351,6 +450,8 @@ impl Downloads {
             } else {
                 format!("Dimensions — {}", crate::web::narrowing_text(&note))
             },
+            csv_title: false,
+            file_name: "report".into(),
         };
         let both = |sheet: &mut Sheet, name: String, cells: Vec<Money>| {
             sheet.rows.push(
@@ -476,6 +577,97 @@ impl Downloads {
         Ok(sheet)
     }
 
+    /// The consolidated profit and loss or balance sheet of the address's
+    /// group: its member columns, or the layout's group columns.
+    #[allow(clippy::too_many_arguments)]
+    async fn consolidated_sheet(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        query: &HashMap<String, String>,
+        company: i64,
+        display: &DisplayContext,
+        period: Period,
+    ) -> Result<Sheet, Error> {
+        let group = query
+            .get("group")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+            .ok_or(Error::Invalid)?;
+        let report = query
+            .get("report")
+            .and_then(|text| crate::ComparativeKind::parse(text))
+            .unwrap_or(crate::ComparativeKind::ProfitAndLoss);
+        let members =
+            query.get("members").is_some_and(|v| v == "1") || query.get("columns").is_none();
+        let (columns, layout) = if members {
+            (Vec::new(), None)
+        } else {
+            let layouts = self
+                .reports
+                .saved_layouts(db, scope, company)
+                .await
+                .map_err(download_error)?;
+            let token = query.get("columns").map(String::as_str).unwrap_or("");
+            if crate::comparatives::is_layout(&layouts, report, token) {
+                let layout = crate::comparatives::resolve_layout(&layouts, report, token);
+                (layout.columns.clone(), Some(layout.name.clone()))
+            } else {
+                (Vec::new(), None)
+            }
+        };
+        let member_window = columns.is_empty().then_some(match report {
+            crate::ComparativeKind::ProfitAndLoss => crate::Column::Period {
+                from: period.from,
+                to: period.to,
+            },
+            crate::ComparativeKind::BalanceSheet => crate::Column::AsOf { as_of: period.to },
+        });
+        let request = crate::ConsolidatedRequest {
+            group_id: group,
+            company_id: company,
+            report,
+            anchor: period.to,
+            columns,
+            layout,
+            member_window,
+        };
+        let statement = self
+            .reports
+            .consolidated(db, scope, &request)
+            .await
+            .map_err(download_error)?;
+        let note = match &statement {
+            crate::ComparativeStatement::Profit(report) => report.header.consolidation.as_ref(),
+            crate::ComparativeStatement::Balance(report) => report.header.consolidation.as_ref(),
+        };
+        let title = match note {
+            Some(note) => match note.member_window {
+                Some(crate::Column::Period { from, to }) => format!(
+                    "{} · Members · {} to {}",
+                    note.group_name,
+                    bilibi_finance_ledger::dates::display(from),
+                    bilibi_finance_ledger::dates::display(to)
+                ),
+                Some(crate::Column::AsOf { as_of }) => format!(
+                    "{} · Members · As of {}",
+                    note.group_name,
+                    bilibi_finance_ledger::dates::display(as_of)
+                ),
+                _ => format!(
+                    "{} · {}",
+                    note.group_name,
+                    note.layout.as_deref().unwrap_or("Group total")
+                ),
+            },
+            None => "Group".to_owned(),
+        };
+        let mut sheet = statement_sheet(&title, statement, display);
+        sheet.csv_title = true;
+        sheet.file_name = slug(&sheet.title);
+        Ok(sheet)
+    }
+
     async fn sheet(
         &self,
         db: &Db,
@@ -523,6 +715,11 @@ impl Downloads {
         if view == "comparatives" {
             return self
                 .comparative_sheet(db, scope, query, company, &display, period.to)
+                .await;
+        }
+        if view == "consolidated" {
+            return self
+                .consolidated_sheet(db, scope, query, company, &display, period)
                 .await;
         }
         match view {
@@ -863,7 +1060,11 @@ impl Download<Scope, Error> for Downloads {
             }
             let sheet = self.sheet(request.db, request.scope, request.query).await?;
             match request.query.get("format").map(String::as_str) {
-                Some("csv") => Ok(FileBody::attachment(sheet.csv(), "text/csv", "report.csv")),
+                Some("csv") => Ok(FileBody::attachment(
+                    sheet.csv(),
+                    "text/csv",
+                    &format!("{}.csv", sheet.file_name),
+                )),
                 Some("pdf" | "save") => {
                     let html = sheet.render().map_err(|_| Error::Internal)?;
                     let owner = Printable { html };
@@ -893,13 +1094,13 @@ impl Download<Scope, Error> for Downloads {
                         Ok(FileBody::attachment(
                             file.bytes,
                             "application/pdf",
-                            "report.pdf",
+                            &format!("{}.pdf", sheet.file_name),
                         ))
                     } else {
                         Ok(FileBody::inline(
                             file.bytes,
                             "application/pdf",
-                            "report.pdf",
+                            &format!("{}.pdf", sheet.file_name),
                         ))
                     }
                 }
