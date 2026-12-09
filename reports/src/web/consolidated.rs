@@ -15,8 +15,8 @@ use crate::{
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    params, Alert, Button, Choice, EmptyState, FilterToolbar, Html, StatusKind, Tab, Tabs,
-    ToolbarControl,
+    params, Alert, Badge, BadgeKind, Button, Choice, EmptyState, FilterToolbar, Html, StatusKind,
+    Tab, Tabs, ToolbarControl,
 };
 use jiff::civil::Date;
 use serde_json::{json, Value};
@@ -41,8 +41,8 @@ pub(super) struct View {
     pub layouts: Vec<ComparativeLayout>,
     /// `members` or a `pattern:`/`saved:` layout token.
     pub token: String,
-    /// The window a member view was drilled to, from a group column.
-    pub member_window: Option<Column>,
+    /// The column a member view was drilled from, named by its chip.
+    pub focus: Option<String>,
 }
 
 fn page_error(error: crate::ReportsError) -> Error {
@@ -115,17 +115,6 @@ impl View {
         } else {
             MEMBERS.to_owned()
         };
-        let member_window = match report {
-            ComparativeKind::ProfitAndLoss => query
-                .get("member_from")
-                .and_then(|text| text.parse().ok())
-                .zip(query.get("member_to").and_then(|text| text.parse().ok()))
-                .map(|(from, to)| Column::Period { from, to }),
-            ComparativeKind::BalanceSheet => query
-                .get("member_to")
-                .and_then(|text| text.parse().ok())
-                .map(|as_of| Column::AsOf { as_of }),
-        };
         Ok(Self {
             report,
             groups,
@@ -133,7 +122,10 @@ impl View {
             group,
             layouts,
             token,
-            member_window,
+            focus: query
+                .get("focus")
+                .filter(|focus| !focus.is_empty())
+                .cloned(),
         })
     }
 
@@ -144,21 +136,25 @@ impl View {
 
     /// The consolidated read the controls ask for, anchored on the period's
     /// end date.
-    pub(super) fn request(&self, company: i64, anchor: Date) -> ConsolidatedRequest {
+    pub(super) fn request(&self, company: i64, from: Date, to: Date) -> ConsolidatedRequest {
         let (columns, layout) = if self.members() {
             (Vec::new(), None)
         } else {
             let layout = resolve_layout(&self.layouts, self.report, &self.token);
             (layout.columns, Some(layout.name))
         };
+        let member_window = self.members().then(|| match self.report {
+            ComparativeKind::ProfitAndLoss => Column::Period { from, to },
+            ComparativeKind::BalanceSheet => Column::AsOf { as_of: to },
+        });
         ConsolidatedRequest {
             group_id: self.group.unwrap_or_default(),
             company_id: company,
             report: self.report,
-            anchor,
+            anchor: to,
             columns,
             layout,
-            member_window: self.member_window,
+            member_window,
         }
     }
 
@@ -170,8 +166,7 @@ impl View {
         ] {
             let mut query = query.clone();
             query.insert("report".into(), kind.as_str().into());
-            query.remove("member_from");
-            query.remove("member_to");
+            query.remove("focus");
             addresses.push(params::address(PATH, &query));
         }
         render(Tabs {
@@ -248,6 +243,28 @@ impl View {
         );
         toolbar.event = "consolidated_columns";
         render(toolbar)
+    }
+
+    /// The chip naming the column a member view was drilled from, with the
+    /// action that returns to the group columns.
+    pub(super) fn focus(&self) -> Result<Option<Html>> {
+        let Some(focus) = &self.focus else {
+            return Ok(None);
+        };
+        let mut chip = render(Badge {
+            kind: BadgeKind::Neutral,
+            dot: false,
+            class: "mr-2",
+            body: Html::text(&format!("Focused on {focus}")),
+        })?;
+        chip.push(&render(Button {
+            id: "clear-member-focus",
+            event: "clear_member_focus",
+            button_type: "button",
+            body: Html::text("Clear"),
+            ..Button::default()
+        })?);
+        Ok(Some(chip))
     }
 
     /// The empty state when the tenant has no group yet (or none is readable).
@@ -365,7 +382,7 @@ impl super::State {
         let view = View::read(db, &self.pages, scope, company, &self.query)
             .await
             .map_err(report_error)?;
-        let request = view.request(company, self.filter.period.to);
+        let request = view.request(company, self.filter.period.from, self.filter.period.to);
         let loaded = if view.group.is_some() {
             self.pages.reports.consolidated(db, scope, &request).await
         } else {
@@ -392,8 +409,7 @@ impl super::State {
                     self.query.insert("group".into(), group.clone());
                 }
                 if let Some(columns) = values.get("filters[columns]") {
-                    self.query.remove("member_from");
-                    self.query.remove("member_to");
+                    self.query.remove("focus");
                     if columns == MEMBERS {
                         self.query.insert("members".into(), "1".into());
                         self.query.remove("columns");
@@ -402,6 +418,12 @@ impl super::State {
                         self.query.remove("members");
                     }
                 }
+                self.canonicalize();
+                self.load(db, scope).await?;
+            }
+            "clear_member_focus" => {
+                self.query.remove("focus");
+                self.query.remove("members");
                 self.canonicalize();
                 self.load(db, scope).await?;
             }

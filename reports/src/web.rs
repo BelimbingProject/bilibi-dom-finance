@@ -244,14 +244,7 @@ impl State {
                     }
                 }
             } else if self.view() == "consolidated" {
-                for key in [
-                    "report",
-                    "group",
-                    "columns",
-                    "members",
-                    "member_from",
-                    "member_to",
-                ] {
+                for key in ["report", "group", "columns", "members", "focus"] {
                     if let Some(value) = self.query.get(key) {
                         query.insert(key.into(), value.clone());
                     }
@@ -491,6 +484,9 @@ impl State {
             Some(Outcome::Applied(period)) => {
                 self.auditor_pack = None;
                 self.filter.set(period, &self.clock);
+                if self.view() == "consolidated" {
+                    self.query.remove("focus");
+                }
                 self.canonicalize();
                 return self.load(db, scope).await;
             }
@@ -609,6 +605,9 @@ impl State {
                 if let Some(view) = &self.consolidated {
                     after.push(view.tabs(&self.query)?);
                     after.push(view.toolbar()?);
+                    if let Some(focus) = view.focus()? {
+                        after.push(focus);
+                    }
                     if let Some(empty) = view.empty()? {
                         after.push(empty);
                         after.push(consolidated::go_to_groups()?);
@@ -706,14 +705,7 @@ impl State {
             }
         }
         if !matches!(view, "comparatives" | "consolidated") {
-            for key in [
-                "report",
-                "columns",
-                "group",
-                "members",
-                "member_from",
-                "member_to",
-            ] {
+            for key in ["report", "columns", "group", "members", "focus"] {
                 query.remove(key);
             }
         }

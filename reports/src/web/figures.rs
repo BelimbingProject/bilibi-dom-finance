@@ -96,7 +96,7 @@ impl Report {
             Self::Profit(r) => {
                 let mut rows = Vec::new();
                 for g in &r.groups {
-                    group(&mut rows, "profit-and-loss", g, &r.header, framed)?;
+                    group(&mut rows, "profit-and-loss", g, &r.header, framed, query)?;
                 }
                 rows.push(total(
                     "profit-and-loss-net-income",
@@ -124,7 +124,7 @@ impl Report {
                 for g in &r.groups {
                     // Earnings are already included in the facade's equity total.
                     let mut grouped = Vec::new();
-                    group(&mut grouped, "balance-sheet", g, &r.header, framed)?;
+                    group(&mut grouped, "balance-sheet", g, &r.header, framed, query)?;
                     if g.account_type == AccountType::Equity {
                         let last = grouped.pop().expect("group total");
                         grouped.push(extra_optional(
@@ -183,6 +183,7 @@ impl Report {
                     &r.sections,
                     &r.header,
                     framed,
+                    query,
                 )?;
                 rows.push(total(
                     "cash-position-cash-total",
@@ -292,14 +293,21 @@ fn overview(
     ])
 }
 
-fn group(rows: &mut Vec<FlexRow>, id: &str, g: &Group, h: &Header, framed: bool) -> Result<()> {
+fn group(
+    rows: &mut Vec<FlexRow>,
+    id: &str,
+    g: &Group,
+    h: &Header,
+    framed: bool,
+    query: &HashMap<String, String>,
+) -> Result<()> {
     let key = g.account_type.as_str();
     rows.push(heading(
         &format!("{id}-{key}"),
         type_label(g.account_type),
         h.columns.len(),
     )?);
-    sections(rows, id, key, &g.sections, h, framed)?;
+    sections(rows, id, key, &g.sections, h, framed, query)?;
     rows.push(total(
         &format!("{id}-{key}-total"),
         &format!("Total {}", type_label(g.account_type).to_lowercase()),
@@ -315,6 +323,7 @@ fn sections(
     sections: &[Section],
     h: &Header,
     framed: bool,
+    query: &HashMap<String, String>,
 ) -> Result<()> {
     for (index, section) in sections.iter().enumerate() {
         if let Some(name) = &section.name {
@@ -348,7 +357,7 @@ fn sections(
                     );
                     continue;
                 }
-                if let Some((href, group)) = member_breakdown(h, &h.columns[i]) {
+                if let Some((href, group)) = member_breakdown(h, &h.columns[i], i, query) {
                     row = row.slot(
                         &format!("v{i}"),
                         render(RecordLink {
@@ -751,27 +760,40 @@ pub(super) fn view_words(view: &bilibi_finance_ledger::ViewSummary) -> String {
     parts.join("; ")
 }
 
-fn member_breakdown(h: &Header, column: &Column) -> Option<(String, i64)> {
+fn member_breakdown(
+    h: &Header,
+    column: &Column,
+    index: usize,
+    query: &HashMap<String, String>,
+) -> Option<(String, i64)> {
     let note = h.consolidation.as_ref()?;
     if note.member_window.is_some() {
         return None;
     }
-    let mut q = HashMap::from([
-        ("view".to_owned(), "consolidated".to_owned()),
-        ("group".to_owned(), note.group_id.to_string()),
-        ("report".to_owned(), note.report.as_str().to_owned()),
-        ("members".to_owned(), "1".to_owned()),
-    ]);
-    match column {
-        Column::Period { from, to } => {
-            q.insert("member_from".into(), from.to_string());
-            q.insert("member_to".into(), to.to_string());
-        }
+    let window = match column {
+        Column::Period { from, to } => format!(
+            "{} to {}",
+            bilibi_finance_ledger::dates::display(*from),
+            bilibi_finance_ledger::dates::display(*to)
+        ),
         Column::AsOf { as_of } => {
-            q.insert("member_to".into(), as_of.to_string());
+            format!("As of {}", bilibi_finance_ledger::dates::display(*as_of))
         }
         _ => return None,
-    }
+    };
+    let label = h
+        .comparative
+        .as_ref()
+        .and_then(|note| note.labels.get(index))
+        .cloned()
+        .unwrap_or(window);
+    let mut q = query.clone();
+    q.remove("focus");
+    q.insert("view".into(), "consolidated".into());
+    q.insert("group".into(), note.group_id.to_string());
+    q.insert("report".into(), note.report.as_str().to_owned());
+    q.insert("members".into(), "1".into());
+    q.insert("focus".into(), label);
     Some((params::address(PATH, &q), note.group_id))
 }
 fn column_label(c: &Column, h: &Header, display: &DisplayContext, index: usize) -> String {

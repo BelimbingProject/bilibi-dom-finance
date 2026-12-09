@@ -587,7 +587,7 @@ impl Downloads {
         query: &HashMap<String, String>,
         company: i64,
         display: &DisplayContext,
-        anchor: jiff::civil::Date,
+        period: Period,
     ) -> Result<Sheet, Error> {
         let group = query
             .get("group")
@@ -600,17 +600,6 @@ impl Downloads {
             .unwrap_or(crate::ComparativeKind::ProfitAndLoss);
         let members =
             query.get("members").is_some_and(|v| v == "1") || query.get("columns").is_none();
-        let member_from = query.get("member_from").and_then(|s| s.parse().ok());
-        let member_to = query.get("member_to").and_then(|s| s.parse().ok());
-        let member_window = match (report, member_from, member_to) {
-            (crate::ComparativeKind::ProfitAndLoss, Some(from), Some(to)) => {
-                Some(crate::Column::Period { from, to })
-            }
-            (crate::ComparativeKind::BalanceSheet, _, Some(as_of)) => {
-                Some(crate::Column::AsOf { as_of })
-            }
-            _ => None,
-        };
         let (columns, layout) = if members {
             (Vec::new(), None)
         } else {
@@ -627,11 +616,18 @@ impl Downloads {
                 (Vec::new(), None)
             }
         };
+        let member_window = columns.is_empty().then(|| match report {
+            crate::ComparativeKind::ProfitAndLoss => crate::Column::Period {
+                from: period.from,
+                to: period.to,
+            },
+            crate::ComparativeKind::BalanceSheet => crate::Column::AsOf { as_of: period.to },
+        });
         let request = crate::ConsolidatedRequest {
             group_id: group,
             company_id: company,
             report,
-            anchor,
+            anchor: period.to,
             columns,
             layout,
             member_window,
@@ -723,7 +719,7 @@ impl Downloads {
         }
         if view == "consolidated" {
             return self
-                .consolidated_sheet(db, scope, query, company, &display, period.to)
+                .consolidated_sheet(db, scope, query, company, &display, period)
                 .await;
         }
         match view {
