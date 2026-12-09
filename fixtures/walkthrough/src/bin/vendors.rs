@@ -6,7 +6,8 @@ use bilibi_finance_payables::{
     AgingQuery, AllocationInput, DocumentLineInput, NewDocument, NewPayment, Payables,
     PayablesError, Settings, SettingsInput, VendorInput,
 };
-use bilibi_finance_walkthrough_fixture::{install, sign_in, vendors::vendor};
+use bilibi_finance_walkthrough_fixture::{embeds, install, sign_in, vendors::vendor};
+use bilibi_ui::page::PageService;
 use jiff::civil::date;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -318,6 +319,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
     assert_eq!(requested.vendor_id, Some(id));
+    // Embed slots: the payment page mounts a header panel and one below for
+    // the manager, and only the below one for a viewer without the write.
+    let pages = services.get::<PageService<bilibi_tenancy::Scope, Error>>(
+        "finance/payables.pages",
+    )?;
+    let manager_panels = embeds::mounted_panels(db, &pages, &manager, requested.id).await?;
+    let viewer_panels = embeds::mounted_panels(db, &pages, &viewer, requested.id).await?;
+    let named = |panels: &[bilibi_ui::page::PanelSpec], embed: &str| {
+        panels.iter().find(|panel| panel.embed == embed).cloned()
+    };
+    let header =
+        named(&manager_panels, embeds::HEADER_EMBED).expect("the manager sees the header panel");
+    let footer =
+        named(&manager_panels, embeds::FOOTER_EMBED).expect("the manager sees the footer panel");
+    assert!(
+        named(&viewer_panels, embeds::HEADER_EMBED).is_none(),
+        "a viewer without the capability sees no header panel"
+    );
+    assert!(
+        named(&viewer_panels, embeds::FOOTER_EMBED).is_some(),
+        "a signed-in viewer sees the footer panel"
+    );
+    for panel in [&header, &footer] {
+        let html = embeds::mount_panel(db, services, &manager, panel).await?;
+        assert!(html.contains(&format!("id=\"{}\"", panel.id)), "{html}");
+    }
+    println!("embeds: the payment page mounts its header and footer panel for the manager, only the footer for a viewer, and both render");
     refused(
         p.submit_payment(
             db,

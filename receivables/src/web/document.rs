@@ -28,8 +28,6 @@ use bilibi_ui::{params, CommitStates, CommitStatus, ListColumns, StatusKind};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub(super) const HEADER_ACTION_SLOT: &str = "record.receivables_document.actions";
-
 pub(super) struct Mailing {
     pub values: HashMap<String, String>,
     pub errors: Errors,
@@ -290,18 +288,13 @@ impl Document {
         self.can_contra = false;
         let Some(d) = &self.record else { return Ok(()) };
         if !historical {
-            self.panels = resolve_panels(
-                db,
-                scope,
-                &self.available_panels,
-                &[
-                    ("id", d.id.to_string()),
-                    ("kind", d.kind.clone()),
-                    ("status", d.status.clone()),
-                    ("opening", d.opening.is_some().to_string()),
-                ],
-            )
-            .await?;
+            let fields = [
+                ("id", d.id.to_string()),
+                ("kind", d.kind.clone()),
+                ("status", d.status.clone()),
+                ("opening", d.opening.is_some().to_string()),
+            ];
+            self.panels = resolve_panels(db, scope, &self.available_panels, &fields).await?;
         }
         if !historical {
             self.credit_actions

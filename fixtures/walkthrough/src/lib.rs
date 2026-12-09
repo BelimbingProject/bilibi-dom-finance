@@ -28,6 +28,7 @@ use jiff::civil::{date, Date};
 pub mod attachments;
 pub mod charts;
 pub mod controls;
+pub mod embeds;
 pub mod matching;
 pub mod multi_currency_payables;
 pub mod payables;

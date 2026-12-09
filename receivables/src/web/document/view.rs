@@ -8,8 +8,10 @@ use super::{
     super::{
         account_html, documents::reference, format as f, fx, render, CUSTOMERS, INVOICES, RECEIPTS,
     },
-    Document, HEADER_ACTION_SLOT,
+    Document,
 };
+
+pub(super) const HEADER_ACTION_SLOT: &str = "record.receivables_document.actions";
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::{
