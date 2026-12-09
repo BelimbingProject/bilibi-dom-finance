@@ -321,6 +321,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(requested.vendor_id, Some(id));
     // Embed slots: the payment page mounts a header panel and one below for
     // the manager, and only the below one for a viewer without the write.
+    let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
+    grants
+        .set_direct(
+            db,
+            &manager,
+            viewer.user(),
+            bilibi_finance_payables::VIEW,
+            Some(bilibi_authz::grants::Direct::Allow(bilibi_authz::Reach::All)),
+        )
+        .await?;
     let pages = services.get::<PageService<bilibi_tenancy::Scope, Error>>(
         "finance/payables.pages",
     )?;
