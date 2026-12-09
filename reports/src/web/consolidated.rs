@@ -15,8 +15,8 @@ use crate::{
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    params, Alert, Badge, BadgeKind, Button, Choice, EmptyState, FilterToolbar, Html, StatusKind,
-    Tab, Tabs, ToolbarControl,
+    params, Alert, Badge, BadgeKind, Button, Choice, Cluster, EmptyState, FilterToolbar, Html,
+    StatusKind, Tab, Tabs, ToolbarControl,
 };
 use jiff::civil::Date;
 use serde_json::{json, Value};
@@ -255,20 +255,22 @@ impl View {
         let Some(focus) = &self.focus else {
             return Ok(None);
         };
-        let mut chip = render(Badge {
+        let chip = render(Badge {
             kind: BadgeKind::Neutral,
             dot: false,
-            class: "mr-2",
+            class: "",
             body: Html::text(&format!("Focused on {focus}")),
         })?;
-        chip.push(&render(Button {
+        let clear = render(Button {
             id: "clear-member-focus",
             event: "clear_member_focus",
             button_type: "button",
             body: Html::text("Clear"),
             ..Button::default()
-        })?);
-        Ok(Some(chip))
+        })?;
+        Ok(Some(render(Cluster {
+            parts: vec![chip, clear],
+        })?))
     }
 
     /// The one-line note on what live updates cover in this view.
