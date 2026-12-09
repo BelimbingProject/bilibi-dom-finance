@@ -377,19 +377,19 @@ pub fn header_panels(panels: &[MountedPanel], header: &str) -> Result<Html> {
     Ok(html)
 }
 
-/// The stack of the other panels, after `parts` (the page's sections), so the
-/// gap above the first panel is the shared section gap. Empty when none.
-pub fn bottom_panels(panels: &[MountedPanel], header: &str, parts: &[Html]) -> Result<Html> {
+/// `sections` followed by the other panels in one stack, so the gap above the
+/// first panel is the shared section gap. `sections` unchanged when none.
+pub fn bottom_panels(panels: &[MountedPanel], header: &str, sections: Html) -> Result<Html> {
     let ids: Vec<&str> = panels
         .iter()
         .filter(|panel| panel.slot != header)
         .map(|panel| panel.spec.id.as_str())
         .collect();
     if ids.is_empty() {
-        return Ok(Html::EMPTY);
+        return Ok(sections);
     }
     Html::render(&LivePanelStack {
-        parts,
+        parts: std::slice::from_ref(&sections),
         panel_ids: &ids,
     })
     .map_err(|_| Error::Internal)

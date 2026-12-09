@@ -148,12 +148,7 @@ impl Document {
         if !self.balance_pins.is_object() {
             summary.push(&attachments_slot()?);
         }
-        let stack = bottom_panels(
-            &self.panels,
-            HEADER_ACTION_SLOT,
-            std::slice::from_ref(&document),
-        )?;
-        document.push(&stack);
+        let document = bottom_panels(&self.panels, HEADER_ACTION_SLOT, document)?;
         body.push(&DocumentLayout::render(
             "receivables-invoice-layout",
             document,

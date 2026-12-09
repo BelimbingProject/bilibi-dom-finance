@@ -479,13 +479,11 @@ impl Request {
                 ))
             })
             .transpose()?;
-        let mut sections = render(Sections { facts, allocations })?;
-        let stack = bottom_panels(
+        let sections = bottom_panels(
             &self.panels,
             HEADER_ACTION_SLOT,
-            std::slice::from_ref(&sections),
+            render(Sections { facts, allocations })?,
         )?;
-        sections.push(&stack);
         let title = format!("Payment #{}", r.request_number);
         let mut parts = Html::EMPTY;
         if self.awaits_someone_else {

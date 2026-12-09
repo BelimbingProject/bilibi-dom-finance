@@ -360,6 +360,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (html, page_panels) = embeds::mounted_panels(db, &pages, &manager, requested.id).await?;
     assert!(page_panels.iter().any(|panel| panel.id == header.spec.id));
     assert!(page_panels.iter().any(|panel| panel.id == footer.spec.id));
+    for section in ["payables-payment-request", "payables-payment-bills"] {
+        assert_eq!(
+            html.matches(&format!("id=\"{section}\"")).count(),
+            1,
+            "{html}"
+        );
+    }
     for panel in [&header, &footer] {
         assert!(
             html.contains(&format!("id=\"{}-slot\"", panel.spec.id)),

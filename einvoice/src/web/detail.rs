@@ -619,7 +619,8 @@ impl Detail {
                 panels: &self.panels,
             }
             .render()?;
-            view.bottom_panels = bottom_panels(&self.panels, panels::HEADER_ACTION_SLOT, &[])?;
+            view.bottom_panels =
+                bottom_panels(&self.panels, panels::HEADER_ACTION_SLOT, Html::EMPTY)?;
             let at = |element, at: Option<jiff::Timestamp>| -> Result<Html> {
                 at.map_or(Ok(Html::text("—")), |at| {
                     render(Time {
