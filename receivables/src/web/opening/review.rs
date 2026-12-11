@@ -1,7 +1,7 @@
 //! Opening AR import preview/review modal and classification helpers.
 use super::{render, Opening, Review, STAGE};
 use crate::web::{format as f, fx};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{MinorUnits, Money};
 use bilibi_ui::{
     Alert, Button, ButtonVariant, Cell, FlexRow, FlexTable, Html, Modal, ModalWidth, StatusKind,
