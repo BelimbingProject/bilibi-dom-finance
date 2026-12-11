@@ -38,12 +38,7 @@ fn format_dimensions(dims: &Value, untagged_label: &str) -> String {
 }
 
 impl Opening {
-    pub(super) async fn render_review(
-        &mut self,
-        db: &mut Db,
-        context: &Value,
-        review: &Review,
-    ) -> Result<Html> {
+    pub(super) async fn render_review(&mut self, context: &Value, review: &Review) -> Result<Html> {
         let facts = &review.facts;
         let units = facts["minor_units"]
             .as_i64()

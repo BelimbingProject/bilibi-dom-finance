@@ -58,7 +58,6 @@ inventory::submit! { Module {
 
     }); opening_operations::bind(assets.clone())?; operations::bind(assets.clone())?; Ok(assets) } }, Service { id: web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
-        plans: s.get("base/agent_api.plans")?,
         display: s.get("base/datetime.display")?,
         locales: s.get("base/locale.locales")?,
         directory: s.get("base/principal_directory.directory")?,

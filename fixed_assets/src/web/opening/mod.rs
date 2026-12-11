@@ -467,7 +467,7 @@ impl Opening {
             page.push(&render(Actions { buttons })?);
         }
         if let Some(review) = self.review.take() {
-            let rendered = self.render_review(db, &context, &review).await;
+            let rendered = self.render_review(&context, &review).await;
             self.review = Some(review);
             page = rendered?;
         } else {
