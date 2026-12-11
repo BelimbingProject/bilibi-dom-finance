@@ -1,7 +1,7 @@
 //! Opening AR import preview/review modal and classification helpers.
 use super::{render, Opening, Review, STAGE};
 use crate::web::{format as f, fx};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{MinorUnits, Money};
 use bilibi_ui::{
     Alert, Button, ButtonVariant, Cell, FlexRow, FlexTable, Html, Modal, ModalWidth, StatusKind,
@@ -69,12 +69,7 @@ pub(super) fn retained_classifications(
 }
 
 impl Opening {
-    pub(super) async fn review_modal(
-        &self,
-        db: &mut Db,
-        context: &Value,
-        review: &Review,
-    ) -> Result<Html> {
+    pub(super) async fn review_modal(&self, context: &Value, review: &Review) -> Result<Html> {
         let facts = &review.facts;
         let book_currency = facts["currency_code"]
             .as_str()
@@ -165,13 +160,7 @@ impl Opening {
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
-        let mut body = self
-            .pages
-            .plans
-            .instance(db)
-            .await?
-            .banner("conversion-instance", "")
-            .map_err(|_| Error::Internal)?;
+        let mut body = Html::EMPTY;
         body.push(&render(Alert {
             id: "conversion-review-context",
             body: Html::text(&format!(

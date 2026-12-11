@@ -132,17 +132,12 @@ impl OpeningMatch {
             ..Card::default()
         })
     }
-    pub(super) async fn modal(&self, db: &bilibi_database::Db, pages: &Pages) -> Result<Html> {
+    pub(super) async fn modal(&self) -> Result<Html> {
         let Some(review) = &self.review else {
             return Ok(Html::EMPTY);
         };
         let f = &review.facts;
-        let mut body = pages
-            .plans
-            .instance(db)
-            .await?
-            .banner("opening-match-instance", "")
-            .map_err(|_| Error::Internal)?;
+        let mut body = Html::EMPTY;
         let currency = f["currency_code"].as_str().unwrap_or("");
         let amount = f["amount"].as_str().unwrap_or("");
         let book_currency = f["book_currency_code"].as_str().unwrap_or("");

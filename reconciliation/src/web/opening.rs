@@ -417,12 +417,7 @@ impl Opening {
                     .map(|v| super::fx::format_amount(v, Some(acct_units), acct_ccy))
                     .unwrap_or_else(|| "—".into())
             };
-            let mut body = pages
-                .plans
-                .instance(db)
-                .await?
-                .banner("bank-opening-instance", "")
-                .map_err(|_| Error::Internal)?;
+            let mut body = Html::EMPTY;
             if f["already_imported"] == true {
                 body.push(&render(Alert {body:Html::text("This exact source was already recorded. Continuing returns the existing bridge without posting again."),..Alert::default()})?);
             } else {

@@ -43,7 +43,6 @@ pub(crate) struct Pages {
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
-    pub plans: Arc<bilibi_agent_api::plans::Plans>,
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
 }

@@ -578,7 +578,7 @@ impl Opening {
             page.push(&super::format::actions(buttons)?);
         }
         if let Some(review) = &self.review {
-            page = self.review_modal(db, &context, review).await?;
+            page = self.review_modal(&context, review).await?;
         } else {
             page = render(Modal {
                 id: "conversion-modal",

@@ -30,7 +30,6 @@ const DENIED: &str = "You do not have permission to do that.";
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
-    pub plans: Arc<bilibi_agent_api::plans::Plans>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub directory: Arc<PrincipalDirectory>,

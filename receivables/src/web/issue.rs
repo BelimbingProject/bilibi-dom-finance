@@ -17,7 +17,6 @@ const CONTRACT: &str = "finance.receivables.document.issue";
 pub(super) struct Issue {
     pub id: i64,
     review: Value,
-    banner: Html,
 }
 
 pub(super) enum Asked {
@@ -43,16 +42,7 @@ impl Issue {
                 .review_core(db, scope, credential, event, CONTRACT, input)
                 .await?
             {
-                PartyReview::Valid { review } => Asked::Ready(Self {
-                    id,
-                    review,
-                    banner: pages
-                        .plans
-                        .instance(db)
-                        .await?
-                        .banner("receivables-issue-instance", "mb-4")
-                        .map_err(|_| Error::Internal)?,
-                }),
+                PartyReview::Valid { review } => Asked::Ready(Self { id, review }),
                 PartyReview::Invalid(fields) => Asked::Refused(f::sentences(&fields)),
                 PartyReview::Refused(message) => Asked::Refused(message),
             },
@@ -182,7 +172,7 @@ impl Issue {
         if !address.is_empty() {
             items.push(f::fact("Address", &address));
         }
-        let mut body = self.banner.clone();
+        let mut body = Html::EMPTY;
         body.push(&render(Facts {
             id: "receivables-invoice-party-review",
             items,

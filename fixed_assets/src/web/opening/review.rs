@@ -38,12 +38,7 @@ fn format_dimensions(dims: &Value, untagged_label: &str) -> String {
 }
 
 impl Opening {
-    pub(super) async fn render_review(
-        &mut self,
-        db: &mut Db,
-        context: &Value,
-        review: &Review,
-    ) -> Result<Html> {
+    pub(super) async fn render_review(&mut self, context: &Value, review: &Review) -> Result<Html> {
         let facts = &review.facts;
         let units = facts["minor_units"]
             .as_i64()
@@ -122,13 +117,7 @@ impl Opening {
         table.suggestions = row_columns.flex_suggestions();
         table.add_query = &row_columns.add_query;
 
-        let mut body = self
-            .pages
-            .plans
-            .instance(db)
-            .await?
-            .banner("conversion-instance", "")
-            .map_err(|_| Error::Internal)?;
+        let mut body = Html::EMPTY;
         body.push(&render(Alert{id:"conversion-review-context",body:Html::text(&format!("Conversion date {}. Source {}. {} records. Review every source identifier, date, amount and account mapping before approval.",bilibi_finance_ledger::dates::display_text(facts["conversion_date"].as_str().or_else(||context["opening"]["entry"]["entry_date"].as_str()).unwrap_or("")),facts["source_reference"].as_str().unwrap_or(""),facts["rows"].as_array().map_or_else(||facts["rows"].as_u64().unwrap_or(0) as usize,Vec::len))),..Alert::default()})?);
         if !facts["replaces_batch_id"].is_null() {
             body.push(&render(Alert{id:"conversion-correction-review",kind:StatusKind::Warning,body:Html::text(&format!("Replace register {} as of the conversion date {}. Reason: {}. Prior records and approvals remain available at their original report boundaries.",facts["replaces_batch_id"],bilibi_finance_ledger::dates::display_text(facts["conversion_date"].as_str().unwrap_or("")),facts["reason"].as_str().unwrap_or(""))),..Alert::default()})?);
