@@ -42,10 +42,7 @@ impl Issue {
                 .review_core(db, scope, credential, event, CONTRACT, input)
                 .await?
             {
-                PartyReview::Valid { review } => Asked::Ready(Self {
-                    id,
-                    review,
-                }),
+                PartyReview::Valid { review } => Asked::Ready(Self { id, review }),
                 PartyReview::Invalid(fields) => Asked::Refused(f::sentences(&fields)),
                 PartyReview::Refused(message) => Asked::Refused(message),
             },
