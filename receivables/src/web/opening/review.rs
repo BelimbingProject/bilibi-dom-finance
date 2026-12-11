@@ -165,13 +165,7 @@ impl Opening {
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.add_query = &self.columns.add_query;
-        let mut body = self
-            .pages
-            .plans
-            .instance(db)
-            .await?
-            .banner("conversion-instance", "")
-            .map_err(|_| Error::Internal)?;
+        let mut body = Html::EMPTY;
         body.push(&render(Alert {
             id: "conversion-review-context",
             body: Html::text(&format!(

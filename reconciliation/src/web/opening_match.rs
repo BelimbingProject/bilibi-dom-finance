@@ -137,12 +137,7 @@ impl OpeningMatch {
             return Ok(Html::EMPTY);
         };
         let f = &review.facts;
-        let mut body = pages
-            .plans
-            .instance(db)
-            .await?
-            .banner("opening-match-instance", "")
-            .map_err(|_| Error::Internal)?;
+        let mut body = Html::EMPTY;
         let currency = f["currency_code"].as_str().unwrap_or("");
         let amount = f["amount"].as_str().unwrap_or("");
         let book_currency = f["book_currency_code"].as_str().unwrap_or("");

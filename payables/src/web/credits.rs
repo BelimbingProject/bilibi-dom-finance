@@ -29,7 +29,6 @@ struct Draft {
 struct Review {
     input: Value,
     facts: Value,
-    banner: Html,
 }
 fn contract(action: &str) -> &'static str {
     match action {
@@ -229,7 +228,6 @@ impl Credits {
         if let Some(d) = &self.draft {
             let mut form_body = Html::EMPTY;
             if let Some(review) = &d.review {
-                form_body.push(&review.banner);
                 let f = &review.facts;
                 let mut items = vec![
                     fact("Action", verb(&d.action)),
@@ -536,12 +534,6 @@ impl Credits {
                         d.review = Some(Review {
                             input,
                             facts: result["preview"]["result"]["changes"].clone(),
-                            banner: pages
-                                .plans
-                                .instance(db)
-                                .await?
-                                .banner("credit-instance", "")
-                                .map_err(|_| Error::Internal)?,
                         });
                     } else {
                         d.fields=serde_json::from_value(result["error"]["fields"].clone()).unwrap_or_else(|_|BTreeMap::from([("base".into(),vec!["The settlement could not be reviewed. Check access and try again.".into()])]));

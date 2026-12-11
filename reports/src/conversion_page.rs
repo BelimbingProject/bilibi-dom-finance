@@ -28,7 +28,6 @@ pub(crate) struct Pages {
 struct Review {
     input: Value,
     contract: &'static str,
-    instance: Value,
     attestation: Option<String>,
 }
 #[derive(Template)]
@@ -737,15 +736,7 @@ impl State {
                 })?);
             }
             if let Some(review) = self.review.as_ref().filter(|_| self.confirm) {
-                let instance = &review.instance;
-                let mut confirmation = render(bilibi_ui::InstanceBanner {
-                    id: "conversion-instance",
-                    tone: StatusKind::Info,
-                    role: instance["environment"].as_str().unwrap_or(""),
-                    label: instance["label"].as_str().unwrap_or(""),
-                    message: instance["notice"].as_str().unwrap_or(""),
-                    ..bilibi_ui::InstanceBanner::default()
-                })?;
+                let mut confirmation = Html::EMPTY;
                 if let Some(attestation) = &review.attestation {
                     confirmation.push(&render(Alert {
                         id: "conversion-sign-attestation",
@@ -929,7 +920,6 @@ impl LiveState<Scope, Error> for State {
                                         self.review = Some(Review {
                                             input,
                                             contract,
-                                            instance: review["instance"].clone(),
                                             attestation,
                                         });
                                     } else {
