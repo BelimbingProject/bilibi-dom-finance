@@ -134,7 +134,6 @@ inventory::submit! { Module {
         records: s.get(bilibi_records::SERVICE)?,
         parties: s.get("base/tenancy.parties")?,
         contracts: s.get(bilibi_agent_api::page::SERVICE)?,
-        plans: s.get("base/agent_api.plans")?,
         payables: s.get(SERVICE)?,
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
         display: s.get("base/datetime.display")?,

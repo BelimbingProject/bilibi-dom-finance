@@ -132,7 +132,7 @@ impl OpeningMatch {
             ..Card::default()
         })
     }
-    pub(super) async fn modal(&self, db: &bilibi_database::Db, pages: &Pages) -> Result<Html> {
+    pub(super) async fn modal(&self) -> Result<Html> {
         let Some(review) = &self.review else {
             return Ok(Html::EMPTY);
         };

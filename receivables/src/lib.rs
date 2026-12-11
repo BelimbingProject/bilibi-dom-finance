@@ -127,7 +127,6 @@ inventory::submit! {
             receivables: services.get(SERVICE)?, schedule: services.get("base/schedule.store")?, queue: services.get(bilibi_queue::SERVICE)?,
         })))) }, Service { id: deliveries::DELIVERY_JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(deliveries::InvoiceDelivery { receivables: services.get(SERVICE)? })))) }, Service { id: returns::RETURN_JOB_SERVICE, factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(returns::CreditReturn { receivables: services.get(SERVICE)? })))) }, Service { id: pdf::FILES, factory: |services| Ok(Arc::new(bilibi_ui::download::DownloadService::<Scope, Error>(Arc::new(pdf::Downloads { receivables: services.get(SERVICE)? })))) }, Service { id: web::PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
             contracts: services.get(bilibi_agent_api::page::SERVICE)?,
-            plans: services.get("base/agent_api.plans")?,
             display: services.get("base/datetime.display")?,
             locales: services.get("base/locale.locales")?,
             parties: services.get("base/tenancy.parties")?,

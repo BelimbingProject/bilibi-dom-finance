@@ -963,7 +963,7 @@ impl Matching {
                     &l.account.currency_code,
                     l.can_match,
                 )?;
-                html.push(&self.opening_match.modal(db, &self.pages).await?);
+                html.push(&self.opening_match.modal().await?);
                 html
             },
             matches,

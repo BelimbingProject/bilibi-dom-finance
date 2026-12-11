@@ -127,7 +127,6 @@ inventory::submit! {
             display: services.get("base/datetime.display")?,
             locales: services.get("base/locale.locales")?,
             contracts: services.get(bilibi_agent_api::page::SERVICE)?,
-            plans: services.get("base/agent_api.plans")?,
             parties: services.get("base/tenancy.parties")?,
             directory: services.get(bilibi_finance_ledger::PEOPLE)?,
         })))) }],

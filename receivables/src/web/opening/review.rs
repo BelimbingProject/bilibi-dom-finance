@@ -69,12 +69,7 @@ pub(super) fn retained_classifications(
 }
 
 impl Opening {
-    pub(super) async fn review_modal(
-        &self,
-        db: &mut Db,
-        context: &Value,
-        review: &Review,
-    ) -> Result<Html> {
+    pub(super) async fn review_modal(&self, context: &Value, review: &Review) -> Result<Html> {
         let facts = &review.facts;
         let book_currency = facts["currency_code"]
             .as_str()

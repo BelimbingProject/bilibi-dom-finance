@@ -80,7 +80,6 @@ pub(crate) struct Pages {
     pub payables: Arc<Payables>,
     pub ledger: Arc<Ledger>,
     pub contracts: Arc<PageContracts>,
-    pub plans: Arc<bilibi_agent_api::plans::Plans>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub directory: Arc<bilibi_principal_directory::PrincipalDirectory>,

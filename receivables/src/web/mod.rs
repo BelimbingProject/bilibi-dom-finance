@@ -102,7 +102,6 @@ pub(super) const READ_LIMIT: usize = 2000;
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub contracts: Arc<PageContracts>,
-    pub plans: Arc<bilibi_agent_api::plans::Plans>,
     pub display: Arc<DisplayPolicy>,
     pub locales: Arc<Locales>,
     pub parties: Arc<bilibi_tenancy::PartyProofs>,
