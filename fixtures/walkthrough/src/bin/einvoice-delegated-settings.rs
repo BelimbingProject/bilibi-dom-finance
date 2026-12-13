@@ -9,7 +9,10 @@
 
 use bilibi_agent_api::Registry;
 use bilibi_database::Error;
-use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
+use bilibi_ui::{
+    page::{LiveInput, LiveRequest, PageRequest, PageService},
+    StatusKind,
+};
 use serde_json::json;
 use std::collections::HashMap;
 use tokio::{
@@ -213,7 +216,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     ensure(
-        saved_id.notice == "1 setting updated.",
+        saved_id.notice == Some((StatusKind::Success, "1 setting updated.".into())),
         "saving the client ID must succeed",
     )?;
     live.update(LiveRequest {
@@ -242,7 +245,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     ensure(
-        saved_secret.notice == "1 setting updated."
+        saved_secret.notice == Some((StatusKind::Success, "1 setting updated.".into()))
             && !saved_secret.html.contains(SECRET_VALUE)
             && !saved_secret.html.contains("Show stored value"),
         "the client secret must save masked, with no reveal",
