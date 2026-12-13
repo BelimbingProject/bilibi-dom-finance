@@ -6,7 +6,7 @@ use crate::dates;
 use crate::web::{Failure, DENIED};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{params, CommitStatus};
+use bilibi_ui::{params, CommitStatus, StatusKind};
 use serde_json::{json, Value};
 
 impl ExchangeRates {
@@ -241,7 +241,7 @@ impl ExchangeRates {
         {
             Ok(_) => CommitStatus::Saved,
             Err(Failure::Denied) => {
-                self.notice = DENIED.into();
+                self.notice = Some((StatusKind::Error, DENIED.into()));
                 self.statuses.clear_saved();
                 CommitStatus::Error(DENIED.into())
             }

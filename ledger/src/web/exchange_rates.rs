@@ -22,7 +22,7 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BuiltinColumn, ColumnsOutcome, CommitStates, CreateButton, Filter, Header, Html,
-    ListColumns, ListSpec, ListState, PageVariant, Tab, Tabs,
+    ListColumns, ListSpec, ListState, PageVariant, StatusKind, Tab, Tabs,
 };
 use serde_json::{json, Value};
 use std::{
@@ -90,7 +90,7 @@ pub(super) struct ExchangeRates {
     lookup: LookupDraft,
     statuses: CommitStates,
     flash: Flash,
-    notice: String,
+    notice: Option<(StatusKind, String)>,
 }
 
 impl ExchangeRates {
@@ -133,7 +133,7 @@ impl ExchangeRates {
             lookup: LookupDraft::default(),
             statuses: CommitStates::default(),
             flash: Flash::default(),
-            notice: String::new(),
+            notice: None,
         })
     }
 
@@ -353,7 +353,7 @@ impl ExchangeRates {
             )?,
             query: self.query(),
             rows,
-            notice: self.notice.clone(),
+            notice: self.notice.take(),
             ..LiveBody::default()
         })
     }
@@ -403,7 +403,7 @@ impl ExchangeRates {
         credential: &str,
         value: &Value,
     ) -> Result<()> {
-        self.notice.clear();
+        self.notice = None;
         let get = |k: &str| value.get(k).and_then(Value::as_str);
         match event_type(value)? {
             "clear-flash" => self.flash.dismiss(value),
