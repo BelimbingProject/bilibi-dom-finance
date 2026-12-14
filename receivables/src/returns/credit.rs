@@ -135,29 +135,22 @@ impl Receivables {
                         format!("return line {} quantity must be positive", l.line_number),
                     ));
                 }
-                let code = codes
-                    .iter()
-                    .find(|c| c["code"] == l.tax_code && c["active"] == true)
-                    .ok_or_else(|| {
-                        invalid(
-                            "tax_code",
-                            "add or activate each return tax code in Receivables settings",
-                        )
-                    })?;
-                let rate: Decimal = store::decode(code["rate"].clone())?;
-                if l.tax_rate.parse::<Decimal>().ok() != Some(rate) {
-                    return Err(invalid(
-                        "tax_code",
-                        "the return tax rate differs from the Receivables tax code",
-                    ));
-                }
+                let tax_code_id = crate::orders::resolve_event_tax_code(
+                    &codes,
+                    l.tax_code.as_deref(),
+                    &l.tax_rate,
+                    "return",
+                )?;
                 returned_order_lines.insert(l.order_line_number);
-                lines.push(json!({
+                let mut line = json!({
                     "description": l.description,
                     "quantity": l.quantity,
                     "unit_price": l.unit_price,
-                    "tax_code_id": code["id"],
-                }));
+                });
+                if let Some(tax_code_id) = tax_code_id {
+                    line["tax_code_id"] = json!(tax_code_id);
+                }
+                lines.push(line);
             }
         }
 

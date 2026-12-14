@@ -42,7 +42,8 @@ struct OrderLineSnapshot {
     description: String,
     quantity: String,
     unit_price: String,
-    tax_code: String,
+    #[serde(default)]
+    tax_code: Option<String>,
     tax_rate: String,
 }
 
@@ -281,28 +282,21 @@ impl Receivables {
                         ),
                     ));
                 }
-                let code = codes
-                    .iter()
-                    .find(|c| c["code"] == order_line.tax_code && c["active"] == true)
-                    .ok_or_else(|| {
-                        invalid(
-                            "tax_code",
-                            "add or activate each order tax code in Receivables settings",
-                        )
-                    })?;
-                let rate: Decimal = store::decode(code["rate"].clone())?;
-                if order_line.tax_rate.parse::<Decimal>().ok() != Some(rate) {
-                    return Err(invalid(
-                        "tax_code",
-                        "the order tax rate differs from the Receivables tax code",
-                    ));
-                }
-                lines.push(json!({
+                let tax_code_id = orders::resolve_event_tax_code(
+                    &codes,
+                    order_line.tax_code.as_deref(),
+                    &order_line.tax_rate,
+                    "order",
+                )?;
+                let mut line = json!({
                     "description": order_line.description,
                     "quantity": l.quantity,
                     "unit_price": order_line.unit_price,
-                    "tax_code_id": code["id"],
-                }));
+                });
+                if let Some(tax_code_id) = tax_code_id {
+                    line["tax_code_id"] = json!(tax_code_id);
+                }
+                lines.push(line);
             }
         }
 

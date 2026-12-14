@@ -156,7 +156,11 @@ pub struct Document {
     pub functional_outstanding: Option<Money>,
     pub document_number: Option<i64>,
     pub document_reference: Option<String>,
+    /// Frozen party code captured at issue; `None` on drafts and discarded
+    /// drafts (resolve live customer facts via `customer_id`).
     pub party_code: Option<String>,
+    /// Frozen party name captured at issue; `None` on drafts and discarded
+    /// drafts (resolve live customer facts via `customer_id`).
     pub party_name: Option<String>,
     pub party_tax_identifier: Option<String>,
     pub party_registration_identifier: Option<String>,
@@ -223,7 +227,11 @@ pub(crate) struct DocumentPageRow {
     #[serde(deserialize_with = "optional_money")]
     pub functional_outstanding: Option<Money>,
     pub document_reference: Option<String>,
+    /// Frozen party code captured at issue; `None` on drafts and discarded
+    /// drafts (resolve live customer facts via `customer_id`).
     pub party_code: Option<String>,
+    /// Frozen party name captured at issue; `None` on drafts and discarded
+    /// drafts (resolve live customer facts via `customer_id`).
     pub party_name: Option<String>,
     /// Its fiscal document (e-invoice) and how to start one.
     #[serde(default, skip_serializing_if = "crate::Fiscal::is_empty")]
