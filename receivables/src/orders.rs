@@ -1,6 +1,8 @@
 //! Commerce's documented v1 events, kept as Finance-owned facts. Event
 //! delivery only copies parts; the scheduled worker uses the normal authorized
 //! draft and customer paths. No publisher dependency and no borrowed user authority.
+mod invoice;
+
 use crate::{invalid, store, ReceivableError as R, Receivables, Result, MODULE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_authz::SystemScope;
@@ -24,6 +26,44 @@ const STATUS: &str = "commerce/sales.order_status_changed";
 const WORKER: &str = "finance/receivables-order-invoices";
 pub(crate) const PRINCIPAL: &str = "finance-receivables-order-invoices";
 pub(crate) const SWEEP_SERVICE: &str = "finance/receivables.order_invoice_sweep";
+/// Predicate over delivery alias `d`: true unless its sales order already has
+/// an active (`draft` or `issued`, not `discarded`) directly linked invoice.
+pub(crate) const ORDER_NOT_INVOICED_SQL: &str = "NOT EXISTS (\
+    SELECT 1 FROM finance_receivables_sales_orders ao \
+    JOIN finance_receivables_documents adoc \
+      ON adoc.tenant_id = ao.tenant_id \
+     AND adoc.company_id = ao.company_id \
+     AND adoc.id = ao.document_id \
+    WHERE ao.tenant_id = d.tenant_id \
+      AND ao.company_id = d.company_id \
+      AND ao.order_id = d.order_id \
+      AND adoc.status <> 'discarded'\
+)";
+
+/// True when `order_id` has a directly linked sales-order invoice whose
+/// document is not `discarded`.
+pub(crate) async fn order_invoiced_actively(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    order_id: i64,
+) -> bilibi_database::Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS(\
+                SELECT 1 FROM finance_receivables_sales_orders o \
+                JOIN finance_receivables_documents doc \
+                  ON doc.tenant_id = o.tenant_id \
+                 AND doc.company_id = o.company_id \
+                 AND doc.id = o.document_id \
+                WHERE o.tenant_id = $1 AND o.company_id = $2 \
+                  AND o.order_id = $3 AND doc.status <> 'discarded'\
+            )",
+            &[&tenant, &company, &order_id],
+        )
+        .await?
+        .get(0))
+}
 macro_rules! provenance {
     () => {
         Provenance {
@@ -68,6 +108,10 @@ pub struct SalesOrder {
     pub status: String,
     pub document_id: Option<i64>,
     pub waiting_reason: String,
+    #[serde(default)]
+    pub currency_code: Option<String>,
+    #[serde(default)]
+    pub quotation_id: Option<i64>,
 }
 #[derive(Deserialize)]
 struct Snapshot {
@@ -333,6 +377,11 @@ impl Subscribe for Orders {
     }
 }
 
+const ORDER_SELECT: &str = "SELECT to_jsonb(o) || jsonb_build_object(\
+    'currency_code', o.facts->>'currency_code',\
+    'quotation_id', CASE WHEN jsonb_typeof(o.facts->'quotation_id') = 'number' THEN (o.facts->>'quotation_id')::bigint ELSE NULL END\
+  ) FROM finance_receivables_sales_orders o";
+
 impl Receivables {
     /// Bounded source rows, authorized for the explicit company, even without Commerce.
     pub async fn sales_orders(
@@ -359,7 +408,17 @@ impl Receivables {
         if after < 0 || !(1..=100).contains(&limit) {
             return Err(R::InvalidOption);
         }
-        client.query("SELECT to_jsonb(o) FROM finance_receivables_sales_orders o WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4", &[&scope.tenant(),&company,&after,&limit]).await?.iter().map(|r|store::decode(r.get(0)).map_err(R::from)).collect()
+        client
+            .query(
+                &format!(
+                    "{ORDER_SELECT} WHERE o.tenant_id=$1 AND o.company_id=$2 AND o.id>$3 ORDER BY o.id LIMIT $4"
+                ),
+                &[&scope.tenant(), &company, &after, &limit],
+            )
+            .await?
+            .iter()
+            .map(|r| store::decode(r.get(0)).map_err(R::from))
+            .collect()
     }
 }
 
@@ -418,15 +477,18 @@ impl InvoiceOrders {
             let rows = fence
                 .sql()
                 .query(
-                    "SELECT d.id, d.company_id FROM finance_receivables_sales_deliveries d \
-                     JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id \
-                       AND c.deleted_at IS NULL AND c.status<>'archived' \
-                     WHERE d.tenant_id=$1 AND d.status='delivered' AND d.document_id IS NULL \
-                       AND d.waiting_reason <> 'Waiting for all delivery lines.' \
-                       AND (SELECT count(*) FROM finance_receivables_sales_delivery_parts p \
-                            WHERE p.tenant_id=d.tenant_id AND p.company_id=d.company_id \
-                              AND p.sales_delivery_id=d.id) = d.part_count \
-                     ORDER BY d.attempted_at NULLS FIRST, d.id LIMIT 100",
+                    &format!(
+                        "SELECT d.id, d.company_id FROM finance_receivables_sales_deliveries d \
+                         JOIN companies c ON c.tenant_id=d.tenant_id AND c.id=d.company_id \
+                           AND c.deleted_at IS NULL AND c.status<>'archived' \
+                         WHERE d.tenant_id=$1 AND d.status='delivered' AND d.document_id IS NULL \
+                           AND d.waiting_reason <> 'Waiting for all delivery lines.' \
+                           AND {ORDER_NOT_INVOICED_SQL} \
+                           AND (SELECT count(*) FROM finance_receivables_sales_delivery_parts p \
+                                WHERE p.tenant_id=d.tenant_id AND p.company_id=d.company_id \
+                                  AND p.sales_delivery_id=d.id) = d.part_count \
+                         ORDER BY d.attempted_at NULLS FIRST, d.id LIMIT 100"
+                    ),
                     &[&scope.tenant()],
                 )
                 .await
@@ -467,6 +529,10 @@ impl InvoiceOrders {
                 || old["status"] != "delivered"
                 || old["waiting_reason"] == "Waiting for all delivery lines."
             {
+                continue;
+            }
+            let order_id = old["order_id"].as_i64().ok_or(Error::Internal)?;
+            if order_invoiced_actively(tx.sql(), scope.tenant(), company, order_id).await? {
                 continue;
             }
             let part_count = old["part_count"].as_i64().ok_or(Error::Internal)?;

@@ -64,6 +64,7 @@ WALKTHROUGHS=(
   'opening-balances|opening-balances|'
   'order-invoices|order-invoices|absent'
   'receivables-order-events|receivables-order-events|'
+  'receivables-prepare-invoice-mcp|receivables-prepare-invoice-mcp|'
   'return-matching|return-matching|absent'
   'party-code|party-code|'
   'receivables-companies|receivables-companies|'
