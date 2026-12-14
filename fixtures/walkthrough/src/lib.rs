@@ -334,10 +334,7 @@ pub async fn limit_contractor_to_company(
         .await
         .map_err(Error::from)?
         .get(0);
-    grants
-        .assign_role(db, &admin, 7, clerk, false)
-        .await
-        .map_err(Error::from)?;
+    grants.assign_role(db, &admin, 7, clerk, false).await?;
     let bounds = Assignment {
         company_id: Some(company_id),
         ..Assignment::default()
@@ -351,8 +348,7 @@ pub async fn limit_contractor_to_company(
         .await?;
     grants
         .assign_role_with_in(&mut tx, &admin, 7, bookkeeper, true, &bounds)
-        .await
-        .map_err(Error::from)?;
+        .await?;
     tx.commit().await?;
     Ok(())
 }
