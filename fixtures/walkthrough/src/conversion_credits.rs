@@ -843,18 +843,16 @@ pub(super) async fn prove(
         .await?;
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     let ar_key = "finance.receivables.document.get";
-    let bilibi_agent_api::Handler::Read(ar_read) = registry.operations[ar_key].definition.handler
-    else {
-        panic!("receivables document read must be a read operation");
-    };
-    let ar_record = ar_read
-        .call(
-            &**db.get().await?,
+    // Document reads require a transaction. The operation door opens it.
+    // Calling the handler on a bare connection has none and answers Internal.
+    let ar_record = registry
+        .read(
+            db,
             &reviewer,
+            ar_key,
             &json!({"company_id":company,"document_id":ar_id("invoice"),"as_of":"2026-07-31","through_entry_number":old_ar.through_entry_number,"through_opening_batch_id":old_ar.through_opening_batch_id,"through_settlement_number":old_ar.through_settlement_number}),
         )
-        .await?
-        .envelope(ar_key);
+        .await?;
     assert!(ar_record["result"]["receipts"]
         .as_array()
         .unwrap()
@@ -875,10 +873,6 @@ pub(super) async fn prove(
         rust_decimal::Decimal::from(100)
     );
     let ap_key = "finance.payables.document.get";
-    let bilibi_agent_api::Handler::Read(ap_read) = registry.operations[ap_key].definition.handler
-    else {
-        panic!("payables document read must be a read operation");
-    };
     let backdated_ar = ar
         .create_draft(db,
             &manager,
@@ -896,10 +890,11 @@ pub(super) async fn prove(
     let backdated_ar = ar
         .issue_document(db, &manager, company, backdated_ar.id)
         .await?;
-    assert!(ar_read
-        .call(
-            &**db.get().await?,
+    assert!(registry
+        .read(
+            db,
             &reviewer,
+            ar_key,
             &json!({"company_id":company,"document_id":backdated_ar.id,"as_of":"2026-07-31","through_entry_number":old_ar.through_entry_number,"through_opening_batch_id":old_ar.through_opening_batch_id,"through_settlement_number":old_ar.through_settlement_number}),
         )
         .await
@@ -942,22 +937,23 @@ pub(super) async fn prove(
         backdated_ap.id,
     )
     .await?;
-    assert!(ap_read
-        .call(
-            &**db.get().await?,
+    assert!(registry
+        .read(
+            db,
             &reviewer,
+            ap_key,
             &json!({"company_id":company,"document_id":backdated_ap.id,"as_of":"2026-07-31","through_entry_number":old_ap.through_entry_number,"through_opening_batch_id":old_ap.through_opening_batch_id,"through_settlement_number":old_ap.through_settlement_number}),
         )
         .await
         .is_err());
-    let ap_record = ap_read
-        .call(
-            &**db.get().await?,
+    let ap_record = registry
+        .read(
+            db,
             &reviewer,
+            ap_key,
             &json!({"company_id":company,"document_id":ap_id("invoice"),"as_of":"2026-07-31","through_entry_number":old_ap.through_entry_number,"through_opening_batch_id":old_ap.through_opening_batch_id,"through_settlement_number":old_ap.through_settlement_number}),
         )
-        .await?
-        .envelope(ap_key);
+        .await?;
     assert!(ap_record["result"]["settlements"]
         .as_array()
         .unwrap()
@@ -1383,34 +1379,38 @@ pub(super) async fn prove(
             })
         })
         .expect("replacement supplier opening document");
-    assert!(ar_read
-        .call(
-            &**db.get().await?,
+    assert!(registry
+        .read(
+            db,
             &reviewer,
+            ar_key,
             &json!({"company_id":company,"document_id":replacement_ar_document.id,"as_of":"2026-07-31","through_entry_number":old_ar.through_entry_number,"through_opening_batch_id":old_ar.through_opening_batch_id,"through_settlement_number":old_ar.through_settlement_number}),
         )
         .await
         .is_err());
-    assert!(ap_read
-        .call(
-            &**db.get().await?,
+    assert!(registry
+        .read(
+            db,
             &reviewer,
+            ap_key,
             &json!({"company_id":company,"document_id":replacement_ap_document.id,"as_of":"2026-07-31","through_entry_number":old_ap.through_entry_number,"through_opening_batch_id":old_ap.through_opening_batch_id,"through_settlement_number":old_ap.through_settlement_number}),
         )
         .await
         .is_err());
-    assert!(ar_read
-        .call(
-            &**db.get().await?,
+    assert!(registry
+        .read(
+            db,
             &reviewer,
+            ar_key,
             &json!({"company_id":company,"document_id":ar_id("invoice"),"as_of":"2026-07-31","through_entry_number":old_ar.through_entry_number,"through_opening_batch_id":old_ar.through_opening_batch_id,"through_settlement_number":old_ar.through_settlement_number}),
         )
         .await
         .is_ok());
-    assert!(ap_read
-        .call(
-            &**db.get().await?,
+    assert!(registry
+        .read(
+            db,
             &reviewer,
+            ap_key,
             &json!({"company_id":company,"document_id":ap_id("invoice"),"as_of":"2026-07-31","through_entry_number":old_ap.through_entry_number,"through_opening_batch_id":old_ap.through_opening_batch_id,"through_settlement_number":old_ap.through_settlement_number}),
         )
         .await
