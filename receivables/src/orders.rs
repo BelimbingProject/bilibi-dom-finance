@@ -1,6 +1,8 @@
 //! Commerce's documented v1 events, kept as Finance-owned facts. Event
 //! delivery only copies parts; the scheduled worker uses the normal authorized
 //! draft and customer paths. No publisher dependency and no borrowed user authority.
+mod invoice;
+
 use crate::{invalid, store, ReceivableError as R, Receivables, Result, MODULE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_authz::SystemScope;
@@ -68,6 +70,10 @@ pub struct SalesOrder {
     pub status: String,
     pub document_id: Option<i64>,
     pub waiting_reason: String,
+    #[serde(default)]
+    pub currency_code: Option<String>,
+    #[serde(default)]
+    pub quotation_id: Option<i64>,
 }
 #[derive(Deserialize)]
 struct Snapshot {
@@ -333,6 +339,11 @@ impl Subscribe for Orders {
     }
 }
 
+const ORDER_SELECT: &str = "SELECT to_jsonb(o) || jsonb_build_object(\
+    'currency_code', o.facts->>'currency_code',\
+    'quotation_id', CASE WHEN jsonb_typeof(o.facts->'quotation_id') = 'number' THEN (o.facts->>'quotation_id')::bigint ELSE NULL END\
+  ) FROM finance_receivables_sales_orders o";
+
 impl Receivables {
     /// Bounded source rows, authorized for the explicit company, even without Commerce.
     pub async fn sales_orders(
@@ -359,7 +370,17 @@ impl Receivables {
         if after < 0 || !(1..=100).contains(&limit) {
             return Err(R::InvalidOption);
         }
-        client.query("SELECT to_jsonb(o) FROM finance_receivables_sales_orders o WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4", &[&scope.tenant(),&company,&after,&limit]).await?.iter().map(|r|store::decode(r.get(0)).map_err(R::from)).collect()
+        client
+            .query(
+                &format!(
+                    "{ORDER_SELECT} WHERE o.tenant_id=$1 AND o.company_id=$2 AND o.id>$3 ORDER BY o.id LIMIT $4"
+                ),
+                &[&scope.tenant(), &company, &after, &limit],
+            )
+            .await?
+            .iter()
+            .map(|r| store::decode(r.get(0)).map_err(R::from))
+            .collect()
     }
 }
 

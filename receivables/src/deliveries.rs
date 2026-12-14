@@ -79,6 +79,8 @@ pub struct SalesDelivery {
     pub currency_code: Option<String>,
     #[serde(default)]
     pub order_status: Option<String>,
+    #[serde(default)]
+    pub quotation_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -326,7 +328,8 @@ pub(crate) fn handoff_ready_delivery(changes: &[Change]) -> Option<Handoff> {
 
 const DELIVERY_SELECT: &str = "SELECT to_jsonb(d) || jsonb_build_object(\
     'currency_code', o.facts->>'currency_code',\
-    'order_status', o.status\
+    'order_status', o.status,\
+    'quotation_id', CASE WHEN jsonb_typeof(o.facts->'quotation_id') = 'number' THEN (o.facts->>'quotation_id')::bigint ELSE NULL END\
   ) FROM finance_receivables_sales_deliveries d \
   LEFT JOIN finance_receivables_sales_orders o \
     ON o.tenant_id = d.tenant_id AND o.company_id = d.company_id AND o.order_id = d.order_id";

@@ -47,28 +47,71 @@ struct OrderLineSnapshot {
     tax_rate: String,
 }
 
+async fn find_delivery(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    sales_delivery_id: Option<i64>,
+    delivery_id: Option<i64>,
+) -> Result<(&'static str, Value)> {
+    match (sales_delivery_id, delivery_id) {
+        (Some(_), Some(_)) => Err(invalid(
+            "sales_delivery_id",
+            "supply either sales_delivery_id or delivery_id, not both",
+        )),
+        (None, None) => Err(invalid(
+            "sales_delivery_id",
+            "supply sales_delivery_id or delivery_id",
+        )),
+        (Some(id), None) => {
+            let row = store::find(client, DELIVERIES, tenant, company, Some(id))
+                .await?
+                .ok_or_else(|| {
+                    invalid(
+                        "sales_delivery_id",
+                        "is not a copied sales delivery of this company; mark the delivery delivered and check event delivery if it has not arrived yet",
+                    )
+                })?;
+            Ok(("sales_delivery_id", row))
+        }
+        (None, Some(commerce_delivery_id)) => {
+            let row = client
+                .query_opt(
+                    "SELECT to_jsonb(d) FROM finance_receivables_sales_deliveries d \
+                     WHERE tenant_id=$1 AND company_id=$2 AND delivery_id=$3",
+                    &[&tenant, &company, &commerce_delivery_id],
+                )
+                .await?
+                .map(|r| r.get::<_, Value>(0))
+                .ok_or_else(|| {
+                    invalid(
+                        "delivery_id",
+                        "is not a copied sales delivery of this company; mark the delivery delivered and check event delivery if it has not arrived yet",
+                    )
+                })?;
+            Ok(("delivery_id", row))
+        }
+    }
+}
+
 impl Receivables {
     pub(crate) async fn delivery_review(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
         company: i64,
-        id: i64,
+        sales_delivery_id: Option<i64>,
+        delivery_id: Option<i64>,
         attrs: &Value,
     ) -> Result<Value> {
         self.join(client, scope, company, MANAGE_DOCUMENTS).await?;
         let tenant = scope.tenant();
-        let row = store::find(client, DELIVERIES, tenant, company, Some(id))
-            .await?
-            .ok_or_else(|| {
-                invalid(
-                    "sales_delivery_id",
-                    "is not a copied sales delivery of this company",
-                )
-            })?;
+        let (field, row) =
+            find_delivery(client, tenant, company, sales_delivery_id, delivery_id).await?;
         if row["document_id"].is_number() {
             return Ok(json!({"delivery": row}));
         }
+        let id = row["id"].as_i64().ok_or(Error::Internal)?;
         let parts = client
             .query(
                 "SELECT payload FROM finance_receivables_sales_delivery_parts \
@@ -77,10 +120,7 @@ impl Receivables {
             )
             .await?;
         if parts.len() != row["part_count"].as_u64().ok_or(Error::Internal)? as usize {
-            return Err(invalid(
-                "sales_delivery_id",
-                "wait for all delivery lines to arrive",
-            ));
+            return Err(invalid(field, "wait for all delivery lines to arrive"));
         }
         let first: Value = parts[0].get(0);
         let del = delivery_snapshot(&first)?;
@@ -94,7 +134,7 @@ impl Receivables {
             .map(|r| r.get::<_, Value>(0))
             .ok_or_else(|| {
                 invalid(
-                    "sales_delivery_id",
+                    field,
                     format!(
                         "wait for confirmed sales order {} to arrive",
                         del.order_number
@@ -103,8 +143,17 @@ impl Receivables {
             })?;
         if order_row["status"] != "confirmed" {
             return Err(invalid(
-                "sales_delivery_id",
+                field,
                 format!("sales order {} was cancelled", del.order_number),
+            ));
+        }
+        if order_row["document_id"].is_number() {
+            return Err(invalid(
+                field,
+                format!(
+                    "sales order {} already has an invoice (document {}); cannot invoice a delivery for the same order",
+                    del.order_number, order_row["document_id"]
+                ),
             ));
         }
         let order_row_id = order_row["id"].as_i64().ok_or(Error::Internal)?;
@@ -439,11 +488,19 @@ impl Receivables {
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         company: i64,
-        id: i64,
+        sales_delivery_id: Option<i64>,
+        delivery_id: Option<i64>,
         attrs: &Value,
     ) -> Result<Document> {
         let review = self
-            .delivery_review(tx.sql(), scope, company, id, attrs)
+            .delivery_review(
+                tx.sql(),
+                scope,
+                company,
+                sales_delivery_id,
+                delivery_id,
+                attrs,
+            )
             .await?;
         let old = review["delivery"].clone();
         if let Some(document) = old["document_id"].as_i64() {
@@ -486,7 +543,7 @@ impl Receivables {
                 .issue_document_on(tx, scope, company, document_id, &json!({}))
                 .await;
         }
-        Ok(draft)
+        documents::read(tx.sql(), tenant, company, document_id).await
     }
 
     /// Creates at most one invoice per delivered Commerce delivery. Refusals
@@ -514,7 +571,7 @@ impl Receivables {
             None => json!({}),
         };
         let document = self
-            .invoice_delivery_on(&mut tx, scope, company, id, &attrs)
+            .invoice_delivery_on(&mut tx, scope, company, Some(id), None, &attrs)
             .await?;
         tx.commit().await?;
         Ok(document)
@@ -607,7 +664,7 @@ impl InvoiceDelivery {
                 .await?;
             execution.fence(tx.sql()).await?;
             let document = owner
-                .invoice_delivery_on(&mut tx, scope, company, id, &json!({}))
+                .invoice_delivery_on(&mut tx, scope, company, Some(id), None, &json!({}))
                 .await?;
             tx.commit().await?;
             Ok::<_, R>(document)
