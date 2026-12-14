@@ -38,6 +38,33 @@ pub(super) fn output() -> Value {
 pub(super) fn target() -> Value {
     schema(&[], json!({}))
 }
+pub(super) fn invoicing_readiness() -> Value {
+    schema(&[], json!({"as_of": day()}))
+}
+pub(super) fn invoicing_readiness_output() -> Value {
+    object(
+        &["company_id", "as_of", "ready", "items"],
+        json!({
+            "company_id": identifier(),
+            "as_of": day(),
+            "ready": boolean(),
+            "items": {
+                "type": "array",
+                "items": object(
+                    &["key", "title", "status", "detail", "href", "operation"],
+                    json!({
+                        "key": string(64),
+                        "title": string(200),
+                        "status": choice(&["ready", "missing", "optional"]),
+                        "detail": string(500),
+                        "href": string(200),
+                        "operation": string(120)
+                    })
+                )
+            }
+        }),
+    )
+}
 pub(super) fn configure() -> Value {
     schema(
         &[],
@@ -49,6 +76,10 @@ pub(super) fn configure() -> Value {
             "realized_fx_loss_account_id": identifier(),
             "customer_deposit_account_id": identifier(),
             "auto_issue_delivery_invoices": boolean(),
+            "create_default_series": {
+                "type": "boolean",
+                "description": "When true, also create standard numbering series (INV, CN, REC) for any kind without an active series whose code and prefix are unused."
+            },
             "invoice_layout": object(&[], json!({
                 "company_name": string(200),
                 "registration_number": string(100),

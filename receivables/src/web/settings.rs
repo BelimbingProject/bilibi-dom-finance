@@ -701,17 +701,7 @@ impl Settings {
                 render(Badge::status(BadgeKind::Warning, "Incomplete"))?
             },
             description: &series_description,
-            actions: if self.can_manage {
-                render(Button {
-                    id: "receivables-series-add",
-                    button_type: "button",
-                    event: "show_series",
-                    body: Html::text("Add series"),
-                    ..Button::default()
-                })?
-            } else {
-                Html::EMPTY
-            },
+            actions: self.series_actions()?,
             ..SectionHeading::default()
         })?);
         body.push(&render(Card {
@@ -1230,18 +1220,16 @@ impl Settings {
             }
             "confirm_receivable" => self.confirm_receivable(db, scope, credential).await?,
             "cancel_receivable" => self.switching = None,
+            "create_default_series" => self.create_default_series(db, scope, credential).await?,
             "show_series" | "show_tax" => {
                 if !self.can_manage {
                     self.flash.set(StatusKind::Error, DENIED);
                 } else {
-                    let mut values = HashMap::new();
-                    values.insert("active".into(), "true".to_owned());
                     self.dialog = Some(if v["type"] == "show_series" {
-                        Dialog::Series {
-                            values,
-                            errors: Errors::default(),
-                        }
+                        self.new_series_dialog()
                     } else {
+                        let mut values = HashMap::new();
+                        values.insert("active".into(), "true".to_owned());
                         Dialog::Tax {
                             values,
                             errors: Errors::default(),

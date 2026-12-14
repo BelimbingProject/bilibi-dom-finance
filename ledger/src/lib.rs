@@ -153,6 +153,7 @@ pub use fiscal::{
 pub use money::{MinorUnits, Money, MoneyError};
 pub use opening::{OpeningBalances, OpeningImport, OpeningProgress};
 pub use opening_stages::{OpeningStage, OpeningStageBatch, OpeningStageState};
+pub use periods::PostingPeriodStatus;
 pub use saved_templates::NewChartTemplate;
 pub use totals::{ForeignAccountPosition, ForeignAccountPositions};
 

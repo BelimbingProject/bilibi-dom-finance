@@ -4,6 +4,7 @@
 mod invoice_form;
 mod new_draft;
 mod orders;
+mod readiness;
 mod returns;
 mod rows;
 
@@ -128,6 +129,7 @@ pub(super) struct Documents {
     figures: f::Figures,
     /// The three figures above the list; absent when they cannot be read.
     summary: Option<crate::document_page::InvoiceSummary>,
+    readiness: readiness::ReadinessPanel,
     /// Whether this person may read e-invoices here; the column shows only
     /// then.
     fiscal: bool,
@@ -183,41 +185,20 @@ impl Documents {
             delivery_list: ListState::parse(query, DELIVERY_SPEC.clone())
                 .map_err(|_| Error::Invalid)?,
             delivery_total: 0,
-            delivery_columns: ListColumns::mount(
-                "receivables-delivery-invoices",
-                vec![
-                    BuiltinColumn::new("delivery", "Delivery"),
-                    BuiltinColumn::new("order", "Order"),
-                    BuiltinColumn::new("currency", "Currency"),
-                    BuiltinColumn::new("date", "Delivered"),
-                    BuiltinColumn::new("reason", "What needs attention"),
-                    BuiltinColumn::new("action", ""),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            delivery_columns: orders::columns()?,
             delivery_errors: BTreeMap::new(),
             returns: vec![],
             return_list: ListState::parse(query, RETURN_SPEC.clone())
                 .map_err(|_| Error::Invalid)?,
             return_total: 0,
-            return_columns: ListColumns::mount(
-                "receivables-return-credits",
-                vec![
-                    BuiltinColumn::new("return_doc", "Return"),
-                    BuiltinColumn::new("order", "Order"),
-                    BuiltinColumn::new("currency", "Currency"),
-                    BuiltinColumn::new("date", "Received"),
-                    BuiltinColumn::new("reason", "What needs attention"),
-                    BuiltinColumn::new("action", ""),
-                ],
-            )
-            .map_err(|_| Error::Internal)?,
+            return_columns: returns::columns()?,
             return_errors: BTreeMap::new(),
             return_invoices: vec![],
             customers: vec![],
             series: vec![],
             figures: f::Figures::default(),
             summary: None,
+            readiness: readiness::ReadinessPanel::new()?,
             fiscal: false,
             total: 0,
             can_add: false,
@@ -254,6 +235,7 @@ impl Documents {
         self.load_page(db, scope).await?;
         self.load_deliveries(db, scope).await?;
         self.load_returns(db, scope).await?;
+        self.readiness.load(db, &self.pages, scope).await?;
         self.load_choices(db, scope).await
     }
 
@@ -402,7 +384,8 @@ impl Documents {
                 .iter()
                 .map(|c| Choice::new(&c.name, c.id.to_string())),
         );
-        let mut content = self.strips()?;
+        let mut content = self.readiness.render()?;
+        content.push(&self.strips()?);
         content.push(&render(FilterToolbar {
             event: "filter",
             ..FilterToolbar::new(
@@ -637,7 +620,12 @@ impl Documents {
         // person into the next dialog or the next action.
         if !matches!(
             kind,
-            "clear-flash" | "grid" | "delivery_grid" | "return_grid" | "draft_change"
+            "clear-flash"
+                | "grid"
+                | "delivery_grid"
+                | "return_grid"
+                | "readiness_grid"
+                | "draft_change"
         ) {
             self.flash.0 = None;
         }
@@ -696,6 +684,7 @@ impl Documents {
                         .map_err(bilibi_database::Error::refused)?,
                 );
             }
+            "readiness_grid" => self.readiness.grid(v)?,
             "grid" => {
                 if let ColumnsOutcome::Sort(column) = self.columns.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)

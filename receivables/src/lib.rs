@@ -27,6 +27,7 @@ mod prepayments;
 mod print_layouts;
 mod print_snapshot;
 mod print_values;
+mod readiness;
 mod records;
 mod reports;
 mod returns;
@@ -56,6 +57,7 @@ pub use prepayments::{
     OpenPrepaymentPartySummary, OpenPrepaymentSummary, Prepayment, PrepaymentAllocation,
     PrepaymentAllocationLine, PrepaymentAllocationReversal, PrepaymentQuery, PrepaymentReversal,
 };
+pub use readiness::{InvoicingReadiness, ReadinessItem, ReadinessStatus};
 pub use records::{
     Allocation, Customer, Document, DocumentLine, DocumentQuery, InvoiceLayout, Page, Payment,
     PaymentQuery, PaymentReversal, Series, Setup, SetupChange, TaxCode, TaxLine,
