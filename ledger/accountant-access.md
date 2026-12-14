@@ -9,7 +9,7 @@ This addresses [Finance #61](https://github.com/BelimbingProject/bilibi-dom-fina
 ## Install and assign
 
 1. Mount Finance with Ledger and Reports, migrate normally and run `cargo run -p bilibi-web -- authz-reconcile`. Reconciliation installs the `external_accountant` system role in each tenant; deploying code does not assign it.
-2. Link the account to the named Person and give them a desk in the intended workplace from the company's people panel or the Person's Desks panel. Assign **External accountant** through Authorization. Desk and role changes are audited; role grants follow the Platform's grant-administration checks and 2FA policy.
+2. Link the account to the named Person. Assign **External accountant** for the one company they should work in. A desk chooses the workplace a session opens in; it does not grant that company. Desk and role changes are audited; role grants follow the Platform's grant-administration checks and 2FA policy.
 3. Review the person's other roles and direct grants. **This role adds permissions; it is not a deny policy.** Remove unrelated grants, especially tenant-wide company reach, approval, posting, settings and Payroll access. Direct denies override role grants.
 4. Revoke the assignment when the engagement ends. Engagement purpose and dates must currently be managed outside this role; the Platform does not enforce an engagement period.
 
@@ -25,9 +25,9 @@ The role contains exactly `finance.ledger.view`, `finance.ledger.journals.submit
 | Auditor-pack button | Ledger-and-reports ZIP: general ledger, all Ledger evidence datasets, trial balance and issued reports. The page and manifest identify excluded sources. Payroll journal lines are included; Payroll sources are excluded. |
 | Payroll, receivables/payables, reconciliation, tax, fixed assets, attachments | No source-module permission from this role. These modules' own records, source evidence and downloads still require their owner's grants. |
 | Chart/settings changes, closing/reopening, control changes, report issuance | No permission from this role. |
-| Another company or tenant | Another workplace requires an explicit desk and the operation permission. Other tenants remain isolated. This role grants neither desks nor cross-tenant access. |
+| Another company or tenant | A tenant-wide assignment reaches every operating company. Assign the role for one company to keep it there. A desk does not grant the company. Other tenants remain isolated. |
 
-A workplace can give desks to several accountants. Staff accounts belong to the tenant and Person; explicit desks select the tenant's legal businesses they may work in. Existing capability grants apply within those desks, with no separate per-company role model. Tenant-wide company-record management grants no workplace access. Customers and suppliers stay address-book records. An accountant serving separate client businesses works across tenants; [cross-tenant work](https://github.com/BelimbingProject/bilibi/issues/147) is a later feature.
+A workplace can give desks to several accountants. Staff accounts belong to the tenant and Person. A role assignment is tenant-wide unless it names a company: a tenant-wide role reaches every operating company, and a company-bound assignment reaches only that company. A desk is the workplace the session is in, not a grant. Tenant-wide company-record management grants no workplace access. Customers and suppliers stay address-book records. An accountant serving separate client businesses works across tenants; [cross-tenant work](https://github.com/BelimbingProject/bilibi/issues/147) is a later feature.
 
 ## Exports and revocation
 

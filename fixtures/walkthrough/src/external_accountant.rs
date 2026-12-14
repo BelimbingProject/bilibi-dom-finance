@@ -1,7 +1,7 @@
 //! Issue #61: the production role on two real accountant identities. The full
 //! ledger is permitted, including mixed/payroll postings; source records are not.
 use crate::{sign_in, COMPANY};
-use bilibi_authz::grants::Grants;
+use bilibi_authz::grants::{Assignment, Grants};
 use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::{
     EntryOwner, Ledger, LedgerError, Money, NewEntry, NewLine, PostOptions,
@@ -45,7 +45,6 @@ pub async fn run(db: &mut Db, services: &Services, root: &str, full_pack: &str) 
             "finance.ledger.journals.submit",
             "finance.ledger.view",
             "finance.reports.reports-export",
-            "workflow.approvals.view"
         ]
     );
     let old_roles: Vec<(i64, i64)> = c
@@ -60,8 +59,25 @@ pub async fn run(db: &mut Db, services: &Services, root: &str, full_pack: &str) 
     for (user, role) in old_roles {
         grants.assign_role(db, &admin, user, role, false).await?;
     }
+    // A tenant-wide assignment reaches every operating company. This role is
+    // for company 1 only, so company 2 stays out of reach.
+    let boundary = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+    let company = Assignment {
+        company_id: Some(COMPANY),
+        ..Assignment::default()
+    };
     for user in [2, 3] {
-        grants.assign_role(db, &admin, user, external, true).await?;
+        let client = db.get_mut().await?;
+        let mut tx = boundary
+            .begin(
+                client,
+                admin.mutation_context("finance.walkthrough.accountant"),
+            )
+            .await?;
+        grants
+            .assign_role_with_in(&mut tx, &admin, user, external, true, &company)
+            .await?;
+        tx.commit().await?;
     }
     let first = sign_in(db, services, 1, 2).await?;
     let second = sign_in(db, services, 1, 3).await?;

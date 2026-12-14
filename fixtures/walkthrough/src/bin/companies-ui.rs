@@ -189,6 +189,8 @@ async fn prove_setup(
     use bilibi_finance_reports::{Reports, SetupState};
     let manager = sign_in(db, services, 1, 1).await?;
     let contractor = sign_in(db, services, 1, 7).await?;
+    // Clerk is tenant-wide. This page's contractor works only in Company 002.
+    bilibi_finance_walkthrough_fixture::limit_contractor_to_company(db, services, 2).await?;
     let other_tenant = sign_in(db, services, 2, 5).await?;
     let reviewer = sign_in(db, services, 1, 4).await?;
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
