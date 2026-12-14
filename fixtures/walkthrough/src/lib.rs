@@ -15,7 +15,7 @@
 //! [`walkthrough_ledger_roles!`], which the expanding example declares beside
 //! the Platform fixture's two macros: the manager holds every ledger
 //! capability, the clerk views and maintains the chart, the viewer only views.
-use bilibi_authz::grants::Grants;
+use bilibi_authz::grants::{Assignment, Grants};
 use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::{
     Account, AccountType, Book, Ledger, LedgerError, NewAccount, NewBook, NewFiscalYear, Result,
@@ -138,8 +138,9 @@ pub async fn install_platform(db: &mut Db) -> Result<()> {
     Ok(())
 }
 
-/// The Platform fixture's staff accounts that work in a Finance company need a
-/// Person, an affiliation and a desk before the Platform lets them act there:
+/// The Platform fixture's staff accounts that work in a Finance company are
+/// linked to a Person and a desk. The desk selects the workplace a session
+/// opens in; it does not grant the company. Reach comes from the role:
 /// Company 001's administrator (user 4, who reviews) and viewer (user 2), and
 /// tenant 2's manager (user 5) in Company 100. Fixture identity SQL only,
 /// idempotent; every Finance record is still created by its facade.
@@ -299,6 +300,59 @@ pub async fn initialize_journal_approvals(
     Ok(())
 }
 
+/// The fixture contractor (user 7) holds the tenant-wide clerk role, which
+/// reaches every operating company. The stories that treat that person as
+/// working only in one company replace it with `company_bookkeeper` bound to
+/// `company_id`. Clerk also holds tenant-wide keys, so the clerk role itself
+/// cannot be limited to a company.
+pub async fn limit_contractor_to_company(
+    db: &mut Db,
+    services: &Services,
+    company_id: i64,
+) -> Result<()> {
+    let admin = sign_in(db, services, 1, 4).await?;
+    let grants = services
+        .get::<Grants>("base/authz.grants")
+        .map_err(Error::from)?;
+    let boundary = services
+        .get::<bilibi_database::MutationBoundary>("base/database.mutations")
+        .map_err(Error::from)?;
+    let client = db.get().await.map_err(Error::from)?;
+    let clerk: i64 = client
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=1 AND code='clerk'",
+            &[],
+        )
+        .await
+        .map_err(Error::from)?
+        .get(0);
+    let bookkeeper: i64 = client
+        .query_one(
+            "SELECT id FROM roles WHERE tenant_id=1 AND code='company_bookkeeper'",
+            &[],
+        )
+        .await
+        .map_err(Error::from)?
+        .get(0);
+    grants.assign_role(db, &admin, 7, clerk, false).await?;
+    let bounds = Assignment {
+        company_id: Some(company_id),
+        ..Assignment::default()
+    };
+    let client = db.get_mut().await.map_err(Error::from)?;
+    let mut tx = boundary
+        .begin(
+            client,
+            admin.mutation_context("finance.walkthrough.contractor-company"),
+        )
+        .await?;
+    grants
+        .assign_role_with_in(&mut tx, &admin, 7, bookkeeper, true, &bounds)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// A sealed scope for one fixture account, as a signed-in session would hold.
 /// The account also gets the session row a sign-in writes (one per account,
 /// carrying the scope's empty CSRF value): Agent Access approves a connection
@@ -439,6 +493,11 @@ macro_rules! walkthrough_ledger_roles {
                 ] },
                 $crate::authz::RoleDefinition { code: "viewer", name: "viewer", description: "Walkthrough fixture role", grant_all: false, capabilities: &[
                     "finance.ledger.view",
+                ] },
+                // One company only. Clerk also holds tenant-wide keys, so it
+                // cannot be bound to a company; this role can.
+                $crate::authz::RoleDefinition { code: "company_bookkeeper", name: "Company bookkeeper", description: "Walkthrough fixture role bound to one company", grant_all: false, capabilities: &[
+                    "finance.ledger.view", "finance.ledger.accounts.manage",
                 ] },
             ],
             system_principals: &[],

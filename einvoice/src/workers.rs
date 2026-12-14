@@ -1,9 +1,11 @@
 //! The submit and poll jobs (Bilimbi `Bilimbi.Finance.Einvoice.SubmitWorker`
-//! and `PollWorker`), Base Queue workers queued with `Queue::enqueue_for` by
-//! the facade, so each runs as the person who asked; the queue re-proves that
-//! person and their `finance.einvoice.documents.submit` grant on every
-//! attempt, and a job without one is cancelled (`actor_refused`). The
-//! arguments are the company and document IDs and nothing else.
+//! and `PollWorker`). The person queues the submit job with
+//! `Queue::enqueue_for`. The submit job queues the poll with
+//! `Queue::enqueue_next`, because a job channel cannot call `enqueue_for`.
+//! Each runs as the person who asked; the queue re-proves that person and
+//! their `finance.einvoice.documents.submit` grant on every attempt, and a
+//! job without one is cancelled (`actor_refused`). The arguments are the
+//! company and document IDs and nothing else.
 //!
 //! An accepted or refused submission completes the submit job; a rate limit
 //! or an outage retries it under the queue's backoff (`min(3600, 2^attempt)`

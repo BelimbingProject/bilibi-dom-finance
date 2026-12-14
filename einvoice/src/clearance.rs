@@ -6,12 +6,16 @@
 //! authority's answer beside it, and every outcome the authority decides is
 //! also an audit action; nothing here edits a document.
 //!
-//! The facade authorizes each call, and the submit and poll jobs run as the
-//! person who asked (`Queue::enqueue_for`), so a recorded event and an audit
-//! action name that person. No transaction is held across a call to the
-//! authority: a submission's bytes commit before it is sent, and its answer is
-//! recorded in a second transaction under the company lock, only while the
-//! document is still submittable.
+//! The facade authorizes each call. The person queues the submit job with
+//! `Queue::enqueue_for`. That job queues the poll with `Queue::enqueue_next`:
+//! a job channel cannot call `enqueue_for`, and `enqueue_next` keeps the same
+//! person and any AI connection. A direct `run_submission` attempt is not a
+//! job, so it still queues the poll with `enqueue_for`. Both jobs run as the
+//! person who asked, so a recorded event and an audit action name that person.
+//! No transaction is held across a call to the authority: a submission's bytes
+//! commit before it is sent, and its answer is recorded in a second
+//! transaction under the company lock, only while the document is still
+//! submittable.
 //!
 //! A status that leaves ledger work (a validated document's entry, a
 //! cancelled one's reversal) runs it through the bridge (`posting.rs`) once the
@@ -1043,13 +1047,7 @@ impl Einvoice {
                 answer_action(&tx, "finance.einvoice.submitted", &base, &answer)
                     .await
                     .map_err(database)?;
-                self.queue
-                    .enqueue_for(
-                        &mut tx,
-                        scope,
-                        POLL_WORKER,
-                        job_args(company_id, document.id),
-                    )
+                self.enqueue_poll(&mut tx, scope, company_id, document.id, writer)
                     .await
                     .map_err(|_| Outcome::Cancel("poll_not_queued"))?;
                 Outcome::Completed
@@ -1127,6 +1125,30 @@ impl Einvoice {
         };
         tx.commit().await.map_err(|_| retry_database())?;
         Ok(outcome)
+    }
+
+    /// Queues the poll that follows an accepted submission. A running job
+    /// continues with `enqueue_next`: Base Queue refuses `enqueue_for` on the
+    /// job channel, and `enqueue_next` keeps the originating AI connection.
+    /// A person running one attempt through `run_submission` still uses
+    /// `enqueue_for`.
+    async fn enqueue_poll(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        document_id: i64,
+        writer: Writer<'_>,
+    ) -> std::result::Result<bilibi_queue::JobRef, Error> {
+        let args = job_args(company_id, document_id);
+        match writer {
+            Writer::Job(execution) => {
+                self.queue
+                    .enqueue_next(tx, execution, scope, POLL_WORKER, args)
+                    .await
+            }
+            Writer::Session(_) => self.queue.enqueue_for(tx, scope, POLL_WORKER, args).await,
+        }
     }
 
     /// Once the authority has been unreachable for its outage allowance since

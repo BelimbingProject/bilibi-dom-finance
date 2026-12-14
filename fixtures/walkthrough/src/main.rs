@@ -118,6 +118,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let admin = sign_in(db, &services, 1, 4).await?;
     let other = sign_in(db, &services, 2, 5).await?;
     let contractor = sign_in(db, &services, 1, 7).await?;
+    // Clerk is tenant-wide, so it reaches every company. This story is one
+    // company: Company 002.
+    bilibi_finance_walkthrough_fixture::limit_contractor_to_company(db, &services, 2).await?;
     let find = |code: &str| {
         installed
             .accounts

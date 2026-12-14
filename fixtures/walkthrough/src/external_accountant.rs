@@ -1,7 +1,7 @@
 //! Issue #61: the production role on two real accountant identities. The full
 //! ledger is permitted, including mixed/payroll postings; source records are not.
 use crate::{sign_in, COMPANY};
-use bilibi_authz::grants::Grants;
+use bilibi_authz::grants::{Assignment, Grants};
 use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::{
     EntryOwner, Ledger, LedgerError, Money, NewEntry, NewLine, PostOptions,
@@ -45,7 +45,6 @@ pub async fn run(db: &mut Db, services: &Services, root: &str, full_pack: &str) 
             "finance.ledger.journals.submit",
             "finance.ledger.view",
             "finance.reports.reports-export",
-            "workflow.approvals.view"
         ]
     );
     let old_roles: Vec<(i64, i64)> = c
@@ -60,8 +59,11 @@ pub async fn run(db: &mut Db, services: &Services, root: &str, full_pack: &str) 
     for (user, role) in old_roles {
         grants.assign_role(db, &admin, user, role, false).await?;
     }
+    // A tenant-wide assignment reaches every operating company. This role is
+    // for company 1 only, so company 2 stays out of reach. Removal has to
+    // name that company: a tenant-wide removal leaves the company assignment.
     for user in [2, 3] {
-        grants.assign_role(db, &admin, user, external, true).await?;
+        assign_for_company(db, services, &admin, user, external, true).await?;
     }
     let first = sign_in(db, services, 1, 2).await?;
     let second = sign_in(db, services, 1, 3).await?;
@@ -262,20 +264,50 @@ pub async fn run(db: &mut Db, services: &Services, root: &str, full_pack: &str) 
             .await?;
         grants.set_direct(db, &admin, 2, key, None).await?;
     }
-    grants.assign_role(db, &admin, 2, external, false).await?;
+    assign_for_company(db, services, &admin, 2, external, false).await?;
     assert!(ledger.get_book(db, &first, COMPANY).await.is_err());
     assert!(reports
         .read_auditor_pack(db, &first, COMPANY, &metadata.id)
         .await
         .is_err());
     ledger.get_book(db, &second, COMPANY).await?;
-    grants.assign_role(db, &admin, 2, external, true).await?;
+    assign_for_company(db, services, &admin, 2, external, true).await?;
     // Seed authority state for a real MCP wire proof and browser login. OAuth
     // secrets stay only in the task's private proof directory, never stdout.
     credentials(db, services, root).await?;
     println!(
         "External accountant: two affiliated people; complete mixed/payroll ledger, reports and scoped ZIP allowed; other companies, source evidence, settings, direct posting and approval refused; independent review and live revocation proved."
     );
+    Ok(())
+}
+
+/// Assign or remove External accountant for company 1. `assign_role` only
+/// changes the tenant-wide row, so it cannot grant or remove this one.
+async fn assign_for_company(
+    db: &mut Db,
+    services: &Services,
+    admin: &bilibi_tenancy::Scope,
+    user: i64,
+    role: i64,
+    assigned: bool,
+) -> Outcome<()> {
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    let boundary = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+    let company = Assignment {
+        company_id: Some(COMPANY),
+        ..Assignment::default()
+    };
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(
+            client,
+            admin.mutation_context("finance.walkthrough.accountant"),
+        )
+        .await?;
+    grants
+        .assign_role_with_in(&mut tx, admin, user, role, assigned, &company)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 

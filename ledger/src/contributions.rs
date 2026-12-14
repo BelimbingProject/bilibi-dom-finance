@@ -82,9 +82,9 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
     domains: &["finance"],
     verbs: &["post", "reopen", "lock", "submit", "review"],
     capabilities: &[
-        C::tenant(MANAGE_TEMPLATES), C::company(VIEW), C::tenant(MANAGE_ACCOUNTS), C::tenant(MANAGE_EXCHANGE_RATES), C::tenant(MANAGE_DIMENSIONS), C::tenant(POST_ENTRIES), C::tenant(MANAGE_PERIODS),
+        C::tenant(MANAGE_TEMPLATES), C::company(VIEW), C::company(MANAGE_ACCOUNTS), C::tenant(MANAGE_EXCHANGE_RATES), C::tenant(MANAGE_DIMENSIONS), C::tenant(POST_ENTRIES), C::tenant(MANAGE_PERIODS),
         C::tenant(REOPEN_PERIODS), C::tenant(LOCK_PERIODS), C::tenant(MANAGE_DUTY_SEPARATION),
-        C::tenant(MANAGE_CONTROLLED_BOOKKEEPING), C::tenant(REVIEW_LATE_RECORDINGS), C::tenant(SUBMIT_JOURNALS),
+        C::tenant(MANAGE_CONTROLLED_BOOKKEEPING), C::tenant(REVIEW_LATE_RECORDINGS), C::company(SUBMIT_JOURNALS),
         C::tenant(APPROVE_JOURNALS), C::tenant(REVIEW_EXCEPTIONS),
     ],
     roles: &[RoleDefinition::staff(&CAPABILITIES), RoleDefinition {
@@ -111,12 +111,13 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
 }) }
 
 // The shared projection still checks each owner's visibility; this permission
-// only opens the common list/history pages for the existing Finance roles.
+// only opens the common list/history pages. It is a tenant-wide platform key,
+// so it stays on Tenant Owner. External accountant is limited to one company
+// when it is assigned, and a role that holds a tenant-wide key cannot be.
 inventory::submit! { Contribution::new(VOCABULARY,"finance/ledger.approval-pages",provenance!(),&VocabularyContribution {
     domains:&[],verbs:&[],capabilities:&[],system_principals:&[],
     roles:&[
         RoleDefinition {code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&["workflow.approvals.view"]},
-        RoleDefinition {code:"external_accountant",name:"External accountant",description:"Read and submit Finance records",grant_all:false,capabilities:&["workflow.approvals.view"]},
     ],
 }) }
 
