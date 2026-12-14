@@ -5,7 +5,7 @@ mod invoice;
 pub(crate) use invoice::InvoiceDelivery;
 
 use crate::{
-    orders::PRINCIPAL,
+    orders::{order_invoiced_actively, ORDER_NOT_INVOICED_SQL, PRINCIPAL},
     store::{self, Table},
     ReceivableError as R, Receivables, Result, MODULE, VIEW,
 };
@@ -288,8 +288,14 @@ impl Subscribe for Deliveries {
                     .await?
                     .get(0);
                 if count == i64::from(s.part_count) {
+                    let order_invoiced =
+                        order_invoiced_actively(tx, tenant, s.company_id, s.order_id).await?;
                     let mut after = delivery.clone();
-                    after["waiting_reason"] = json!("Waiting for invoice preparation.");
+                    after["waiting_reason"] = if order_invoiced {
+                        json!("")
+                    } else {
+                        json!("Waiting for invoice preparation.")
+                    };
                     store::save(
                         tx,
                         DELIVERIES,
@@ -388,8 +394,11 @@ impl Receivables {
         let tenant = scope.tenant();
         let total: i64 = client
             .query_opt(
-                "SELECT count(*) FROM finance_receivables_sales_deliveries \
-                 WHERE tenant_id=$1 AND company_id=$2 AND document_id IS NULL",
+                &format!(
+                    "SELECT count(*) FROM finance_receivables_sales_deliveries d \
+                     WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.document_id IS NULL \
+                       AND {ORDER_NOT_INVOICED_SQL}"
+                ),
                 &[&tenant, &company],
             )
             .await?
@@ -400,7 +409,8 @@ impl Receivables {
         let rows: Vec<SalesDelivery> = client
             .query(
                 &format!(
-                    "{DELIVERY_SELECT} WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.document_id IS NULL ORDER BY d.id LIMIT 25 OFFSET $3"
+                    "{DELIVERY_SELECT} WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.document_id IS NULL \
+                       AND {ORDER_NOT_INVOICED_SQL} ORDER BY d.id LIMIT 25 OFFSET $3"
                 ),
                 &[&tenant, &company, &offset],
             )

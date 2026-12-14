@@ -1,46 +1,32 @@
-//! Live MCP / agent_api proof for preparing invoices from sales orders and deliveries
-//! (`finance.receivables.sales_order.invoice` and `finance.receivables.sales_delivery.invoice`).
-//!
-//! Runs standalone on a fresh disposable PostgreSQL database without Commerce mounted:
-//! 1. Discovery & `creates`: verifies both operations are discoverable via search for
-//!    "prepare invoice sales order delivery" and declare `creates` (`finance.receivables.document`
-//!    at `/record/id`) with `in_import_picker() == false`.
-//! 2. `finance.receivables.sales_order.invoice` (preview + commit):
-//!    - Preview returns review with totals/lines and writes ZERO rows to the database.
-//!    - Commit creates the draft linked via `sales_order` (preserving `order_id`,
-//!      `order_number`, `quotation_id`, `currency_code`), lines, tax, and totals, and
-//!      emits `created` metadata.
-//!    - Re-calling on the already-invoiced order is idempotent (returns the same draft,
-//!      creates no duplicate).
-//!    - Calling `finance.receivables.sales_delivery.invoice` on a delivery whose parent
-//!      order was already invoiced directly is refused cleanly (no double-invoicing).
-//! 3. `finance.receivables.sales_delivery.invoice` (preview + commit via `delivery_id`):
-//!    - Calling `finance.receivables.sales_order.invoice` on an order that already has
-//!      a delivery is refused cleanly, directing the caller to `sales_delivery.invoice`.
-//!    - Preview via Commerce `delivery_id` writes ZERO rows to the database.
-//!    - Commit creates the draft and returns `record.sales_delivery` populated with
-//!      `delivery_id`, `delivery_number`, `order_id`, `order_number`, `quotation_id`,
-//!      and emits `created` metadata.
-//!    - Re-calling on the already-invoiced delivery is idempotent (returns the same draft).
-//! 4. Security & isolation:
-//!    - Viewer (lacking `finance.receivables.documents.manage`) is refused cleanly.
-//!    - Cross-tenant caller (tenant 2 manager) targeting tenant 1's company/order/delivery
-//!      is refused cleanly.
-//!    - Cross-company call (wrong `company_id` within tenant 1) is refused cleanly.
+//! Live MCP / agent_api proof for `finance.receivables.sales_order.invoice` and
+//! `finance.receivables.sales_delivery.invoice` on a fresh disposable PostgreSQL database:
+//! 1. Search discovery & `creates()` metadata (`in_import_picker() == false`).
+//! 2. `sales_order.invoice` preview (non-persisting) + commit (`sales_order` & `quotation_id`
+//!    links, lines/tax/totals), idempotent replay via `order_id`, and settled-delivery proof
+//!    (delivery arrives after order invoice -> no handoff, no waiting row/count, sweep enqueues
+//!    zero delivery jobs and writes nothing, manual delivery invoice refused under `delivery_id`).
+//! 3. `sales_delivery.invoice` via `delivery_id` + refusal of `sales_order.invoice` when
+//!    deliveries exist.
+//! 4. Viewer, cross-tenant, and cross-company refusals.
+//! 5. Discarding the direct order draft makes its delivery eligible again.
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Handler, Registry, SearchOptions,
 };
 use bilibi_authz::{grants::Grants, SystemScope};
-use bilibi_base::events::{Event, Subscriber, SUBSCRIBERS};
+use bilibi_base::{
+    events::{Event, Handoff, Subscriber, SUBSCRIBERS},
+    schedule::{Schedule, EXECUTE as SCHED_EXEC, MANAGE as SCHED_MANAGE, PRINCIPAL as SCHED_USER},
+};
 use bilibi_database::Db;
 use bilibi_finance_receivables::{DocumentQuery, Receivables};
 use bilibi_finance_walkthrough_fixture::{install, sign_in, without_step_up, COMPANY};
 use bilibi_module_registry::Services;
+use bilibi_queue::{Config as QueueConfig, Executor};
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -105,7 +91,7 @@ async fn deliver(
     name: &str,
     key: &str,
     payload: Value,
-) -> Outcome<()> {
+) -> Outcome<Option<Handoff>> {
     let client = db.get_mut().await?;
     let event = Event {
         id: seq,
@@ -120,8 +106,86 @@ async fn deliver(
         cause: None,
     };
     let tx = (**client).transaction().await?;
-    let _ = sub.handler.handle(&tx, sys, &event).await?;
+    let changes = sub.handler.handle(&tx, sys, &event).await?;
+    let handoff = sub.handler.handoff(&event, &changes);
     tx.commit().await?;
+    Ok(handoff)
+}
+
+async fn run_order_sweep(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
+    services: &Services,
+    admin: &Scope,
+) -> Outcome<()> {
+    let schedule = services.get::<Schedule>("base/schedule.store")?;
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    let allow = Some(bilibi_authz::grants::Direct::Allow(
+        bilibi_authz::Reach::All,
+    ));
+    for key in [SCHED_MANAGE, SCHED_EXEC] {
+        grants
+            .set_direct(db, admin, admin.user(), key, allow)
+            .await?;
+    }
+    for key in [SCHED_EXEC, bilibi_tenancy::LIST] {
+        grants
+            .set_system(db, admin, SCHED_USER, key, Some(true))
+            .await?;
+    }
+    {
+        let client = db.get_mut().await?;
+        schedule
+            .review(client, admin, "finance/receivables-order-invoices", true)
+            .await?;
+        let claimed = schedule
+            .run_now(
+                client,
+                admin,
+                "finance/receivables-order-invoices",
+                jiff::Timestamp::now(),
+            )
+            .await?;
+        assert!(claimed.is_ok(), "schedule run_now failed: {claimed:?}");
+    }
+    let cfg = QueueConfig {
+        concurrency: 2,
+        poll_interval: Duration::from_millis(25),
+        lease_seconds: 30,
+        max_runtime: Duration::from_secs(30),
+    };
+    let executor = Executor::from_services(services, pool, cfg)?;
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(executor.run(shutdown));
+    let done = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let c = db.get().await?;
+            let sweep_done: i64 = c
+                .query_one(
+                    "SELECT count(*) FROM base_queue_jobs WHERE tenant_id=1 \
+                     AND worker_id='finance/receivables-order-invoices' AND state='completed'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            let active: i64 = c
+                .query_one(
+                    "SELECT count(*) FROM base_queue_jobs \
+                     WHERE state IN ('available','scheduled','executing','retryable')",
+                    &[],
+                )
+                .await?
+                .get(0);
+            if sweep_done >= 1 && active == 0 {
+                return Ok::<_, bilibi_database::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    let _ = stop.send(true);
+    worker.await??;
+    done??;
     Ok(())
 }
 
@@ -130,6 +194,25 @@ fn decimal(v: &Value) -> Decimal {
         .expect("decimal string")
         .parse()
         .expect("valid decimal")
+}
+
+async fn preview_one(
+    plans: &Plans,
+    db: &mut Db,
+    auth: &FixtureAuthority,
+    key: &str,
+    input: Value,
+) -> Outcome<Value> {
+    Ok(plans
+        .preview(
+            db,
+            auth,
+            &[PlannedOperation {
+                key: key.into(),
+                input,
+            }],
+        )
+        .await?)
 }
 
 async fn count_documents(db: &Db, ar: &Receivables, scope: &Scope) -> Outcome<usize> {
@@ -289,6 +372,25 @@ async fn main() -> Outcome<()> {
     };
 
     // 2. Direct sales-order invoicing via MCP plan preview + commit (order 4001, linked to quotation 901).
+    let order_4001 = |part_index: i32, line: Value| {
+        json!({
+            "company_id": COMPANY, "order_id": 4001, "order_number": "SO-DIRECT-001",
+            "revision": 1, "order_status": "confirmed", "quotation_id": 901,
+            "customer_kind": "company", "customer_id": customer_party_id,
+            "currency_code": "MYR", "subtotal": "250.00", "tax_total": "12.00", "total": "262.00",
+            "part_index": part_index, "part_count": 2, "lines": [line]
+        })
+    };
+    let line1 = json!({
+        "line_number": 1, "product_id": null, "description": "Implementation milestone",
+        "quantity": "2", "unit_price": "100.00", "tax_code": "SST6", "tax_rate": "6",
+        "subtotal": "200.00", "tax_total": "12.00", "total": "212.00"
+    });
+    let line2 = json!({
+        "line_number": 2, "product_id": null, "description": "Zero-rated onboarding",
+        "quantity": "1", "unit_price": "50.00", "tax_code": null, "tax_rate": "0",
+        "subtotal": "50.00", "tax_total": "0.00", "total": "50.00"
+    });
     deliver(
         db,
         orders_sub,
@@ -296,34 +398,7 @@ async fn main() -> Outcome<()> {
         1,
         "commerce/sales.order_confirmed",
         "so:4001:r1:p1",
-        json!({
-            "company_id": COMPANY,
-            "order_id": 4001,
-            "order_number": "SO-DIRECT-001",
-            "revision": 1,
-            "order_status": "confirmed",
-            "quotation_id": 901,
-            "customer_kind": "company",
-            "customer_id": customer_party_id,
-            "currency_code": "MYR",
-            "subtotal": "250.00",
-            "tax_total": "12.00",
-            "total": "262.00",
-            "part_index": 1,
-            "part_count": 2,
-            "lines": [{
-                "line_number": 1,
-                "product_id": null,
-                "description": "Implementation milestone",
-                "quantity": "2",
-                "unit_price": "100.00",
-                "tax_code": "SST6",
-                "tax_rate": "6",
-                "subtotal": "200.00",
-                "tax_total": "12.00",
-                "total": "212.00"
-            }]
-        }),
+        order_4001(1, line1),
     )
     .await?;
     deliver(
@@ -333,34 +408,7 @@ async fn main() -> Outcome<()> {
         2,
         "commerce/sales.order_confirmed",
         "so:4001:r1:p2",
-        json!({
-            "company_id": COMPANY,
-            "order_id": 4001,
-            "order_number": "SO-DIRECT-001",
-            "revision": 1,
-            "order_status": "confirmed",
-            "quotation_id": 901,
-            "customer_kind": "company",
-            "customer_id": customer_party_id,
-            "currency_code": "MYR",
-            "subtotal": "250.00",
-            "tax_total": "12.00",
-            "total": "262.00",
-            "part_index": 2,
-            "part_count": 2,
-            "lines": [{
-                "line_number": 2,
-                "product_id": null,
-                "description": "Zero-rated onboarding",
-                "quantity": "1",
-                "unit_price": "50.00",
-                "tax_code": null,
-                "tax_rate": "0",
-                "subtotal": "50.00",
-                "tax_total": "0.00",
-                "total": "50.00"
-            }]
-        }),
+        order_4001(2, line2),
     )
     .await?;
 
@@ -440,8 +488,9 @@ async fn main() -> Outcome<()> {
         "replaying sales_order.invoice must not duplicate the draft"
     );
 
-    // A later delivery for order 4001 MUST NOT create a second invoice.
-    deliver(
+    // A later delivery for order 4001 MUST NOT hand off, appear waiting, be queued by the sweep,
+    // or create a second invoice while order 4001 has an active invoice.
+    let settled_handoff = deliver(
         db,
         deliveries_sub,
         &sys,
@@ -471,25 +520,76 @@ async fn main() -> Outcome<()> {
         }),
     )
     .await?;
-    let dup_del_preview = plans
-        .preview(
+    assert!(
+        settled_handoff.is_none(),
+        "settled delivery must not hand off a job"
+    );
+    let wait_query = json!({"company_id": COMPANY, "page": 1});
+    let waiting = registry
+        .read(
             db,
-            &mgr_auth,
-            &[PlannedOperation {
-                key: "finance.receivables.sales_delivery.invoice".into(),
-                input: json!({"company_id": COMPANY, "delivery_id": 5001}),
-            }],
+            &manager,
+            "finance.receivables.sales_delivery.page",
+            &wait_query,
         )
         .await?;
+    assert_eq!(waiting["result"]["total"], 0);
+    assert!(waiting["result"]["records"].as_array().unwrap().is_empty());
+
+    run_order_sweep(&pool, db, services, &admin).await?;
+    {
+        let c = db.get().await?;
+        let jobs: i64 = c
+            .query_one(
+                "SELECT count(*) FROM base_queue_jobs \
+                 WHERE tenant_id=1 AND worker_id='finance/receivables-invoice-delivery'",
+                &[],
+            )
+            .await?
+            .get(0);
+        assert_eq!(
+            jobs, 0,
+            "sweep must not enqueue a delivery job for a directly invoiced order"
+        );
+        let row = c
+            .query_one(
+                "SELECT job_id, attempted_at::text, waiting_reason FROM finance_receivables_sales_deliveries \
+                 WHERE tenant_id=1 AND company_id=$1 AND delivery_id=5001",
+                &[&COMPANY],
+            )
+            .await?;
+        assert!(row.get::<_, Option<i64>>(0).is_none());
+        assert!(row.get::<_, Option<String>>(1).is_none());
+        assert_eq!(row.get::<_, String>(2), "");
+    }
+    let waiting = registry
+        .read(
+            db,
+            &manager,
+            "finance.receivables.sales_delivery.page",
+            &wait_query,
+        )
+        .await?;
+    assert_eq!(waiting["result"]["total"], 0);
+    assert!(waiting["result"]["records"].as_array().unwrap().is_empty());
+
+    let dup_del_preview = preview_one(
+        &plans,
+        db,
+        &mgr_auth,
+        "finance.receivables.sales_delivery.invoice",
+        json!({"company_id": COMPANY, "delivery_id": 5001}),
+    )
+    .await?;
     assert_eq!(
         dup_del_preview["valid"], false,
         "delivery invoicing must refuse an order already invoiced directly: {dup_del_preview}"
     );
     assert!(
-        dup_del_preview
+        dup_del_preview["results"][0]["error"]["fields"]["delivery_id"]
             .to_string()
             .contains("already has an invoice"),
-        "expected already-invoiced message, got {dup_del_preview}"
+        "expected refusal under delivery_id, got {dup_del_preview}"
     );
 
     // 3. Delivery-based invoicing via Commerce `delivery_id` + mutual exclusion on sales_order.invoice.
@@ -557,16 +657,14 @@ async fn main() -> Outcome<()> {
     .await?;
 
     // Order 4002 has a delivery -> sales_order.invoice MUST refuse and direct to sales_delivery.invoice.
-    let order_with_del_preview = plans
-        .preview(
-            db,
-            &mgr_auth,
-            &[PlannedOperation {
-                key: "finance.receivables.sales_order.invoice".into(),
-                input: json!({"company_id": COMPANY, "order_id": 4002}),
-            }],
-        )
-        .await?;
+    let order_with_del_preview = preview_one(
+        &plans,
+        db,
+        &mgr_auth,
+        "finance.receivables.sales_order.invoice",
+        json!({"company_id": COMPANY, "order_id": 4002}),
+    )
+    .await?;
     assert_eq!(
         order_with_del_preview["valid"], false,
         "sales_order.invoice must refuse order with deliveries: {order_with_del_preview}"
@@ -623,85 +721,56 @@ async fn main() -> Outcome<()> {
 
     // 4. Unauthorized, cross-company, and cross-tenant refusals.
     let viewer_auth = authority(services, &viewer)?;
-    for (key, input) in [
-        (
-            "finance.receivables.sales_order.invoice",
-            json!({"company_id": COMPANY, "order_id": 4001}),
-        ),
-        (
-            "finance.receivables.sales_delivery.invoice",
-            json!({"company_id": COMPANY, "delivery_id": 5002}),
-        ),
-    ] {
-        let denied = plans
-            .preview(
-                db,
-                &viewer_auth,
-                &[PlannedOperation {
-                    key: key.into(),
-                    input,
-                }],
-            )
-            .await?;
-        assert_eq!(
-            denied["valid"], false,
-            "viewer without manage capability must be refused on {key}: {denied}"
-        );
-    }
-
     let other_tenant_auth = authority(services, &other_tenant_manager)?;
-    for (key, input) in [
-        (
-            "finance.receivables.sales_order.invoice",
-            json!({"company_id": COMPANY, "order_id": 4001}),
-        ),
-        (
-            "finance.receivables.sales_delivery.invoice",
-            json!({"company_id": COMPANY, "delivery_id": 5002}),
-        ),
+    for (label, auth, target_company) in [
+        ("viewer", &viewer_auth, COMPANY),
+        ("cross-tenant", &other_tenant_auth, COMPANY),
+        ("cross-company", &mgr_auth, other_company_id),
     ] {
-        let cross_tenant = plans
-            .preview(
-                db,
-                &other_tenant_auth,
-                &[PlannedOperation {
-                    key: key.into(),
-                    input,
-                }],
-            )
-            .await?;
-        assert_eq!(
-            cross_tenant["valid"], false,
-            "cross-tenant caller must be refused on {key}: {cross_tenant}"
-        );
+        for (key, input) in [
+            (
+                "finance.receivables.sales_order.invoice",
+                json!({"company_id": target_company, "order_id": 4001}),
+            ),
+            (
+                "finance.receivables.sales_delivery.invoice",
+                json!({"company_id": target_company, "delivery_id": 5002}),
+            ),
+        ] {
+            let refused = preview_one(&plans, db, auth, key, input).await?;
+            assert_eq!(
+                refused["valid"], false,
+                "{label} must be refused on {key}: {refused}"
+            );
+        }
     }
 
-    for (key, input) in [
-        (
-            "finance.receivables.sales_order.invoice",
-            json!({"company_id": other_company_id, "order_id": 4001}),
-        ),
-        (
-            "finance.receivables.sales_delivery.invoice",
-            json!({"company_id": other_company_id, "delivery_id": 5002}),
-        ),
-    ] {
-        let cross_company = plans
-            .preview(
-                db,
-                &mgr_auth,
-                &[PlannedOperation {
-                    key: key.into(),
-                    input,
-                }],
-            )
-            .await?;
-        assert_eq!(
-            cross_company["valid"], false,
-            "cross-company target must be refused on {key}: {cross_company}"
-        );
-    }
+    // 5. Discarding the direct order draft makes its delivery eligible again.
+    ar.discard_draft(db, &manager, COMPANY, order_doc_id)
+        .await?;
+    let after_discard = registry
+        .read(
+            db,
+            &manager,
+            "finance.receivables.sales_delivery.page",
+            &wait_query,
+        )
+        .await?;
+    assert_eq!(after_discard["result"]["total"], 1);
+    assert_eq!(after_discard["result"]["records"][0]["delivery_id"], 5001);
+    let post_discard = preview_one(
+        &plans,
+        db,
+        &mgr_auth,
+        "finance.receivables.sales_delivery.invoice",
+        json!({"company_id": COMPANY, "delivery_id": 5001}),
+    )
+    .await?;
+    assert_eq!(
+        post_discard["valid"], true,
+        "delivery must be eligible after discard: {post_discard}"
+    );
 
-    println!("PASS MCP sales_order.invoice & sales_delivery.invoice preview/commit, source links, mutual exclusion, replay, and authorization proved live");
+    println!("PASS MCP sales_order.invoice & sales_delivery.invoice preview/commit, source links, mutual exclusion, settled sweep, discard fallback, replay, and authorization proved live");
     Ok(())
 }
