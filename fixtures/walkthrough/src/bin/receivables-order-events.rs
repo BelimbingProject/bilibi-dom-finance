@@ -1,0 +1,604 @@
+//! Standalone Finance proof for Commerce v1 order, delivery and return events
+//! carrying nullable `tax_code` (`null` for 0%-tax lines, matching Commerce).
+//!
+//! Runs without Commerce mounted by delivering v1 event envelopes directly to
+//! Receivables' registered Base Event subscribers on a fresh disposable DB:
+//! - `order_confirmed` + `delivery_delivered` with `tax_code: null, tax_rate: "0"`
+//!   alongside a taxed `"STANDARD"` 6% line -> ingests into
+//!   `finance_receivables_sales_orders`, drafts an invoice with `tax_code_id: None`
+//!   on the untaxed line (identical to manual drafts), checks `document.page`
+//!   frozen-at-issue party fields and `sales_delivery` link, and issues cleanly.
+//! - `return_received` with `tax_code: null, tax_rate: "0"` -> ingests, drafts a
+//!   credit note with `tax_code_id: None`, and issues cleanly.
+//! - Money/tax safety refusals: `tax_code: null` with positive `tax_rate: "6"` is
+//!   refused on both delivery invoicing and return credit notes; an explicit
+//!   missing 0% `tax_code: "MISSING"` is also refused rather than silently dropped.
+use bilibi_agent_api::Registry;
+use bilibi_authz::{grants::Grants, SystemScope};
+use bilibi_base::events::{Event, Subscriber, SUBSCRIBERS};
+use bilibi_finance_receivables::{ReceivableError, Receivables};
+use bilibi_finance_walkthrough_fixture::{install, sign_in, without_step_up, COMPANY};
+use bilibi_module_registry::Services;
+use serde_json::{json, Value};
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_ledger_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_receivables_roles!();
+
+type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn subscriber(services: &Services, id: &str) -> Outcome<&'static Subscriber> {
+    Ok(services
+        .catalog()?
+        .entries::<Subscriber>(SUBSCRIBERS)?
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| e.get::<Subscriber>().ok())
+        .ok_or_else(|| format!("missing subscriber {id}"))?)
+}
+
+async fn deliver(
+    db: &mut bilibi_database::Db,
+    sub: &'static Subscriber,
+    sys: &SystemScope,
+    seq: i64,
+    name: &str,
+    key: &str,
+    payload: Value,
+) -> Outcome<usize> {
+    let client = db.get_mut().await?;
+    let event = Event {
+        id: seq,
+        tenant: 1,
+        name: name.to_owned(),
+        version: 1,
+        subject: key.to_owned(),
+        key: key.to_owned(),
+        payload,
+        recorded_at: "2026-03-10T10:00:00.000000Z".to_owned(),
+        attempt: 1,
+        cause: None,
+    };
+    let tx = (**client).transaction().await?;
+    let changes = sub.handler.handle(&tx, sys, &event).await?;
+    let count = changes.len();
+    tx.commit().await?;
+    Ok(count)
+}
+
+fn assert_tax_code_refused(err: ReceivableError, expected_fragment: &str, label: &str) {
+    match err {
+        ReceivableError::Invalid(fields) => {
+            assert!(
+                fields
+                    .iter()
+                    .any(|f| f.field == "tax_code" && f.message.contains(expected_fragment)),
+                "{label}: expected tax_code error containing {expected_fragment:?}, got {fields:?}"
+            );
+        }
+        other => panic!("{label}: expected Invalid(tax_code), got {other:?}"),
+    }
+}
+
+#[tokio::main]
+async fn main() -> Outcome<()> {
+    bilibi_base::link();
+    bilibi_core::link();
+    bilibi_domains::link();
+    bilibi_extensions::link();
+
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let modules = bilibi_module_registry::discover()?;
+    bilibi_database::migrate(db, &modules).await?;
+    let origin = std::env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:43199".into());
+    let app = bilibi_web::App::new(&pool, &origin)?;
+    let services = &app.services;
+    without_step_up(services)?;
+
+    let installed = install(db, services).await?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    let manager = sign_in(db, services, 1, 1).await?;
+    let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
+    let registry = services.get::<Registry>("base/agent_api.registry")?;
+    let account = |code: &str| {
+        installed
+            .accounts
+            .iter()
+            .find(|a| a.code == code)
+            .expect("walkthrough account")
+            .id
+    };
+
+    ar.configure(
+        db,
+        &manager,
+        COMPANY,
+        &json!({
+            "receivable_account_id": account("1100"),
+            "income_account_id": account("4000"),
+            "invoice_layout": {
+                "address": "10 Jalan Export\n50000 Kuala Lumpur"
+            }
+        }),
+    )
+    .await?;
+    ar.create_series(
+        db,
+        &manager,
+        COMPANY,
+        &json!({"code":"INV","name":"Sales invoices","kind":"invoice","prefix":"SI-","number_width":4}),
+    )
+    .await?;
+    ar.create_series(
+        db,
+        &manager,
+        COMPANY,
+        &json!({"code":"CN","name":"Credit notes","kind":"credit_note","prefix":"CN-","number_width":4}),
+    )
+    .await?;
+    let standard_tax = ar
+        .create_tax_code(
+            db,
+            &manager,
+            COMPANY,
+            &json!({"code":"STANDARD","name":"Six percent","rate":"6","account_id":account("2100")}),
+        )
+        .await?;
+
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    for key in [
+        "finance.receivables.documents.issue",
+        "admin.address.view",
+        "admin.company.view",
+        "admin.company.update",
+        "admin.person.view",
+    ] {
+        grants
+            .set_direct(
+                db,
+                &admin,
+                manager.user(),
+                key,
+                Some(bilibi_authz::grants::Direct::Allow(
+                    bilibi_authz::Reach::All,
+                )),
+            )
+            .await?;
+    }
+
+    let customer_party_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT id FROM companies WHERE tenant_id=1 AND code='company_010'",
+            &[],
+        )
+        .await?
+        .get(0);
+
+    let orders_sub = subscriber(services, "finance/receivables.sales_orders")?;
+    let deliveries_sub = subscriber(services, "finance/receivables.sales_deliveries")?;
+    let returns_sub = subscriber(services, "finance/receivables.sales_returns")?;
+    let sys = {
+        let client = db.get().await?;
+        SystemScope::rehydrate(&**client, 1, Some("domain-events")).await?
+    };
+
+    // 1. Confirmed order with a 0%-tax line carrying `tax_code: null` alongside a 6% taxed line.
+    let order_part = |part_index: i32, line: Value| {
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1001,
+            "order_number": "SO-NULL-001",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": part_index,
+            "part_count": 2,
+            "lines": [line]
+        })
+    };
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        1,
+        "commerce/sales.order_confirmed",
+        "so:1001:r1:p1",
+        order_part(
+            1,
+            json!({
+                "line_number": 1,
+                "product_id": null,
+                "description": "Zero-rated export service",
+                "quantity": "3",
+                "unit_price": "100.00",
+                "tax_code": null,
+                "tax_rate": "0"
+            }),
+        ),
+    )
+    .await?;
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        2,
+        "commerce/sales.order_confirmed",
+        "so:1001:r1:p2",
+        order_part(
+            2,
+            json!({
+                "line_number": 2,
+                "product_id": null,
+                "description": "Taxable support",
+                "quantity": "1",
+                "unit_price": "50.00",
+                "tax_code": "STANDARD",
+                "tax_rate": "6"
+            }),
+        ),
+    )
+    .await?;
+
+    let orders = ar.sales_orders(db, &manager, COMPANY, 0, 100).await?;
+    assert_eq!(orders.len(), 1, "order with nullable tax_code must ingest");
+    assert_eq!(orders[0].order_number, "SO-NULL-001");
+    assert_eq!(orders[0].waiting_reason, "");
+
+    // 2. Deliver both lines and draft the invoice.
+    let delivery_part = |part_index: i32, order_line_number: i32, qty: &str| {
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 2001,
+            "delivery_number": "DO-NULL-001",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 1001,
+            "order_number": "SO-NULL-001",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "reference": "AWB-NULL-001",
+            "part_index": part_index,
+            "part_count": 2,
+            "lines": [{
+                "line_number": part_index,
+                "order_line_number": order_line_number,
+                "product_id": null,
+                "ordered_quantity": qty,
+                "quantity": qty
+            }]
+        })
+    };
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        3,
+        "commerce/sales.delivery_delivered",
+        "do:2001:r1:p1",
+        delivery_part(1, 1, "3"),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        4,
+        "commerce/sales.delivery_delivered",
+        "do:2001:r1:p2",
+        delivery_part(2, 2, "1"),
+    )
+    .await?;
+
+    let deliveries = ar.sales_deliveries(db, &manager, COMPANY, 0, 100).await?;
+    assert_eq!(deliveries.len(), 1);
+    let draft = ar
+        .invoice_sales_delivery(db, &manager, COMPANY, deliveries[0].id, None)
+        .await?;
+    assert_eq!(draft.status, "draft");
+    assert_eq!(draft.lines.len(), 2);
+    assert_eq!(draft.lines[0].tax_code_id, None);
+    assert_eq!(draft.lines[0].tax_rate, None);
+    assert_eq!(
+        draft.lines[0].tax_amount.shown(installed.book.minor_units),
+        "0.00"
+    );
+    assert_eq!(draft.lines[1].tax_code_id, Some(standard_tax.id));
+    assert_eq!(
+        draft.lines[1].tax_amount.shown(installed.book.minor_units),
+        "3.00"
+    );
+    assert_eq!(draft.tax_lines.len(), 1);
+    assert_eq!(draft.subtotal.shown(installed.book.minor_units), "350.00");
+    assert_eq!(draft.tax_total.shown(installed.book.minor_units), "3.00");
+    assert_eq!(draft.total.shown(installed.book.minor_units), "353.00");
+
+    // Verify document.page exposes sales_delivery link and frozen-at-issue null party fields on draft.
+    let page = registry
+        .read(
+            db,
+            &manager,
+            "finance.receivables.document.page",
+            &json!({"company_id": COMPANY}),
+        )
+        .await?;
+    let row = &page["result"]["documents"][0];
+    assert_eq!(row["id"], draft.id);
+    assert!(row["sales_order"].is_null());
+    assert_eq!(row["sales_delivery"]["delivery_number"], "DO-NULL-001");
+    assert_eq!(row["sales_delivery"]["order_number"], "SO-NULL-001");
+    assert!(row["party_code"].is_null());
+    assert!(row["party_name"].is_null());
+
+    // Issue the mixed untaxed + taxed invoice and confirm frozen party snapshots populate.
+    let issued = ar.issue_document(db, &manager, COMPANY, draft.id).await?;
+    assert_eq!(issued.status, "issued");
+    assert_eq!(issued.party_code.as_deref(), Some("company_010"));
+    assert!(issued.party_name.is_some());
+
+    // 3. Sales return with `tax_code: null, tax_rate: "0"` drafts and issues a credit note cleanly.
+    deliver(
+        db,
+        returns_sub,
+        &sys,
+        5,
+        "commerce/sales.return_received",
+        "sr:3001:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "return_id": 3001,
+            "return_number": "SR-NULL-001",
+            "revision": 1,
+            "status": "received",
+            "order_id": 1001,
+            "order_number": "SO-NULL-001",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "reason": "Returned untaxed unit",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 1,
+                "description": "Zero-rated export service",
+                "quantity": "1",
+                "unit_price": "100.00",
+                "tax_code": null,
+                "tax_rate": "0"
+            }]
+        }),
+    )
+    .await?;
+    let returns = ar.sales_returns(db, &manager, COMPANY, 0, 100).await?;
+    assert_eq!(returns.len(), 1);
+    let cn_draft = ar
+        .credit_sales_return(db, &manager, COMPANY, returns[0].id, None, None)
+        .await?;
+    assert_eq!(cn_draft.kind, "credit_note");
+    assert_eq!(cn_draft.status, "draft");
+    assert_eq!(cn_draft.credited_document_id, Some(issued.id));
+    assert_eq!(cn_draft.lines.len(), 1);
+    assert_eq!(cn_draft.lines[0].tax_code_id, None);
+    assert_eq!(cn_draft.lines[0].tax_rate, None);
+    assert!(cn_draft.tax_lines.is_empty());
+    assert_eq!(cn_draft.total.shown(installed.book.minor_units), "100.00");
+    let cn_issued = ar
+        .issue_document(db, &manager, COMPANY, cn_draft.id)
+        .await?;
+    assert_eq!(cn_issued.status, "issued");
+
+    // 4. Money & tax safety: taxed line (`tax_rate > 0`) with `tax_code: null` MUST be refused.
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        6,
+        "commerce/sales.order_confirmed",
+        "so:1002:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1002,
+            "order_number": "SO-BAD-TAX",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "product_id": null,
+                "description": "Taxed line missing code",
+                "quantity": "1",
+                "unit_price": "100.00",
+                "tax_code": null,
+                "tax_rate": "6"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        7,
+        "commerce/sales.delivery_delivered",
+        "do:2002:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 2002,
+            "delivery_number": "DO-BAD-TAX",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 1002,
+            "order_number": "SO-BAD-TAX",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 1,
+                "product_id": null,
+                "ordered_quantity": "1",
+                "quantity": "1"
+            }]
+        }),
+    )
+    .await?;
+    let bad_delivery = ar
+        .sales_deliveries(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|d| d.delivery_id == 2002)
+        .expect("copied bad-tax delivery");
+    let err = ar
+        .invoice_sales_delivery(db, &manager, COMPANY, bad_delivery.id, None)
+        .await
+        .expect_err("taxed line with null tax_code must be refused");
+    assert_tax_code_refused(
+        err,
+        "active Receivables tax code",
+        "delivery null tax_code with 6%",
+    );
+
+    deliver(
+        db,
+        returns_sub,
+        &sys,
+        8,
+        "commerce/sales.return_received",
+        "sr:3002:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "return_id": 3002,
+            "return_number": "SR-BAD-TAX",
+            "revision": 1,
+            "status": "received",
+            "order_id": 1001,
+            "order_number": "SO-NULL-001",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 2,
+                "description": "Taxed return missing code",
+                "quantity": "1",
+                "unit_price": "50.00",
+                "tax_code": null,
+                "tax_rate": "6"
+            }]
+        }),
+    )
+    .await?;
+    let bad_return = ar
+        .sales_returns(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|r| r.return_id == 3002)
+        .expect("copied bad-tax return");
+    let err = ar
+        .credit_sales_return(db, &manager, COMPANY, bad_return.id, None, Some(issued.id))
+        .await
+        .expect_err("taxed return line with null tax_code must be refused");
+    assert_tax_code_refused(
+        err,
+        "active Receivables tax code",
+        "return null tax_code with 6%",
+    );
+
+    // 5. Explicit missing 0% tax code MUST still be refused (never silently dropped).
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        9,
+        "commerce/sales.order_confirmed",
+        "so:1003:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1003,
+            "order_number": "SO-MISSING-ZERO",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "product_id": null,
+                "description": "Explicit missing zero code",
+                "quantity": "1",
+                "unit_price": "25.00",
+                "tax_code": "MISSING_ZERO",
+                "tax_rate": "0"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        10,
+        "commerce/sales.delivery_delivered",
+        "do:2003:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 2003,
+            "delivery_number": "DO-MISSING-ZERO",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 1003,
+            "order_number": "SO-MISSING-ZERO",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 1,
+                "product_id": null,
+                "ordered_quantity": "1",
+                "quantity": "1"
+            }]
+        }),
+    )
+    .await?;
+    let missing_zero = ar
+        .sales_deliveries(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|d| d.delivery_id == 2003)
+        .expect("copied missing-zero delivery");
+    let err = ar
+        .invoice_sales_delivery(db, &manager, COMPANY, missing_zero.id, None)
+        .await
+        .expect_err("explicit missing 0% tax_code must still be refused");
+    assert_tax_code_refused(
+        err,
+        "add or activate",
+        "delivery explicit missing 0% tax_code",
+    );
+
+    println!("PASS Commerce v1 order/delivery/return events with nullable tax_code ingested, drafted, issued, and unsafe tax combinations refused");
+    Ok(())
+}

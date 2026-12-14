@@ -63,6 +63,7 @@ WALKTHROUGHS=(
   'inventory-accounting|inventory-accounting|'
   'opening-balances|opening-balances|'
   'order-invoices|order-invoices|absent'
+  'receivables-order-events|receivables-order-events|'
   'return-matching|return-matching|absent'
   'party-code|party-code|'
   'receivables-companies|receivables-companies|'

@@ -1,7 +1,7 @@
 //! Commerce's documented v1 events, kept as Finance-owned facts. Event
 //! delivery only copies parts; the scheduled worker uses the normal authorized
 //! draft and customer paths. No publisher dependency and no borrowed user authority.
-use crate::{store, ReceivableError as R, Receivables, Result, MODULE, VIEW};
+use crate::{invalid, store, ReceivableError as R, Receivables, Result, MODULE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_authz::SystemScope;
 use bilibi_database::{Db, Error};
@@ -13,6 +13,7 @@ use bilibi_queue::{
 };
 use bilibi_schedule::{Definition, Misfire, Overlap, Reach, Schedule, DEFINITIONS, EXECUTE};
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -92,9 +93,59 @@ struct Line {
     #[allow(dead_code)]
     unit_price: String,
     #[allow(dead_code)]
-    tax_code: String,
+    #[serde(default)]
+    tax_code: Option<String>,
     #[allow(dead_code)]
     tax_rate: String,
+}
+
+/// Resolves a Commerce order or return line's `(tax_code, tax_rate)` against
+/// active Receivables tax codes.
+///
+/// A 0% line with `tax_code: None` (or blank) becomes an untaxed line
+/// (`Ok(None)`), matching manual drafts. A taxed line (`tax_rate > 0`) without
+/// a tax code is always refused so tax is never silently dropped or invented.
+pub(crate) fn resolve_event_tax_code(
+    codes: &[Value],
+    tax_code: Option<&str>,
+    tax_rate: &str,
+    source: &str,
+) -> Result<Option<i64>> {
+    let line_rate: Decimal = tax_rate
+        .parse()
+        .map_err(|_| invalid("tax_code", format!("the {source} tax rate is invalid")))?;
+    if line_rate < Decimal::ZERO {
+        return Err(invalid(
+            "tax_code",
+            format!("the {source} tax rate is invalid"),
+        ));
+    }
+    let Some(code_name) = tax_code.map(str::trim).filter(|s| !s.is_empty()) else {
+        if line_rate == Decimal::ZERO {
+            return Ok(None);
+        }
+        return Err(invalid(
+            "tax_code",
+            format!("a taxed {source} line must name an active Receivables tax code"),
+        ));
+    };
+    let code = codes
+        .iter()
+        .find(|c| c["code"] == code_name && c["active"] == true)
+        .ok_or_else(|| {
+            invalid(
+                "tax_code",
+                format!("add or activate each {source} tax code in Receivables settings"),
+            )
+        })?;
+    let rate: Decimal = store::decode(code["rate"].clone())?;
+    if line_rate != rate {
+        return Err(invalid(
+            "tax_code",
+            format!("the {source} tax rate differs from the Receivables tax code"),
+        ));
+    }
+    Ok(Some(code["id"].as_i64().ok_or(Error::Internal)?))
 }
 fn snapshot(payload: &Value) -> bilibi_database::Result<Snapshot> {
     let s: Snapshot = serde_json::from_value(payload.clone()).map_err(|_| Error::Invalid)?;

@@ -108,7 +108,8 @@ pub(super) struct ReturnLine {
     pub(super) description: String,
     pub(super) quantity: String,
     pub(super) unit_price: String,
-    pub(super) tax_code: String,
+    #[serde(default)]
+    pub(super) tax_code: Option<String>,
     pub(super) tax_rate: String,
 }
 
