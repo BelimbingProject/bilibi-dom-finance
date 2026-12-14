@@ -10,6 +10,7 @@ This addresses [Finance #61](https://github.com/BelimbingProject/bilibi-dom-fina
 
 1. Mount Finance with Ledger and Reports, migrate normally and run `cargo run -p bilibi-web -- authz-reconcile`. Reconciliation installs the `external_accountant` system role in each tenant; deploying code does not assign it.
 2. Link the account to the named Person. Assign **External accountant** for the one company they should work in. A desk chooses the workplace a session opens in; it does not grant that company. Desk and role changes are audited; role grants follow the Platform's grant-administration checks and 2FA policy.
+2a. On a site that already assigned this role, remove the tenant-wide assignment after `authz-reconcile` (Roles & Permissions, no company), then assign the role for the one company the person works in. A company assignment beside the tenant-wide one does not narrow access. The role no longer opens the shared approval pages; the person still sees and withdraws their own journals on the ledger's Journals page.
 3. Review the person's other roles and direct grants. **This role adds permissions; it is not a deny policy.** Remove unrelated grants, especially tenant-wide company reach, approval, posting, settings and Payroll access. Direct denies override role grants.
 4. Revoke the assignment when the engagement ends. Engagement purpose and dates must currently be managed outside this role; the Platform does not enforce an engagement period.
 
