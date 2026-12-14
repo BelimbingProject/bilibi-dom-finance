@@ -608,3 +608,52 @@ pub(crate) fn duties_reopen(
         subject: format!("{label} {start} to {end}"),
     }
 }
+
+/// Whether a date can be posted into under the company's fiscal periods and
+/// controlled-bookkeeping setting, without exposing entries, figures or chart
+/// details.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PostingPeriodStatus {
+    pub controlled: bool,
+    pub has_fiscal_years: bool,
+    pub open: bool,
+    pub refusal: Option<String>,
+}
+
+impl crate::Ledger {
+    /// Checks whether `entry_date` can be posted into, authorized under a
+    /// sibling Finance module's own capability (see [`crate::Ledger::book_figures_on`]).
+    pub async fn posting_period_status_on(
+        &self,
+        client: &dyn OperationClient,
+        scope: &bilibi_tenancy::Scope,
+        company_id: i64,
+        entry_date: Date,
+        authority: &str,
+    ) -> crate::Result<PostingPeriodStatus> {
+        if !authority.starts_with("finance.") || authority == crate::VIEW {
+            return Err(crate::LedgerError::InvalidOption);
+        }
+        crate::agent_operations::authorize_on(client, scope, company_id, authority).await?;
+        let tenant = scope.tenant();
+        crate::books::find(client, tenant, company_id)
+            .await?
+            .ok_or(crate::LedgerError::BookNotOpen)?;
+        let refusal = date_refusal(client, tenant, company_id, entry_date).await?;
+        let controlled = crate::bookkeeping::controlled(client, tenant, company_id).await?;
+        let has_fiscal_years: bool = client
+            .query_opt(
+                "SELECT EXISTS (SELECT 1 FROM finance_ledger_fiscal_years WHERE tenant_id=$1 AND company_id=$2)",
+                &[&tenant, &company_id],
+            )
+            .await?
+            .ok_or(bilibi_database::Error::Internal)?
+            .get(0);
+        Ok(PostingPeriodStatus {
+            controlled,
+            has_fiscal_years,
+            open: refusal.is_none(),
+            refusal,
+        })
+    }
+}

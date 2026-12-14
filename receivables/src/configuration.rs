@@ -20,6 +20,8 @@ pub(super) struct Prepared {
     pub accounts: Vec<Account>,
     /// The Core company a customer write links to, as the actor sees it.
     pub target: Option<companies::Target>,
+    /// Standard numbering series to create alongside setup when opted in.
+    pub default_series: Vec<Value>,
 }
 
 impl Receivables {
@@ -184,11 +186,23 @@ impl Receivables {
                 .any(|field| data[*field].as_i64() == Some(a.id))
             })
             .collect();
+        let create_default_series = match attrs.get("create_default_series") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => return Err(invalid("create_default_series", "is invalid")),
+        };
+        let default_series = if create_default_series {
+            let existing = store::list(client, SERIES, tenant, company).await?;
+            crate::readiness::missing_default_series(&existing)
+        } else {
+            Vec::new()
+        };
         Ok(Prepared {
             before: old,
             after: data,
             accounts,
             target: None,
+            default_series,
         })
     }
 
@@ -202,6 +216,7 @@ impl Receivables {
         let Prepared {
             before: old,
             after: data,
+            default_series,
             ..
         } = self.prepare_setup(tx.sql(), scope, company, attrs).await?;
         let tenant = scope.tenant();
@@ -214,18 +229,26 @@ impl Receivables {
                     != data.get(*f).unwrap_or(&Value::Null)
             })
             .collect();
-        let result = if fields.is_empty() {
+        let result = if fields.is_empty() && default_series.is_empty() {
             old.expect("existing unchanged setup")
         } else {
             let actor = scope.user();
             let impersonator = scope.impersonator().map(|a| a.user());
             tx.mutate(move |sql| Box::pin(async move {
                 let mut changes = Vec::new();
-                let new = store::save(sql, SETUPS, tenant, company, old.clone(), data, &mut changes).await?;
-                for field in fields.into_iter().filter(|field| {
-                    !matches!(*field, "invoice_layout" | "auto_issue_delivery_invoices")
-                }) {
-                    store::save(sql, HISTORY, tenant, company, None, json!({"field": field, "old_value": old.as_ref().map(|o| &o[field]), "new_value": new[field], "changed_by_user_id": actor, "changed_by_impersonator_id": impersonator}), &mut changes).await?;
+                let new = if fields.is_empty() {
+                    old.clone().expect("existing unchanged setup")
+                } else {
+                    let saved = store::save(sql, SETUPS, tenant, company, old.clone(), data, &mut changes).await?;
+                    for field in fields.into_iter().filter(|field| {
+                        !matches!(*field, "invoice_layout" | "auto_issue_delivery_invoices")
+                    }) {
+                        store::save(sql, HISTORY, tenant, company, None, json!({"field": field, "old_value": old.as_ref().map(|o| &o[field]), "new_value": saved[field], "changed_by_user_id": actor, "changed_by_impersonator_id": impersonator}), &mut changes).await?;
+                    }
+                    saved
+                };
+                for row in default_series {
+                    store::save(sql, SERIES, tenant, company, None, row, &mut changes).await?;
                 }
                 Ok((new, changes))
             })).await?
@@ -672,6 +695,7 @@ impl Receivables {
             after: data,
             accounts,
             target,
+            default_series: Vec::new(),
         })
     }
 

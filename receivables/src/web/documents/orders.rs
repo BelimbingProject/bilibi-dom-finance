@@ -1,14 +1,29 @@
 //! Held and waiting Commerce deliveries section on the Invoices list page.
 use super::Documents;
-use crate::web::{format::Errors, render, Written, DENIED, INVOICES};
+use crate::web::{format as f, format::Errors, render, Written, DENIED, INVOICES};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::dates;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    params, Button, Cell, Choice, Field, FlexRow, FlexTable, Form, Html, InputKind, PageCounts,
-    Pagination, RecordLink, SectionHeading, StatusKind,
+    params, Button, Cell, Choice, Field, FlexRow, FlexTable, Form, Html, InputKind, ListColumns,
+    PageCounts, Pagination, RecordLink, SectionHeading, StatusKind,
 };
 use serde_json::{json, Value};
+
+pub(super) fn columns() -> Result<ListColumns> {
+    f::columns(
+        "receivables-delivery-invoices",
+        &[
+            ("delivery", "Delivery"),
+            ("order", "Order"),
+            ("currency", "Currency"),
+            ("date", "Delivered"),
+            ("reason", "What needs attention"),
+            ("action", ""),
+        ],
+        &[],
+    )
+}
 
 impl Documents {
     pub(super) async fn load_deliveries(

@@ -12,9 +12,9 @@ use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use schemas::{
     aging, codes, configure, customer, customer_create, customer_update, customers, dated_document,
     document, document_issue, document_page, document_summary, documents, draft_create,
-    draft_update, history, output, payment, payment_record, payment_reverse, payments,
-    send_invoice, series_create, series_update, target, tax_create, tax_update, write_off_decide,
-    write_off_reverse, write_off_submit,
+    draft_update, history, invoicing_readiness, invoicing_readiness_output, output, payment,
+    payment_record, payment_reverse, payments, send_invoice, series_create, series_update, target,
+    tax_create, tax_update, write_off_decide, write_off_reverse, write_off_submit,
 };
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -210,7 +210,11 @@ impl Write {
                     }
                     _ => unreachable!(),
                 };
-                json!({"before":p.before,"after":p.after,"accounts":p.accounts,"target":p.target})
+                let mut review = json!({"before":p.before,"after":p.after,"accounts":p.accounts,"target":p.target});
+                if !p.default_series.is_empty() {
+                    review["default_series"] = json!(p.default_series);
+                }
+                review
             }
             Self::Draft(update) => {
                 let p = service
@@ -519,6 +523,7 @@ enum Read {
     Aging,
     WriteOffAccounts,
     BookFigures,
+    InvoicingReadiness,
 }
 impl ReadHandler for Read {
     fn owner(&self) -> &'static str {
@@ -562,6 +567,13 @@ impl ReadHandler for Read {
                     // Only how an amount is written (currency and decimal places), decided
                     // under Receivables view, so a page can format money without ledger view.
                     Self::BookFigures => json!({"book":service.ledger.book_figures_on(client,scope,company,VIEW).await?}),
+                    Self::InvoicingReadiness => {
+                        let as_of = input["as_of"]
+                            .as_str()
+                            .map(|text| text.parse::<jiff::civil::Date>().map_err(|_| invalid("as_of", "is not a date")))
+                            .transpose()?;
+                        json!(service.invoicing_readiness_on(client, scope, company, as_of).await?)
+                    }
                     Self::WriteOffAccounts => json!({"accounts":write_offs::eligible_offsets(client,service,scope,company).await?}),
                     Self::Setup => json!({"setup":store::find(client,SETUPS,tenant,company,None).await?.map(store::decode::<Setup>).transpose()?}),
                     Self::Codes(table) => {
@@ -652,6 +664,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/receivables.operatio
         Operation {key:"finance.receivables.write_off.reject",title:"Reject a bad-debt journal",summary:"Keep the proposed journal and rejection reason without posting.",keywords:&[],capability:APPROVE_WRITE_OFFS,input:write_off_decide,output,handler:Handler::SafeWrite(&Write::BadDebt("reject")),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.write_off.reverse",title:"Reverse a bad-debt journal",summary:"Restore the invoice balance with an owned mirror journal before recording any recovery receipt. Also requires a different reviewer.",keywords:&[],capability:APPROVE_WRITE_OFFS,input:write_off_reverse,output,handler:Handler::SafeWrite(&Write::BadDebt("reverse")),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.book_figures.get",title:"Read how amounts are written",summary:"Read the company's currency code and decimal places so amounts display correctly. Needs only receivables view, not ledger view; nothing else of the book is returned.",keywords:&[],capability:VIEW,input:target,output,handler:Handler::Read(&Read::BookFigures),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.receivables.invoicing.readiness",title:"Check first-invoice setup readiness",summary:"Check every prerequisite required to draft and issue an invoice for the company in one read: company book, chart of accounts, open accounting period, default receivables accounts, invoice numbering series, active customer, and optional tax codes, each with its in-app link and MCP operation key.",keywords:&["readiness","checklist","setup","first invoice","prerequisites","onboarding"],capability:VIEW,input:invoicing_readiness,output:invoicing_readiness_output,handler:Handler::Read(&Read::InvoicingReadiness),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.setup.get",title:"Read receivables setup",summary:"Read default accounts and the invoice layout; setup is null until configured.",keywords:&[],capability:VIEW,input:target,output,handler:Handler::Read(&Read::Setup),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.setup.changes",title:"Read setup history",summary:"Read account-default changes in ascending identifier order.",keywords:&[],capability:VIEW,input:history,output,handler:Handler::Read(&Read::History),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.series.list",title:"List numbering series",summary:"Read active and inactive series in code order with a bounded cursor.",keywords:&[],capability:VIEW,input:codes,output,handler:Handler::Read(&Read::Codes(SERIES)),channels:Channels::Every,step_up:&[]},

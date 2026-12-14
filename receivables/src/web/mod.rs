@@ -244,6 +244,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("reverse_deposit", "finance.receivables.prepayment.reverse"),
         ("reverse_allocation", "finance.receivables.prepayment.allocation.reverse"),
         ("configure", "finance.receivables.setup.configure"),
+        ("create_default_series", "finance.receivables.setup.configure"),
         ("toggle_auto_issue", "finance.receivables.setup.configure"),
         ("save_layout", "finance.receivables.setup.configure"),
         ("confirm_receivable", "finance.receivables.setup.configure"),

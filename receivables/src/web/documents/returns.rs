@@ -6,10 +6,25 @@ use bilibi_finance_ledger::{dates, Money};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     params, Button, Cell, Choice, Combobox, Field, FlexRow, FlexTable, Form, Html, InputKind,
-    PageCounts, Pagination, SectionHeading, StatusKind,
+    ListColumns, PageCounts, Pagination, SectionHeading, StatusKind,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+pub(super) fn columns() -> Result<ListColumns> {
+    f::columns(
+        "receivables-return-credits",
+        &[
+            ("return_doc", "Return"),
+            ("order", "Order"),
+            ("currency", "Currency"),
+            ("date", "Received"),
+            ("reason", "What needs attention"),
+            ("action", ""),
+        ],
+        &[],
+    )
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct ReturnCandidateInvoice {

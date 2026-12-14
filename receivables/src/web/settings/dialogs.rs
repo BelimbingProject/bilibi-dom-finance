@@ -27,6 +27,109 @@ pub(super) enum Dialog {
 }
 
 impl Settings {
+    /// Opens the Add numbering series dialog, prefilling sensible editable
+    /// defaults for the first missing document kind whose standard code and
+    /// prefix are unused.
+    pub(super) fn new_series_dialog(&self) -> Dialog {
+        let mut values = HashMap::new();
+        values.insert("active".into(), "true".to_owned());
+        for (code, name, kind, prefix, width) in crate::readiness::DEFAULT_SERIES {
+            let has_active_kind = self.series.iter().any(|s| s.active && s.kind == kind);
+            let code_taken = self
+                .series
+                .iter()
+                .any(|s| s.code.eq_ignore_ascii_case(code));
+            let prefix_taken = self.series.iter().any(|s| s.prefix == prefix);
+            if !has_active_kind && !code_taken && !prefix_taken {
+                values.insert("code".into(), code.into());
+                values.insert("name".into(), name.into());
+                values.insert("kind".into(), kind.into());
+                values.insert("prefix".into(), prefix.into());
+                values.insert("number_width".into(), width.to_string());
+                break;
+            }
+        }
+        Dialog::Series {
+            values,
+            errors: Errors::default(),
+        }
+    }
+
+    fn has_missing_default_series(&self) -> bool {
+        crate::readiness::DEFAULT_SERIES
+            .iter()
+            .any(|(code, _, kind, prefix, _)| {
+                !self.series.iter().any(|s| s.active && s.kind == *kind)
+                    && !self
+                        .series
+                        .iter()
+                        .any(|s| s.code.eq_ignore_ascii_case(code))
+                    && !self.series.iter().any(|s| s.prefix == *prefix)
+            })
+    }
+
+    pub(super) fn series_actions(&self) -> Result<Html> {
+        if !self.can_manage {
+            return Ok(Html::EMPTY);
+        }
+        let mut actions = Html::EMPTY;
+        if self.setup.is_some() && self.has_missing_default_series() {
+            actions.push(&render(Button {
+                id: "receivables-series-defaults",
+                button_type: "button",
+                event: "create_default_series",
+                working: "Creating…",
+                body: Html::text("Create standard series"),
+                ..Button::default()
+            })?);
+        }
+        actions.push(&render(Button {
+            id: "receivables-series-add",
+            button_type: "button",
+            event: "show_series",
+            body: Html::text("Add series"),
+            ..Button::default()
+        })?);
+        Ok(actions)
+    }
+
+    pub(super) async fn create_default_series(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
+        if !self.can_manage {
+            self.flash.set(StatusKind::Error, crate::web::DENIED);
+            return Ok(());
+        }
+        match self
+            .pages
+            .write(
+                db,
+                scope,
+                credential,
+                "create_default_series",
+                "finance.receivables.setup.configure",
+                json!({"create_default_series": true}),
+            )
+            .await?
+        {
+            Written::Done(_) => self
+                .flash
+                .set(StatusKind::Success, "Standard numbering series saved."),
+            Written::Invalid(fields) => self.flash.set(StatusKind::Error, f::sentences(&fields)),
+            Written::Refused(message) => self.flash.set(
+                StatusKind::Error,
+                crate::web::worded(
+                    message,
+                    "You do not have permission to change the receivables setup.",
+                ),
+            ),
+        }
+        Ok(())
+    }
+
     /// The confirmation before the receivable account is changed: the new
     /// account applies to new invoices only.
     pub(super) fn switch_dialog(&self) -> Result<Option<Html>> {
