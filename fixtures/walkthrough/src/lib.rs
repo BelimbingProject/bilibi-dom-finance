@@ -334,7 +334,6 @@ pub async fn limit_contractor_to_company(
         .await
         .map_err(Error::from)?
         .get(0);
-    drop(client);
     grants
         .assign_role(db, &admin, 7, clerk, false)
         .await

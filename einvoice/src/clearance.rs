@@ -1147,11 +1147,7 @@ impl Einvoice {
                     .enqueue_next(tx, execution, scope, POLL_WORKER, args)
                     .await
             }
-            Writer::Session(_) => {
-                self.queue
-                    .enqueue_for(tx, scope, POLL_WORKER, args)
-                    .await
-            }
+            Writer::Session(_) => self.queue.enqueue_for(tx, scope, POLL_WORKER, args).await,
         }
     }
 
