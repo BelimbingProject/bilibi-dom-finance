@@ -317,20 +317,22 @@ pub async fn limit_contractor_to_company(
     let boundary = services
         .get::<bilibi_database::MutationBoundary>("base/database.mutations")
         .map_err(Error::from)?;
-    let client = db.get().await?;
+    let client = db.get().await.map_err(Error::from)?;
     let clerk: i64 = client
         .query_one(
             "SELECT id FROM roles WHERE tenant_id=1 AND code='clerk'",
             &[],
         )
-        .await?
+        .await
+        .map_err(Error::from)?
         .get(0);
     let bookkeeper: i64 = client
         .query_one(
             "SELECT id FROM roles WHERE tenant_id=1 AND code='company_bookkeeper'",
             &[],
         )
-        .await?
+        .await
+        .map_err(Error::from)?
         .get(0);
     drop(client);
     grants
@@ -341,7 +343,7 @@ pub async fn limit_contractor_to_company(
         company_id: Some(company_id),
         ..Assignment::default()
     };
-    let client = db.get_mut().await?;
+    let client = db.get_mut().await.map_err(Error::from)?;
     let mut tx = boundary
         .begin(
             client,
