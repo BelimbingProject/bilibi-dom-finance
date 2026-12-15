@@ -861,7 +861,6 @@ impl Detail {
                 table.actions = true;
                 table.zoom = self.items.zoom;
                 table.suggestions = self.items.flex_suggestions();
-                table.add_query = &self.items.add_query;
                 table.empty = Some(TableEmpty::State(EmptyState::missing(
                     "Everything is matched",
                     "Every statement line through the end date is matched, and so is every entry.",
@@ -908,7 +907,6 @@ impl Detail {
         table.framed = false;
         table.zoom = self.events.zoom;
         table.suggestions = self.events.flex_suggestions();
-        table.add_query = &self.events.add_query;
         let events = render(table)?;
 
         let title = format!(

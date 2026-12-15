@@ -199,7 +199,6 @@ impl Documents {
         table.zoom = self.delivery_columns.zoom;
         table.event = "delivery_grid";
         table.suggestions = self.delivery_columns.flex_suggestions();
-        table.add_query = &self.delivery_columns.add_query;
         table.framed = false;
         table.caption = "Sales deliveries waiting for invoicing";
         body.push(&render(table)?);

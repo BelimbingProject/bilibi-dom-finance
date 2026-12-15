@@ -264,7 +264,6 @@ impl Deposit {
                 table.framed = false;
                 table.zoom = self.allocations.zoom;
                 table.suggestions = self.allocations.flex_suggestions();
-                table.add_query = &self.allocations.add_query;
                 table.empty = Some(TableEmpty::Content(Html::text(
                     "This deposit has not been allocated to any invoice yet.",
                 )));

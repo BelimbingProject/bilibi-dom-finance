@@ -119,7 +119,6 @@ impl Bill {
         tbl.framed = false;
         tbl.zoom = self.settlements_cols.zoom;
         tbl.suggestions = self.settlements_cols.flex_suggestions();
-        tbl.add_query = &self.settlements_cols.add_query;
         tbl.empty = Some(bilibi_ui::TableEmpty::Content(Html::text(
             "Nothing paid or settled by contra yet.",
         )));

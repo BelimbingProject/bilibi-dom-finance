@@ -114,7 +114,6 @@ impl Payments {
         table.actions = true;
         table.zoom = self.batch_columns.zoom;
         table.suggestions = self.batch_columns.flex_suggestions();
-        table.add_query = &self.batch_columns.add_query;
         let filtered = !self.list.search.is_empty() || !self.list.filters["status"].is_empty();
         let mut empty = if filtered {
             EmptyState::missing(

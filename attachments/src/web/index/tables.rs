@@ -114,7 +114,6 @@ impl Index {
         table.event = ATTACHMENTS_EVENT;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.framed = false;
         table.caption = "Attachments";
         if self.shown.is_empty() {
@@ -170,7 +169,6 @@ impl Index {
         table.event = CHANGES_EVENT;
         table.zoom = self.change_columns.zoom;
         table.suggestions = self.change_columns.flex_suggestions();
-        table.add_query = &self.change_columns.add_query;
         table.framed = false;
         table.caption = "Retention changes";
         render(Fold {

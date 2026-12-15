@@ -288,7 +288,6 @@ impl Index {
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.empty = Some(TableEmpty::State(empty));
         view.table = Some(render(table)?);
         if chart.is_none() && manage {

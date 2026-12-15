@@ -378,7 +378,6 @@ impl State {
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table.zoom = c.zoom;
         table.suggestions = c.flex_suggestions();
-        table.add_query = &c.add_query;
         table.event = &event;
         table.caption = caption;
         table.framed = false;

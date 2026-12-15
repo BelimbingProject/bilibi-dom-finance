@@ -424,7 +424,6 @@ impl Account {
         table.framed = false;
         table.zoom = self.statements.zoom;
         table.suggestions = self.statements.flex_suggestions();
-        table.add_query = &self.statements.add_query;
         let mut empty = EmptyState::missing(
             "No statements yet",
             "Import the CSV file the bank exports for this account.",
@@ -490,7 +489,6 @@ impl Account {
         table.framed = false;
         table.zoom = self.reconciliations.zoom;
         table.suggestions = self.reconciliations.flex_suggestions();
-        table.add_query = &self.reconciliations.add_query;
         let empty = if statements.is_empty() {
             EmptyState::missing(
                 "No reconciliations yet",

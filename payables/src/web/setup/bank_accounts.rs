@@ -95,7 +95,6 @@ impl Setup {
         table.framed = false;
         table.zoom = self.bank_columns.zoom;
         table.suggestions = self.bank_columns.flex_suggestions();
-        table.add_query = &self.bank_columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text(if self.can_manage {
             "No paying bank account details yet. Add details for an account used in payment batches."
         } else {

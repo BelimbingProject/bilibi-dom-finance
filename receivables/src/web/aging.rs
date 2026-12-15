@@ -378,7 +378,6 @@ impl Aging {
                 table.framed = false;
                 table.zoom = self.customers.zoom;
                 table.suggestions = self.customers.flex_suggestions();
-                table.add_query = &self.customers.add_query;
                 table.actions = self.can_send;
                 table.empty = Some(bilibi_ui::TableEmpty::Content(Html::text(
                     "Nobody owes anything on this date.",

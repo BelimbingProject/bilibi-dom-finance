@@ -326,7 +326,6 @@ impl Opening {
                 table.caption = "Retained source batches";
                 table.zoom = self.stage_columns.zoom;
                 table.suggestions = self.stage_columns.flex_suggestions();
-                table.add_query = &self.stage_columns.add_query;
                 page.push(&render(table)?);
             }
             if allowed {
@@ -689,7 +688,6 @@ impl Opening {
             table.event = "opening_grid";
             table.zoom = self.columns.zoom;
             table.suggestions = self.columns.flex_suggestions();
-            table.add_query = &self.columns.add_query;
             let mut body = Html::EMPTY;
             body.push(&render(Alert{id:"conversion-review-context",body:Html::text(&format!("Conversion date {}. Source {}. {} records. Review every source identifier, date, amount and account mapping before approval.",bilibi_finance_ledger::dates::display_text(facts["conversion_date"].as_str().or_else(||context["opening"]["entry"]["entry_date"].as_str()).unwrap_or("")),facts["source_reference"].as_str().unwrap_or(""),facts["rows"].as_array().map_or_else(||facts["rows"].as_u64().unwrap_or(0) as usize,Vec::len))),..Alert::default()})?);
             if !facts["replaces_batch_id"].is_null() {
@@ -726,7 +724,6 @@ impl Opening {
                 classifications.caption = "Opening account classifications";
                 classifications.zoom = self.classification_columns.zoom;
                 classifications.suggestions = self.classification_columns.flex_suggestions();
-                classifications.add_query = &self.classification_columns.add_query;
                 body.push(&render(classifications)?);
             }
             if let Some(reconciliation) = facts["reconciliation"].as_array() {
@@ -754,7 +751,6 @@ impl Opening {
                 balances.caption = "Opening reconciliation; balances are credit-positive";
                 balances.zoom = self.balance_columns.zoom;
                 balances.suggestions = self.balance_columns.flex_suggestions();
-                balances.add_query = &self.balance_columns.add_query;
                 body.push(&render(balances)?);
             } else if !facts["total"].is_null() {
                 body.push(&render(bilibi_ui::Facts {

@@ -664,7 +664,6 @@ impl Payments {
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         let mut empty = if self.all.is_empty() {
             EmptyState::missing(
                 "No receipts yet",

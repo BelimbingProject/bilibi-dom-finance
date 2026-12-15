@@ -465,7 +465,6 @@ impl Request {
         table.framed = false;
         table.zoom = self.allocations.zoom;
         table.suggestions = self.allocations.flex_suggestions();
-        table.add_query = &self.allocations.add_query;
         let allocations = render(table)?;
         let dialog = self
             .dialog

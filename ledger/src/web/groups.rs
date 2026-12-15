@@ -352,7 +352,6 @@ impl Groups {
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         // "Match" only when a filter is set; a chart with no group yet offers
         // the button that adds the first one.
         let filtered = !self.list.search.trim().is_empty() || self.list.filters["type"] != "all";

@@ -162,7 +162,6 @@ fn table(
     table.framed = false;
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     render(table)
 }
 fn time_cell(display: &DisplayContext, at: jiff::Timestamp, precision: Precision) -> Cell {

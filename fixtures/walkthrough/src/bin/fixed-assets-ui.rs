@@ -734,18 +734,11 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     has(&body, "data-mode=\"compact\"");
-    event(
-        db,
-        &mut columns,
-        &manager,
-        json!({"type":"grid","op":"remove","spec":"exceptions"}),
-    )
-    .await?;
     let body = event(
         db,
         &mut columns,
         &manager,
-        json!({"type":"grid","op":"suggest","add":"Skipped"}),
+        json!({"type":"grid","op":"remove","spec":"exceptions"}),
     )
     .await?;
     has(&body, "Skipped assets");

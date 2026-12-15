@@ -125,7 +125,6 @@ fn table(
     t.event = event;
     t.zoom = columns.zoom;
     t.suggestions = columns.flex_suggestions();
-    t.add_query = &columns.add_query;
     t.caption = caption;
     t.framed = true;
     // Rows that offer a next step get the trailing actions column.

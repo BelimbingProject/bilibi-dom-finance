@@ -303,7 +303,6 @@ pub(super) fn table_in(
     table.framed = framed;
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.empty = Some(bilibi_ui::TableEmpty::Content(Html::text(empty)));
     render(table)
 }

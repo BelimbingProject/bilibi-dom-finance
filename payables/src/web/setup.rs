@@ -532,7 +532,6 @@ impl Setup {
         table.framed = true;
         table.zoom = self.history.zoom;
         table.suggestions = self.history.flex_suggestions();
-        table.add_query = &self.history.add_query;
         table.empty = Some(TableEmpty::Content(Html::text("No changes yet.")));
         render(Fold {
             id: "payables-settings-history",
@@ -615,7 +614,6 @@ impl Setup {
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text(if self.can_manage {
             "No tax codes yet. Add one when bill lines carry tax."
         } else {

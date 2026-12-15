@@ -409,7 +409,6 @@ impl BatchPage {
         table.framed = false;
         table.zoom = self.items.zoom;
         table.suggestions = self.items.flex_suggestions();
-        table.add_query = &self.items.add_query;
 
         let title = format!("Payment batch #{}", b.batch_number);
         let subtitle = format!(

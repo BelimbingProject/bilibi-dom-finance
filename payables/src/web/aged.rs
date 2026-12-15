@@ -265,7 +265,6 @@ impl Aged {
         table.framed = false;
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.add_query = &columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text(
             "Nothing is owed on this date.",
         )));

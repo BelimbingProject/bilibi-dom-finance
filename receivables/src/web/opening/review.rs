@@ -159,7 +159,6 @@ impl Opening {
         table.event = "opening_grid";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         let mut body = Html::EMPTY;
         body.push(&render(Alert {
             id: "conversion-review-context",
@@ -224,7 +223,6 @@ impl Opening {
             classifications.caption = "Opening account classifications";
             classifications.zoom = self.classification_columns.zoom;
             classifications.suggestions = self.classification_columns.flex_suggestions();
-            classifications.add_query = &self.classification_columns.add_query;
             body.push(&render(classifications)?);
         }
         if let Some(reconciliation) = facts["reconciliation"].as_array() {
@@ -252,7 +250,6 @@ impl Opening {
             balances.caption = "Opening reconciliation; balances are debit-positive";
             balances.zoom = self.balance_columns.zoom;
             balances.suggestions = self.balance_columns.flex_suggestions();
-            balances.add_query = &self.balance_columns.add_query;
             body.push(&render(balances)?);
         } else if !facts["total"].is_null() {
             body.push(&render(bilibi_ui::Facts {

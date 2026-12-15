@@ -252,7 +252,6 @@ impl InventoryPage {
         table.caption = "Factory inventory cost events";
         table.zoom = self.event_columns.zoom;
         table.suggestions = self.event_columns.flex_suggestions();
-        table.add_query = &self.event_columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text(if self.has_filters() {
             "No inventory events match these filters."
         } else {

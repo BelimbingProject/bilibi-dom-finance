@@ -697,7 +697,6 @@ impl Accounts {
         table.framed = false;
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.add_query = &columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text(
             "Nothing matches. Change the filters, or add an account.",
         )));
@@ -1128,7 +1127,6 @@ impl Accounts {
         table.framed = false;
         table.zoom = self.template_columns.zoom;
         table.suggestions = self.template_columns.flex_suggestions();
-        table.add_query = &self.template_columns.add_query;
         let mut body = render(SectionHeading {
             id: "ledger-preview-heading",
             title: &preview.name,

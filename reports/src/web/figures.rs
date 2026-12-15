@@ -721,7 +721,6 @@ fn table_keyed(
     t.caption = caption;
     t.framed = false;
     t.zoom = host.zoom;
-    t.add_query = &host.add_query;
     t.suggestions = host.flex_suggestions();
     t.empty = empty.map(TableEmpty::State);
     render(t)

@@ -667,7 +667,6 @@ fn table(columns: &ListColumns, event: &str, caption: &str, rows: Vec<FlexRow>) 
     table.framed = false;
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     render(table)
 }
 // Unlike form_values' general 1 KiB limit, 500 Unicode characters can use

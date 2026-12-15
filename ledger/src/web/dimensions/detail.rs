@@ -428,7 +428,6 @@ impl DimensionDetail {
             table.framed = false;
             table.zoom = self.value_columns.zoom;
             table.suggestions = self.value_columns.flex_suggestions();
-            table.add_query = &self.value_columns.add_query;
             table.empty = Some(TableEmpty::Content(Html::text("No values yet.")));
             values_section.push(&render(Card {
                 id: "ledger-dimension-values-card",
@@ -528,7 +527,6 @@ impl DimensionDetail {
             table.framed = false;
             table.zoom = self.rule_columns.zoom;
             table.suggestions = self.rule_columns.flex_suggestions();
-            table.add_query = &self.rule_columns.add_query;
             table.empty = Some(TableEmpty::Content(Html::text("No account rules yet.")));
             rules_section.push(&render(Card {
                 id: "ledger-dimension-rules-card",

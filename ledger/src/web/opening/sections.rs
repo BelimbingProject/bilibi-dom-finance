@@ -510,7 +510,6 @@ fn grid_table(
     table.class = "mt-4";
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     render(table)
 }
 /// A row of buttons at the end of a section, with the standard gap above it.

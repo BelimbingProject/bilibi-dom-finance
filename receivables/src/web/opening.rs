@@ -260,7 +260,6 @@ impl Opening {
                 table.caption = "Retained source batches";
                 table.zoom = self.stage_columns.zoom;
                 table.suggestions = self.stage_columns.flex_suggestions();
-                table.add_query = &self.stage_columns.add_query;
                 page.push(&render(table)?);
             }
             if allowed {

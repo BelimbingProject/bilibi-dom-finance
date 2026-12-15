@@ -433,7 +433,6 @@ impl Books {
             table.framed = false;
             table.zoom = columns.zoom;
             table.suggestions = columns.flex_suggestions();
-            table.add_query = &columns.add_query;
             table.empty = Some(TableEmpty::Content(Html::text("No company to show.")));
             body.push(&render(Card {
                 id: "ledger-books-card",

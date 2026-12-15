@@ -76,7 +76,6 @@ impl Contras {
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.empty = Some(TableEmpty::Content(render(EmptyState::missing(
             "No contra settlements yet",
             "Offset an open customer invoice against an open supplier bill for a party traded on both sides.",

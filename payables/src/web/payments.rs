@@ -554,7 +554,6 @@ impl Payments {
         table.framed = false;
         table.zoom = self.request_columns.zoom;
         table.suggestions = self.request_columns.flex_suggestions();
-        table.add_query = &self.request_columns.add_query;
         if self.can_batch {
             let mut sel = self.selection.clone();
             sel.matching = self.total;
