@@ -175,7 +175,7 @@ impl Screen {
             &self.draft.gain_account_id,
             gain,
             self.field_errors.get("gain_account_id").map(String::as_str),
-            "Income account the gain is credited to.",
+            "",
         )?;
         fields.push(&account_box(
             "revaluation-loss",
@@ -184,7 +184,7 @@ impl Screen {
             &self.draft.loss_account_id,
             loss,
             self.field_errors.get("loss_account_id").map(String::as_str),
-            "Expense account the loss is debited to.",
+            "",
         )?);
         let form = render(Form {
             id: "revaluation-settings-form",

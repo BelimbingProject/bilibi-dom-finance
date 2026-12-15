@@ -158,7 +158,8 @@ impl CashDiscounts {
             id: "receivables-cash-discount-heading",
             class: "mt-6",
             title_actions: render(Badge::status(BadgeKind::Neutral, "Optional"))?,
-            description: "Percentage rebates offered when invoices are settled within N days. Code, window days and rate are fixed once saved.",
+            description:
+                "Early-payment rebates on invoices. Code, window and rate are fixed once saved.",
             actions: if can_manage {
                 render(Button {
                     id: "receivables-cash-discount-add",

@@ -14,7 +14,7 @@ pub(super) fn section(setup: &Option<Setup>, can_manage: bool) -> Result<Html> {
         title: "Delivery invoicing",
         id: "receivables-delivery-invoicing-heading",
         class: "mt-6",
-        description: "Choose whether invoices created from delivered sales issue automatically or wait as drafts for review.",
+        description: "Issue invoices from delivered sales automatically, or keep them as drafts.",
         ..SectionHeading::default()
     })?;
     let toggle = render(Toggle {
