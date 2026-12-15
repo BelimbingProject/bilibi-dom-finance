@@ -413,7 +413,6 @@ impl AdvancesTab {
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
 
         let filtered = !search.is_empty() || !status.is_empty();
         let mut empty = if filtered {
@@ -505,7 +504,6 @@ impl AdvancesTab {
         table.framed = false;
         table.zoom = self.summary_columns.zoom;
         table.suggestions = self.summary_columns.flex_suggestions();
-        table.add_query = &self.summary_columns.add_query;
 
         let open_total: i64 = summary.parties.iter().map(|p| p.open_count).sum();
         let total_text = format!(

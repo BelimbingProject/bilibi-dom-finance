@@ -264,7 +264,6 @@ impl View {
         t.caption = "Cash flow classifications";
         t.framed = false;
         t.zoom = self.columns.zoom;
-        t.add_query = &self.columns.add_query;
         t.suggestions = self.columns.flex_suggestions();
         t.empty = Some(TableEmpty::State(EmptyState::missing(
             "No chart of accounts yet",

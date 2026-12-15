@@ -115,7 +115,6 @@ impl Opening {
         table.event = "opening_grid";
         table.zoom = row_columns.zoom;
         table.suggestions = row_columns.flex_suggestions();
-        table.add_query = &row_columns.add_query;
 
         let mut body = Html::EMPTY;
         body.push(&render(Alert{id:"conversion-review-context",body:Html::text(&format!("Conversion date {}. Source {}. {} records. Review every source identifier, date, amount and account mapping before approval.",bilibi_finance_ledger::dates::display_text(facts["conversion_date"].as_str().or_else(||context["opening"]["entry"]["entry_date"].as_str()).unwrap_or("")),facts["source_reference"].as_str().unwrap_or(""),facts["rows"].as_array().map_or_else(||facts["rows"].as_u64().unwrap_or(0) as usize,Vec::len))),..Alert::default()})?);
@@ -159,7 +158,6 @@ impl Opening {
             table.event = "class_grid";
             table.zoom = self.class_columns.zoom;
             table.suggestions = self.class_columns.flex_suggestions();
-            table.add_query = &self.class_columns.add_query;
             body.push(&render(table)?);
         }
         if let Some(reconciliation) = facts["reconciliation"].as_array() {
@@ -205,7 +203,6 @@ impl Opening {
             balances.caption = "Opening reconciliation; balances are debit-positive";
             balances.zoom = balance_cols.zoom;
             balances.suggestions = balance_cols.flex_suggestions();
-            balances.add_query = &balance_cols.add_query;
             body.push(&render(balances)?);
         } else if !facts["total"].is_null() {
             body.push(&render(bilibi_ui::Facts {

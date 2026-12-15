@@ -603,7 +603,6 @@ impl State {
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.add_query = &columns.add_query;
         table.event = &event;
         table.caption = caption;
         table.framed = false;

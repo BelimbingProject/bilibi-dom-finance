@@ -306,7 +306,6 @@ impl ExchangeRates {
         table.framed = false;
         table.zoom = self.rate_columns.zoom;
         table.suggestions = self.rate_columns.flex_suggestions();
-        table.add_query = &self.rate_columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text(
             "No exchange rates to show.",
         )));
@@ -576,7 +575,6 @@ impl ExchangeRates {
         table.framed = false;
         table.zoom = self.type_columns.zoom;
         table.suggestions = self.type_columns.flex_suggestions();
-        table.add_query = &self.type_columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text("No rate types to show.")));
         let card = render(Card {
             id: "ledger-exchange-rate-types-card",

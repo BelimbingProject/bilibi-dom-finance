@@ -135,7 +135,6 @@ impl InventoryPage {
         table.caption = "Summarised inventory posting batches";
         table.zoom = self.batch_columns.zoom;
         table.suggestions = self.batch_columns.flex_suggestions();
-        table.add_query = &self.batch_columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text(
             "No summarised inventory batches have posted yet.",
         )));
@@ -433,7 +432,6 @@ impl BatchDetail {
         line_table.caption = "Summarised journal lines";
         line_table.zoom = self.line_columns.zoom;
         line_table.suggestions = self.line_columns.flex_suggestions();
-        line_table.add_query = &self.line_columns.add_query;
         line_table.empty = Some(TableEmpty::Content(Html::text(
             "This batch settled to zero across all role pairs.",
         )));
@@ -519,7 +517,6 @@ impl BatchDetail {
         ev_table.event = "event_grid";
         ev_table.zoom = self.event_columns.zoom;
         ev_table.suggestions = self.event_columns.flex_suggestions();
-        ev_table.add_query = &self.event_columns.add_query;
         ev_table.empty = Some(TableEmpty::Content(Html::text("No source events matched.")));
         events_head.push(&render(ev_table)?);
         if self.events_next.is_some() {

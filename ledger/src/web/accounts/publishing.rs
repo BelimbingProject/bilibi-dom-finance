@@ -122,7 +122,6 @@ impl Publication {
                 table.event = "publication_grid";
                 table.zoom = self.columns.zoom;
                 table.suggestions = self.columns.flex_suggestions();
-                table.add_query = &self.columns.add_query;
                 body.push(&render(table)?);
                 body.push(&render(Note {id:"ledger-publication-review-note",text:"Saves a copy of the active accounts and groups for other companies to start from. Balances, currency and report layout are not included. Optional sections start unselected when applying."})?);
             }

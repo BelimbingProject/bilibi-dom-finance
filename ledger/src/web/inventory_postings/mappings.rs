@@ -328,7 +328,6 @@ impl InventoryPage {
         table.caption = "Inventory GL account mappings";
         table.zoom = self.mapping_columns.zoom;
         table.suggestions = self.mapping_columns.flex_suggestions();
-        table.add_query = &self.mapping_columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text(
             "No inventory role mappings are configured yet.",
         )));
@@ -418,7 +417,6 @@ impl InventoryPage {
         table.framed = true;
         table.zoom = self.history_columns.zoom;
         table.suggestions = self.history_columns.flex_suggestions();
-        table.add_query = &self.history_columns.add_query;
         table.empty = Some(TableEmpty::Content(Html::text("No mapping changes yet.")));
         let mut fold_body = render(table)?;
         if self.history_next.is_some() {

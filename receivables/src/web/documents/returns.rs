@@ -248,7 +248,6 @@ impl Documents {
         table.zoom = self.return_columns.zoom;
         table.event = "return_grid";
         table.suggestions = self.return_columns.flex_suggestions();
-        table.add_query = &self.return_columns.add_query;
         table.framed = false;
         table.caption = "Sales returns waiting for credit notes";
         body.push(&render(table)?);

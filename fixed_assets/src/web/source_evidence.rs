@@ -140,7 +140,6 @@ impl EvidenceView {
             table.event = &event;
             table.zoom = columns.zoom;
             table.suggestions = columns.flex_suggestions();
-            table.add_query = &columns.add_query;
             table.caption = label;
             body.push(&Html::render(&table).map_err(|_| Error::Internal)?);
         }
