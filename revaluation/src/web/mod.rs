@@ -527,23 +527,21 @@ impl LiveState<Scope, Error> for Screen {
                     ..bilibi_ui::NO_FLASH
                 },
             })?;
-            if company(scope).is_none() {
-                html.push(&render(EmptyState::missing(
-                    "Choose a company to work in.",
-                    "",
-                ))?);
+            let body = if company(scope).is_none() {
+                render(EmptyState::missing("Choose a company to work in.", ""))?
             } else {
-                html.push(&render(bilibi_ui::Page {
-                    id: "revaluation",
-                    variant: if self.operation == "run" {
-                        PageVariant::Detail
-                    } else {
-                        PageVariant::List
-                    },
-                    body: self.page(&name, &display)?,
-                    ..bilibi_ui::Page::default()
-                })?);
-            }
+                self.page(&name, &display)?
+            };
+            html.push(&render(bilibi_ui::Page {
+                id: "revaluation",
+                variant: if self.operation == "run" {
+                    PageVariant::Detail
+                } else {
+                    PageVariant::List
+                },
+                body,
+                ..bilibi_ui::Page::default()
+            })?);
             Ok(LiveBody {
                 html: html.to_string(),
                 ..LiveBody::default()

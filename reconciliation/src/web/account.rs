@@ -295,7 +295,7 @@ impl Account {
             actions.push(&render(Button {
                 id: "bank-account-open-reconciliation",
                 href: &format!("/finance/reconciliation/reconciliations/{}", r.id),
-                body: Html::text(&format!("Reconciliation {}", r.reconciliation_number)),
+                body: Html::text(&format!("Reconciliation #{}", r.reconciliation_number)),
                 ..Button::default()
             })?);
         } else if reconcile {
@@ -447,7 +447,7 @@ impl Account {
                     record_id: &key,
                     href: &href,
                     class: "font-medium text-ink-strong hover:underline",
-                    body: Html::text(&format!("Reconciliation {}", r.reconciliation_number)),
+                    body: Html::text(&format!("Reconciliation #{}", r.reconciliation_number)),
                 })?;
                 let mut row = FlexRow::new(key)
                     .slot("number", link)
@@ -778,7 +778,7 @@ impl Account {
                         self.reconciling = false;
                         self.flash = Some((
                             StatusKind::Success,
-                            format!("Reconciliation {number} opened."),
+                            format!("Reconciliation #{number} opened."),
                         ));
                         return Ok(Some(format!(
                             "/finance/reconciliation/reconciliations/{id}"

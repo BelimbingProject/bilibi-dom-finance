@@ -412,7 +412,7 @@ impl Contras {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div id="ledger-contra-preview" class="mt-4 rounded-lg border border-line p-3"><p class="mb-2 text-sm font-semibold text-ink-strong">Posting preview</p>{{ body|safe }}</div>"#,
+    source = r#"<div id="ledger-contra-preview" class="mt-4 border-t border-line pt-3"><p class="mb-2 text-sm font-semibold text-ink-strong">Posting preview</p>{{ body|safe }}</div>"#,
     ext = "html"
 )]
 struct PreviewBox {

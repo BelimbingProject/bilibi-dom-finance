@@ -264,7 +264,7 @@ impl State {
                         "report",
                         render(ReportLink {
                             href: &format!("{PATH}/{id}"),
-                            label: &format!("Report {id}"),
+                            label: &format!("Report #{id}"),
                         })?,
                     )
                     .cell(
@@ -273,7 +273,7 @@ impl State {
                             r["as_of"].as_str().unwrap_or(""),
                         )),
                     )
-                    .cell("pin", Cell::text(r["through_entry_number"].to_string()))
+                    .cell("pin", Cell::text(format!("#{}", r["through_entry_number"])))
                     .cell(
                         "status",
                         Cell::text(if r["signed"] == true {

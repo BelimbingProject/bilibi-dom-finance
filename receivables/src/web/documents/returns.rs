@@ -183,7 +183,7 @@ impl Documents {
                             )
                             .with_currency(inv.total, &inv.currency_code);
                             if let Some(del) = inv.delivery_number.as_deref() {
-                                detail.push_str(&format!(" · Delivery {del}"));
+                                detail.push_str(&format!(" · Delivery #{del}"));
                             }
                             if let Some(date) = inv.issue_date.as_deref() {
                                 detail.push_str(&format!(" · {}", dates::display_text(date)));
@@ -227,8 +227,8 @@ impl Documents {
             }
             rows.push(
                 FlexRow::new(ret.id.to_string())
-                    .cell("return_doc", Cell::text(&ret.return_number))
-                    .cell("order", Cell::text(&ret.order_number))
+                    .cell("return_doc", Cell::text(format!("#{}", ret.return_number)))
+                    .cell("order", Cell::text(format!("#{}", ret.order_number)))
                     .cell(
                         "currency",
                         Cell::text(ret.currency_code.as_deref().unwrap_or("—")),

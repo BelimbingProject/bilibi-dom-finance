@@ -366,7 +366,7 @@ impl Opening {
                 if existing {
                     "These balances are already recorded under this source reference, so nothing new is submitted.".to_owned()
                 } else if let Some(number) = facts["replaces_journal_number"].as_i64() {
-                    format!("Journal {number} is withdrawn and this correction waits for approval in its place. Nothing posts yet.")
+                    format!("Journal #{number} is withdrawn and this correction waits for approval in its place. Nothing posts yet.")
                 } else {
                     "The journal waits for another person to approve it. Nothing posts yet."
                         .to_owned()

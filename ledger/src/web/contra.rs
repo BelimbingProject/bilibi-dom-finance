@@ -412,7 +412,7 @@ impl ContraPage {
                     title: "Ledger journal",
                     value: render(EntryLink {
                         id: c.ledger_entry_id,
-                        label: &format!("Journal {}", c.ledger_entry_number),
+                        label: &format!("Journal #{}", c.ledger_entry_number),
                     })?,
                     ..Fact::default()
                 },
@@ -446,7 +446,7 @@ impl ContraPage {
                         title: "Reversal journal",
                         value: render(EntryLink {
                             id: rev.ledger_entry_id,
-                            label: &format!("Journal {}", rev.ledger_entry_number),
+                            label: &format!("Journal #{}", rev.ledger_entry_number),
                         })?,
                         ..Fact::default()
                     },
@@ -729,7 +729,7 @@ struct TextLink<'a> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div id="ledger-contra-reverse-preview-box" class="mt-4 rounded-lg border border-line p-3"><p class="mb-2 text-sm font-semibold text-ink-strong">Reversal journal preview</p><div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="border-b border-line text-left text-ink-muted"><th class="py-1 px-3">Account</th><th class="py-1 px-3 text-right">Debit</th><th class="py-1 px-3 text-right">Credit</th></tr></thead><tbody>{% for r in rows %}<tr data-key="{{ r.key }}" class="border-b border-line"><td class="py-1 px-3">{{ r.account|safe }}</td><td class="py-1 px-3 text-right tabular-nums">{{ r.debit }}</td><td class="py-1 px-3 text-right tabular-nums">{{ r.credit }}</td></tr>{% endfor %}</tbody></table></div></div>"#,
+    source = r#"<div id="ledger-contra-reverse-preview-box" class="mt-4 border-t border-line pt-3"><p class="mb-2 text-sm font-semibold text-ink-strong">Reversal journal preview</p><div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="border-b border-line text-left text-ink-muted"><th class="py-1 px-3">Account</th><th class="py-1 px-3 text-right">Debit</th><th class="py-1 px-3 text-right">Credit</th></tr></thead><tbody>{% for r in rows %}<tr data-key="{{ r.key }}" class="border-b border-line"><td class="py-1 px-3">{{ r.account|safe }}</td><td class="py-1 px-3 text-right tabular-nums">{{ r.debit }}</td><td class="py-1 px-3 text-right tabular-nums">{{ r.credit }}</td></tr>{% endfor %}</tbody></table></div></div>"#,
     ext = "html"
 )]
 struct PreviewBox {

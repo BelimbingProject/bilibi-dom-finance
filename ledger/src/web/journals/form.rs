@@ -417,7 +417,7 @@ impl Draft {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div id="ledger-journal-line-{{ n }}" class="mt-3 rounded-lg border border-low-contrast-line p-3"><div class="grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ account|safe }}{{ currency|safe }}</div><div class="mt-2 grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ debit|safe }}{{ credit|safe }}</div>{{ fx_row|safe }}{% if !dimensions.is_empty() %}<div class="mt-2 grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ dimensions|safe }}</div>{% endif %}<div class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-start"><div class="min-w-0 flex-1">{{ note|safe }}</div>{% if !fill.is_empty() || !remove.is_empty() %}<div class="flex flex-wrap items-center gap-2">{{ fill|safe }}{{ remove|safe }}</div>{% endif %}</div></div>"#,
+    source = r#"<div id="ledger-journal-line-{{ n }}" class="mt-3 border-t border-low-contrast-line pt-3"><div class="grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ account|safe }}{{ currency|safe }}</div><div class="mt-2 grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ debit|safe }}{{ credit|safe }}</div>{{ fx_row|safe }}{% if !dimensions.is_empty() %}<div class="mt-2 grid grid-cols-1 items-start gap-2 sm:grid-cols-2">{{ dimensions|safe }}</div>{% endif %}<div class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-start"><div class="min-w-0 flex-1">{{ note|safe }}</div>{% if !fill.is_empty() || !remove.is_empty() %}<div class="flex flex-wrap items-center gap-2">{{ fill|safe }}{{ remove|safe }}</div>{% endif %}</div></div>"#,
     ext = "html"
 )]
 struct LineRow {

@@ -81,6 +81,12 @@ pub(super) fn decimal(value: Decimal) -> String {
     value.normalize().to_string()
 }
 
+/// A quantity grouped with thousands separators and no trailing zeros.
+pub(super) fn quantity(value: Decimal) -> String {
+    let value = value.normalize();
+    bilibi_locale::money(value, value.scale())
+}
+
 /// A unit price: no trailing zeros past the second place.
 pub(super) fn price(value: Decimal) -> String {
     let mut value = value.normalize();

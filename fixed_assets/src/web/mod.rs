@@ -184,7 +184,7 @@ pub(super) fn entry_link(id: Option<i64>, number: Option<i64>) -> Result<Html> {
     match (id, number) {
         (Some(id), Some(number)) => render(EntryLink {
             id,
-            label: &format!("Entry {number}"),
+            label: &format!("Entry #{number}"),
         }),
         _ => Ok(Html::text("—")),
     }
@@ -192,7 +192,7 @@ pub(super) fn entry_link(id: Option<i64>, number: Option<i64>) -> Result<Html> {
 
 /// A month as people say it ("October 2026").
 pub(super) fn month(date: jiff::civil::Date) -> String {
-    date.strftime("%B %Y").to_string()
+    bilibi_finance_ledger::dates::month(date)
 }
 
 /// A form dialog laid out as the shared specimen: the form under the title,

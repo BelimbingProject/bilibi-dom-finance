@@ -515,7 +515,7 @@ impl Documents {
                         .ok()?;
                     Some(format!(
                         "Leave empty for {}: this customer pays in {} days.",
-                        due.strftime("%-d %b %Y"),
+                        bilibi_finance_ledger::dates::display(due),
                         c.payment_terms_days
                     ))
                 });
