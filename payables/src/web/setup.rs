@@ -328,7 +328,7 @@ impl Setup {
             account.map(|id| id.to_string()).unwrap_or_default(),
             "settings",
         );
-        field = field.hint("The liability account every posted bill is owed on.");
+        field = field.hint("What you owe suppliers");
         let mut items = vec![fact_html(
             "Payable account",
             self.account_editor(
@@ -346,7 +346,7 @@ impl Setup {
                 "Quantity tolerance",
                 s.map(|s| tolerance_text(&s.quantity_tolerance)),
                 s.map(|s| tolerance_value(&s.quantity_tolerance)),
-                "How far a bill's quantity may differ from the order: 5%, 0.50 per unit, or empty for exact.",
+                "e.g. 5%, 0.50, or blank for exact",
             ),
             (
                 "price-tolerance",
@@ -354,7 +354,7 @@ impl Setup {
                 "Price tolerance",
                 s.map(|s| tolerance_text(&s.price_tolerance)),
                 s.map(|s| tolerance_value(&s.price_tolerance)),
-                "How far a bill's unit price may differ from the order: 5%, 0.50 per unit, or empty for exact.",
+                "e.g. 5%, 0.50, or blank for exact",
             ),
         ] {
             let mut inline = self
@@ -369,20 +369,18 @@ impl Setup {
             };
             items.push(fact_html(label, render(InlineEdit { field: inline })?));
         }
-        for (key, field_name, label, current, hint) in [
+        for (key, field_name, label, current) in [
             (
                 "fx-gain-account",
                 "realized_fx_gain_account_id",
                 "Realized FX gain account",
                 s.and_then(|s| s.realized_fx_gain_account_id),
-                "Income or expense account credited when a foreign bill settles for less in book currency.",
             ),
             (
                 "fx-loss-account",
                 "realized_fx_loss_account_id",
                 "Realized FX loss account",
                 s.and_then(|s| s.realized_fx_loss_account_id),
-                "Income or expense account debited when a foreign bill settles for more in book currency.",
             ),
         ] {
             let mut inline = self
@@ -394,11 +392,9 @@ impl Setup {
                     "settings",
                 )
                 .allow_empty();
-            inline = if s.is_some() {
-                inline.hint(hint)
-            } else {
-                inline.readonly().hint("Choose the payable account first.")
-            };
+            if s.is_none() {
+                inline = inline.readonly().hint("Choose the payable account first.");
+            }
             items.push(fact_html(
                 label,
                 self.account_editor(
@@ -420,14 +416,11 @@ impl Setup {
                 "settings",
             )
             .allow_empty();
-        advance_inline = if s.is_some() {
-            advance_inline
-                .hint("Default asset account debited when recording supplier prepayment advances.")
-        } else {
-            advance_inline
+        if s.is_none() {
+            advance_inline = advance_inline
                 .readonly()
-                .hint("Choose the payable account first.")
-        };
+                .hint("Choose the payable account first.");
+        }
         items.push(fact_html(
             "Supplier advance account",
             self.account_editor(
@@ -446,7 +439,7 @@ impl Setup {
             } else {
                 Html::EMPTY
             },
-            description: "Bills post to this account. A bill held by the three-way match waits for these tolerances.",
+            description: "Default accounts and order-matching tolerances for bills.",
             ..SectionHeading::default()
         })?;
         let mut b = render(Facts {
@@ -623,8 +616,7 @@ impl Setup {
             id: "payables-tax-codes-heading",
             title: "Tax codes",
             class: "mt-6",
-            description:
-                "A bill line picks a tax code. Posted bills keep the rate they were recorded with.",
+            description: "Applied to taxable bill lines. Posted bills keep their recorded rate.",
             actions: if self.can_manage {
                 render(Button {
                     id: "payables-tax-add",

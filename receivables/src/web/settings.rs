@@ -516,7 +516,7 @@ impl Settings {
             } else {
                 Html::EMPTY
             },
-            description: "New invoices post to these accounts. An issued invoice keeps the receivable account it was issued with.",
+            description: "Accounts for new invoices and receipts.",
             ..SectionHeading::default()
         })?);
         let mut defaults = self.setup_notice()?;
@@ -527,37 +527,37 @@ impl Settings {
                     "receivable_account_id",
                     "Receivable account",
                     "asset",
-                    "The control account for what customers owe. It is not the account receipts are paid into.",
+                    "What customers owe (not bank or cash)",
                 )?,
                 self.default_fact(
                     "income_account_id",
                     "Default income account",
                     "income",
-                    "Used for an invoice line that names no account.",
+                    "Fallback for invoice lines",
                 )?,
                 self.default_fact(
                     "cash_discount_account_id",
                     "Cash discount account",
                     "income",
-                    "Optional income or expense account used for early-payment cash discounts when a term does not set its own.",
+                    "",
                 )?,
                 self.default_fact(
                     "realized_fx_gain_account_id",
                     "Realized FX gain account",
                     "income",
-                    "Optional income or expense account credited when a foreign-currency settlement realizes an exchange gain.",
+                    "",
                 )?,
                 self.default_fact(
                     "realized_fx_loss_account_id",
                     "Realized FX loss account",
                     "expense",
-                    "Optional expense or income account debited when a foreign-currency settlement realizes an exchange loss.",
+                    "",
                 )?,
                 self.default_fact(
                     "customer_deposit_account_id",
                     "Customer deposit account",
                     "liability",
-                    "Optional liability account credited when recording customer prepayment deposits.",
+                    "",
                 )?,
             ],
         })?);
@@ -584,28 +584,29 @@ impl Settings {
             title: "Invoice layout",
             id: "receivables-layout-heading",
             class: "mt-6",
-            description: "Used for printed invoices and credit notes for this company.",
+            description: "Shown on printed invoices and credit notes.",
             ..SectionHeading::default()
         })?);
         let mut items = Vec::new();
-        let layout = self
+        let l = self
             .setup
             .as_ref()
             .map(|s| s.invoice_layout.clone())
             .unwrap_or_default();
-        for (key, label, value) in [
-            ("company_name", "Company name", &layout.company_name),
+        for (key, label, value, multiline) in [
+            ("company_name", "Company name", &l.company_name, false),
             (
                 "registration_number",
                 "Registration number",
-                &layout.registration_number,
+                &l.registration_number,
+                false,
             ),
-            ("tax_number", "Tax ID", &layout.tax_number),
-            ("payment_terms", "Payment terms", &layout.payment_terms),
-            ("bank_details", "Bank details", &layout.bank_details),
-            ("address", "Address", &layout.address),
-            ("contact", "Contact details", &layout.contact),
-            ("footer", "Footer text", &layout.footer),
+            ("tax_number", "Tax ID", &l.tax_number, false),
+            ("payment_terms", "Payment terms", &l.payment_terms, false),
+            ("contact", "Contact details", &l.contact, false),
+            ("address", "Address", &l.address, true),
+            ("bank_details", "Bank details", &l.bank_details, true),
+            ("footer", "Footer text", &l.footer, true),
         ] {
             let mut field =
                 InlineField::new(format!("receivables-layout-{key}"), key, label, value)
@@ -617,21 +618,26 @@ impl Settings {
             if !self.can_manage || self.setup.is_none() {
                 field = field.readonly();
             }
-            items.push(f::fact_html(
-                label,
-                render(InlineLongText { field, rows: 3 })?,
-            ));
+            let editor = if multiline {
+                render(InlineLongText { field, rows: 2 })?
+            } else {
+                render(InlineEdit { field })?
+            };
+            items.push(f::fact_html(label, editor));
         }
-        items.push(f::fact_html(
-            "Invoice logo",
-            f::link(
-                &format!(
-                    "/system/settings?company={}&search=Invoice+logo",
-                    Pages::company(scope).unwrap_or(0)
-                ),
-                "Change the invoice logo",
-            )?,
-        ));
+        items.insert(
+            5,
+            f::fact_html(
+                "Invoice logo",
+                f::link(
+                    &format!(
+                        "/system/settings?company={}&search=Invoice+logo",
+                        Pages::company(scope).unwrap_or(0)
+                    ),
+                    "Change the invoice logo",
+                )?,
+            ),
+        );
         body.push(&render(Card {
             id: "receivables-layout-card",
             body: render(Facts {
@@ -677,19 +683,11 @@ impl Settings {
         }
         let missing = self.missing_series();
         let series_description = if missing.is_empty() {
-            "Invoice and credit note numbers are assigned on issue, receipt numbers when a receipt is recorded. Code, use, prefix and digits are fixed once saved.".to_owned()
+            "Numbers are assigned on issue or receipt. Code, use, prefix and digits are fixed once saved.".to_owned()
+        } else if self.can_manage {
+            format!("Add an active series for {}.", join_words(&missing))
         } else {
-            format!(
-                "{} Invoice and credit note numbers are assigned on issue, receipt numbers when a receipt is recorded. Code, use, prefix and digits are fixed once saved.",
-                if self.can_manage {
-                    format!("Add an active series for {}.", join_words(&missing))
-                } else {
-                    format!(
-                        "No active series for {} yet; someone who manages the setup must add one.",
-                        join_words(&missing)
-                    )
-                }
-            )
+            format!("No active series for {} yet.", join_words(&missing))
         };
         body.push(&render(SectionHeading {
             title: "Numbering series",
@@ -752,7 +750,7 @@ impl Settings {
             id: "receivables-tax-heading",
             class: "mt-6",
             title_actions: render(Badge::status(BadgeKind::Neutral, "Optional"))?,
-            description: "For invoice lines that carry tax. A code's rate is fixed once saved; issued documents keep the rate they recorded.",
+            description: "Applied to taxable invoice lines. Rates are fixed once saved.",
             actions: if self.can_manage {
                 render(Button {
                     id: "receivables-tax-add",

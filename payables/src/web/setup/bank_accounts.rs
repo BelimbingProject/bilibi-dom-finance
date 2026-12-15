@@ -105,7 +105,7 @@ impl Setup {
             id: "payables-bank-accounts-heading",
             title: "Paying bank accounts",
             class: "mt-6",
-            description: "Bank account numbers, bank/SWIFT codes and bank-assigned payer IDs carried into payment batch files.",
+            description: "Bank details included in payment batch files.",
             actions: if self.can_manage {
                 render(Button {
                     id: "payables-bank-account-add",
