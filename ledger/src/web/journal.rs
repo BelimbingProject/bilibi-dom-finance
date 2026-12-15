@@ -337,7 +337,7 @@ impl Journal {
                 id: "ledger-journal-replaces",
                 value: render(JournalLink {
                     id: old,
-                    label: &format!("Journal {number}, withdrawn"),
+                    label: &format!("Journal #{number}, withdrawn"),
                 })?,
             });
         }
@@ -350,7 +350,7 @@ impl Journal {
                 id: "ledger-journal-replaced-by",
                 value: render(JournalLink {
                     id: new,
-                    label: &format!("Journal {number}"),
+                    label: &format!("Journal #{number}"),
                 })?,
             });
         }
@@ -476,11 +476,11 @@ impl Journal {
             None => None,
         };
         let name = match posted {
-            Some(number) => format!("Journal {number}"),
+            Some(number) => format!("Journal #{number}"),
             None => "Draft journal".to_owned(),
         };
         let subtitle = format!(
-            "Request {} · {}",
+            "Request #{} · {}",
             journal.journal_number, journal.description
         );
         let mut page = render(Header {

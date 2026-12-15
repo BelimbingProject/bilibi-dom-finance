@@ -407,9 +407,9 @@ impl Entry {
             title: "Back to Journals",
             ..BackLink::default()
         })?);
-        let name = format!("Journal {}", entry.entry_number);
+        let name = format!("Journal #{}", entry.entry_number);
         let subtitle = match entry.request_number {
-            Some(request) => format!("Request {request} · {}", entry.description),
+            Some(request) => format!("Request #{request} · {}", entry.description),
             None => entry.description.clone(),
         };
 

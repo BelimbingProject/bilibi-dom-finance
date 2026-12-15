@@ -569,7 +569,7 @@ struct DialogStack {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="space-y-3">{{ facts|safe }}{% if !snippet.is_empty() %}<div class="space-y-1"><div class="text-xs font-medium text-ink-muted">File preview</div><pre id="batch-export-preview-snippet" class="max-h-48 overflow-auto rounded-lg border border-line bg-surface-sunken p-3 text-xs text-ink">{{ snippet }}</pre></div>{% endif %}</div>"#,
+    source = r#"<div class="space-y-3">{{ facts|safe }}{% if !snippet.is_empty() %}<div class="space-y-1"><div class="text-xs font-medium text-ink-muted">File preview</div><pre id="batch-export-preview-snippet" class="max-h-48 overflow-auto bg-surface-sunken p-3 text-xs text-ink">{{ snippet }}</pre></div>{% endif %}</div>"#,
     ext = "html"
 )]
 struct ExportPreviewBody {
@@ -599,7 +599,7 @@ struct ConfirmPreviewRow {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="mt-4 space-y-4">{{ alert|safe }}{{ facts|safe }}<div id="batch-confirm-preview-rows" class="max-h-60 divide-y divide-line overflow-y-auto rounded-lg border border-line">{% for row in rows %}<div class="flex flex-wrap items-center justify-between gap-3 px-3 py-2"><div class="min-w-0 flex-1"><div class="font-medium text-ink-strong">#{{ row.line_number }} · {{ row.party_name }} (Payment #{{ row.payment_number }})</div><div class="text-xs text-ink-muted">{{ row.note }}</div></div><div class="flex shrink-0 items-center gap-3"><span class="tabular-nums font-medium text-ink-strong">{{ row.amount }}</span>{{ row.status|safe }}</div></div>{% endfor %}</div>{{ actions|safe }}</div>"#,
+    source = r#"<div class="mt-4 space-y-4">{{ alert|safe }}{{ facts|safe }}<div id="batch-confirm-preview-rows" class="max-h-60 divide-y divide-line overflow-y-auto border-y border-line">{% for row in rows %}<div class="flex flex-wrap items-center justify-between gap-3 px-3 py-2"><div class="min-w-0 flex-1"><div class="font-medium text-ink-strong">#{{ row.line_number }} · {{ row.party_name }} (Payment #{{ row.payment_number }})</div><div class="text-xs text-ink-muted">{{ row.note }}</div></div><div class="flex shrink-0 items-center gap-3"><span class="tabular-nums font-medium text-ink-strong">{{ row.amount }}</span>{{ row.status|safe }}</div></div>{% endfor %}</div>{{ actions|safe }}</div>"#,
     ext = "html"
 )]
 struct ConfirmReviewStep {

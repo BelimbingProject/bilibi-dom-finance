@@ -15,7 +15,7 @@ use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::{
-    AccountName, DocumentLayout, DocumentTotals, MinorUnits, Owed, People, RecordAction,
+    AccountName, DocumentLayout, DocumentTotals, MinorUnits, Money, Owed, People, RecordAction,
     RecordActions,
 };
 use bilibi_tenancy::Scope;
@@ -488,8 +488,8 @@ impl Bill {
                         "billed",
                         Cell::text(format!(
                             "{} at {}",
-                            l.billed_quantity.normalize(),
-                            l.billed_unit_price.normalize()
+                            f::quantity(l.billed_quantity),
+                            Money::display_decimal(l.billed_unit_price, None)
                         )),
                     )
                     .cell(
@@ -497,13 +497,16 @@ impl Bill {
                         Cell::text(format!(
                             "{} at {}",
                             f::decimal(l.ordered_quantity),
-                            f::decimal(l.ordered_unit_price)
+                            l.ordered_unit_price.map_or_else(
+                                || "—".into(),
+                                |price| Money::display_decimal(price, None),
+                            )
                         )),
                     )
                     .cell("received", Cell::text(f::decimal(l.received_quantity)))
                     .cell(
                         "billed_before",
-                        Cell::text(l.previously_billed_quantity.normalize().to_string()),
+                        Cell::text(f::quantity(l.previously_billed_quantity)),
                     )
                     .cell(
                         "tolerances",

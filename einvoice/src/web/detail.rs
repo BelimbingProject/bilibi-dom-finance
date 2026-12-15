@@ -746,13 +746,13 @@ impl Detail {
                 .iter()
                 .map(|l| {
                     let mut row = FlexRow::new(l.line_number.to_string());
+                    let q = l.quantity.normalize();
                     row.dom_id = Some(format!("einvoice-line-{}", l.line_number));
                     row.cell("number", Cell::text(l.line_number.to_string()))
                         .cell("description", Cell::text(&l.description))
                         .cell("classification", Cell::text(&l.classification_code))
-                        // The stored precision and unit code are the
-                        // authority's; the unit waits in the column picker.
-                        .cell("quantity", Cell::text(l.quantity.normalize().to_string()))
+                        // Stored precision and unit code are the authority's; unit waits in the picker.
+                        .cell("quantity", Cell::text(bilibi_locale::money(q, q.scale())))
                         .cell("unit", Cell::text(l.unit_code.as_deref().unwrap_or("—")))
                         .cell(
                             "unit_price",

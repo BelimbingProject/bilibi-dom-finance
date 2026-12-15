@@ -14,7 +14,7 @@ use bilibi_ui::{
     download::{DownloadFuture, DownloadRequest, FileBody},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     ActionLink, Button, Card, Cell, EmptyState, Field, FlexRow, FlexTable, Form, Header, Html,
-    InputKind, ListColumns, TableEmpty,
+    InputKind, ListColumns, PageVariant, TableEmpty,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -553,7 +553,13 @@ impl LiveState<Scope, Error> for Screen {
                 };
             }
             Ok(LiveBody {
-                html: self.page()?.to_string(),
+                html: render(bilibi_ui::Page {
+                    id: "intercompany",
+                    variant: PageVariant::Detail,
+                    body: self.page()?,
+                    ..bilibi_ui::Page::default()
+                })?
+                .to_string(),
                 ..LiveBody::default()
             })
         })

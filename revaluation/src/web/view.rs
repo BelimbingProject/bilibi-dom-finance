@@ -6,7 +6,7 @@ use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::dates;
 use bilibi_ui::{
     Alert, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice, Combobox, EmptyState, Field,
-    FlexRow, FlexTable, Form, Header, Html, InputKind, ListColumns, Modal, StatusKind,
+    FlexRow, FlexTable, Fold, Form, Header, Html, InputKind, ListColumns, Modal, StatusKind,
 };
 use serde_json::Value;
 
@@ -200,10 +200,35 @@ impl Screen {
             })?,
             ..Form::default()
         })?;
+        let settings = self
+            .context
+            .get("settings")
+            .filter(|value| !value.is_null());
+        let configured_ids = settings.and_then(|value| {
+            Some((
+                value["gain_account_id"].as_i64()?,
+                value["loss_account_id"].as_i64()?,
+            ))
+        });
+        let has_error = self.field_errors.contains_key("gain_account_id")
+            || self.field_errors.contains_key("loss_account_id");
+        let summary = match configured_ids {
+            Some((gain_id, loss_id)) => format!(
+                "Gain: {} · Loss: {}",
+                account_name(&self.context, gain_id),
+                account_name(&self.context, loss_id),
+            ),
+            None => "Not configured yet".into(),
+        };
         render(Card {
             id: "revaluation-settings",
-            title: "Gain and loss accounts",
-            body: form,
+            body: render(Fold {
+                id: "revaluation-settings-fold",
+                title: "Gain and loss accounts",
+                summary: &summary,
+                open: configured_ids.is_none() || has_error,
+                body: form,
+            })?,
             ..Card::default()
         })
     }
@@ -414,7 +439,7 @@ impl Screen {
         let mut summary = Html::text(&summary_text);
         if let (Some(id), Some(number)) = (run["entry_id"].as_i64(), run["entry_number"].as_i64()) {
             summary.push(&Html::raw(format!(
-                " <a href=\"/finance/ledger/journals/entry-{id}\">Entry {number}</a>"
+                " <a href=\"/finance/ledger/journals/entry-{id}\">Entry #{number}</a>"
             )));
         }
         if let (Some(id), Some(number)) = (
@@ -427,7 +452,7 @@ impl Screen {
             );
             summary.push(&Html::text(&reverses));
             summary.push(&Html::raw(format!(
-                " <a href=\"/finance/ledger/journals/entry-{id}\">Entry {number}</a>"
+                " <a href=\"/finance/ledger/journals/entry-{id}\">Entry #{number}</a>"
             )));
         }
         let _ = display;
@@ -470,7 +495,7 @@ impl Screen {
             .collect();
         let mut table = FlexTable::new("revaluation-lines", columns.flex_columns(), rows);
         table.caption = "Balances restated";
-        table.framed = true;
+        table.framed = false;
         let mut cards = render(Card {
             id: "revaluation-summary",
             title: "This revaluation",

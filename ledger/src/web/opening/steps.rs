@@ -44,11 +44,11 @@ impl Opening {
     pub(super) fn checklist(&mut self, stage: Stage, progress: Option<&Progress>) -> Result<Html> {
         let mut rows = Vec::new();
         let (kind, status, detail) = match (stage, progress) {
-            (Stage::Posted, Some(p)) => (BadgeKind::Success, "Posted", format!("Journal {} is approved and posted.", p.journal_number)),
-            (Stage::Waiting | Stage::Correcting, Some(p)) => (BadgeKind::Warning, "Waiting for approval", format!("Journal {} waits for another person to approve it. Nothing posts until then.", p.journal_number)),
-            (Stage::Reversed, Some(p)) => (BadgeKind::Warning, "Reversed", format!("Journal {} was posted and then reversed. Correct the balances with a manual journal.", p.journal_number)),
-            (Stage::Open, Some(p)) if p.status == "rejected" => (BadgeKind::Danger, "Rejected", format!("Journal {} was rejected. Its balances are filled in below: correct them and submit again.", p.journal_number)),
-            (Stage::Open, Some(p)) => (BadgeKind::Neutral, "Withdrawn", format!("Journal {} was withdrawn. Its balances are filled in below: correct them and submit again.", p.journal_number)),
+            (Stage::Posted, Some(p)) => (BadgeKind::Success, "Posted", format!("Journal #{} is approved and posted.", p.journal_number)),
+            (Stage::Waiting | Stage::Correcting, Some(p)) => (BadgeKind::Warning, "Waiting for approval", format!("Journal #{} waits for another person to approve it. Nothing posts until then.", p.journal_number)),
+            (Stage::Reversed, Some(p)) => (BadgeKind::Warning, "Reversed", format!("Journal #{} was posted and then reversed. Correct the balances with a manual journal.", p.journal_number)),
+            (Stage::Open, Some(p)) if p.status == "rejected" => (BadgeKind::Danger, "Rejected", format!("Journal #{} was rejected. Its balances are filled in below: correct them and submit again.", p.journal_number)),
+            (Stage::Open, Some(p)) => (BadgeKind::Neutral, "Withdrawn", format!("Journal #{} was withdrawn. Its balances are filled in below: correct them and submit again.", p.journal_number)),
             _ => (BadgeKind::Neutral, "Not started", "Fill in each account's opening balance below, then submit them for approval.".to_owned()),
         };
         let journal_link = match (stage, progress) {

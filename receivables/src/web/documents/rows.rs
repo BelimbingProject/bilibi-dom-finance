@@ -71,17 +71,17 @@ impl Documents {
     }
 
     /// The type, and where the document came from when that is not the
-    /// ordinary way: "Invoice · Opening", "Invoice · Delivery 1 (Order 7)".
+    /// ordinary way: "Invoice · Opening", "Invoice · Delivery #1 (Order #7)".
     pub(super) fn kind(d: &DocumentPageRow) -> String {
         let kind = f::kind_label(&d.kind);
         match (&d.sales_order, &d.sales_delivery, &d.sales_return) {
-            (Some(order), _, _) => format!("{kind} · Sales order {}", order.order_number),
+            (Some(order), _, _) => format!("{kind} · Sales order #{}", order.order_number),
             (None, Some(delivery), _) => format!(
-                "{kind} · Delivery {} (Order {})",
+                "{kind} · Delivery #{} (Order #{})",
                 delivery.delivery_number, delivery.order_number
             ),
             (None, None, Some(ret)) => format!(
-                "{kind} · Return {} (Order {})",
+                "{kind} · Return #{} (Order #{})",
                 ret.return_number, ret.order_number
             ),
             (None, None, None) if d.opening && d.kind == "invoice" => format!("{kind} · Opening"),

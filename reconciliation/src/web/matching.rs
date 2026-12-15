@@ -851,10 +851,10 @@ impl Matching {
                 if !journals.is_empty() {
                     journals.push(&Html::text(", "));
                 }
-                journals.push(&Html::text(&format!("Opening item {}", i.source_id)));
+                journals.push(&Html::text(&format!("Opening item #{}", i.source_id)));
             }
             let mut row = FlexRow::new(m.id.to_string())
-                .cell("match", Cell::text(m.match_number.to_string()))
+                .cell("match", Cell::text(format!("#{}", m.match_number)))
                 .cell("lines", Cell::text(m.statement_line_ids.len().to_string()))
                 .cell(
                     "entries",
@@ -865,7 +865,7 @@ impl Matching {
                             .chain(
                                 m.opening_items
                                     .iter()
-                                    .map(|i| format!("Opening {}", i.source_id)),
+                                    .map(|i| format!("Opening #{}", i.source_id)),
                             )
                             .collect::<Vec<_>>()
                             .join(", "),

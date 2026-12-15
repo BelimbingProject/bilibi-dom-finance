@@ -26,8 +26,12 @@ pub(super) fn opening_item_kind(kind: &str) -> &str {
 pub(super) fn number(number: Option<i64>) -> String {
     number.map_or_else(|| "—".into(), |n| format!("#{n}"))
 }
+pub(super) fn quantity(n: Decimal) -> String {
+    let n = n.normalize();
+    bilibi_locale::money(n, n.scale())
+}
 pub(super) fn decimal(n: Option<Decimal>) -> String {
-    n.map_or_else(|| "—".into(), |n| n.normalize().to_string())
+    n.map_or_else(|| "—".into(), quantity)
 }
 pub(super) fn optional(text: &Option<String>) -> &str {
     text.as_deref().unwrap_or("—")

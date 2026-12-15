@@ -175,8 +175,11 @@ impl Documents {
             }
             rows.push(
                 FlexRow::new(delivery.id.to_string())
-                    .cell("delivery", Cell::text(&delivery.delivery_number))
-                    .cell("order", Cell::text(&delivery.order_number))
+                    .cell(
+                        "delivery",
+                        Cell::text(format!("#{}", delivery.delivery_number)),
+                    )
+                    .cell("order", Cell::text(format!("#{}", delivery.order_number)))
                     .cell(
                         "currency",
                         Cell::text(delivery.currency_code.as_deref().unwrap_or("—")),

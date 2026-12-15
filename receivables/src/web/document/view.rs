@@ -607,7 +607,7 @@ impl Document {
             line_rows.push(
                 row.cell("number", Cell::text(l.line_number.to_string()))
                     .cell("description", Cell::text(&l.description))
-                    .slot("quantity", f::tabular(&f::decimal(l.quantity))?)
+                    .slot("quantity", f::tabular(&f::quantity(l.quantity))?)
                     .slot(
                         "unit_price",
                         f::tabular(&Money::display_decimal(l.unit_price, doc_figures.units()))?,
