@@ -315,14 +315,22 @@ impl State {
         };
         let page_id = format!("einvoice-{}", self.operation());
         let setup = self.operation() == "setup";
-        // Each setup card links to its own settings. The header stays clear of
-        // the whole e-invoice list.
+        let setup_href = setup.then(|| setup::settings_href(scope));
         let mut parts = vec![render(Header {
             title: Html::text(title),
             title_actions: bilibi_ui::Html::EMPTY,
             subtitle,
-            actions: if setup {
-                Html::EMPTY
+            actions: if let Some(href) = setup_href.as_deref() {
+                if self.setup_state().setup.is_some() {
+                    render(Button {
+                        id: "einvoice-setup-edit",
+                        href,
+                        body: Html::text("Edit settings"),
+                        ..Button::default()
+                    })?
+                } else {
+                    Html::EMPTY
+                }
             } else {
                 render(Button {
                     id: if self.operation() == "consolidation" {
@@ -339,7 +347,7 @@ impl State {
         match self.operation() {
             "consolidation" => parts.extend(self.consolidation_parts(db, scope, &display).await?),
             "reconciliation" => parts.extend(self.reconciliation_parts(db, scope).await?),
-            _ => parts.extend(self.setup_parts(&display, scope)?),
+            _ => parts.extend(self.setup_parts(&display)?),
         }
         let mut flash = NO_FLASH;
         if let Some((kind, text)) = &self.flash {

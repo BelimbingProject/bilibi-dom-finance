@@ -80,15 +80,7 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn setup_parts(&self, display: &DisplayContext, scope: &Scope) -> Result<Vec<Html>> {
-        let edit = |id: &str, href: &str| {
-            render(Button {
-                id,
-                href,
-                body: Html::text("Edit e-invoice settings"),
-                ..Button::default()
-            })
-        };
+    pub(super) fn setup_parts(&self, display: &DisplayContext) -> Result<Vec<Html>> {
         let Some(s) = &self.setup_state().setup else {
             return Ok(vec![unavailable(
                 "setup",
@@ -96,9 +88,6 @@ impl State {
                 "This company's e-invoice setup cannot be read with your current access.",
             )?]);
         };
-        let connection_href = settings_href(scope, &connection_keys(&s.environment));
-        let certificate_href = settings_href(scope, CERTIFICATE_KEYS);
-        let supplier_href = settings_href(scope, SUPPLIER_KEYS);
         let mut connection = facts(
             "einvoice-connection-facts",
             vec![
@@ -128,13 +117,14 @@ impl State {
                 ),
             ],
         )?;
-        connection.push(&edit("einvoice-connection-edit", &connection_href)?);
-        connection.push(&render(Button {
-            id: "einvoice-test-connection",
-            event: "test_connection",
-            button_type: "button",
-            body: Html::text("Test connection"),
-            ..Button::default()
+        connection.push(&render(ActionRow {
+            buttons: render(Button {
+                id: "einvoice-test-connection",
+                event: "test_connection",
+                button_type: "button",
+                body: Html::text("Test connection"),
+                ..Button::default()
+            })?,
         })?);
         let mut parts = vec![section(
             "einvoice-connection",
@@ -147,59 +137,53 @@ impl State {
             CertificateSetup::Missing => render(
                 EmptyState::missing(
                     "No certificate",
-                    "Add the company's certificate and private key in the e-invoice settings.",
+                    "Add the company's certificate and private key in Settings.",
                 )
-                .id("einvoice-certificate-missing")
-                .action(edit("einvoice-certificate-add", &certificate_href)?),
+                .id("einvoice-certificate-missing"),
             )?,
             CertificateSetup::Unreadable => render(
                 EmptyState::missing(
                     "Certificate unreadable",
-                    "The stored certificate cannot be read as an X.509 certificate. Add it again.",
+                    "The stored certificate cannot be read as an X.509 certificate. Upload it again in Settings.",
                 )
-                .id("einvoice-certificate-invalid")
-                .action(edit("einvoice-certificate-replace", &certificate_href)?),
+                .id("einvoice-certificate-invalid"),
             )?,
-            CertificateSetup::Facts(c) => {
-                let mut html = facts(
-                    "einvoice-certificate-facts",
-                    vec![
-                        ("Issuer", Html::text(&c.issuer_name)),
-                        ("Serial number", Html::text(&c.serial_number)),
-                        (
-                            "TIN on certificate",
-                            Html::text(c.tax_id.as_deref().unwrap_or("—")),
-                        ),
-                        (
-                            "Registration number on certificate",
-                            Html::text(c.registration_number.as_deref().unwrap_or("—")),
-                        ),
-                        (
-                            "Valid until",
-                            instant("einvoice-certificate-expiry", c.not_after, display)?,
-                        ),
-                        ("Days left", Html::text(&c.days_until_expiry.to_string())),
-                        (
-                            "Private key",
-                            Html::text(if c.private_key_matches {
-                                "Matches the certificate"
-                            } else {
-                                "Missing or does not match the certificate"
-                            }),
-                        ),
-                        (
-                            "Supplier TIN",
-                            Html::text(if s.tax_id_matches_certificate {
-                                "Matches the certificate"
-                            } else {
-                                "Differs from the certificate"
-                            }),
-                        ),
-                    ],
-                )?;
-                html.push(&edit("einvoice-certificate-edit", &certificate_href)?);
-                html
-            }
+            CertificateSetup::Facts(c) => facts(
+                "einvoice-certificate-facts",
+                vec![
+                    ("Issuer", Html::text(&c.issuer_name)),
+                    ("Serial number", Html::text(&c.serial_number)),
+                    (
+                        "TIN on certificate",
+                        Html::text(c.tax_id.as_deref().unwrap_or("—")),
+                    ),
+                    (
+                        "Registration number on certificate",
+                        Html::text(c.registration_number.as_deref().unwrap_or("—")),
+                    ),
+                    (
+                        "Valid until",
+                        instant("einvoice-certificate-expiry", c.not_after, display)?,
+                    ),
+                    ("Days left", Html::text(&c.days_until_expiry.to_string())),
+                    (
+                        "Private key",
+                        Html::text(if c.private_key_matches {
+                            "Matches the certificate"
+                        } else {
+                            "Missing or does not match the certificate"
+                        }),
+                    ),
+                    (
+                        "Supplier TIN",
+                        Html::text(if s.tax_id_matches_certificate {
+                            "Matches the certificate"
+                        } else {
+                            "Differs from the certificate"
+                        }),
+                    ),
+                ],
+            )?,
         };
         parts.push(section(
             "einvoice-certificate",
@@ -239,9 +223,7 @@ impl State {
             })?);
         }
         let supplier = if s.supplier_missing.is_empty() {
-            let mut html = render(SupplierComplete {})?;
-            html.push(&edit("einvoice-supplier-edit", &supplier_href)?);
-            html
+            render(SupplierComplete {})?
         } else {
             let missing = s
                 .supplier_missing
@@ -252,10 +234,9 @@ impl State {
             render(
                 EmptyState::missing(
                     "Supplier profile incomplete",
-                    format!("Set {missing} in the e-invoice settings before issuing documents."),
+                    format!("Set {missing} in Settings before issuing documents."),
                 )
-                .id("einvoice-supplier-incomplete")
-                .action(edit("einvoice-supplier-complete", &supplier_href)?),
+                .id("einvoice-supplier-incomplete"),
             )?
         };
         parts.push(section(
@@ -320,42 +301,24 @@ fn supplier_label(field: &str) -> &str {
     }
 }
 
-const CERTIFICATE_KEYS: &str = "finance.einvoice.certificate_pem,finance.einvoice.private_key_pem,finance.einvoice.expiry_alert_days";
-const SUPPLIER_KEYS: &str = "finance.einvoice.supplier.";
-
-fn connection_keys(environment: &str) -> String {
-    let environment = if environment == "production" {
-        "production"
-    } else {
-        "sandbox"
-    };
-    format!(
-        "finance.einvoice.environment,finance.einvoice.{environment}.client_id,finance.einvoice.{environment}.client_secret,finance.einvoice.{environment}.secret_expires_on"
-    )
-}
-
-/// This company's e-invoice settings in System settings, limited to `keys`.
-/// A token ending in `.` is a prefix. Commas are encoded so the list keeps them.
-fn settings_href(scope: &Scope, keys: &str) -> String {
-    let mut href = match scope.current_company() {
+/// This company's e-invoice settings in System settings.
+pub(super) fn settings_href(scope: &Scope) -> String {
+    match scope.current_company() {
         Some(id) => format!(
             "/system/settings?company={}&module=finance/einvoice",
             id.get()
         ),
         None => "/system/settings?module=finance/einvoice".into(),
-    };
-    if !keys.is_empty() {
-        href.push_str("&keys=");
-        for byte in keys.bytes() {
-            match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    href.push(byte as char)
-                }
-                _ => href.push_str(&format!("%{byte:02X}")),
-            }
-        }
     }
-    href
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="mt-4 flex flex-wrap items-center gap-2">{{ buttons }}</div>"#,
+    ext = "html"
+)]
+struct ActionRow {
+    buttons: Html,
 }
 
 #[derive(Template)]
