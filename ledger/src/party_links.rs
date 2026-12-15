@@ -99,7 +99,9 @@ fn person_error(error: bilibi_person::WriteError) -> LedgerError {
         other => invalid("new_person", other.to_string()),
     }
 }
-fn company_fields(fields: Vec<bilibi_company::FieldError>) -> LedgerError {
+fn company_fields(
+    fields: Vec<bilibi_agent_api::FieldError<std::borrow::Cow<'static, str>>>,
+) -> LedgerError {
     LedgerError::Invalid(
         fields
             .into_iter()
