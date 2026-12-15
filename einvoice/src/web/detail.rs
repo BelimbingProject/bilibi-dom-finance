@@ -1032,22 +1032,31 @@ impl LiveState<Scope, Error> for Detail {
 
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            // What this event's action said. The host records a refusal in
+            // Base Audit from the reply's notice, not from the painted flash.
+            let mut notice = None;
             let reload = match request.input {
                 LiveInput::Event(value) => {
                     // Bilimbi keeps a flash across table, copy and typing
                     // events; only an action replaces it.
                     let action = value.get("type").and_then(serde_json::Value::as_str);
-                    if !matches!(
+                    let acts = !matches!(
                         action,
                         Some("lines_grid" | "sources_grid" | "events_grid")
                             | Some(
                                 "link-copied" | "cancel_reason" | "close_cancel" | "clear-flash"
                             )
-                    ) {
+                    );
+                    if acts {
                         self.flash = None;
                     }
-                    self.event(request.db, request.scope, request.credential, value)
-                        .await?
+                    let reload = self
+                        .event(request.db, request.scope, request.credential, value)
+                        .await?;
+                    if acts {
+                        notice = self.flash.clone();
+                    }
+                    reload
                 }
                 _ => true,
             };
@@ -1056,6 +1065,7 @@ impl LiveState<Scope, Error> for Detail {
             }
             Ok(LiveBody {
                 html: self.body(request.db, request.scope).await?,
+                notice,
                 ..Default::default()
             })
         })
