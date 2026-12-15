@@ -351,3 +351,7 @@ For the end-to-end disposable proof, run `cargo run -p bilibi-finance-walkthroug
 ## Contra settlements
 
 Receivables participates in same-party Ledger contra settlements through `CONTRA_RECEIVABLES` (`finance-receivables-021-contra-settlements`), deducting active contra settlements from `finance_receivables_residual` and `finance_receivables_functional_residual`, listing them in `Document::contra_settlements` and the invoice's Receipts and credits card, and exporting `contra_settlement` and `contra_reversal` evidence datasets. Cross-currency contra settlements remain out of scope for this slice (follow-up).
+
+## Tax-code catalog port
+
+Receivables contributes `finance/receivables.tax_codes` to `base/ports.tax_codes` (`bilibi_ports::TAX_CODES`, `src/ports.rs`) so other Domains (such as Commerce Sales) can list a company's active tax codes through `Ports::tax_codes` without depending on Finance. The provider runs read-only on the caller's client or transaction (`PortClient`, ADR 38), filters strictly by `scope.tenant()`, `company_id` and `active = true`, orders ascending by `code`, returns only `(code, rate, name)` (never ledger account IDs or accounting internals), and requires no Finance-only capability so sales staff can read active company tax codes without holding Finance roles. Run `cargo run -p bilibi-finance-walkthrough-fixture --bin receivables-tax-codes-port` on a disposable PostgreSQL 18 database to verify non-Finance access, inactive exclusion, company and tenant isolation, and single-slot-pool transaction reads.

@@ -69,6 +69,7 @@ WALKTHROUGHS=(
   'party-code|party-code|'
   'receivables-companies|receivables-companies|'
   'receivables-readiness|receivables-readiness|'
+  'receivables-tax-codes-port|receivables-tax-codes-port|'
   'report-controls|report-controls|'
   'reports-ui|reports-ui|'
   'ratios|ratios|'
