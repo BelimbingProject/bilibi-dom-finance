@@ -6,6 +6,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setup {
+    #[serde(default)]
+    pub id: i64,
     pub invoice_layout: InvoiceLayout,
     pub company_id: i64,
     pub receivable_account_id: i64,

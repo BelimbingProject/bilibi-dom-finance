@@ -7,8 +7,9 @@
 //! name, rate and account edit in its row and its Active is a toggle, and a
 //! new tax code opens a dialog. Every change calls
 //! `finance.payables.settings.put`, `.bank_account.put`, or `.tax_code.create`
-//! / `.update`, the contracts the agent doors call; the account's change
-//! history is folded under the settings.
+//! / `.update`, the contracts the agent doors call; setup change history opens
+//! from the standard top-right History header control (`audit.record-history`)
+//! for readers holding `admin.audit.log.list`.
 mod bank_accounts;
 
 use super::{company, format as f, render, Pages, Written};
@@ -16,18 +17,24 @@ use crate::{PaymentBankAccount, Settings, TaxCode, Tolerance, ToleranceKind, MAN
 use askama::Template;
 use bank_accounts::{mount_columns, parse_bank_accounts, BankAccountDraft};
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{Account, AccountName, AccountType, People};
+use bilibi_finance_ledger::{Account, AccountName, AccountType};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     error_sentence,
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
     params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice, Combobox,
-    CommitStates, CommitStatus, ErrorSummary, Facts, Field, FlashMap, FlexRow, FlexTable, Fold,
-    Form, Header, Html, InlineChoice, InlineEdit, InlineField, ListColumns, Modal, ModalWidth,
-    SectionHeading, StatusKind, TableEmpty, Toggle, NO_FLASH,
+    CommitStates, CommitStatus, ErrorSummary, Facts, Field, FlashMap, FlexRow, FlexTable, Form,
+    Header, Html, InlineChoice, InlineEdit, InlineField, ListColumns, LivePanelAnchor, Modal,
+    ModalWidth, SectionHeading, StatusKind, TableEmpty, Toggle, NO_FLASH,
 };
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+
+/// The capability the record-history embed requires.
+const AUDIT_LIST: &str = "admin.audit.log.list";
+/// The element id the standard top-right History control mounts into.
+const HISTORY_PANEL: &str = "payables-settings-history";
 
 /// The New tax code dialog while it is open.
 #[derive(Default)]
@@ -43,19 +50,19 @@ struct TaxDraft {
 pub(super) struct Setup {
     pages: Pages,
     company: String,
+    settings_id: Option<i64>,
     settings: Option<Settings>,
     taxes: Vec<TaxCode>,
     bank_accounts: Vec<PaymentBankAccount>,
     accounts: Vec<Account>,
-    changes: Vec<Value>,
     can_manage: bool,
+    can_audit: bool,
     statuses: CommitStates,
     tax: Option<TaxDraft>,
     bank_account: Option<BankAccountDraft>,
     flash: Option<(StatusKind, String)>,
     columns: ListColumns,
     bank_columns: ListColumns,
-    history: ListColumns,
 }
 
 fn tolerance_text(t: &Option<Tolerance>) -> String {
@@ -118,12 +125,13 @@ impl Setup {
         Ok(Self {
             pages,
             company: String::new(),
+            settings_id: None,
             settings: None,
             taxes: vec![],
             bank_accounts: vec![],
             accounts: vec![],
-            changes: vec![],
             can_manage: false,
+            can_audit: false,
             statuses: CommitStates::default(),
             tax: None,
             bank_account: None,
@@ -140,17 +148,6 @@ impl Setup {
                 &["rate"],
             )?,
             bank_columns: mount_columns()?,
-            history: mount(
-                "payables-settings-history-table",
-                &[
-                    ("when", "When"),
-                    ("from", "From"),
-                    ("to", "To"),
-                    ("reason", "Reason"),
-                    ("by", "By"),
-                ],
-                &[],
-            )?,
         })
     }
 
@@ -160,21 +157,25 @@ impl Setup {
         scope: &Scope,
     ) -> Result<()> {
         self.can_manage = self.pages.allowed(db, scope, MANAGE_SETTINGS).await?;
+        self.can_audit = self.pages.holds(db, scope, AUDIT_LIST).await?;
         self.company = self.pages.company_name(db, scope).await;
+        self.settings_id = None;
         self.settings = None;
         self.taxes.clear();
         self.bank_accounts.clear();
         self.accounts.clear();
-        self.changes.clear();
         let Some(company) = company(scope) else {
             return Ok(());
         };
-        self.settings = self
+        if let Ok((id, settings)) = self
             .pages
             .payables
-            .get_settings(db, scope, company)
+            .get_settings_with_id(db, scope, company)
             .await
-            .ok();
+        {
+            self.settings_id = Some(id);
+            self.settings = Some(settings);
+        }
         self.taxes = self
             .pages
             .payables
@@ -202,17 +203,9 @@ impl Setup {
             .into_iter()
             .filter(|a| a.postable())
             .collect();
-        self.changes = self
-            .pages
-            .payables
-            .list_settings_changes(db, scope, company, 0, 500)
-            .await
-            .map(|page| page.rows)
-            .unwrap_or_default();
         self.columns.load(&self.taxes, |t| t.id.to_string());
         self.bank_columns
             .load(&self.bank_accounts, |b| b.ledger_account_id.to_string());
-        self.history.load(&self.changes, |c| c["id"].to_string());
         Ok(())
     }
 
@@ -283,7 +276,7 @@ impl Setup {
         })
     }
 
-    pub(super) async fn body(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
+    pub(super) fn body(&self) -> Result<String> {
         let mut flash = NO_FLASH;
         if let Some((kind, message)) = &self.flash {
             match kind {
@@ -297,9 +290,13 @@ impl Setup {
             title: Html::text("Payables settings"),
             subtitle: &self.company,
             title_actions: Html::EMPTY,
-            ..Header::default()
+            actions: if self.can_audit && self.settings_id.is_some() {
+                render(LivePanelAnchor { id: HISTORY_PANEL })?
+            } else {
+                Html::EMPTY
+            },
         })?;
-        body.push(&self.settings_card(db, scope).await?);
+        body.push(&self.settings_card()?);
         body.push(&self.bank_accounts_card()?);
         body.push(&self.taxes_card()?);
         let dialog = match (&self.tax, &self.bank_account) {
@@ -316,9 +313,8 @@ impl Setup {
         .map_err(|_| Error::Internal)
     }
 
-    /// The payable account and the tolerances, each saved as it changes,
-    /// then the account's history folded away.
-    async fn settings_card(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Html> {
+    /// The payable account and the tolerances, each saved as it changes.
+    fn settings_card(&self) -> Result<Html> {
         let s = self.settings.as_ref();
         let account = s.map(|s| s.payable_account_id);
         let mut field = self.inline(
@@ -442,11 +438,10 @@ impl Setup {
             description: "Default accounts and order-matching tolerances for bills.",
             ..SectionHeading::default()
         })?;
-        let mut b = render(Facts {
+        let b = render(Facts {
             id: "payables-settings-facts",
             items,
         })?;
-        b.push(&self.history(db, scope).await?);
         heading.push(&render(Card {
             id: "payables-settings",
             role: "region",
@@ -455,84 +450,6 @@ impl Setup {
             ..Card::default()
         })?);
         Ok(heading)
-    }
-
-    /// Changes to the payable account, folded under one line until the
-    /// reader asks (`DESIGN.md`: History is a quiet disclosure, not a button).
-    async fn history(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Html> {
-        let people = self
-            .pages
-            .people(
-                db,
-                scope,
-                self.changes.iter().flat_map(|c| {
-                    [
-                        c["changed_by_user_id"].as_i64(),
-                        c["changed_by_impersonator_id"].as_i64(),
-                    ]
-                }),
-            )
-            .await?;
-        let display = self.pages.display(db, scope).await?;
-        let mut rows = Vec::new();
-        for c in self.changes.iter().rev() {
-            let id = c["id"].as_i64().unwrap_or_default();
-            let mut row = FlexRow::new(id.to_string());
-            row.dom_id = Some(format!("payables-settings-change-{id}"));
-            let account = |key: &str| {
-                c[key]
-                    .as_i64()
-                    .map_or_else(|| "—".to_owned(), |a| self.account_label(a))
-            };
-            let old_p = c["old_payable_account_id"].as_i64();
-            let new_p = c["new_payable_account_id"].as_i64();
-            let old_adv = c["old_supplier_advance_account_id"].as_i64();
-            let new_adv = c["new_supplier_advance_account_id"].as_i64();
-            let (from_text, to_text) = if old_p == new_p && old_adv != new_adv {
-                (
-                    format!("Advance: {}", account("old_supplier_advance_account_id")),
-                    format!("Advance: {}", account("new_supplier_advance_account_id")),
-                )
-            } else {
-                (
-                    account("old_payable_account_id"),
-                    account("new_payable_account_id"),
-                )
-            };
-            rows.push(
-                row.slot(
-                    "when",
-                    f::time(
-                        &display,
-                        &format!("payables-settings-change-at-{id}"),
-                        c["changed_at"].as_str().unwrap_or(""),
-                    )?,
-                )
-                .cell("from", Cell::text(from_text))
-                .cell("to", Cell::text(to_text))
-                .cell("reason", Cell::text(c["reason"].as_str().unwrap_or("—")))
-                .cell("by", Cell::text(who(&people, c))),
-            );
-        }
-        let summary = match self.changes.len() {
-            0 => "No changes yet".to_owned(),
-            1 => "1 change".to_owned(),
-            n => format!("{n} changes"),
-        };
-        let mut table = FlexTable::new(&self.history.id, self.history.flex_columns(), rows);
-        table.event = "history_grid";
-        table.caption = "Changes to the payables settings";
-        table.framed = true;
-        table.zoom = self.history.zoom;
-        table.suggestions = self.history.flex_suggestions();
-        table.empty = Some(TableEmpty::Content(Html::text("No changes yet.")));
-        render(Fold {
-            id: "payables-settings-history",
-            title: "History",
-            summary: &summary,
-            open: false,
-            body: render(table)?,
-        })
     }
 
     /// The tax codes, each row edited in place, and "Add tax code".
@@ -1015,13 +932,6 @@ impl Setup {
                 );
                 Ok(false)
             }
-            "history_grid" => {
-                self.history.handle(
-                    &params::string_values_checked(v, params::FIELD_LIMIT)
-                        .map_err(bilibi_database::Error::refused)?,
-                );
-                Ok(false)
-            }
             "bank_accounts_grid" => {
                 self.bank_columns.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)
@@ -1144,14 +1054,6 @@ impl Setup {
     }
 }
 
-/// Who changed the settings, by name.
-fn who(people: &People, c: &Value) -> String {
-    people.who(
-        c["changed_by_user_id"].as_i64(),
-        c["changed_by_impersonator_id"].as_i64(),
-    )
-}
-
 /// An in-place save's outcome where the person typed: saved, or the refusal
 /// beside the field (never a fatal error, `docs/inline-editing.md`).
 fn commit_status(written: Written, label: &str, shown: &str) -> CommitStatus {
@@ -1174,6 +1076,25 @@ fn commit_status(written: Written, label: &str, shown: &str) -> CommitStatus {
 }
 
 impl LiveState<Scope, Error> for Setup {
+    fn panels(&self) -> Vec<PanelSpec> {
+        if !self.can_audit {
+            return Vec::new();
+        }
+        let Some(id) = self.settings_id else {
+            return Vec::new();
+        };
+        vec![PanelSpec {
+            id: HISTORY_PANEL.into(),
+            embed: "audit.record-history".into(),
+            path: HashMap::from([
+                ("panel".into(), HISTORY_PANEL.into()),
+                ("kinds".into(), "finance.payables.settings".into()),
+                ("id".into(), id.to_string()),
+            ]),
+            query: HashMap::from([("title".into(), "Payables settings history".into())]),
+        }]
+    }
+
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let reload = match r.input {
@@ -1184,7 +1105,7 @@ impl LiveState<Scope, Error> for Setup {
                 self.reload(r.db, r.scope).await?;
             }
             Ok(LiveBody {
-                html: self.body(r.db, r.scope).await?,
+                html: self.body()?,
                 ..LiveBody::default()
             })
         })

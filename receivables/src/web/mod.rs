@@ -292,6 +292,15 @@ impl Pages {
         Ok(bilibi_authz::decide(&**c, scope, capability).await?.allowed)
     }
 
+    /// Unlogged capability check for deciding whether to show a control;
+    /// enforcement still happens inside the owner or embed.
+    pub(super) async fn holds(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let c = db.get().await?;
+        Ok(bilibi_authz::effective_capabilities(&**c, scope)
+            .await?
+            .contains(capability))
+    }
+
     /// The name of the current company, so a page can say whose settings it
     /// changes (the shell's account menu reads it the same way). Display
     /// only: a company the directory cannot name is "Company unavailable",
