@@ -84,7 +84,7 @@ pub(crate) fn key(id: i64) -> String {
     format!("vendor:{id}")
 }
 impl Payables {
-    pub(crate) async fn vendor_on(
+    pub(crate) async fn vendor_read_on(
         &self,
         c: &dyn OperationClient,
         s: &Scope,
@@ -107,8 +107,18 @@ impl Payables {
     }
     pub async fn get_vendor(&self, db: &Db, s: &Scope, company: i64, id: i64) -> Result<Vendor> {
         let c = db.get().await.map_err(Error::from)?;
-        authorize(&**c, s, company, VIEW).await?;
         self.vendor_on(&**c, s, company, id).await
+    }
+    /// Read on the caller's database unit, including the reader's party masking.
+    pub async fn vendor_on(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Vendor> {
+        crate::agent_operations::authorize_on(c, s, company, VIEW).await?;
+        self.vendor_read_on(c, s, company, id).await
     }
     pub async fn list_vendors(
         &self,
@@ -134,7 +144,7 @@ impl Payables {
             return Err(PayablesError::InvalidOption);
         }
         let mut records = Vec::new();
-        for row in c.query("SELECT id FROM finance_payables_vendors WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4",&[&s.tenant(),&company,&after,&limit]).await? { records.push(self.vendor_on(c,s,company,row.get(0)).await?); }
+        for row in c.query("SELECT id FROM finance_payables_vendors WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4",&[&s.tenant(),&company,&after,&limit]).await? { records.push(self.vendor_read_on(c,s,company,row.get(0)).await?); }
         Ok(records)
     }
     pub(crate) async fn prepare_vendor(
@@ -150,7 +160,7 @@ impl Payables {
         }
         let attrs = serde_json::to_value(input).map_err(|_| Error::Internal)?;
         let (kind, party_id, target) = if let Some(id) = id {
-            let old = self.vendor_on(c, s, company, id).await?;
+            let old = self.vendor_read_on(c, s, company, id).await?;
             if input.new_company.is_some()
                 || input.new_person.is_some()
                 || input
@@ -312,7 +322,7 @@ impl Payables {
                 Ok((id,vec![change]))
             }
         })).await?;
-        let vendor = self.vendor_on(tx.sql(), s, company, id).await?;
+        let vendor = self.vendor_read_on(tx.sql(), s, company, id).await?;
         if reserved.is_some() {
             let subject = format!("vendor:{}", vendor.id);
             let key = format!(

@@ -377,11 +377,21 @@ impl Receivables {
         id: i64,
     ) -> Result<Customer> {
         let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company, VIEW).await?;
-        let row = store::find(&**client, CUSTOMERS, scope.tenant(), company, Some(id))
+        self.get_customer_on(&**client, scope, company, id).await
+    }
+    /// Read on the caller's database unit, including the reader's party masking.
+    pub async fn get_customer_on(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Customer> {
+        self.authorize_on(client, scope, company, VIEW).await?;
+        let row = store::find(client, CUSTOMERS, scope.tenant(), company, Some(id))
             .await?
             .ok_or(R::CustomerNotFound)?;
-        self.customer(&**client, scope, row).await
+        self.customer(client, scope, row).await
     }
     /// Creates a customer for a Core Company or Person reference or new party. Core
     /// creation (with duplicate review), the customer and its current customer

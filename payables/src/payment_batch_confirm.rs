@@ -96,7 +96,7 @@ impl Payables {
                 let v = match vendors_by_id.get(&vid) {
                     Some(v) => v,
                     None => {
-                        let loaded = self.vendor_on(c, s, company, vid).await?;
+                        let loaded = self.vendor_read_on(c, s, company, vid).await?;
                         vendors_by_id.entry(vid).or_insert(loaded)
                     }
                 };

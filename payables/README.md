@@ -309,3 +309,7 @@ Readers can open the opening dialog to inspect retained source batches. The impo
 ## Contra settlements
 
 Payables participates in same-party Ledger contra settlements through `CONTRA_PAYABLES` (`finance-payables-017-contra-settlements`), deducting active contra settlements from `finance_payables_residual` and `finance_payables_functional_residual`, listing them in `Document::contra_settlements` and the bill's Payments and contras card, and exporting `contra_settlement` and `contra_reversal` evidence datasets. Cross-currency contra settlements remain out of scope for this slice (follow-up).
+
+## Reads on a caller’s database unit
+
+`vendor_on` and `get_document_on` read on the caller’s open database unit with the same company authorization and party visibility as `get_vendor` and `get_document`.

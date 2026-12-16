@@ -292,7 +292,7 @@ async fn vendor_input(
     }
     let mut input = if update {
         let old = owner()?
-            .vendor_on(c, s, company, id(v, "vendor_id")?)
+            .vendor_read_on(c, s, company, id(v, "vendor_id")?)
             .await?;
         json!({
             "record_kind": old.record_kind,
@@ -632,7 +632,7 @@ impl Write {
                     .prepare_vendor(c, s, company, v["vendor_id"].as_i64(), &input)
                     .await?;
                 let before = match v["vendor_id"].as_i64() {
-                    Some(id) => json!(p.vendor_on(c, s, company, id).await?),
+                    Some(id) => json!(p.vendor_read_on(c, s, company, id).await?),
                     None => Value::Null,
                 };
                 json!({"before":before,"target":after["_target"],"after":after})
@@ -1145,7 +1145,7 @@ impl ReadHandler for Read {
                         let report = owner.aged_payables_on(c.transaction().ok_or(bilibi_database::Error::Internal)?, s, company, as_of, &options).await?;
                         json!(report)
                     },
-                    Self::Vendor=>json!(owner()?.vendor_on(c,s,company,id(v,"vendor_id")?).await?),
+                    Self::Vendor=>json!(owner()?.vendor_read_on(c,s,company,id(v,"vendor_id")?).await?),
                     Self::Vendors=>{
                         let records=owner()?.vendors_on(c,s,company,after,limit).await?;
                         let more=records.len()==limit as usize;

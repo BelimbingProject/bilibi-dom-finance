@@ -479,7 +479,7 @@ impl Payables {
         .await?;
         let owner = vendors::of_key(c, s.tenant(), company, &key).await?;
         if let Some(vendor) = input.vendor_id {
-            self.vendor_on(c, s, company, vendor).await?;
+            self.vendor_read_on(c, s, company, vendor).await?;
             if owner != Some(vendor) {
                 return Err(invalid(
                     "vendor_id",
