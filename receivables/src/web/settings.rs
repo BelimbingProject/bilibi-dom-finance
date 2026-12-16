@@ -239,13 +239,14 @@ impl Settings {
     /// except the one already saved; `setup.configure` refuses them too, which
     /// covers receipts not read here.
     fn receivable_choices(&self) -> Vec<Choice> {
+        let receivables = super::receivable_ids(&self.accounts);
         self.accounts
             .iter()
             .filter(|a| {
                 let current = self.setup.as_ref().map(|s| s.receivable_account_id) == Some(a.id);
                 a.postable()
                     && a.account_type == "asset"
-                    && (super::receivable_named(&self.accounts, a) || current)
+                    && (receivables.contains(&a.id) || current)
                     && (!self.receipts_into.contains(&a.id) || current)
             })
             .map(Account::choice)

@@ -107,6 +107,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     bilibi_finance_walkthrough_fixture::adopter_setup::opening(&pool, db, &services).await?;
     let installed = install(db, &services).await?;
+    let opened = services.get::<Ledger>(SERVICE)?;
+    let opener = sign_in(db, &services, 1, 1).await?;
+    let duty = opened.get_duty_separation(db, &opener, COMPANY).await?;
+    assert!(
+        !duty.required && duty.change.is_none(),
+        "a new book lets the preparer approve: {duty:?}"
+    );
+    println!("new book default: the preparer may approve their own");
     bilibi_finance_walkthrough_fixture::receivables::run(&pool, db, &services).await?;
     println!("fixture book: {:?}", installed.book);
     for account in &installed.accounts {

@@ -345,6 +345,7 @@ impl Payments {
                 .get("deposit_account_id")
                 .and_then(|v| v.parse::<i64>().ok())
         });
+        let cash = super::cash_or_bank_ids(&self.accounts);
         let mut accounts: Vec<&Account> = self
             .accounts
             .iter()
@@ -352,7 +353,7 @@ impl Payments {
                 a.postable()
                     && a.account_type == "asset"
                     && Some(a.id) != self.control
-                    && (super::cash_or_bank(&self.accounts, a) || selected == Some(a.id))
+                    && (cash.contains(&a.id) || selected == Some(a.id))
             })
             .collect();
         accounts.sort_by_key(|a| !a.bank_linked);

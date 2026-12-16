@@ -538,13 +538,14 @@ impl DepositsTab {
                 .errors(draft.errors.under("amount", "Amount")),
         )?);
         let selected = val("deposit_account_id").parse::<i64>().ok();
+        let cash = super::cash_or_bank_ids(accounts);
         let mut deposit_accounts: Vec<&Account> = accounts
             .iter()
             .filter(|a| {
                 a.postable()
                     && a.account_type == "asset"
                     && Some(a.id) != control
-                    && (super::cash_or_bank(accounts, a) || selected == Some(a.id))
+                    && (cash.contains(&a.id) || selected == Some(a.id))
             })
             .collect();
         deposit_accounts.sort_by_key(|a| (!a.bank_linked, a.code.as_str()));

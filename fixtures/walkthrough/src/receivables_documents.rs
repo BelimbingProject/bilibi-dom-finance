@@ -16,6 +16,72 @@ use jiff::civil::date;
 use serde_json::{json, Value};
 use std::fmt::Debug;
 
+async fn commerce_source_draft(
+    db: &mut Db,
+    services: &Services,
+    scope: &bilibi_tenancy::Scope,
+    customer_id: i64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let boundary = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+    let key = "finance.receivables.draft.create";
+    let bilibi_agent_api::Handler::SafeWrite(handler) = registry.operations[key].definition.handler
+    else {
+        return Err("draft.create must be a reviewed write".into());
+    };
+    let input = json!({
+        "company_id": 1,
+        "kind": "invoice",
+        "source_kind": "commerce/sales_order",
+        "source_id": 4242,
+        "customer_id": customer_id,
+        "lines": [{"description": "From the sales order", "quantity": "2", "unit_price": "15.00"}]
+    });
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(
+            client,
+            scope.mutation_context("finance.walkthrough.commerce.draft"),
+        )
+        .await?;
+    handler.preview(tx.sql(), scope, &input).await?;
+    let written = handler.commit(&mut tx, scope, &input).await?;
+    tx.commit().await?;
+    let id = written.envelope(key)["result"]["record"]["id"]
+        .as_i64()
+        .ok_or("the draft result has no id")?;
+    let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
+    let document = ar.get_document(db, scope, 1, id).await?;
+    assert_eq!(
+        document.source_kind.as_deref(),
+        Some("commerce/sales_order")
+    );
+    assert_eq!(document.source_id, Some(4242));
+    assert_eq!(document.customer_id, customer_id);
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(
+            client,
+            scope.mutation_context("finance.walkthrough.commerce.draft.again"),
+        )
+        .await?;
+    let refused = handler.preview(tx.sql(), scope, &input).await;
+    tx.rollback().await?;
+    let err = refused.expect_err("a second draft for the same source is refused");
+    let bilibi_agent_api::Error::InvalidInput(fields) = err else {
+        return Err("the taken source was not a field refusal".into());
+    };
+    assert_eq!(
+        fields
+            .get("source_id")
+            .and_then(|messages| messages.first())
+            .map(String::as_str),
+        Some("has already been taken")
+    );
+    println!("commerce sales order {id} drafted once; a second draft is refused");
+    Ok(())
+}
+
 fn field<T: Debug>(result: Result<T, R>, name: &str, message: &str) {
     // A refusal from the party facts frozen at issue arrives through the ledger.
     let found = match &result {
@@ -93,6 +159,7 @@ pub async fn run(
         )
         .await?;
     let party = customer.party.clone();
+    commerce_source_draft(db, services, &admin, customer.id).await?;
     let prefill = einvoice.prefill_party(db, &admin, 1, party.id).await?;
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     let key = "finance.einvoice.party.prefill";
