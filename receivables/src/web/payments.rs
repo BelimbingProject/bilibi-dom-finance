@@ -471,7 +471,7 @@ impl Payments {
     fn body(&mut self) -> Result<String> {
         let framed = self.framed;
         let deposits_tab = self.deposits_tab();
-        let mut r_tab = Tab::patch(RECEIPTS, "Receipts", !deposits_tab);
+        let mut r_tab = Tab::patch(RECEIPTS, "All receipts", !deposits_tab);
         r_tab.id = "receivables-tab-receipts";
         let mut d_tab = Tab::patch(
             "/finance/receivables/receipts?tab=deposits",
