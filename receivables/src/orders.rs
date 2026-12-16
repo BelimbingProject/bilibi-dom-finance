@@ -148,9 +148,10 @@ struct Line {
 ///
 /// A 0% line with `tax_code: None`, blank, or `"NONE"` (case-insensitive)
 /// becomes an untaxed line (`Ok(None)`), matching manual drafts and
-/// `invoicing.readiness` (where tax codes are optional). A taxed line
-/// (`tax_rate > 0`) without a real tax code is always refused so tax is never
-/// silently dropped or invented.
+/// `invoicing.readiness` (where tax codes are optional). Every real tax code
+/// matches by exact case so codes differing only by case keep their own
+/// liability accounts. A taxed line (`tax_rate > 0`) without a real tax code
+/// is always refused so tax is never silently dropped or invented.
 pub(crate) fn resolve_event_tax_code(
     codes: &[Value],
     tax_code: Option<&str>,
@@ -182,12 +183,7 @@ pub(crate) fn resolve_event_tax_code(
     };
     let code = codes
         .iter()
-        .find(|c| {
-            c["code"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(code_name))
-                && c["active"] == true
-        })
+        .find(|c| c["code"] == code_name && c["active"] == true)
         .ok_or_else(|| {
             invalid(
                 "tax_code",

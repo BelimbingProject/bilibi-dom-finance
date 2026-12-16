@@ -16,6 +16,7 @@
 use bilibi_agent_api::Registry;
 use bilibi_authz::{grants::Grants, SystemScope};
 use bilibi_base::events::{Event, Subscriber, SUBSCRIBERS};
+use bilibi_finance_ledger::{AccountType, Ledger, NewAccount};
 use bilibi_finance_receivables::{ReceivableError, Receivables};
 use bilibi_finance_walkthrough_fixture::{install, sign_in, without_step_up, COMPANY};
 use bilibi_module_registry::Services;
@@ -102,6 +103,7 @@ async fn main() -> Outcome<()> {
     let admin = sign_in(db, services, 1, 4).await?;
     let manager = sign_in(db, services, 1, 1).await?;
     let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
+    let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let account = |code: &str| {
         installed
@@ -608,8 +610,9 @@ async fn main() -> Outcome<()> {
         "delivery explicit missing 0% tax_code",
     );
 
-    // 6. Case-insensitive tax_code match ("standard" -> STANDARD) and
-    //    `tax_code: "NONE"` / `"none"` at 0% tax rate with ZERO active Finance tax codes.
+    // 6. Exact-case matching for real tax codes: wrong case ("standard" vs "STANDARD") is refused,
+    //    and two active tax codes differing only by case ("SST" vs "sst") resolve to their own tax
+    //    codes and post tax to their own distinct liability accounts.
     deliver(
         db,
         orders_sub,
@@ -620,7 +623,7 @@ async fn main() -> Outcome<()> {
         json!({
             "company_id": COMPANY,
             "order_id": 1004,
-            "order_number": "SO-CASE-TAX",
+            "order_number": "SO-WRONG-CASE",
             "revision": 1,
             "order_status": "confirmed",
             "customer_kind": "company",
@@ -631,7 +634,7 @@ async fn main() -> Outcome<()> {
             "lines": [{
                 "line_number": 1,
                 "product_id": null,
-                "description": "Case-insensitive taxed item",
+                "description": "Wrong-case tax code must not match STANDARD",
                 "quantity": "1",
                 "unit_price": "100.00",
                 "tax_code": "standard",
@@ -650,11 +653,11 @@ async fn main() -> Outcome<()> {
         json!({
             "company_id": COMPANY,
             "delivery_id": 2004,
-            "delivery_number": "DO-CASE-TAX",
+            "delivery_number": "DO-WRONG-CASE",
             "revision": 1,
             "status": "delivered",
             "order_id": 1004,
-            "order_number": "SO-CASE-TAX",
+            "order_number": "SO-WRONG-CASE",
             "order_revision": 1,
             "customer_kind": "company",
             "customer_id": customer_party_id,
@@ -670,26 +673,223 @@ async fn main() -> Outcome<()> {
         }),
     )
     .await?;
-    let case_del = ar
+    let wrong_case_del = ar
         .sales_deliveries(db, &manager, COMPANY, 0, 100)
         .await?
         .into_iter()
         .find(|d| d.delivery_id == 2004)
-        .expect("copied case-insensitive delivery");
-    let case_draft = ar
-        .invoice_sales_delivery(db, &manager, COMPANY, case_del.id, None)
-        .await?;
-    assert_eq!(case_draft.lines[0].tax_code_id, Some(standard_tax.id));
+        .expect("copied wrong-case delivery");
+    let err = ar
+        .invoice_sales_delivery(db, &manager, COMPANY, wrong_case_del.id, None)
+        .await
+        .expect_err("wrong-case real tax code must be refused");
+    assert_tax_code_refused(err, "standard", "wrong-case tax code names code");
 
-    // Deactivate STANDARD so ZERO active Finance tax codes exist; "NONE" / "none" at 0% must still succeed.
-    ar.update_tax_code(
+    // Two active tax codes differing only by case ("SST" -> 2100, "sst" -> 2110) must each keep
+    // their own tax code ID and post tax to their own liability account.
+    let second_tax_account = ledger
+        .create_account(
+            db,
+            &manager,
+            COMPANY,
+            &NewAccount {
+                code: "2110".into(),
+                name: "Service tax payable".into(),
+                account_type: AccountType::Liability,
+                parent_id: None,
+                active: true,
+                retained_earnings: false,
+            },
+        )
+        .await?;
+    let upper_sst = ar
+        .create_tax_code(
+            db,
+            &manager,
+            COMPANY,
+            &json!({"code": "SST", "name": "Sales tax 6%", "rate": "6", "account_id": account("2100")}),
+        )
+        .await?;
+    let lower_sst = ar
+        .create_tax_code(
+            db,
+            &manager,
+            COMPANY,
+            &json!({"code": "sst", "name": "Service tax 6%", "rate": "6", "account_id": second_tax_account.id}),
+        )
+        .await?;
+    assert_ne!(upper_sst.id, lower_sst.id);
+    assert_ne!(account("2100"), second_tax_account.id);
+
+    deliver(
         db,
-        &manager,
-        COMPANY,
-        standard_tax.id,
-        &json!({"active": false}),
+        orders_sub,
+        &sys,
+        19,
+        "commerce/sales.order_confirmed",
+        "so:1007:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1007,
+            "order_number": "SO-CASE-SPLIT",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 2,
+            "lines": [{
+                "line_number": 1,
+                "product_id": null,
+                "description": "Upper SST goods",
+                "quantity": "1",
+                "unit_price": "100.00",
+                "tax_code": "SST",
+                "tax_rate": "6"
+            }]
+        }),
     )
     .await?;
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        20,
+        "commerce/sales.order_confirmed",
+        "so:1007:r1:p2",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1007,
+            "order_number": "SO-CASE-SPLIT",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 2,
+            "part_count": 2,
+            "lines": [{
+                "line_number": 2,
+                "product_id": null,
+                "description": "Lower sst services",
+                "quantity": "1",
+                "unit_price": "200.00",
+                "tax_code": "sst",
+                "tax_rate": "6"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        21,
+        "commerce/sales.delivery_delivered",
+        "do:2007:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 2007,
+            "delivery_number": "DO-CASE-SPLIT",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 1007,
+            "order_number": "SO-CASE-SPLIT",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "part_index": 1,
+            "part_count": 2,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 1,
+                "product_id": null,
+                "ordered_quantity": "1",
+                "quantity": "1"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        22,
+        "commerce/sales.delivery_delivered",
+        "do:2007:r1:p2",
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 2007,
+            "delivery_number": "DO-CASE-SPLIT",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 1007,
+            "order_number": "SO-CASE-SPLIT",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "part_index": 2,
+            "part_count": 2,
+            "lines": [{
+                "line_number": 2,
+                "order_line_number": 2,
+                "product_id": null,
+                "ordered_quantity": "1",
+                "quantity": "1"
+            }]
+        }),
+    )
+    .await?;
+    let split_del = ar
+        .sales_deliveries(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|d| d.delivery_id == 2007)
+        .expect("copied case-split delivery");
+    let split_draft = ar
+        .invoice_sales_delivery(db, &manager, COMPANY, split_del.id, None)
+        .await?;
+    assert_eq!(split_draft.lines.len(), 2);
+    assert_eq!(split_draft.lines[0].tax_code_id, Some(upper_sst.id));
+    assert_eq!(split_draft.lines[1].tax_code_id, Some(lower_sst.id));
+    let split_issued = ar
+        .issue_document(db, &manager, COMPANY, split_draft.id)
+        .await?;
+    let split_entry_id = split_issued
+        .ledger_entry_id
+        .expect("issued case-split invoice must post a ledger entry");
+    let split_entry = ledger
+        .get_entry(db, &manager, COMPANY, split_entry_id)
+        .await?;
+    let upper_credit: rust_decimal::Decimal = split_entry
+        .lines
+        .iter()
+        .filter(|l| l.account_id == account("2100"))
+        .map(|l| l.credit.amount())
+        .sum();
+    let lower_credit: rust_decimal::Decimal = split_entry
+        .lines
+        .iter()
+        .filter(|l| l.account_id == second_tax_account.id)
+        .map(|l| l.credit.amount())
+        .sum();
+    assert_eq!(
+        upper_credit,
+        rust_decimal::Decimal::new(600, 2),
+        "SST (6% of 100.00) must post 6.00 to account 2100, got {split_entry:?}"
+    );
+    assert_eq!(
+        lower_credit,
+        rust_decimal::Decimal::new(1200, 2),
+        "sst (6% of 200.00) must post 12.00 to account 2110, got {split_entry:?}"
+    );
+
+    // 7. Deactivate all tax codes so ZERO active Finance tax codes exist; "NONE" / "none" at 0% must still succeed.
+    for tax_id in [standard_tax.id, upper_sst.id, lower_sst.id] {
+        ar.update_tax_code(db, &manager, COMPANY, tax_id, &json!({"active": false}))
+            .await?;
+    }
     deliver(
         db,
         orders_sub,
