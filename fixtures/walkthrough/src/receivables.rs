@@ -483,18 +483,31 @@ pub async fn run(
         );
     }
     // Both transaction reads retain the ordinary reader's permissions and party view.
-    let expected_customer = ar.get_customer(db, &viewer, 1, customer.id).await?;
-    let expected_document = ar.get_document(db, &viewer, 1, draft.id).await?;
     {
         let client = db.get_mut().await?;
         let tx = client.transaction().await?;
+        tx.execute(
+            "UPDATE finance_receivables_customers SET payment_terms_days=45 WHERE id=$1",
+            &[&customer.id],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE finance_receivables_documents SET description='uncommitted' WHERE id=$1",
+            &[&draft.id],
+        )
+        .await?;
         assert_eq!(
-            ar.get_customer_on(&*tx, &viewer, 1, customer.id).await?,
-            expected_customer
+            ar.get_customer_on(&*tx, &viewer, 1, customer.id)
+                .await?
+                .payment_terms_days,
+            45
         );
         assert_eq!(
-            ar.get_document_on(&*tx, &viewer, 1, draft.id).await?,
-            expected_document
+            ar.get_document_on(&*tx, &viewer, 1, draft.id)
+                .await?
+                .description
+                .as_deref(),
+            Some("uncommitted")
         );
         assert!(matches!(
             ar.get_customer_on(&*tx, &other, 1, customer.id).await,

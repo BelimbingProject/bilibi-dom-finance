@@ -296,20 +296,28 @@ pub async fn run(
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     let bill = p.create_bill(db, &manager, COMPANY, &input).await?;
-    let expected_vendor = serde_json::to_value(p.get_vendor(db, &manager, COMPANY, vendor).await?)?;
-    let expected_bill =
-        serde_json::to_value(p.get_document(db, &manager, COMPANY, bill.id).await?)?;
     {
         let client = db.get_mut().await?;
         let tx = client.transaction().await?;
+        tx.execute(
+            "UPDATE finance_payables_vendors SET payment_terms_days=45 WHERE id=$1",
+            &[&vendor],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE finance_payables_documents SET status='voided', voided_by_user_id=created_by_user_id, void_reason='uncommitted' WHERE id=$1",
+            &[&bill.id],
+        )
+        .await?;
         assert_eq!(
-            serde_json::to_value(p.vendor_on(&*tx, &manager, COMPANY, vendor).await?)?,
-            expected_vendor
+            p.vendor_on(&*tx, &manager, COMPANY, vendor)
+                .await?
+                .payment_terms_days,
+            45
         );
-        assert_eq!(
-            serde_json::to_value(p.get_document_on(&*tx, &manager, COMPANY, bill.id).await?)?,
-            expected_bill
-        );
+        let seen = p.get_document_on(&*tx, &manager, COMPANY, bill.id).await?;
+        assert_eq!(seen.status, "voided");
+        assert_eq!(seen.void_reason.as_deref(), Some("uncommitted"));
         assert!(matches!(
             p.vendor_on(&*tx, &other, COMPANY, vendor).await,
             Err(PayablesError::Unauthorized) | Err(PayablesError::CompanyNotFound)
