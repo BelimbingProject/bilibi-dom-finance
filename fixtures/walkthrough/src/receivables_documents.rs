@@ -67,7 +67,9 @@ async fn commerce_source_draft(
         .await?;
     let refused = handler.preview(tx.sql(), scope, &input).await;
     tx.rollback().await?;
-    let err = refused.expect_err("a second draft for the same source is refused");
+    let Err(err) = refused else {
+        return Err("a second draft for the same source was accepted".into());
+    };
     let bilibi_agent_api::Error::InvalidInput(fields) = err else {
         return Err("the taken source was not a field refusal".into());
     };
