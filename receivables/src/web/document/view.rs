@@ -10,7 +10,6 @@ use super::{
     },
     Document,
 };
-use askama::Template;
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::{

@@ -254,7 +254,9 @@ impl CommerceInvoice {
                     .map_err(Error::from)?
                     .get(0);
                 let document = documents::read(tx.sql(), scope.tenant(), company, id).await?;
-                owner.publish_invoice_draft(&mut tx, &document).await?;
+                owner
+                    .publish_invoice_draft(&mut tx, company, &document)
+                    .await?;
                 tx.commit().await.map_err(R::from)
             }
             Err(e) => Err(e),
@@ -294,7 +296,8 @@ impl Receivables {
                         "SELECT id FROM finance_receivables_customers WHERE tenant_id=$1 AND company_id=$2 AND record_kind=$3 AND record_id=$4",
                         &[&scope.tenant(), &company, &kind, &record_id.to_string()],
                     )
-                    .await?;
+                    .await
+                    .map_err(Error::from)?;
                 let customer_id = if let Some(row) = existing {
                     row.get(0)
                 } else {
@@ -314,12 +317,13 @@ impl Receivables {
         let document = self
             .save_draft_on(tx, scope, company, None, &filled)
             .await?;
-        self.publish_invoice_draft(tx, &document).await
+        self.publish_invoice_draft(tx, company, &document).await
     }
 
     pub(crate) async fn publish_invoice_draft(
         &self,
         tx: &mut MutationTransaction<'_>,
+        company: i64,
         document: &Document,
     ) -> Result<()> {
         let (Some(kind), Some(source_id)) = (document.source_kind.as_deref(), document.source_id)
@@ -327,10 +331,7 @@ impl Receivables {
             return Ok(());
         };
         let subject = format!("source:{kind}:{source_id}");
-        let key = format!(
-            "company:{}:source:{kind}:{source_id}:invoice_draft",
-            document.company_id
-        );
+        let key = format!("company:{company}:source:{kind}:{source_id}:invoice_draft");
         self.events
             .record(
                 tx,
@@ -339,7 +340,7 @@ impl Receivables {
                     subject: &subject,
                     key: &key,
                     payload: json!({
-                        "company_id": document.company_id,
+                        "company_id": company,
                         "source_kind": kind,
                         "source_id": source_id,
                         "document_id": document.id,

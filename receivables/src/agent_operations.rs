@@ -513,7 +513,8 @@ impl WriteHandler for Write {
                                         "SELECT id FROM finance_receivables_customers WHERE tenant_id=$1 AND company_id=$2 AND record_kind=$3 AND record_id=$4",
                                         &[&scope.tenant(), &company, &kind, &record_id.to_string()],
                                     )
-                                    .await?;
+                                    .await
+                                    .map_err(bilibi_database::Error::from)?;
                                 let customer_id = if let Some(row) = existing {
                                     row.get(0)
                                 } else {
@@ -542,7 +543,9 @@ impl WriteHandler for Write {
                                 )
                                 .await?;
                             if !update {
-                                service.publish_invoice_draft(tx, &document).await?;
+                                service
+                                    .publish_invoice_draft(tx, company, &document)
+                                    .await?;
                             }
                             json!(document)
                         }

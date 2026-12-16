@@ -267,11 +267,7 @@ impl AdvancesTab {
         };
         body.push(&render(
             Combobox::new("payables-advance-account", "advance[prepayment_account_id]")
-                .label(if self.default_advance_account_id.is_some() {
-                    "Supplier advance account"
-                } else {
-                    "Supplier advance account"
-                })
+                .label("Supplier advance account")
                 .aria_label("Supplier advance account")
                 .value(d.prepayment_account_id.clone())
                 .placeholder("Choose an asset account")
