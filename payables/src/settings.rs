@@ -84,6 +84,21 @@ impl Payables {
         self.get_settings_on(&**c, s, company).await
     }
 
+    /// Authorized settings read with its row ID, for crate-private web views
+    /// that mount record history without changing the public `Settings` shape.
+    pub(crate) async fn get_settings_with_id(
+        &self,
+        db: &Db,
+        s: &Scope,
+        company: i64,
+    ) -> Result<(i64, Settings)> {
+        let c = db.get().await.map_err(Error::from)?;
+        authorize(&**c, s, company, VIEW).await?;
+        store::settings(&**c, s.tenant(), company)
+            .await?
+            .ok_or(PayablesError::PayablesNotConfigured)
+    }
+
     /// Authorized settings read on the caller's connection.
     pub async fn get_settings_on(
         &self,

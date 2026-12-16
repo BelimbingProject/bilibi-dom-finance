@@ -232,6 +232,15 @@ impl Pages {
         Ok(bilibi_authz::decide(&**c, scope, capability).await?.allowed)
     }
 
+    /// Unlogged capability check for deciding whether to show a control;
+    /// enforcement still happens inside the owner or embed.
+    async fn holds(&self, db: &Db, scope: &Scope, capability: &str) -> Result<bool> {
+        let c = db.get().await?;
+        Ok(bilibi_authz::effective_capabilities(&**c, scope)
+            .await?
+            .contains(capability))
+    }
+
     async fn company_name(&self, db: &Db, scope: &Scope) -> String {
         let Some(company) = scope.current_company() else {
             return "Company unavailable".into();
@@ -390,7 +399,7 @@ impl Page<Scope, Error> for Pages {
                 "setup" => {
                     let mut state = setup::Setup::new(self.clone())?;
                     state.reload(r.db, scope).await?;
-                    (state.body(r.db, scope).await?, None)
+                    (state.body()?, None)
                 }
                 _ => return Err(Error::NotFound),
             };

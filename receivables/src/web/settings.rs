@@ -1,8 +1,10 @@
 //! What receivables needs before anyone can invoice: the accounts new
 //! documents post to, the numbering series, and the tax codes, for the
-//! company the person works in. Reads `setup.get`, `setup.changes`,
-//! `series.list` and `tax_code.list`; every write calls `setup.configure`,
-//! `series.create/update` or `tax_code.create/update`.
+//! company the person works in. Reads `setup.get`, `series.list` and
+//! `tax_code.list`; every write calls `setup.configure`,
+//! `series.create/update` or `tax_code.create/update`. Setup change history
+//! opens from the standard top-right History header control
+//! (`audit.record-history`) for readers holding `admin.audit.log.list`.
 //!
 //! The page reads first and edits in place (`DESIGN.md`, Record pages): each
 //! default account is an inline choice whether or not it is set yet, a
@@ -20,20 +22,24 @@ use super::{
     format::{self as f, Errors},
     render, Account, Flash, Pages, Written, DENIED, READ_LIMIT,
 };
-use crate::{Payment, Prepayment, Series, Setup, SetupChange, TaxCode, MANAGE_SETUP};
+use crate::{Payment, Prepayment, Series, Setup, TaxCode, MANAGE_SETUP};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
     params, Alert, Badge, BadgeKind, Button, Card, Cell, Choice, Combobox, CommitStates,
-    CommitStatus, Facts, FlexRow, Fold, Header, Html, InlineChoice, InlineEdit, InlineField,
-    InlineLongText, ListColumns, PageVariant, SectionHeading, StatusKind, Toggle,
+    CommitStatus, Facts, FlexRow, Header, Html, InlineChoice, InlineEdit, InlineField,
+    InlineLongText, ListColumns, LivePanelAnchor, PageVariant, SectionHeading, StatusKind, Toggle,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// The chart of accounts page, where an account the setup needs is added.
 const CHART: &str = "/finance/ledger/accounts";
+/// The capability the record-history embed requires.
+const AUDIT_LIST: &str = "admin.audit.log.list";
+/// The element id the standard top-right History control mounts into.
+const HISTORY_PANEL: &str = "receivables-settings-history";
 
 /// The series kinds every company needs before its first invoice, credit note
 /// and receipt, in the order the page names them.
@@ -53,7 +59,6 @@ pub(super) struct Settings {
     /// A different receivable account picked while the setup exists, waiting
     /// on the confirmation before it is written.
     switching: Option<i64>,
-    changes: Vec<SetupChange>,
     series: Vec<Series>,
     taxes: Vec<TaxCode>,
     accounts: Vec<Account>,
@@ -66,12 +71,12 @@ pub(super) struct Settings {
     /// be incomplete.
     receipts_cut: bool,
     can_manage: bool,
+    can_audit: bool,
     statuses: CommitStates,
     flash: Flash,
     dialog: Option<Dialog>,
     series_cols: ListColumns,
     tax_cols: ListColumns,
-    change_cols: ListColumns,
     cash_discounts: cash_discounts::CashDiscounts,
 }
 
@@ -83,7 +88,6 @@ impl Settings {
             setup: None,
             pending: HashMap::new(),
             switching: None,
-            changes: vec![],
             series: vec![],
             taxes: vec![],
             accounts: vec![],
@@ -91,6 +95,7 @@ impl Settings {
             receipts_into: HashSet::new(),
             receipts_cut: false,
             can_manage: false,
+            can_audit: false,
             statuses: CommitStates::default(),
             flash: Flash::default(),
             dialog: None,
@@ -118,17 +123,6 @@ impl Settings {
                 ],
                 &["rate"],
             )?,
-            change_cols: f::columns(
-                "receivables-setup-changes-table",
-                &[
-                    ("when", "When"),
-                    ("field", "Account"),
-                    ("from", "From"),
-                    ("to", "To"),
-                    ("by", "By"),
-                ],
-                &[],
-            )?,
             cash_discounts: cash_discounts::CashDiscounts::new()?,
         })
     }
@@ -140,7 +134,7 @@ impl Settings {
     ) -> Result<String> {
         self.mounted(db, scope).await?;
         self.load(db, scope).await?;
-        self.body(db, scope).await
+        self.body(scope)
     }
 
     pub(super) async fn mounted(
@@ -198,17 +192,6 @@ impl Settings {
         } else {
             self.switching = None;
         }
-        self.changes = self
-            .pages
-            .read_all(
-                db,
-                scope,
-                "finance.receivables.setup.changes",
-                json!({}),
-                ("after", "next_after"),
-            )
-            .await?
-            .0;
         self.series = self
             .pages
             .read_all(
@@ -235,9 +218,9 @@ impl Settings {
         self.chart_read = chart.is_some();
         self.accounts = chart.unwrap_or_default();
         self.can_manage = self.pages.allowed(db, scope, MANAGE_SETUP).await?;
+        self.can_audit = self.pages.holds(db, scope, AUDIT_LIST).await?;
         self.series_cols.load(&self.series, |s| s.id.to_string());
         self.tax_cols.load(&self.taxes, |t| t.id.to_string());
-        self.change_cols.load(&self.changes, |c| c.id.to_string());
         self.cash_discounts.load(db, &self.pages, scope).await?;
         Ok(())
     }
@@ -498,16 +481,19 @@ impl Settings {
         })
     }
 
-    async fn body(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
-        let display = self.pages.display(db, scope).await?;
+    fn body(&self, scope: &Scope) -> Result<String> {
         let mut body = render(Header {
             title: Html::text("Receivables settings"),
             subtitle: &self.company,
             title_actions: bilibi_ui::Html::EMPTY,
-            ..Header::default()
+            actions: if self.can_audit && self.setup.as_ref().is_some_and(|s| s.id > 0) {
+                render(LivePanelAnchor { id: HISTORY_PANEL })?
+            } else {
+                Html::EMPTY
+            },
         })?;
 
-        // Default accounts: two facts, set or waiting to be, then their history.
+        // Default accounts: set or waiting to be.
         body.push(&render(SectionHeading {
             title: "Default accounts",
             id: "receivables-defaults-heading",
@@ -561,17 +547,6 @@ impl Settings {
                 )?,
             ],
         })?);
-        let people = self
-            .pages
-            .people(
-                db,
-                scope,
-                self.changes
-                    .iter()
-                    .flat_map(|c| [Some(c.changed_by_user_id), c.changed_by_impersonator_id]),
-            )
-            .await?;
-        defaults.push(&self.history(&display, &people)?);
         body.push(&render(Card {
             id: "receivables-defaults-card",
             role: "region",
@@ -799,75 +774,6 @@ impl Settings {
             body,
             modal,
         )
-    }
-
-    /// The changes to the default accounts, folded under one line until the
-    /// reader asks (`DESIGN.md`: History is a quiet disclosure, not a button).
-    fn history(
-        &self,
-        display: &bilibi_datetime::DisplayContext,
-        people: &bilibi_finance_ledger::People,
-    ) -> Result<Html> {
-        let mut rows = Vec::new();
-        for c in self.changes.iter().rev() {
-            let mut row = FlexRow::new(c.id.to_string());
-            row.dom_id = Some(format!("receivables-setup-change-{}", c.id));
-            rows.push(
-                row.slot(
-                    "when",
-                    f::time(
-                        display,
-                        &format!("receivables-setup-change-at-{}", c.id),
-                        &c.changed_at,
-                    )?,
-                )
-                .cell(
-                    "field",
-                    Cell::text(match c.field.as_str() {
-                        "income_account_id" => "Default income account",
-                        "cash_discount_account_id" => "Cash discount account",
-                        "realized_fx_gain_account_id" => "Realized FX gain account",
-                        "realized_fx_loss_account_id" => "Realized FX loss account",
-                        "customer_deposit_account_id" => "Customer deposit account",
-                        _ => "Receivable account",
-                    }),
-                )
-                .slot(
-                    "from",
-                    match c.old_value {
-                        Some(id) => super::account_html(&self.accounts, id)?,
-                        None => Html::text("—"),
-                    },
-                )
-                .slot("to", super::account_html(&self.accounts, c.new_value)?)
-                .cell(
-                    "by",
-                    Cell::text(
-                        people.who(Some(c.changed_by_user_id), c.changed_by_impersonator_id),
-                    ),
-                ),
-            );
-        }
-        let summary = match self.changes.len() {
-            0 => "No changes yet".to_owned(),
-            1 => "1 change".to_owned(),
-            n => format!("{n} changes"),
-        };
-        let table = f::table_in(
-            &self.change_cols,
-            "changes_grid",
-            "Changes to the default accounts",
-            rows,
-            "The default accounts have not been changed.",
-            true,
-        )?;
-        render(Fold {
-            id: "receivables-defaults-history",
-            title: "History",
-            summary: &summary,
-            open: false,
-            body: table,
-        })
     }
 
     /// One default account chosen in place. With the setup configured it is
@@ -1152,12 +1058,6 @@ impl Settings {
                         .map_err(bilibi_database::Error::refused)?,
                 );
             }
-            "changes_grid" => {
-                self.change_cols.handle(
-                    &params::string_values_checked(v, params::FIELD_LIMIT)
-                        .map_err(bilibi_database::Error::refused)?,
-                );
-            }
             "save_layout" => {
                 let key = v["field"].as_str().ok_or(Error::Invalid)?;
                 if ![
@@ -1331,6 +1231,25 @@ struct Line<'a> {
 }
 
 impl LiveState<Scope, Error> for Settings {
+    fn panels(&self) -> Vec<PanelSpec> {
+        if !self.can_audit {
+            return Vec::new();
+        }
+        let Some(id) = self.setup.as_ref().map(|s| s.id).filter(|&id| id > 0) else {
+            return Vec::new();
+        };
+        vec![PanelSpec {
+            id: HISTORY_PANEL.into(),
+            embed: "audit.record-history".into(),
+            path: HashMap::from([
+                ("panel".into(), HISTORY_PANEL.into()),
+                ("kinds".into(), "finance.receivables.setup".into()),
+                ("id".into(), id.to_string()),
+            ]),
+            query: HashMap::from([("title".into(), "Receivables settings history".into())]),
+        }]
+    }
+
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if let LiveInput::Event(v) = r.input {
@@ -1338,7 +1257,7 @@ impl LiveState<Scope, Error> for Settings {
             }
             self.load(r.db, r.scope).await?;
             Ok(LiveBody {
-                html: self.body(r.db, r.scope).await?,
+                html: self.body(r.scope)?,
                 ..LiveBody::default()
             })
         })
