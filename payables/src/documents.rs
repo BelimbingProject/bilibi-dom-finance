@@ -248,7 +248,7 @@ impl Payables {
             let id = input
                 .vendor_id
                 .ok_or_else(|| invalid("vendor_id", "is required"))?;
-            let v = self.vendor_on(c, s, company, id).await?;
+            let v = self.vendor_read_on(c, s, company, id).await?;
             Self::billable(v.active, &v.party.status)?;
             Some(v)
         } else {
@@ -608,7 +608,7 @@ impl Payables {
         .await?;
         if bill.is_none() {
             let vendor = self
-                .vendor_on(
+                .vendor_read_on(
                     tx.sql(),
                     s,
                     company,
@@ -921,7 +921,7 @@ impl Payables {
                 .1
                 .payable_account_id;
             if let Some(vendor) = d.vendor_id {
-                self.vendor_on(c, s, company, vendor)
+                self.vendor_read_on(c, s, company, vendor)
                     .await?
                     .payable_account_id
                     .unwrap_or(default)

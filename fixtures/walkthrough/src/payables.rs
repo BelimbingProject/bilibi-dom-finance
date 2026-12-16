@@ -296,6 +296,31 @@ pub async fn run(
         |e| matches!(e, PayablesError::Invalid(_)),
     )?;
     let bill = p.create_bill(db, &manager, COMPANY, &input).await?;
+    let expected_vendor = serde_json::to_value(p.get_vendor(db, &manager, COMPANY, vendor).await?)?;
+    let expected_bill =
+        serde_json::to_value(p.get_document(db, &manager, COMPANY, bill.id).await?)?;
+    {
+        let client = db.get_mut().await?;
+        let tx = client.transaction().await?;
+        assert_eq!(
+            serde_json::to_value(p.vendor_on(&*tx, &manager, COMPANY, vendor).await?)?,
+            expected_vendor
+        );
+        assert_eq!(
+            serde_json::to_value(p.get_document_on(&*tx, &manager, COMPANY, bill.id).await?)?,
+            expected_bill
+        );
+        assert!(matches!(
+            p.vendor_on(&*tx, &other, COMPANY, vendor).await,
+            Err(PayablesError::Unauthorized) | Err(PayablesError::CompanyNotFound)
+        ));
+        assert!(matches!(
+            p.get_document_on(&*tx, &other, COMPANY, bill.id).await,
+            Err(PayablesError::Unauthorized) | Err(PayablesError::CompanyNotFound)
+        ));
+        tx.rollback().await?;
+    }
+
     assert_eq!(bill.total, money("106"));
     assert_eq!(bill.due_date, bill.document_date);
     assert!(bill.document_number.is_none());

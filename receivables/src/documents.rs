@@ -123,8 +123,18 @@ impl Receivables {
         id: i64,
     ) -> Result<Document> {
         let client = db.get().await.map_err(Error::from)?;
-        authorize(&**client, scope, company, VIEW).await?;
-        read(&**client, scope.tenant(), company, id).await
+        self.get_document_on(&**client, scope, company, id).await
+    }
+    /// Read on the caller's database unit, with the same authorization as `get_document`.
+    pub async fn get_document_on(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Document> {
+        self.authorize_on(client, scope, company, VIEW).await?;
+        read(client, scope.tenant(), company, id).await
     }
     pub async fn list_documents(
         &self,

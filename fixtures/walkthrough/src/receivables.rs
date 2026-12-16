@@ -482,6 +482,30 @@ pub async fn run(
             message,
         );
     }
+    // Both transaction reads retain the ordinary reader's permissions and party view.
+    let expected_customer = ar.get_customer(db, &viewer, 1, customer.id).await?;
+    let expected_document = ar.get_document(db, &viewer, 1, draft.id).await?;
+    {
+        let client = db.get_mut().await?;
+        let tx = client.transaction().await?;
+        assert_eq!(
+            ar.get_customer_on(&*tx, &viewer, 1, customer.id).await?,
+            expected_customer
+        );
+        assert_eq!(
+            ar.get_document_on(&*tx, &viewer, 1, draft.id).await?,
+            expected_document
+        );
+        assert!(matches!(
+            ar.get_customer_on(&*tx, &other, 1, customer.id).await,
+            Err(R::Unauthorized) | Err(R::CompanyNotFound)
+        ));
+        assert!(matches!(
+            ar.get_document_on(&*tx, &other, 1, draft.id).await,
+            Err(R::Unauthorized) | Err(R::CompanyNotFound)
+        ));
+        tx.rollback().await?;
+    }
     assert_eq!(ar.get_document(db, &manager, 1, draft.id).await?, draft);
     // A real capture failure after the SQL replacement must roll back header,
     // children and audit rows together. This trigger exists only in the proof DB.

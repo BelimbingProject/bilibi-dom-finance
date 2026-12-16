@@ -389,7 +389,7 @@ impl Payables {
         let book = self.ledger.get_book_on(c, s, company).await?;
         let accounts = self.ledger.list_accounts_on(c, s, company).await?;
         let settings = store::settings(c, tenant, company).await?.map(|(_, st)| st);
-        let vendor = self.vendor_on(c, s, company, input.vendor_id).await?;
+        let vendor = self.vendor_read_on(c, s, company, input.vendor_id).await?;
         if !vendor.active {
             return Err(invalid(
                 "vendor_id",

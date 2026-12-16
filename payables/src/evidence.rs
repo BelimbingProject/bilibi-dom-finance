@@ -180,7 +180,7 @@ impl Payables {
         if dataset == "vendor" {
             for row in &mut page.rows {
                 let vendor = self
-                    .vendor_on(c, s, company, row["id"].as_i64().ok_or(Error::Internal)?)
+                    .vendor_read_on(c, s, company, row["id"].as_i64().ok_or(Error::Internal)?)
                     .await?;
                 row["code"] = serde_json::json!(vendor.code);
                 row["name"] = serde_json::json!(vendor.party.name);
