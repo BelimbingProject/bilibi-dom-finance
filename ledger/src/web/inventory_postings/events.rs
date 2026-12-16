@@ -250,6 +250,7 @@ impl InventoryPage {
             rows,
         );
         table.caption = "Factory inventory cost events";
+        table.framed = false;
         table.zoom = self.event_columns.zoom;
         table.suggestions = self.event_columns.flex_suggestions();
         table.empty = Some(TableEmpty::Content(Html::text(if self.has_filters() {

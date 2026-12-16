@@ -133,6 +133,7 @@ impl InventoryPage {
             rows,
         );
         table.caption = "Summarised inventory posting batches";
+        table.framed = false;
         table.zoom = self.batch_columns.zoom;
         table.suggestions = self.batch_columns.flex_suggestions();
         table.empty = Some(TableEmpty::Content(Html::text(
@@ -430,6 +431,7 @@ impl BatchDetail {
             line_rows,
         );
         line_table.caption = "Summarised journal lines";
+        line_table.framed = false;
         line_table.zoom = self.line_columns.zoom;
         line_table.suggestions = self.line_columns.flex_suggestions();
         line_table.empty = Some(TableEmpty::Content(Html::text(
@@ -515,6 +517,7 @@ impl BatchDetail {
         );
         ev_table.caption = "Source inventory events";
         ev_table.event = "event_grid";
+        ev_table.framed = false;
         ev_table.zoom = self.event_columns.zoom;
         ev_table.suggestions = self.event_columns.flex_suggestions();
         ev_table.empty = Some(TableEmpty::Content(Html::text("No source events matched.")));
