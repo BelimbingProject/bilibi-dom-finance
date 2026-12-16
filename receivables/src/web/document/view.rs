@@ -487,19 +487,19 @@ impl Document {
                 _ => String::new(),
             };
             if !href.is_empty() {
-                // TODO(copy): a quotation needs its own fact name. A sales order reuses "Sales order".
+                // TODO(copy): use the quotation or sales order number when Commerce sends one. The link shows the source id.
                 let title = if kind == "commerce/sales_order" {
-                    "Sales order".to_owned()
+                    "Sales order"
                 } else {
-                    source_id.to_string()
+                    "Quotation"
                 };
                 let link = render(Button {
                     id: "receivables-invoice-source",
                     href: &href,
-                    body: Html::text(&source_id.to_string()),
+                    body: Html::text(&format!("#{source_id}")),
                     ..Button::default()
                 })?;
-                items.push(f::fact_html(&title, link));
+                items.push(f::fact_html(title, link));
             }
         }
         if let Some(order) = &d.sales_order {

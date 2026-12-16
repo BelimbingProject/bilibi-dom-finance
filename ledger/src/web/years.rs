@@ -974,7 +974,7 @@ impl Years {
         } else {
             consequence
         };
-        render(ConfirmDialog {
+        let dialog = ConfirmDialog {
             id: "ledger-choice-confirm",
             consequence: &consequence,
             detail: &detail,
@@ -982,8 +982,12 @@ impl Years {
             working,
             confirm_event: "do_confirm",
             cancel_event: "cancel_choice",
-            destructive,
-        })
+        };
+        if destructive {
+            render(dialog.destructive())
+        } else {
+            render(dialog)
+        }
     }
 
     /// The company a period or year button names, still among those the

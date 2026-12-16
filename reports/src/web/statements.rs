@@ -766,14 +766,16 @@ pub(super) fn issue_snapshot_dialog(
     if let Some(warning) = warning {
         detail = format!("{warning} {detail}");
     }
-    render(ConfirmDialog {
-        id: "issue-snapshot-modal",
-        consequence: "Issue an immutable report snapshot?",
-        detail: &detail,
-        confirm: "Issue snapshot",
-        working: "Issuing…",
-        confirm_event: "confirm_issue_snapshot",
-        cancel_event: "cancel_issue_snapshot",
-        destructive: true,
-    })
+    render(
+        ConfirmDialog {
+            id: "issue-snapshot-modal",
+            consequence: "Issue an immutable report snapshot?",
+            detail: &detail,
+            confirm: "Issue snapshot",
+            working: "Issuing…",
+            confirm_event: "confirm_issue_snapshot",
+            cancel_event: "cancel_issue_snapshot",
+        }
+        .destructive(),
+    )
 }

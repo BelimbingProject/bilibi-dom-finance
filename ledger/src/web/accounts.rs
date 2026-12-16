@@ -1213,12 +1213,11 @@ impl Accounts {
             html.push(&render(ConfirmDialog {
                 id: "ledger-preview-confirm",
                 consequence: "Apply this chart",
-                detail: "Review every group and account below. The core chart is always created; tick the optional sections that apply to this business and the list shows exactly what would be created. Nothing is ticked to start. Applying creates them as this company's own chart, with the retained earnings account marked. The chart is never changed once it has accounts.",
+                detail: "The chart is never changed once it has accounts.",
                 confirm: "Apply this chart",
                 working: "Applying…",
                 confirm_event: "apply_template",
                 cancel_event: "cancel_apply",
-                destructive: true,
             })?);
         }
         Ok(html)

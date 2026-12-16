@@ -345,7 +345,7 @@ impl Account {
                     false,
                 ),
             };
-            page.push(&render(ConfirmDialog {
+            let dialog = ConfirmDialog {
                 id: "ledger-account-confirm",
                 consequence: &consequence,
                 detail: &format!("{company_name}. {detail}"),
@@ -353,8 +353,12 @@ impl Account {
                 working,
                 confirm_event: event,
                 cancel_event: "cancel_ask",
-                destructive,
-            })?);
+            };
+            page.push(&if destructive {
+                render(dialog.destructive())?
+            } else {
+                render(dialog)?
+            });
         }
         Ok(LiveBody {
             html: shell(
