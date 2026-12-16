@@ -741,7 +741,24 @@ async fn main() -> Outcome<()> {
         json!({"type":"grid","op":"remove","spec":"exceptions"}),
     )
     .await?;
+    no(&body, "data-header=\"exceptions\"");
+    let body = event(
+        db,
+        &mut columns,
+        &manager,
+        json!({"type":"grid","op":"suggest","add":"Skipped assets"}),
+    )
+    .await?;
     has(&body, "Skipped assets");
+    has(&body, "data-op=\"add\" data-spec=\"exceptions\"");
+    let body = event(
+        db,
+        &mut columns,
+        &manager,
+        json!({"type":"grid","op":"add","spec":"exceptions"}),
+    )
+    .await?;
+    has(&body, "data-header=\"exceptions\"");
     let mut missing = mount(db, services, &manager, "asset", Some(i64::MAX), &empty).await?;
     has(
         &refresh(db, &mut missing, &manager).await?,
