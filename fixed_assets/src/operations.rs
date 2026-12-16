@@ -4,8 +4,8 @@
 use crate::opening_operations::{company, failure, fence};
 use crate::*;
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationFuture, ReadHandler, WriteHandler,
-    DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Handler, Operation, OperationFuture, ReadHandler,
+    WriteHandler, DEFINITIONS,
 };
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use serde_json::{json, Value};
@@ -419,6 +419,15 @@ async fn disposal(
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        matches!(self, Self::Acquire).then_some(CreatedRecord {
+            kind: "finance.fixed_assets.asset",
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
     fn preview<'a>(
         &'a self,

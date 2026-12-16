@@ -11,8 +11,8 @@ use crate::{
     POST_PAYMENTS, VIEW,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationFuture, PrepareFuture, ReadHandler,
-    WriteHandler, DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Handler, Operation, OperationFuture, PrepareFuture,
+    ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use data_encoding::BASE64;
@@ -375,6 +375,15 @@ struct CreateWrite;
 impl WriteHandler for CreateWrite {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        Some(CreatedRecord {
+            kind: "finance.payables.payment_batch",
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
     fn preview<'a>(
         &'a self,

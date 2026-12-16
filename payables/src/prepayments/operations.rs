@@ -9,8 +9,8 @@ use crate::{
     Result, MODULE, POST_PAYMENTS, VIEW,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationFuture, ReadHandler, WriteHandler,
-    DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Handler, Operation, OperationFuture, ReadHandler,
+    WriteHandler, DEFINITIONS,
 };
 use bilibi_finance_ledger::{MinorUnits, Money};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
@@ -424,6 +424,15 @@ impl WritePrepayment {
 impl WriteHandler for WritePrepayment {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        matches!(self, Self::Record).then_some(CreatedRecord {
+            kind: "finance.payables.prepayment",
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
     fn preview<'a>(
         &'a self,

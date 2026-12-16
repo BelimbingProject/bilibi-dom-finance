@@ -27,14 +27,27 @@ impl Receivables {
     ) -> Result<Value> {
         self.join(client, scope, company, MANAGE_DOCUMENTS).await?;
         let tenant = scope.tenant();
-        let row = store::find(client, RETURNS, tenant, company, Some(id))
-            .await?
-            .ok_or_else(|| {
-                invalid(
-                    "sales_return_id",
-                    "is not a copied sales return of this company",
-                )
-            })?;
+        let row = match store::find(client, RETURNS, tenant, company, Some(id)).await? {
+            Some(row) => row,
+            None => {
+                let message = match client
+                    .query_opt(
+                        "SELECT id FROM finance_receivables_sales_returns WHERE tenant_id=$1 AND company_id=$2 AND return_id=$3",
+                        &[&tenant, &company, &id],
+                    )
+                    .await?
+                {
+                    Some(found) => {
+                        let found_id: i64 = found.get(0);
+                        format!(
+                            "is not a Finance sales_return_id; {id} matches Commerce return_id {id} (Finance sales_return_id {found_id}) — pass sales_return_id: {found_id}, or check finance.receivables.sales_return.list"
+                        )
+                    }
+                    None => "is not a copied Finance sales_return_id of this company; check finance.receivables.sales_return.list (if it has not arrived yet, confirm the return receipt and check event delivery)".into(),
+                };
+                return Err(invalid("sales_return_id", message));
+            }
+        };
         if row["document_id"].is_number() {
             return Ok(json!({"sales_return": row}));
         }

@@ -3,8 +3,8 @@
 use super::*;
 use crate::agent_operation_schemas::*;
 use bilibi_agent_api::{
-    Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
-    ReadHandler, WriteHandler, DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationClient,
+    OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use serde_json::{json, Value};
@@ -40,6 +40,12 @@ pub(crate) fn invalid(error: LedgerError) -> bilibi_agent_api::Error {
             }
             E::InvalidInput(fields)
         }
+        LedgerError::BookNotOpen => E::InvalidInput(BTreeMap::from([(
+            "base".into(),
+            vec![
+                "The company's book is not open. Open the book first with finance.ledger.book.open.".into(),
+            ],
+        )])),
         other => E::InvalidInput(BTreeMap::from([("base".into(), vec![other.to_string()])])),
     }
 }
@@ -920,6 +926,21 @@ fn fold_inventory_closing_balances(
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        let kind = match self {
+            Self::CreateAccount | Self::CreateGroup => "finance.ledger.account",
+            Self::Submit | Self::Opening => "finance.ledger.journal",
+            Self::OpenYear => "finance.ledger.fiscal_year",
+            _ => return None,
+        };
+        Some(CreatedRecord {
+            kind,
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
     fn preview<'a>(
         &'a self,

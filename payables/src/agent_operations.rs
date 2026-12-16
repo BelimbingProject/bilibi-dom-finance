@@ -2,8 +2,8 @@
 //! owns authentication, consent-code binding and the outer audited commit.
 use crate::*;
 use bilibi_agent_api::{
-    Channels, Definitions, Guide, Handler, Operation, OperationFuture, ReadHandler, WriteHandler,
-    DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationFuture, ReadHandler,
+    WriteHandler, DEFINITIONS,
 };
 use bilibi_finance_ledger::MinorUnits;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
@@ -884,6 +884,22 @@ pub(super) async fn fence(
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        let kind = match self {
+            Self::VendorCreate => "finance.payables.vendor",
+            Self::TaxCreate => "finance.payables.tax_code",
+            Self::Bill | Self::Note => "finance.payables.document",
+            Self::Submit => "finance.payables.payment_request",
+            _ => return None,
+        };
+        Some(CreatedRecord {
+            kind,
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
     fn preview<'a>(
         &'a self,

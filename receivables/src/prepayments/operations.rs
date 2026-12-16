@@ -6,8 +6,8 @@ use crate::{
     invalid, Page, ReceivableError as R, Receivables, Result, MODULE, POST_PAYMENTS, VIEW,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
-    WriteHandler, DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Handler, Operation, OperationClient, OperationFuture,
+    ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
@@ -290,6 +290,15 @@ impl WritePrepayment {
 impl WriteHandler for WritePrepayment {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        matches!(self, Self::Record).then_some(CreatedRecord {
+            kind: "finance.receivables.prepayment",
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
     fn preview<'a>(
         &'a self,

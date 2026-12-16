@@ -595,10 +595,316 @@ async fn main() -> Outcome<()> {
         .expect_err("explicit missing 0% tax_code must still be refused");
     assert_tax_code_refused(
         err,
+        "MISSING_ZERO",
+        "delivery explicit missing 0% tax_code names code",
+    );
+    let err = ar
+        .invoice_sales_delivery(db, &manager, COMPANY, missing_zero.id, None)
+        .await
+        .expect_err("explicit missing 0% tax_code must still be refused");
+    assert_tax_code_refused(
+        err,
         "add or activate",
         "delivery explicit missing 0% tax_code",
     );
 
-    println!("PASS Commerce v1 order/delivery/return events with nullable tax_code ingested, drafted, issued, and unsafe tax combinations refused");
+    // 6. Case-insensitive tax_code match ("standard" -> STANDARD) and
+    //    `tax_code: "NONE"` / `"none"` at 0% tax rate with ZERO active Finance tax codes.
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        11,
+        "commerce/sales.order_confirmed",
+        "so:1004:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1004,
+            "order_number": "SO-CASE-TAX",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "product_id": null,
+                "description": "Case-insensitive taxed item",
+                "quantity": "1",
+                "unit_price": "100.00",
+                "tax_code": "standard",
+                "tax_rate": "6"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        12,
+        "commerce/sales.delivery_delivered",
+        "do:2004:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 2004,
+            "delivery_number": "DO-CASE-TAX",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 1004,
+            "order_number": "SO-CASE-TAX",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 1,
+                "product_id": null,
+                "ordered_quantity": "1",
+                "quantity": "1"
+            }]
+        }),
+    )
+    .await?;
+    let case_del = ar
+        .sales_deliveries(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|d| d.delivery_id == 2004)
+        .expect("copied case-insensitive delivery");
+    let case_draft = ar
+        .invoice_sales_delivery(db, &manager, COMPANY, case_del.id, None)
+        .await?;
+    assert_eq!(case_draft.lines[0].tax_code_id, Some(standard_tax.id));
+
+    // Deactivate STANDARD so ZERO active Finance tax codes exist; "NONE" / "none" at 0% must still succeed.
+    ar.update_tax_code(
+        db,
+        &manager,
+        COMPANY,
+        standard_tax.id,
+        &json!({"active": false}),
+    )
+    .await?;
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        13,
+        "commerce/sales.order_confirmed",
+        "so:1005:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1005,
+            "order_number": "SO-NONE-ZERO",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 2,
+            "lines": [{
+                "line_number": 1,
+                "product_id": null,
+                "description": "Untaxed item upper NONE",
+                "quantity": "2",
+                "unit_price": "40.00",
+                "tax_code": "NONE",
+                "tax_rate": "0"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        14,
+        "commerce/sales.order_confirmed",
+        "so:1005:r1:p2",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1005,
+            "order_number": "SO-NONE-ZERO",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 2,
+            "part_count": 2,
+            "lines": [{
+                "line_number": 2,
+                "product_id": null,
+                "description": "Untaxed item lower none",
+                "quantity": "1",
+                "unit_price": "20.00",
+                "tax_code": "none",
+                "tax_rate": "0"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        15,
+        "commerce/sales.delivery_delivered",
+        "do:2005:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 2005,
+            "delivery_number": "DO-NONE-ZERO",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 1005,
+            "order_number": "SO-NONE-ZERO",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "part_index": 1,
+            "part_count": 2,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 1,
+                "product_id": null,
+                "ordered_quantity": "2",
+                "quantity": "2"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        16,
+        "commerce/sales.delivery_delivered",
+        "do:2005:r1:p2",
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 2005,
+            "delivery_number": "DO-NONE-ZERO",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 1005,
+            "order_number": "SO-NONE-ZERO",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "part_index": 2,
+            "part_count": 2,
+            "lines": [{
+                "line_number": 2,
+                "order_line_number": 2,
+                "product_id": null,
+                "ordered_quantity": "1",
+                "quantity": "1"
+            }]
+        }),
+    )
+    .await?;
+    let none_del = ar
+        .sales_deliveries(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|d| d.delivery_id == 2005)
+        .expect("copied NONE-0% delivery");
+    let none_draft = ar
+        .invoice_sales_delivery(db, &manager, COMPANY, none_del.id, None)
+        .await?;
+    assert_eq!(none_draft.lines.len(), 2);
+    assert_eq!(none_draft.lines[0].tax_code_id, None);
+    assert_eq!(none_draft.lines[1].tax_code_id, None);
+    assert_eq!(none_draft.tax_total.amount(), rust_decimal::Decimal::ZERO);
+    assert_eq!(
+        none_draft.total.amount(),
+        rust_decimal::Decimal::new(10000, 2)
+    );
+
+    // `tax_code: "NONE"` with positive tax_rate MUST still be refused.
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        17,
+        "commerce/sales.order_confirmed",
+        "so:1006:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1006,
+            "order_number": "SO-NONE-TAXED",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "product_id": null,
+                "description": "Invalid NONE with 6%",
+                "quantity": "1",
+                "unit_price": "100.00",
+                "tax_code": "NONE",
+                "tax_rate": "6"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        18,
+        "commerce/sales.delivery_delivered",
+        "do:2006:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 2006,
+            "delivery_number": "DO-NONE-TAXED",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 1006,
+            "order_number": "SO-NONE-TAXED",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 1,
+                "product_id": null,
+                "ordered_quantity": "1",
+                "quantity": "1"
+            }]
+        }),
+    )
+    .await?;
+    let bad_none_del = ar
+        .sales_deliveries(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|d| d.delivery_id == 2006)
+        .expect("copied NONE-6% delivery");
+    let err = ar
+        .invoice_sales_delivery(db, &manager, COMPANY, bad_none_del.id, None)
+        .await
+        .expect_err("NONE with positive tax_rate must be refused");
+    assert_tax_code_refused(
+        err,
+        "NONE or blank is only valid when the tax rate is 0",
+        "delivery NONE with 6%",
+    );
+
+    println!("PASS Commerce v1 order/delivery/return events with nullable/NONE tax_code ingested, drafted, issued, and unsafe tax combinations refused");
     Ok(())
 }
