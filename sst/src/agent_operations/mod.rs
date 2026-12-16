@@ -6,8 +6,8 @@ use crate::{
     PREPARE_RETURNS, VIEW,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
-    DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Handler, Operation, OperationClient, OperationFuture,
+    WriteHandler, DEFINITIONS,
 };
 use bilibi_company::{require_writable, WriteError};
 use bilibi_database::{Error, MutationTransaction};

@@ -66,17 +66,27 @@ async fn find_order(
             "sales_order_id",
             "supply sales_order_id or order_id",
         )),
-        (Some(id), None) => {
-            let row = store::find(client, ORDERS, tenant, company, Some(id))
-                .await?
-                .ok_or_else(|| {
-                    invalid(
-                        "sales_order_id",
-                        "is not a copied sales order of this company; confirm the order and check event delivery if it has not arrived yet",
+        (Some(id), None) => match store::find(client, ORDERS, tenant, company, Some(id)).await? {
+            Some(row) => Ok(("sales_order_id", row)),
+            None => {
+                let message = match client
+                    .query_opt(
+                        "SELECT id FROM finance_receivables_sales_orders WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3",
+                        &[&tenant, &company, &id],
                     )
-                })?;
-            Ok(("sales_order_id", row))
-        }
+                    .await?
+                {
+                    Some(found) => {
+                        let found_id: i64 = found.get(0);
+                        format!(
+                            "is not a Finance sales_order_id; {id} matches Commerce order_id {id} (Finance sales_order_id {found_id}) — pass order_id: {id} or sales_order_id: {found_id}, or check finance.receivables.sales_order.list"
+                        )
+                    }
+                    None => "is not a copied Finance sales_order_id of this company; if you have a Commerce order ID pass order_id instead, or check finance.receivables.sales_order.list (if it has not arrived yet, confirm the order and check event delivery)".into(),
+                };
+                Err(invalid("sales_order_id", message))
+            }
+        },
         (None, Some(commerce_order_id)) => {
             let row = client
                 .query_opt(
@@ -85,14 +95,28 @@ async fn find_order(
                     &[&tenant, &company, &commerce_order_id],
                 )
                 .await?
-                .map(|r| r.get::<_, Value>(0))
-                .ok_or_else(|| {
-                    invalid(
-                        "order_id",
-                        "is not a copied sales order of this company; confirm the order and check event delivery if it has not arrived yet",
-                    )
-                })?;
-            Ok(("order_id", row))
+                .map(|r| r.get::<_, Value>(0));
+            match row {
+                Some(row) => Ok(("order_id", row)),
+                None => {
+                    let message = match client
+                        .query_opt(
+                            "SELECT order_id FROM finance_receivables_sales_orders WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                            &[&tenant, &company, &commerce_order_id],
+                        )
+                        .await?
+                    {
+                        Some(found) => {
+                            let found_order_id: i64 = found.get(0);
+                            format!(
+                                "is not a Commerce order_id; {commerce_order_id} matches Finance sales_order_id {commerce_order_id} (Commerce order_id {found_order_id}) — pass sales_order_id: {commerce_order_id} or order_id: {found_order_id}, or check finance.receivables.sales_order.list"
+                            )
+                        }
+                        None => "is not a copied Commerce order_id of this company; if you have a Finance row ID pass sales_order_id instead, or check finance.receivables.sales_order.list (if it has not arrived yet, confirm the order and check event delivery)".into(),
+                    };
+                    Err(invalid("order_id", message))
+                }
+            }
         }
     }
 }

@@ -10,7 +10,9 @@ use crate::{
     agent_operations::{authorize_on, fence, invalid},
     join, FieldError, Ledger, LedgerError, Result, MANAGE_DIMENSIONS, MODULE, VIEW,
 };
-use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler, WriteHandler};
+use bilibi_agent_api::{
+    CreatedRecord, OperationClient, OperationFuture, ReadHandler, WriteHandler,
+};
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -382,6 +384,21 @@ impl Write {
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        let kind = match self {
+            Self::CreateDimension => "finance.ledger.dimension",
+            Self::CreateValue => "finance.ledger.dimension_value",
+            Self::CreateRule => "finance.ledger.dimension_rule",
+            _ => return None,
+        };
+        Some(CreatedRecord {
+            kind,
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
 
     fn preview<'a>(

@@ -7,8 +7,8 @@ use crate::{
     MANAGE_EXCHANGE_RATES, MODULE, VIEW,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
-    ReadHandler, WriteHandler, DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationClient,
+    OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::MutationTransaction;
 use bilibi_module_registry::{Contribution, Provenance};
@@ -272,6 +272,20 @@ impl Write {
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        let kind = match self {
+            Self::CreateType => "finance.ledger.exchange_rate_type",
+            Self::RecordRate => "finance.ledger.exchange_rate",
+            _ => return None,
+        };
+        Some(CreatedRecord {
+            kind,
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
 
     fn preview<'a>(

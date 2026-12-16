@@ -146,9 +146,12 @@ struct Line {
 /// Resolves a Commerce order or return line's `(tax_code, tax_rate)` against
 /// active Receivables tax codes.
 ///
-/// A 0% line with `tax_code: None` (or blank) becomes an untaxed line
-/// (`Ok(None)`), matching manual drafts. A taxed line (`tax_rate > 0`) without
-/// a tax code is always refused so tax is never silently dropped or invented.
+/// A 0% line with `tax_code: None`, blank, or `"NONE"` (case-insensitive)
+/// becomes an untaxed line (`Ok(None)`), matching manual drafts and
+/// `invoicing.readiness` (where tax codes are optional). Every real tax code
+/// matches by exact case so codes differing only by case keep their own
+/// liability accounts. A taxed line (`tax_rate > 0`) without a real tax code
+/// is always refused so tax is never silently dropped or invented.
 pub(crate) fn resolve_event_tax_code(
     codes: &[Value],
     tax_code: Option<&str>,
@@ -164,13 +167,18 @@ pub(crate) fn resolve_event_tax_code(
             format!("the {source} tax rate is invalid"),
         ));
     }
-    let Some(code_name) = tax_code.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(code_name) = tax_code
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("NONE"))
+    else {
         if line_rate == Decimal::ZERO {
             return Ok(None);
         }
         return Err(invalid(
             "tax_code",
-            format!("a taxed {source} line must name an active Receivables tax code"),
+            format!(
+                "a taxed {source} line must name an active Receivables tax code (NONE or blank is only valid when the tax rate is 0)"
+            ),
         ));
     };
     let code = codes
@@ -179,7 +187,9 @@ pub(crate) fn resolve_event_tax_code(
         .ok_or_else(|| {
             invalid(
                 "tax_code",
-                format!("add or activate each {source} tax code in Receivables settings"),
+                format!(
+                    "tax code {code_name} is not an active Receivables tax code; add or activate each {source} tax code in Receivables settings"
+                ),
             )
         })?;
     let rate: Decimal = store::decode(code["rate"].clone())?;

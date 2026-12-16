@@ -5,7 +5,7 @@ use crate::{
     BankReconciliation, FieldError, Match, NewMatch, NewReconciliation, ReconciliationError,
     FINALISE_RECONCILIATIONS, MANAGE_MATCHES, MANAGE_RECONCILIATIONS, MODULE, VIEW,
 };
-use bilibi_agent_api::{OperationClient, OperationFuture, WriteHandler};
+use bilibi_agent_api::{CreatedRecord, OperationClient, OperationFuture, WriteHandler};
 use bilibi_database::Error;
 use bilibi_database::MutationTransaction;
 use bilibi_tenancy::Scope;
@@ -186,6 +186,15 @@ impl WriteHandler for CreateMatch {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn creates(&self) -> Option<CreatedRecord> {
+        Some(CreatedRecord {
+            kind: "finance.reconciliation.match",
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
+    }
     fn preview<'a>(
         &'a self,
         c: &'a dyn OperationClient,
@@ -279,6 +288,15 @@ impl WriteHandler for CreateMatch {
 impl WriteHandler for OpenReconciliation {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        Some(CreatedRecord {
+            kind: "finance.reconciliation.reconciliation",
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
     fn preview<'a>(
         &'a self,

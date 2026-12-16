@@ -302,10 +302,130 @@ async fn main() -> Outcome<()> {
             .await?;
     }
 
-    // 1. Discovery & `creates` contract checks.
-    for op_key in [
-        "finance.receivables.sales_order.invoice",
-        "finance.receivables.sales_delivery.invoice",
+    // 1. Discovery & `creates` contract checks (every create/open Finance write declares creates() AND stays out of bulk CSV import picker).
+    for (op_key, expected_kind) in [
+        (
+            "finance.receivables.sales_order.invoice",
+            "finance.receivables.document",
+        ),
+        (
+            "finance.receivables.sales_delivery.invoice",
+            "finance.receivables.document",
+        ),
+        (
+            "finance.receivables.sales_return.credit",
+            "finance.receivables.document",
+        ),
+        (
+            "finance.receivables.series.create",
+            "finance.receivables.series",
+        ),
+        (
+            "finance.receivables.tax_code.create",
+            "finance.receivables.tax_code",
+        ),
+        (
+            "finance.receivables.customer.create",
+            "finance.receivables.customer",
+        ),
+        (
+            "finance.receivables.draft.create",
+            "finance.receivables.document",
+        ),
+        (
+            "finance.receivables.payment.record",
+            "finance.receivables.payment",
+        ),
+        (
+            "finance.receivables.write_off.submit",
+            "finance.receivables.write_off",
+        ),
+        (
+            "finance.receivables.cash_discount.create",
+            "finance.receivables.cash_discount_term",
+        ),
+        (
+            "finance.receivables.prepayment.record",
+            "finance.receivables.prepayment",
+        ),
+        ("finance.ledger.account.create", "finance.ledger.account"),
+        (
+            "finance.ledger.account_group.create",
+            "finance.ledger.account",
+        ),
+        ("finance.ledger.journal.submit", "finance.ledger.journal"),
+        (
+            "finance.ledger.opening_balances.submit",
+            "finance.ledger.journal",
+        ),
+        (
+            "finance.ledger.fiscal_year.open",
+            "finance.ledger.fiscal_year",
+        ),
+        (
+            "finance.ledger.dimension.create",
+            "finance.ledger.dimension",
+        ),
+        (
+            "finance.ledger.dimension.value.create",
+            "finance.ledger.dimension_value",
+        ),
+        (
+            "finance.ledger.dimension.rule.create",
+            "finance.ledger.dimension_rule",
+        ),
+        (
+            "finance.ledger.exchange_rate.type.create",
+            "finance.ledger.exchange_rate_type",
+        ),
+        (
+            "finance.ledger.exchange_rate.record",
+            "finance.ledger.exchange_rate",
+        ),
+        ("finance.payables.vendor.create", "finance.payables.vendor"),
+        (
+            "finance.payables.tax_code.create",
+            "finance.payables.tax_code",
+        ),
+        ("finance.payables.bill.create", "finance.payables.document"),
+        (
+            "finance.payables.debit_note.create",
+            "finance.payables.document",
+        ),
+        (
+            "finance.payables.payment.submit",
+            "finance.payables.payment_request",
+        ),
+        (
+            "finance.payables.payment_batch.create",
+            "finance.payables.payment_batch",
+        ),
+        (
+            "finance.payables.prepayment.record",
+            "finance.payables.prepayment",
+        ),
+        (
+            "finance.reconciliation.bank_account.create",
+            "finance.reconciliation.bank_account",
+        ),
+        (
+            "finance.reconciliation.match.create",
+            "finance.reconciliation.match",
+        ),
+        (
+            "finance.reconciliation.reconciliation.open",
+            "finance.reconciliation.reconciliation",
+        ),
+        (
+            "finance.consolidation.group.create",
+            "finance.consolidation.group",
+        ),
+        ("finance.sst.return.prepare", "finance.sst.return"),
+        ("finance.sst.adjustment.add", "finance.sst.adjustment"),
+        (
+            "finance.fixed_assets.asset.acquire",
+            "finance.fixed_assets.asset",
+        ),
     ] {
         let registered = registry
             .operations
@@ -317,9 +437,31 @@ async fn main() -> Outcome<()> {
         let created = handler
             .creates()
             .ok_or_else(|| format!("{op_key} must declare creates()"))?;
-        assert_eq!(created.kind, "finance.receivables.document");
-        assert_eq!(created.id_pointer, "/record/id");
-        assert!(!handler.in_import_picker());
+        assert_eq!(created.kind, expected_kind, "{op_key} kind mismatch");
+        assert_eq!(
+            created.id_pointer, "/record/id",
+            "{op_key} id_pointer mismatch"
+        );
+        assert!(
+            !handler.in_import_picker(),
+            "{op_key} must not appear in CSV import picker"
+        );
+    }
+    for op_key in [
+        "finance.ledger.book.open",
+        "finance.fixed_assets.category.save",
+    ] {
+        let registered = registry
+            .operations
+            .get(op_key)
+            .ok_or_else(|| format!("missing operation {op_key}"))?;
+        let Handler::SafeWrite(handler) = registered.definition.handler else {
+            return Err(format!("{op_key} must be SafeWrite").into());
+        };
+        assert!(
+            handler.creates().is_none(),
+            "{op_key} must NOT declare creates()"
+        );
     }
     let found = {
         let client = db.get().await?;
@@ -771,6 +913,171 @@ async fn main() -> Outcome<()> {
         "delivery must be eligible after discard: {post_discard}"
     );
 
-    println!("PASS MCP sales_order.invoice & sales_delivery.invoice preview/commit, source links, mutual exclusion, settled sweep, discard fallback, replay, and authorization proved live");
+    // 6. Bug 3 live commit `created` proof + Bug 4 actionable delivery/order ID & BookNotOpen/NotConfigured errors.
+    let tax_ops = [PlannedOperation {
+        key: "finance.receivables.tax_code.create".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "code": "ZERO0",
+            "name": "Zero rated 0%",
+            "rate": "0",
+            "account_id": account("2100")
+        }),
+    }];
+    let tax_committed = plans.commit(db, &manager, &mgr_auth, &tax_ops).await?;
+    assert_eq!(
+        tax_committed["results"][0]["created"]["kind"],
+        "finance.receivables.tax_code"
+    );
+    assert_eq!(
+        tax_committed["results"][0]["created"]["id_pointer"],
+        "/record/id"
+    );
+    assert!(
+        tax_committed["results"][0]["result"]["result"]["record"]["id"]
+            .as_i64()
+            .is_some_and(|n| n > 0),
+        "committed tax_code must expose id at /record/id: {tax_committed}"
+    );
+
+    // Cross-ID hints: passing Commerce delivery_id 5002 as sales_delivery_id must name the Finance sales_delivery_id and list op.
+    let del_row_id = del_doc["sales_delivery"]["id"]
+        .as_i64()
+        .expect("finance sales_delivery row id");
+    let wrong_del_field = preview_one(
+        &plans,
+        db,
+        &mgr_auth,
+        "finance.receivables.sales_delivery.invoice",
+        json!({"company_id": COMPANY, "sales_delivery_id": 5002}),
+    )
+    .await?;
+    let wrong_del_msg =
+        wrong_del_field["results"][0]["error"]["fields"]["sales_delivery_id"].to_string();
+    assert!(
+        wrong_del_msg.contains(&format!("Finance sales_delivery_id {del_row_id}"))
+            && wrong_del_msg.contains("delivery_id: 5002")
+            && wrong_del_msg.contains("finance.receivables.sales_delivery.list"),
+        "expected cross-ID hint for sales_delivery_id, got {wrong_del_field}"
+    );
+
+    let wrong_commerce_del = preview_one(
+        &plans,
+        db,
+        &mgr_auth,
+        "finance.receivables.sales_delivery.invoice",
+        json!({"company_id": COMPANY, "delivery_id": del_row_id}),
+    )
+    .await?;
+    let wrong_commerce_del_msg =
+        wrong_commerce_del["results"][0]["error"]["fields"]["delivery_id"].to_string();
+    assert!(
+        wrong_commerce_del_msg.contains("Commerce delivery_id 5002")
+            && wrong_commerce_del_msg.contains("finance.receivables.sales_delivery.list"),
+        "expected reverse cross-ID hint for delivery_id, got {wrong_commerce_del}"
+    );
+
+    let wrong_order_field = preview_one(
+        &plans,
+        db,
+        &mgr_auth,
+        "finance.receivables.sales_order.invoice",
+        json!({"company_id": COMPANY, "sales_order_id": 4001}),
+    )
+    .await?;
+    let wrong_order_msg =
+        wrong_order_field["results"][0]["error"]["fields"]["sales_order_id"].to_string();
+    assert!(
+        wrong_order_msg.contains(&format!("Finance sales_order_id {sales_order_row_id}"))
+            && wrong_order_msg.contains("order_id: 4001")
+            && wrong_order_msg.contains("finance.receivables.sales_order.list"),
+        "expected cross-ID hint for sales_order_id, got {wrong_order_field}"
+    );
+
+    let missing_del = preview_one(
+        &plans,
+        db,
+        &mgr_auth,
+        "finance.receivables.sales_delivery.invoice",
+        json!({"company_id": COMPANY, "sales_delivery_id": 999_999}),
+    )
+    .await?;
+    assert!(
+        missing_del["results"][0]["error"]["fields"]["sales_delivery_id"]
+            .to_string()
+            .contains("finance.receivables.sales_delivery.list"),
+        "missing delivery error must name sales_delivery.list: {missing_del}"
+    );
+
+    // BookNotOpen & NotConfigured actionable errors (using admin on `other_company_id`, which has no open book yet).
+    let admin_auth = authority(services, &admin)?;
+    let unopened_ar = preview_one(
+        &plans,
+        db,
+        &admin_auth,
+        "finance.receivables.draft.create",
+        json!({
+            "company_id": other_company_id,
+            "kind": "invoice",
+            "customer_id": 1,
+            "series_id": 1,
+            "issue_date": "2026-03-10",
+            "lines": []
+        }),
+    )
+    .await?;
+    let unopened_ar_msg = unopened_ar["results"][0]["error"]["fields"]["base"].to_string();
+    assert!(
+        unopened_ar_msg.contains("finance.receivables.invoicing.readiness")
+            && unopened_ar_msg.contains("finance.ledger.book.open"),
+        "Receivables BookNotOpen must point to readiness + book.open, got {unopened_ar}"
+    );
+
+    let unopened_fy = preview_one(
+        &plans,
+        db,
+        &admin_auth,
+        "finance.ledger.fiscal_year.open",
+        json!({"company_id": other_company_id, "start_date": "2026-01-01"}),
+    )
+    .await?;
+    let unopened_fy_msg = unopened_fy["results"][0]["error"]["fields"]["base"].to_string();
+    assert!(
+        unopened_fy_msg.contains("book is not open")
+            && unopened_fy_msg.contains("finance.ledger.book.open"),
+        "Ledger BookNotOpen must keep 'book is not open' and name book.open, got {unopened_fy}"
+    );
+
+    // Open book on `other_company_id` without configuring Receivables -> NotConfigured must point to readiness + setup.configure.
+    let open_book_ops = [PlannedOperation {
+        key: "finance.ledger.book.open".into(),
+        input: json!({"company_id": other_company_id, "currency_code": "MYR", "minor_units": 2}),
+    }];
+    plans
+        .commit(db, &admin, &admin_auth, &open_book_ops)
+        .await?;
+    let unconfigured_ar = preview_one(
+        &plans,
+        db,
+        &admin_auth,
+        "finance.receivables.draft.create",
+        json!({
+            "company_id": other_company_id,
+            "kind": "invoice",
+            "customer_id": 1,
+            "series_id": 1,
+            "issue_date": "2026-03-10",
+            "lines": []
+        }),
+    )
+    .await?;
+    let unconfigured_ar_msg = unconfigured_ar["results"][0]["error"]["fields"]["base"].to_string();
+    assert!(
+        unconfigured_ar_msg.contains("finance.receivables.invoicing.readiness")
+            && unconfigured_ar_msg.contains("finance.receivables.setup.configure"),
+        "Receivables NotConfigured must point to readiness + setup.configure, got {unconfigured_ar}"
+    );
+
+    println!("PASS MCP sales_order.invoice & sales_delivery.invoice preview/commit, creates() metadata, cross-ID hints, BookNotOpen/NotConfigured guidance, source links, mutual exclusion, settled sweep, discard fallback, replay, and authorization proved live");
     Ok(())
 }

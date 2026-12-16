@@ -5,8 +5,8 @@ mod schemas;
 use super::*;
 use crate::store::{self, Table, CUSTOMERS, HISTORY, SERIES, SETUPS, TAX};
 use bilibi_agent_api::{
-    Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
-    ReadHandler, WriteHandler, DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationClient,
+    OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use schemas::{
@@ -56,6 +56,22 @@ pub(super) fn failure(error: ReceivableError, children: &str) -> bilibi_agent_ap
                 message: e.message,
             })
             .collect(),
+        ReceivableError::Ledger(LedgerError::BookNotOpen) => {
+            return E::InvalidInput(BTreeMap::from([(
+                "base".into(),
+                vec![
+                    "The company's book is not open. Call finance.receivables.invoicing.readiness to see every missing setup step, or open the book with finance.ledger.book.open.".into(),
+                ],
+            )]));
+        }
+        ReceivableError::NotConfigured => {
+            return E::InvalidInput(BTreeMap::from([(
+                "base".into(),
+                vec![
+                    "Receivables is not configured. Call finance.receivables.invoicing.readiness to see every missing setup step, or configure default accounts with finance.receivables.setup.configure.".into(),
+                ],
+            )]));
+        }
         other => {
             return E::InvalidInput(BTreeMap::from([("base".into(), vec![other.to_string()])]));
         }
@@ -394,6 +410,24 @@ impl Write {
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        let kind = match self {
+            Self::Code(t, None) if t.name == SERIES.name => "finance.receivables.series",
+            Self::Code(t, None) if t.name == TAX.name => "finance.receivables.tax_code",
+            Self::Code(t, None) if t.name == CUSTOMERS.name => "finance.receivables.customer",
+            Self::Draft(false) => "finance.receivables.document",
+            Self::Payment => "finance.receivables.payment",
+            Self::BadDebt("submit") => "finance.receivables.write_off",
+            _ => return None,
+        };
+        Some(CreatedRecord {
+            kind,
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
     fn preview<'a>(
         &'a self,

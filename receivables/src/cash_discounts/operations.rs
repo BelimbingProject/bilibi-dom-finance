@@ -6,8 +6,8 @@ use crate::{
     store, ReceivableError as R, Receivables, Result, MANAGE_SETUP, MODULE, VIEW,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, ReadHandler,
-    WriteHandler, DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Handler, Operation, OperationClient, OperationFuture,
+    ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
@@ -149,6 +149,15 @@ impl WriteTerm {
 impl WriteHandler for WriteTerm {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        (!self.0).then_some(CreatedRecord {
+            kind: "finance.receivables.cash_discount_term",
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
     fn preview<'a>(
         &'a self,

@@ -63,17 +63,28 @@ async fn find_delivery(
             "sales_delivery_id",
             "supply sales_delivery_id or delivery_id",
         )),
-        (Some(id), None) => {
-            let row = store::find(client, DELIVERIES, tenant, company, Some(id))
-                .await?
-                .ok_or_else(|| {
-                    invalid(
-                        "sales_delivery_id",
-                        "is not a copied sales delivery of this company; mark the delivery delivered and check event delivery if it has not arrived yet",
+        (Some(id), None) => match store::find(client, DELIVERIES, tenant, company, Some(id)).await?
+        {
+            Some(row) => Ok(("sales_delivery_id", row)),
+            None => {
+                let message = match client
+                    .query_opt(
+                        "SELECT id FROM finance_receivables_sales_deliveries WHERE tenant_id=$1 AND company_id=$2 AND delivery_id=$3",
+                        &[&tenant, &company, &id],
                     )
-                })?;
-            Ok(("sales_delivery_id", row))
-        }
+                    .await?
+                {
+                    Some(found) => {
+                        let found_id: i64 = found.get(0);
+                        format!(
+                            "is not a Finance sales_delivery_id; {id} matches Commerce delivery_id {id} (Finance sales_delivery_id {found_id}) — pass delivery_id: {id} or sales_delivery_id: {found_id}, or check finance.receivables.sales_delivery.list"
+                        )
+                    }
+                    None => "is not a copied Finance sales_delivery_id of this company; if you have a Commerce delivery ID pass delivery_id instead, or check finance.receivables.sales_delivery.list (if it has not arrived yet, mark the delivery delivered and check event delivery)".into(),
+                };
+                Err(invalid("sales_delivery_id", message))
+            }
+        },
         (None, Some(commerce_delivery_id)) => {
             let row = client
                 .query_opt(
@@ -82,14 +93,28 @@ async fn find_delivery(
                     &[&tenant, &company, &commerce_delivery_id],
                 )
                 .await?
-                .map(|r| r.get::<_, Value>(0))
-                .ok_or_else(|| {
-                    invalid(
-                        "delivery_id",
-                        "is not a copied sales delivery of this company; mark the delivery delivered and check event delivery if it has not arrived yet",
-                    )
-                })?;
-            Ok(("delivery_id", row))
+                .map(|r| r.get::<_, Value>(0));
+            match row {
+                Some(row) => Ok(("delivery_id", row)),
+                None => {
+                    let message = match client
+                        .query_opt(
+                            "SELECT delivery_id FROM finance_receivables_sales_deliveries WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                            &[&tenant, &company, &commerce_delivery_id],
+                        )
+                        .await?
+                    {
+                        Some(found) => {
+                            let found_delivery_id: i64 = found.get(0);
+                            format!(
+                                "is not a Commerce delivery_id; {commerce_delivery_id} matches Finance sales_delivery_id {commerce_delivery_id} (Commerce delivery_id {found_delivery_id}) — pass sales_delivery_id: {commerce_delivery_id} or delivery_id: {found_delivery_id}, or check finance.receivables.sales_delivery.list"
+                            )
+                        }
+                        None => "is not a copied Commerce delivery_id of this company; if you have a Finance row ID pass sales_delivery_id instead, or check finance.receivables.sales_delivery.list (if it has not arrived yet, mark the delivery delivered and check event delivery)".into(),
+                    };
+                    Err(invalid("delivery_id", message))
+                }
+            }
         }
     }
 }

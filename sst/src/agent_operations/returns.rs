@@ -5,6 +5,15 @@ impl WriteHandler for PrepareReturn {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn creates(&self) -> Option<CreatedRecord> {
+        Some(CreatedRecord {
+            kind: "finance.sst.return",
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,

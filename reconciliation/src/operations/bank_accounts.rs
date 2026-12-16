@@ -4,7 +4,9 @@ use crate::{
     bank_accounts, currency, BankAccountEdit, NewBankAccount, ReconciliationError, Result,
     MANAGE_BANK_ACCOUNTS, MODULE, VIEW,
 };
-use bilibi_agent_api::{OperationClient, OperationFuture, ReadHandler, WriteHandler};
+use bilibi_agent_api::{
+    CreatedRecord, OperationClient, OperationFuture, ReadHandler, WriteHandler,
+};
 use bilibi_database::MutationTransaction;
 use bilibi_finance_ledger::EntryQuery;
 use bilibi_tenancy::Scope;
@@ -144,6 +146,15 @@ pub(super) struct CreateBankAccount;
 impl WriteHandler for CreateBankAccount {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        Some(CreatedRecord {
+            kind: "finance.reconciliation.bank_account",
+            id_pointer: "/record/id",
+        })
+    }
+    fn in_import_picker(&self) -> bool {
+        false
     }
     fn preview<'a>(
         &'a self,
