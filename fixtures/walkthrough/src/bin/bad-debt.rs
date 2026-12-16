@@ -269,6 +269,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let decision =
         json!({"write_off_id":proposed.id,"reason":"Collection assessment and journal checked"});
+    // A new book lets the preparer approve. Require someone else before this refusal.
+    ledger
+        .set_duty_separation(db, &manager, 1, true, None)
+        .await?;
     assert!(matches!(
         ar.approve_write_off(db, &manager, 1, &decision).await,
         Err(ReceivableError::Invalid(_))

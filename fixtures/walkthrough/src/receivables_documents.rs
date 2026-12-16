@@ -59,7 +59,7 @@ async fn commerce_source_draft(
     assert_eq!(document.source_id, Some(4242));
     assert_eq!(document.customer_id, customer_id);
     let client = db.get_mut().await?;
-    let mut tx = boundary
+    let tx = boundary
         .begin(
             client,
             scope.mutation_context("finance.walkthrough.commerce.draft.again"),

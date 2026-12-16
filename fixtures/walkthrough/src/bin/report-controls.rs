@@ -320,6 +320,23 @@ async fn main() -> Outcome<()> {
     contains(&queue, " days late · Not reviewed");
     println!("NT3: Entries awaiting review counts the late entry and opens the Not reviewed queue");
 
+    // A new book lets the preparer approve. Turn separation on, which needs no
+    // reason, before proving that turning it off does.
+    event(
+        db,
+        book.as_mut(),
+        &manager,
+        json!({"type":"open_dialog","dialog":"separation"}),
+    )
+    .await?;
+    event(
+        db,
+        book.as_mut(),
+        &manager,
+        json!({"type":"change_separation","dialog[text]":""}),
+    )
+    .await?;
+    assert!(ledger.get_duty_separation(db, &manager, 1).await?.required);
     let mut approvals = mount(db, &services, &manager, "approval-exceptions").await?;
     let initial = refresh(db, approvals.as_mut(), &manager).await?;
     contains(&initial, "exceptions-period-period");
