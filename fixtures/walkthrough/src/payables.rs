@@ -146,6 +146,11 @@ pub async fn run(
     let attachments = services.get::<Attachments>(bilibi_finance_attachments::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let manager = sign_in(db, services, 1, 1).await?;
+    // A new book lets the preparer approve. This proof still refuses that,
+    // which is a saved change.
+    ledger
+        .set_duty_separation(db, &manager, COMPANY, true, None)
+        .await?;
     let vendor = crate::vendors::vendor(
         db,
         services,

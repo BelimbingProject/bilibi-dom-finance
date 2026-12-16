@@ -359,6 +359,11 @@ async fn main() -> Outcome<()> {
     let admin = sign_in(db, services, 1, 4).await?;
     configure_storage(db, services, &admin, &root).await?;
     let manager = sign_in(db, services, 1, 1).await?;
+    // A new book lets the opener finalise. These pages still require someone else.
+    services
+        .get::<Ledger>(bilibi_finance_ledger::SERVICE)?
+        .set_duty_separation(db, &manager, COMPANY, true, None)
+        .await?;
     let viewer = sign_in(db, services, 1, 2).await?;
     // A clerk affiliated with the company who may finalise, so a reconciliation
     // the manager opened has someone else to finalise it.
