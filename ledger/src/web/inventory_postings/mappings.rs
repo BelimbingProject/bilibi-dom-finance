@@ -326,6 +326,7 @@ impl InventoryPage {
         );
         table.actions = actions;
         table.caption = "Inventory GL account mappings";
+        table.framed = false;
         table.zoom = self.mapping_columns.zoom;
         table.suggestions = self.mapping_columns.flex_suggestions();
         table.empty = Some(TableEmpty::Content(Html::text(

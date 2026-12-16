@@ -5,9 +5,9 @@ use crate::MemberMethod;
 use askama::Template;
 use bilibi_database::Error;
 use bilibi_ui::{
-    BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Choice, Combobox, ConfirmDialog,
+    ActionLink, BuiltinColumn, Button, ButtonVariant, Card, Choice, Combobox, ConfirmDialog,
     EmptyState, Field, FlexRow, FlexTable, Form, Header, Html, IconButton, InlineChoice,
-    InlineEdit, InlineField, InputKind, ListColumns, Modal, Toggle,
+    InlineEdit, InlineField, InputKind, ListColumns, Modal, SectionHeading, Toggle,
 };
 use serde_json::Value;
 
@@ -117,36 +117,26 @@ impl Screen {
         let parent = text_of(group, "parent_label");
         let members = group["members"].as_array().cloned().unwrap_or_default();
         let adjustment = group["adjustment_company_id"].as_i64();
-        let mut body = Html::raw(format!(
-            "<p class=\"text-sm text-ink-muted\">Parent label: <span class=\"font-medium text-ink\">{}</span></p>",
-            Html::text(&parent)
-        ));
-        let member_count = format!(
-            "{} member{}",
-            members.len(),
-            if members.len() == 1 { "" } else { "s" }
-        );
-        let mut line = Html::text(&member_count);
+        let heading_id = format!("consolidation-group-{id}-heading");
+        let mut description = format!("Parent label: {parent}");
         if adjustment.is_some() {
-            line.push(&Html::text(" · one adjustment company"));
+            description.push_str(" · one adjustment company");
         }
-        body.push(&bilibi_ui::status_badge(BadgeKind::Neutral, line.as_str()));
-        body.push(&self.members_table(id, &members)?);
-        body.push(&render(bilibi_ui::ActionLink {
+        let mut actions = render(ActionLink {
             id: &format!("consolidation-eliminations-{id}"),
             href: &format!("/finance/consolidation/{id}/eliminations"),
             body: Html::text("Eliminations"),
-            ..bilibi_ui::ActionLink::default()
-        })?);
-        body.push(&render(bilibi_ui::ActionLink {
+            ..ActionLink::default()
+        })?;
+        actions.push(&render(ActionLink {
             id: &format!("consolidation-intercompany-{id}"),
             href: &format!("/finance/consolidation/{id}/intercompany"),
             body: Html::text("Intercompany check"),
-            ..bilibi_ui::ActionLink::default()
+            ..ActionLink::default()
         })?);
         if self.can_manage {
             let group_value = id.to_string();
-            body.push(&render(Button {
+            actions.push(&render(Button {
                 id: &format!("consolidation-add-{id}"),
                 button_type: "button",
                 event: "add_member",
@@ -156,9 +146,19 @@ impl Screen {
                 ..Button::default()
             })?);
         }
+        let mut body = render(SectionHeading {
+            id: &heading_id,
+            title: &name,
+            count: Some(members.len()),
+            description: &description,
+            actions,
+            ..SectionHeading::default()
+        })?;
+        body.push(&self.members_table(id, &members)?);
         render(Card {
             id: &format!("consolidation-group-{id}"),
-            title: &name,
+            role: "region",
+            labelledby: &heading_id,
             body,
             ..Card::default()
         })

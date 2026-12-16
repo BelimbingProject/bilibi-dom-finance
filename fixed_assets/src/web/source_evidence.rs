@@ -138,6 +138,7 @@ impl EvidenceView {
             let event = format!("source_evidence_grid:{table_dom}");
             let mut table = FlexTable::new(&table_dom, columns.flex_columns(), rows);
             table.event = &event;
+            table.framed = false;
             table.zoom = columns.zoom;
             table.suggestions = columns.flex_suggestions();
             table.caption = label;
