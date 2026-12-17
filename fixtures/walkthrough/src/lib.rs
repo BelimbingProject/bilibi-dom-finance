@@ -360,19 +360,32 @@ pub async fn limit_contractor_to_company(
 /// is a token's digest, as the Platform stores every session
 /// (`bilibi_session::session_id`).
 pub async fn sign_in(db: &Db, services: &Services, tenant: i64, user: i64) -> Result<Scope> {
+    use sha2::Digest as _;
     let authentication = services
         .get::<Authentication>("base/tenancy.authentication")
         .map_err(Error::from)?;
     let client = db.get().await.map_err(Error::from)?;
+    let token = format!("walkthrough-{tenant}-{user}");
     client
         .execute(
             "INSERT INTO sessions(id,tenant_id,user_id,csrf,expires_at,user_agent,authentication_authority) VALUES(encode(sha256(convert_to($1,'UTF8')),'hex'),$2,$3,'',now()+interval '1 day','Walkthrough browser','portable') ON CONFLICT DO NOTHING",
-            &[&format!("walkthrough-{tenant}-{user}"), &tenant, &user],
+            &[&token, &tenant, &user],
         )
         .await
         .map_err(Error::from)?;
+    // The durable browser-session edge: a scope from `authenticate` alone has
+    // no session fingerprint, and Agent Access refuses to approve a
+    // connection from it (`Sessions::hold_current`).
+    let session_hash = sha2::Sha256::digest(token.as_bytes());
     Ok(authentication
-        .authenticate(&**client, tenant, user, String::new())
+        .authenticate_browser_session(
+            &**client,
+            tenant,
+            user,
+            None,
+            None,
+            bilibi_tenancy::BrowserSessionEvidence::new(String::new(), &session_hash),
+        )
         .await?)
 }
 
