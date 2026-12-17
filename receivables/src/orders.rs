@@ -143,10 +143,13 @@ pub(crate) async fn order_invoiced_on(
     company: i64,
     order_id: i64,
 ) -> bilibi_database::Result<bool> {
-    Ok(client
-        .query_one(ORDER_INVOICED_SQL, &[&tenant, &company, &order_id])
+    // EXISTS always returns one row. The operation client has query_opt, not query_one.
+    let found: bool = client
+        .query_opt(ORDER_INVOICED_SQL, &[&tenant, &company, &order_id])
         .await?
-        .get(0))
+        .ok_or(Error::Internal)?
+        .get(0);
+    Ok(found)
 }
 
 /// A delivery of this order already has an invoice that was not discarded.
@@ -169,10 +172,12 @@ pub(crate) async fn order_delivery_invoiced_on(
     company: i64,
     order_id: i64,
 ) -> bilibi_database::Result<bool> {
-    Ok(client
-        .query_one(DELIVERY_INVOICED_SQL, &[&tenant, &company, &order_id])
+    let found: bool = client
+        .query_opt(DELIVERY_INVOICED_SQL, &[&tenant, &company, &order_id])
         .await?
-        .get(0))
+        .ok_or(Error::Internal)?
+        .get(0);
+    Ok(found)
 }
 
 /// The invoice a Commerce redelivery should announce: the active source draft,
