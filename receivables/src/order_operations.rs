@@ -496,7 +496,7 @@ inventory::submit! {
                 Operation {
                     key: "finance.receivables.sales_order.invoice",
                     title: "Prepare an invoice from a sales order",
-                    summary: "Create a draft invoice from all lines of a confirmed sales order at the order price and currency, preserving the source order and quotation links. Refuses orders that already have deliveries (use finance.receivables.sales_delivery.invoice per delivery instead). Repeating returns the same invoice, even if discarded.",
+                    summary: "Create a draft invoice from all lines of a confirmed sales order at the order price and currency, preserving the source order and quotation links. Works before delivery, together with delivery in one plan, or when recorded deliveries have not been invoiced yet (settling those deliveries). Refuses only if a delivery already has an active invoice (use finance.receivables.sales_delivery.invoice per remaining delivery instead). Repeating returns the same invoice, even if discarded.",
                     keywords: &["prepare", "invoice", "draft", "sales", "order", "quote", "commerce"],
                     capability: MANAGE_DOCUMENTS,
                     input: order_invoice_input,
