@@ -374,7 +374,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/payroll.operations"
         Operation {
             key: "finance.payroll.claim.post",
             title: "Post a staff claim to the ledger",
-            summary: "Post an approved staff claim from People to the ledger and record its posting event.",
+            summary: "Post an approved staff claim from People to the ledger and record its posting event. If no expense account fits the claim's category, propose finance.ledger.account.create (code, name, type, group) in its own review, then save its mapping with finance.payroll.mapping.save and post.",
             keywords: &["payroll", "claim", "post", "journal"],
             capability: POST_POSTINGS,
             input: claim_post_input,
