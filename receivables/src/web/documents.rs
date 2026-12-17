@@ -2,6 +2,7 @@
 //! `customer.list` and `series.list`. Its New invoice and New credit note
 //! dialog is `documents/invoice_form.rs`; `documents/new_draft.rs` opens it.
 mod invoice_form;
+mod named_customer;
 mod new_draft;
 mod orders;
 mod readiness;
@@ -14,8 +15,8 @@ use super::{
     fx, render, Flash, Pages, INVOICES, RECEIPTS,
 };
 use crate::{
-    records::DocumentPageRow, Customer, Document, Series, TaxCode, MANAGE_DOCUMENTS, POST_PAYMENTS,
-    VIEW,
+    records::DocumentPageRow, Customer, Document, Series, TaxCode, MANAGE_CUSTOMERS,
+    MANAGE_DOCUMENTS, POST_PAYMENTS, VIEW,
 };
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::Owed;
@@ -135,6 +136,8 @@ pub(super) struct Documents {
     fiscal: bool,
     total: u64,
     can_add: bool,
+    /// Whether this person may add a customer from the invoice dialog.
+    can_add_customer: bool,
     can_receive: bool,
     can_write_off: bool,
     can_issue: bool,
@@ -202,6 +205,7 @@ impl Documents {
             fiscal: false,
             total: 0,
             can_add: false,
+            can_add_customer: false,
             can_receive: false,
             can_write_off: false,
             can_issue: false,
@@ -313,6 +317,7 @@ impl Documents {
             .ok()
             .and_then(|summary| serde_json::from_value(summary).ok());
         self.can_add = self.pages.allowed(db, scope, MANAGE_DOCUMENTS).await?;
+        self.can_add_customer = self.pages.allowed(db, scope, MANAGE_CUSTOMERS).await?;
         self.can_receive = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         self.can_write_off = self
             .pages
