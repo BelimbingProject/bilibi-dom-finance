@@ -70,6 +70,7 @@ mod bank_links;
 mod bookkeeping;
 mod books;
 pub mod columns;
+pub mod company_input;
 mod configuration;
 mod contra;
 mod contributions;

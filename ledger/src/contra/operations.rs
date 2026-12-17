@@ -95,7 +95,7 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let ledger = owner()?;
-            let company = req_id(input, "company_id").map_err(map_error)?;
+            let company = crate::company_input::ledger_target(scope, input).map_err(map_error)?;
             let out = match self {
                 Self::Context => {
                     let party = match (opt_text(input, "party_kind"), input["party_id"].as_i64()) {
@@ -183,7 +183,7 @@ impl Write {
         input: &Value,
     ) -> Result<Value> {
         let ledger = owner().map_err(|_| Error::Internal)?;
-        let company = req_id(input, "company_id")?;
+        let company = crate::company_input::ledger_target(scope, input)?;
         match self {
             Self::Post => {
                 let parsed = NewContra {
@@ -288,7 +288,7 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let ledger = owner()?;
-            let company = req_id(input, "company_id").map_err(map_error)?;
+            let company = crate::company_input::ledger_target(scope, input).map_err(map_error)?;
             join(tx, scope, company, POST_ENTRIES)
                 .await
                 .map_err(map_error)?;
@@ -347,7 +347,7 @@ fn context_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id"],
+        "required": [],
         "properties": {
             "company_id": id_prop(),
             "party_kind": {"type": "string", "enum": ["company", "person"]},
@@ -360,7 +360,7 @@ fn list_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id"],
+        "required": [],
         "properties": {
             "company_id": id_prop(),
             "party_kind": {"type": "string", "enum": ["company", "person"]},
@@ -376,7 +376,7 @@ fn get_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id", "contra_id"],
+        "required": ["contra_id"],
         "properties": {
             "company_id": id_prop(),
             "contra_id": id_prop(),
@@ -388,7 +388,7 @@ fn post_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id", "receivable_document_id", "payable_document_id", "contra_date", "amount"],
+        "required": ["receivable_document_id", "payable_document_id", "contra_date", "amount"],
         "properties": {
             "company_id": id_prop(),
             "party_kind": {"type": "string", "enum": ["company", "person"]},
@@ -407,7 +407,7 @@ fn reverse_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id", "contra_id", "reversal_date", "reason"],
+        "required": ["contra_id", "reversal_date", "reason"],
         "properties": {
             "company_id": id_prop(),
             "contra_id": id_prop(),

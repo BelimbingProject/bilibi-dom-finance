@@ -236,7 +236,7 @@ impl ReadHandler for Bridge {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company(input)?;
+            let company = company(scope, input)?;
             authorise(client, scope, company, VIEW).await?;
             let owner = crate::agent_operations::OWNER
                 .get()
@@ -246,7 +246,9 @@ impl ReadHandler for Bridge {
     }
 }
 fn input() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
+    let mut s = json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}});
+    bilibi_finance_ledger::company_input::optional(&mut s);
+    s
 }
 fn output() -> Value {
     json!({"type":"object"})

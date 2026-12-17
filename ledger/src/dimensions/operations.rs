@@ -235,7 +235,7 @@ impl Write {
         scope: &Scope,
         input: &Value,
     ) -> Result<Value> {
-        let company = id(input, "company_id")?;
+        let company = crate::company_input::ledger_target(scope, input)?;
         authorize_on(client, scope, company, MANAGE_DIMENSIONS).await?;
         let row = client
             .query_opt(
@@ -426,7 +426,7 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id").map_err(invalid)?;
+            let company = crate::company_input::ledger_target(scope, input).map_err(invalid)?;
             join(tx, scope, company, MANAGE_DIMENSIONS)
                 .await
                 .map_err(invalid)?;
@@ -524,7 +524,7 @@ impl ReadHandler for Read {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id").map_err(invalid)?;
+            let company = crate::company_input::ledger_target(scope, input).map_err(invalid)?;
             authorize_on(client, scope, company, VIEW)
                 .await
                 .map_err(invalid)?;

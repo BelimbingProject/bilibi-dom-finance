@@ -23,14 +23,12 @@ fn owner() -> Result<&'static Payables> {
 fn failure(e: PayablesError) -> bilibi_agent_api::Error {
     crate::agent_operations::error(e, "csv")
 }
-fn company(input: &Value) -> Result<i64> {
-    input["company_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| invalid("company_id", "must identify the current company"))
+fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| invalid("company_id", "must identify the current company"))
 }
 fn target() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required": [],"properties":{"company_id":{"type":"integer","minimum":1}}})
 }
 fn context_schema() -> Value {
     let mut value = target();
@@ -42,7 +40,7 @@ fn context_schema() -> Value {
     value
 }
 fn base_schema() -> Value {
-    json!({"type":"object","required":["company_id","source_reference","currency_code","csv","opening_account_classifications"],"properties":{"company_id":{"type":"integer","minimum":1},"source_reference":{"type":"string","maxLength":100},"currency_code":{"type":"string","maxLength":3},"csv":{"type":"string","maxLength":131072,"description":"UTF-8 CSV; obtain the exact required header from opening.context. Import the complete opening register, at most 500 rows."},"opening_account_classifications":{"type":"array","items":{"type":"object","required":["account_id","classification"],"properties":{"account_id":{"type":"integer","minimum":1},"classification":{"type":"string","enum":["receivables_control","payables_control","not_a_control"]}}},"description":"Classify every non-zero asset and liability returned by opening.context."},"override_reason":{"type":"string","maxLength":500}}})
+    json!({"type":"object","required": ["source_reference","currency_code","csv","opening_account_classifications"],"properties":{"company_id":{"type":"integer","minimum":1},"source_reference":{"type":"string","maxLength":100},"currency_code":{"type":"string","maxLength":3},"csv":{"type":"string","maxLength":131072,"description":"UTF-8 CSV; obtain the exact required header from opening.context. Import the complete opening register, at most 500 rows."},"opening_account_classifications":{"type":"array","items":{"type":"object","required":["account_id","classification"],"properties":{"account_id":{"type":"integer","minimum":1},"classification":{"type":"string","enum":["receivables_control","payables_control","not_a_control"]}}},"description":"Classify every non-zero asset and liability returned by opening.context."},"override_reason":{"type":"string","maxLength":500}}})
 }
 fn schema() -> Value {
     let mut value = base_schema();
@@ -117,7 +115,7 @@ impl ReadHandler for Context {
         Box::pin(async move {
             Ok(owner()
                 .map_err(failure)?
-                .opening_context(c, s, company(input).map_err(failure)?, input)
+                .opening_context(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?
                 .into())
@@ -138,12 +136,12 @@ impl WriteHandler for Import {
         Box::pin(async move {
             let resolved = owner()
                 .map_err(failure)?
-                .resolve_opening(c, s, company(input).map_err(failure)?, input)
+                .resolve_opening(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?;
             let prepared = owner()
                 .map_err(failure)?
-                .prepare_opening(c, s, company(input).map_err(failure)?, &resolved)
+                .prepare_opening(c, s, company(s, input).map_err(failure)?, &resolved)
                 .await
                 .map_err(failure)?;
             fence(c, &json!({"input":input,"review":prepared.review}), false).await?;
@@ -158,7 +156,7 @@ impl WriteHandler for Import {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let resolved = owner
                 .resolve_opening(tx.sql(), s, company, input)
                 .await
@@ -195,7 +193,7 @@ impl WriteHandler for Stage {
         Box::pin(async move {
             let prepared = owner()
                 .map_err(failure)?
-                .prepare_opening_stage(c, s, company(input).map_err(failure)?, input)
+                .prepare_opening_stage(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?;
             fence(c, &json!({"input":input,"review":prepared}), false).await?;
@@ -210,7 +208,7 @@ impl WriteHandler for Stage {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let prepared = owner
                 .prepare_opening_stage(tx.sql(), s, company, input)
                 .await
@@ -245,7 +243,7 @@ impl WriteHandler for Credit {
         Box::pin(async move {
             let prepared = owner()
                 .map_err(failure)?
-                .prepare_credit(c, s, company(input).map_err(failure)?, self.0, input)
+                .prepare_credit(c, s, company(s, input).map_err(failure)?, self.0, input)
                 .await
                 .map_err(failure)?;
             fence(c, &json!({"input":input,"review":prepared.review}), false).await?;
@@ -260,7 +258,7 @@ impl WriteHandler for Credit {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let prepared = owner
                 .prepare_credit(tx.sql(), s, company, self.0, input)
                 .await
@@ -280,7 +278,7 @@ impl WriteHandler for Credit {
     }
 }
 fn credit_schema(action: &str) -> Value {
-    let mut required = vec!["company_id", "effective_date", "reference"];
+    let mut required = vec!["effective_date", "reference"];
     if action == "reverse" {
         required.push("settlement_id");
     } else {
@@ -325,7 +323,7 @@ impl ReadHandler for CreditContext {
         Box::pin(async move {
             Ok(owner()
                 .map_err(failure)?
-                .credit_context(c, s, company(input).map_err(failure)?, input)
+                .credit_context(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?
                 .into())
@@ -333,7 +331,7 @@ impl ReadHandler for CreditContext {
     }
 }
 inventory::submit! {Contribution::new(DEFINITIONS,"finance/payables.credit-context",Provenance{module:MODULE,source:file!(),line:line!()},&Definitions{operations:&[
- Operation{key:"finance.payables.credit.context",title:"Read credit settlement choices",summary:"Read eligible same-party targets and cash accounts. Search document references and page with next_after_id.",keywords:&["credit"],capability:VIEW,input:||{let mut schema=credit_schema("apply");schema["required"]=json!(["company_id","credit_document_id"]);schema["properties"]["search"]=json!({"type":"string","maxLength":100});schema["properties"]["after_id"]=json!({"type":"integer","minimum":0});schema},output,handler:Handler::Read(&CreditContext),channels:Channels::Every,step_up:&[]}
+ Operation{key:"finance.payables.credit.context",title:"Read credit settlement choices",summary:"Read eligible same-party targets and cash accounts. Search document references and page with next_after_id.",keywords:&["credit"],capability:VIEW,input:||{let mut schema=credit_schema("apply");schema["required"]=json!(["credit_document_id"]);schema["properties"]["search"]=json!({"type":"string","maxLength":100});schema["properties"]["after_id"]=json!({"type":"integer","minimum":0});schema},output,handler:Handler::Read(&CreditContext),channels:Channels::Every,step_up:&[]}
 ],guides:&[]})}
 
 struct ControlTieOut;
@@ -370,7 +368,7 @@ impl ReadHandler for ControlTieOut {
                 .tie_out_control_accounts_on(
                     c.transaction().ok_or(bilibi_database::Error::Internal)?,
                     s,
-                    company(input).map_err(failure)?,
+                    company(s, input).map_err(failure)?,
                     date,
                     &pins,
                 )
@@ -384,7 +382,7 @@ impl ReadHandler for ControlTieOut {
 }
 fn tie_out_schema() -> Value {
     let mut s = target();
-    s["required"] = json!(["company_id", "as_of"]);
+    s["required"] = json!(["as_of"]);
     s["properties"]["as_of"] = json!({"type":"string","format":"date"});
     for key in [
         "through_entry_number",

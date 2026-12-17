@@ -30,11 +30,10 @@ fn owner() -> bilibi_agent_api::Result<&'static Reports> {
     Ok(OWNER.get().ok_or(Error::Internal)?)
 }
 
-fn company_id(input: &Value) -> bilibi_agent_api::Result<OrganisationId> {
-    input["company_id"]
-        .as_i64()
-        .and_then(|id| OrganisationId::new(id).ok())
-        .ok_or_else(|| bilibi_agent_api::invalid("company_id", "Choose a company."))
+fn company_id(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<OrganisationId> {
+    let id = bilibi_finance_ledger::company_input::target(scope, input)?;
+    OrganisationId::new(id)
+        .map_err(|_| bilibi_agent_api::invalid("company_id", "Choose a company."))
 }
 
 async fn rows(
@@ -154,7 +153,7 @@ impl ReadHandler for RatiosRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(client, scope, company.get(), VIEW).await?;
             Ok(json!({
                 "ratios": rows(client, scope, company).await?,
@@ -178,7 +177,7 @@ impl WriteHandler for RatiosSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(client, scope, company.get(), MANAGE_ACCOUNTS)
                 .await?;
             let before = rows(client, scope, company).await?;
@@ -194,7 +193,7 @@ impl WriteHandler for RatiosSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(tx.sql(), scope, company.get(), MANAGE_ACCOUNTS)
                 .await?;
             lock_company(tx, scope, company).await?;
@@ -227,7 +226,7 @@ impl WriteHandler for ShareCountsSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(client, scope, company.get(), MANAGE_ACCOUNTS)
                 .await?;
             let before = counts(client, scope, company).await?;
@@ -242,7 +241,7 @@ impl WriteHandler for ShareCountsSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(tx.sql(), scope, company.get(), MANAGE_ACCOUNTS)
                 .await?;
             lock_company(tx, scope, company).await?;
@@ -263,11 +262,13 @@ impl WriteHandler for ShareCountsSave {
 }
 
 fn company_schema() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
+    let mut s = json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}});
+    bilibi_finance_ledger::company_input::optional(&mut s);
+    s
 }
 fn ratios_schema() -> Value {
     let mut schema = company_schema();
-    schema["required"] = json!(["company_id", "ratios"]);
+    schema["required"] = json!(["ratios"]);
     schema["properties"]["ratios"] = json!({"type":"array","items":{"type":"object","required":["name","report","format","numerator","denominator"],"properties":{
         "name":{"type":"string","maxLength":100},
         "report":{"type":"string","enum":["profit_and_loss","balance_sheet"]},
@@ -278,7 +279,7 @@ fn ratios_schema() -> Value {
 }
 fn shares_schema() -> Value {
     let mut schema = company_schema();
-    schema["required"] = json!(["company_id", "share_counts"]);
+    schema["required"] = json!(["share_counts"]);
     schema["properties"]["share_counts"] = json!({"type":"array","items":{"type":"object","required":["from","shares"],"properties":{
         "from":{"type":"string","format":"date"},
         "shares":{"type":"string","maxLength":30}}}});

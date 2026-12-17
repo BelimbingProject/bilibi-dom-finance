@@ -61,11 +61,8 @@ pub(crate) async fn authorise(
     bilibi_company::authorize_work_target(client, scope, company.get(), cap).await?;
     Ok(())
 }
-pub(crate) fn company(input: &Value) -> bilibi_agent_api::Result<i64> {
-    input["company_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| bilibi_agent_api::invalid("company_id", "Choose a company."))
+pub(crate) fn company(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
 }
 fn date(input: &Value, field: &str) -> bilibi_agent_api::Result<Date> {
     required(input, field, 10)?
@@ -79,7 +76,7 @@ async fn review(
     scope: &Scope,
     input: &Value,
 ) -> bilibi_agent_api::Result<Value> {
-    let company = company(input)?;
+    let company = company(scope, input)?;
     let kind = kind(input)?;
     authorise(client, scope, company, MANAGE).await?;
     authorise(client, scope, company, capability(kind, true)).await?;
@@ -374,7 +371,7 @@ impl ReadHandler for List {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company(input)?;
+            let company = company(scope, input)?;
             let kind = kind(input)?;
             authorise(client, scope, company, VIEW).await?;
             authorise(client, scope, company, capability(kind, false)).await?;
@@ -399,7 +396,9 @@ impl ReadHandler for List {
     }
 }
 fn read_schema() -> Value {
-    json!({"type":"object","required":["company_id","kind"],"properties":{"company_id":{"type":"integer","minimum":1},"kind":{"type":"string","enum":["comparative","movement","sst","payroll"]},"after":{"type":"integer","minimum":0},"id":{"type":"integer","minimum":1}}})
+    let mut s = json!({"type":"object","required":["company_id","kind"],"properties":{"company_id":{"type":"integer","minimum":1},"kind":{"type":"string","enum":["comparative","movement","sst","payroll"]},"after":{"type":"integer","minimum":0},"id":{"type":"integer","minimum":1}}});
+    bilibi_finance_ledger::company_input::optional(&mut s);
+    s
 }
 fn write_schema() -> Value {
     let mut schema = read_schema();
@@ -412,7 +411,6 @@ fn write_schema() -> Value {
         .expect("schema object")
         .remove("id");
     schema["required"] = json!([
-        "company_id",
         "kind",
         "source_reference",
         "source_system",

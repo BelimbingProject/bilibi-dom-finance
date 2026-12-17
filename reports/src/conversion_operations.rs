@@ -55,6 +55,9 @@ fn id(input: &Value, key: &str) -> bilibi_agent_api::Result<i64> {
         .filter(|n| *n > 0)
         .ok_or_else(|| bilibi_agent_api::invalid(key, "Choose a record."))
 }
+fn company(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+}
 fn pins(input: &Value) -> bilibi_agent_api::Result<crate::ConversionPins> {
     if input["pins"].is_null() {
         Ok(Default::default())
@@ -144,7 +147,7 @@ impl ReadHandler for Preview {
                 .conversion_on(
                     client.transaction().ok_or(Error::Internal)?,
                     s,
-                    id(input, "company_id")?,
+                    company(s, input)?,
                     day(input)?,
                     &pins(input)?,
                 )
@@ -169,7 +172,7 @@ impl ReadHandler for Issued {
             let o = owner()?;
             let c = client.sql_client().await?;
             Ok(
-                o.conversion_issued_on(c, s, id(input, "company_id")?, id(input, "report_id")?)
+                o.conversion_issued_on(c, s, company(s, input)?, id(input, "report_id")?)
                     .await
                     .map_err(refusal)?
                     .into(),
@@ -191,7 +194,7 @@ impl ReadHandler for List {
         Box::pin(async move {
             let o = owner()?;
             let c = client.sql_client().await?;
-            let company = id(input, "company_id")?;
+            let company = company(s, input)?;
             o.conversion_access(c, s, company, VIEW)
                 .await
                 .map_err(refusal)?;
@@ -215,7 +218,7 @@ async fn issue_review(
     s: &Scope,
     input: &Value,
 ) -> bilibi_agent_api::Result<Value> {
-    let company = id(input, "company_id")?;
+    let company = company(s, input)?;
     writable(c, s, company, ISSUE).await?;
     let mut report = owner()?
         .conversion_on(c, s, company, day(input)?, &pins(input)?)
@@ -280,7 +283,7 @@ impl WriteHandler for Issue {
             let v = issue_review(tx.sql(), s, input).await?;
             fence(tx.sql(), &v, true).await?;
             Ok(owner()?
-                .issue_conversion_on(tx, s, id(input, "company_id")?, v)
+                .issue_conversion_on(tx, s, company(s, input)?, v)
                 .await
                 .map_err(refusal)?
                 .into())
@@ -293,7 +296,7 @@ async fn sign_review(
     s: &Scope,
     input: &Value,
 ) -> bilibi_agent_api::Result<Value> {
-    let company = id(input, "company_id")?;
+    let company = company(s, input)?;
     writable(c, s, company, SIGN_OFF).await?;
     let record = owner()?
         .conversion_issued_on(c, s, company, id(input, "report_id")?)
@@ -340,7 +343,7 @@ impl WriteHandler for Sign {
         Box::pin(async move {
             let v = sign_review(tx.sql(), s, input).await?;
             fence(tx.sql(), &v, true).await?;
-            let company = id(input, "company_id")?;
+            let company = company(s, input)?;
             let reference = text(input, "reviewer_reference", 2000)?;
             let note = text(input, "note", 8000)?;
             let attestation = v["attestation"].as_str().ok_or(Error::Internal)?.to_owned();
@@ -363,18 +366,20 @@ impl WriteHandler for Sign {
     }
 }
 fn schema() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1},"after":{"type":"integer","minimum":0}}})
+    let mut s = json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1},"after":{"type":"integer","minimum":0}}});
+    bilibi_finance_ledger::company_input::optional(&mut s);
+    s
 }
 fn dated() -> Value {
     let mut s = schema();
-    s["required"] = json!(["company_id", "as_of"]);
+    s["required"] = json!(["as_of"]);
     s["properties"]["as_of"] = json!({"type":"string","format":"date"});
     s["properties"]["pins"] = json!({"type":"object","required":["through_entry_number","receivables_opening_batch_id","receivables_settlement_number","payables_opening_batch_id","payables_settlement_number"],"properties":{"through_entry_number":{"type":"integer","minimum":0},"receivables_opening_batch_id":{"type":"integer","minimum":0},"receivables_settlement_number":{"type":"integer","minimum":0},"payables_opening_batch_id":{"type":"integer","minimum":0},"payables_settlement_number":{"type":"integer","minimum":0}}});
     s
 }
 fn record() -> Value {
     let mut s = schema();
-    s["required"] = json!(["company_id", "report_id"]);
+    s["required"] = json!(["report_id"]);
     s["properties"]["report_id"] = json!({"type":"integer","minimum":1});
     s
 }

@@ -15,6 +15,7 @@ use bilibi_agent_api::{
     ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
+use bilibi_tenancy::Scope;
 use data_encoding::BASE64;
 use jiff::civil::Date;
 use serde_json::{json, Value};
@@ -48,6 +49,10 @@ fn failure_in(e: PayablesError, array: &str) -> bilibi_agent_api::Error {
     }
 }
 
+fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| PayablesError::InvalidOption)
+}
 fn id_field(v: &Value, field: &'static str) -> Result<i64> {
     v[field]
         .as_i64()
@@ -204,7 +209,7 @@ impl ReadHandler for FormatsRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             crate::agent_operations::authorize_on(c, s, company, VIEW)
                 .await
                 .map_err(failure)?;
@@ -226,7 +231,7 @@ impl ReadHandler for CandidatesRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let paid_from = opt_id(input, "paid_from_account_id").map_err(failure)?;
             let candidates = owner()
                 .map_err(failure)?
@@ -262,7 +267,7 @@ impl ReadHandler for GetRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let batch_id = id_field(input, "batch_id").map_err(failure)?;
             let batch = owner()
                 .map_err(failure)?
@@ -305,7 +310,7 @@ impl ReadHandler for ListRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let page_size = input
                 .get("page_size")
                 .and_then(Value::as_i64)
@@ -353,7 +358,7 @@ impl ReadHandler for PageRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let query = PaymentBatchPageQuery {
                 status: opt_text(input, "status"),
                 format_key: opt_text(input, "format_key"),
@@ -392,7 +397,7 @@ impl WriteHandler for CreateWrite {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             crate::agent_operations::authorize_on(c, s, company, POST_PAYMENTS)
                 .await
                 .map_err(failure)?;
@@ -420,7 +425,7 @@ impl WriteHandler for CreateWrite {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let owner = owner().map_err(failure)?;
             let (parsed, arr) = parse_new_batch(tx.sql(), s, company, input)
                 .await
@@ -473,7 +478,7 @@ impl WriteHandler for ExportWrite {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let batch_id = id_field(input, "batch_id").map_err(failure)?;
             let preview = owner()
                 .map_err(failure)?
@@ -493,7 +498,7 @@ impl WriteHandler for ExportWrite {
         _authority: &'a dyn bilibi_agent_api::plans::PlanAuthority,
     ) -> PrepareFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let batch_id = id_field(input, "batch_id").map_err(failure)?;
             let staged = owner()
                 .map_err(failure)?
@@ -519,7 +524,7 @@ impl WriteHandler for ExportWrite {
         prepared: Option<&'a Value>,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let batch_id = id_field(input, "batch_id").map_err(failure)?;
             let staged: StagedArtifact = prepared
                 .cloned()
@@ -564,7 +569,7 @@ impl WriteHandler for ConfirmWrite {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let batch_id = id_field(input, "batch_id").map_err(failure)?;
             let parsed = parse_confirmation_input(input).map_err(failure)?;
             let preview = owner()
@@ -590,7 +595,7 @@ impl WriteHandler for ConfirmWrite {
         _authority: &'a dyn bilibi_agent_api::plans::PlanAuthority,
     ) -> PrepareFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let batch_id = id_field(input, "batch_id").map_err(failure)?;
             let parsed = parse_confirmation_input(input).map_err(failure)?;
             let staged = owner()
@@ -617,7 +622,7 @@ impl WriteHandler for ConfirmWrite {
         prepared: Option<&'a Value>,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let batch_id = id_field(input, "batch_id").map_err(failure)?;
             let parsed = parse_confirmation_input(input).map_err(failure)?;
             let staged: Option<StagedArtifact> = prepared
@@ -659,7 +664,7 @@ impl WriteHandler for CancelWrite {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let batch_id = id_field(input, "batch_id").map_err(failure)?;
             crate::agent_operations::authorize_on(c, s, company, POST_PAYMENTS)
                 .await
@@ -689,7 +694,7 @@ impl WriteHandler for CancelWrite {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id_field(input, "company_id").map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let batch_id = id_field(input, "batch_id").map_err(failure)?;
             let reason = text_req(input, "reason").map_err(failure)?;
             let owner = owner().map_err(failure)?;
@@ -721,28 +726,28 @@ impl WriteHandler for CancelWrite {
 }
 
 fn company_schema() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required": [],"properties":{"company_id":{"type":"integer","minimum":1}}})
 }
 fn candidates_schema() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1},"paid_from_account_id":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required": [],"properties":{"company_id":{"type":"integer","minimum":1},"paid_from_account_id":{"type":"integer","minimum":1}}})
 }
 fn batch_target_schema() -> Value {
-    json!({"type":"object","required":["company_id","batch_id"],"properties":{"company_id":{"type":"integer","minimum":1},"batch_id":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required": ["batch_id"],"properties":{"company_id":{"type":"integer","minimum":1},"batch_id":{"type":"integer","minimum":1}}})
 }
 fn list_schema() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1},"status":{"type":"string","enum":["draft","exported","confirmed","cancelled"]},"format_key":{"type":"string","maxLength":64},"after_id":{"type":"integer","minimum":0},"page_size":{"type":"integer","minimum":1,"maximum":100},"newest_first":{"type":"boolean"}}})
+    json!({"type":"object","required": [],"properties":{"company_id":{"type":"integer","minimum":1},"status":{"type":"string","enum":["draft","exported","confirmed","cancelled"]},"format_key":{"type":"string","maxLength":64},"after_id":{"type":"integer","minimum":0},"page_size":{"type":"integer","minimum":1,"maximum":100},"newest_first":{"type":"boolean"}}})
 }
 fn page_schema() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1},"status":{"type":"string","enum":["draft","exported","confirmed","cancelled"]},"format_key":{"type":"string","maxLength":64},"search":{"type":"string","maxLength":255},"page":{"type":"integer","minimum":1},"page_size":{"type":"integer","enum":[25,50,100]}}})
+    json!({"type":"object","required": [],"properties":{"company_id":{"type":"integer","minimum":1},"status":{"type":"string","enum":["draft","exported","confirmed","cancelled"]},"format_key":{"type":"string","maxLength":64},"search":{"type":"string","maxLength":255},"page":{"type":"integer","minimum":1},"page_size":{"type":"integer","enum":[25,50,100]}}})
 }
 fn create_schema() -> Value {
-    json!({"type":"object","required":["company_id","payment_date","paid_from_account_id","format_key"],"properties":{"company_id":{"type":"integer","minimum":1},"payment_date":{"type":"string","format":"date"},"paid_from_account_id":{"type":"integer","minimum":1},"format_key":{"type":"string","maxLength":64},"payment_ids":{"type":"array","items":{"type":"integer","minimum":1}},"request_ids":{"type":"array","items":{"type":"integer","minimum":1}},"reference":{"type":"string","maxLength":100,"nullable":true},"description":{"type":"string","maxLength":500,"nullable":true}}})
+    json!({"type":"object","required": ["payment_date","paid_from_account_id","format_key"],"properties":{"company_id":{"type":"integer","minimum":1},"payment_date":{"type":"string","format":"date"},"paid_from_account_id":{"type":"integer","minimum":1},"format_key":{"type":"string","maxLength":64},"payment_ids":{"type":"array","items":{"type":"integer","minimum":1}},"request_ids":{"type":"array","items":{"type":"integer","minimum":1}},"reference":{"type":"string","maxLength":100,"nullable":true},"description":{"type":"string","maxLength":500,"nullable":true}}})
 }
 fn confirm_schema() -> Value {
-    json!({"type":"object","required":["company_id","batch_id","file_name"],"properties":{"company_id":{"type":"integer","minimum":1},"batch_id":{"type":"integer","minimum":1},"file_name":{"type":"string","maxLength":255},"content":{"type":"string","maxLength":524288},"content_base64":{"type":"string","maxLength":699056},"content_type":{"type":"string","maxLength":128,"nullable":true}}})
+    json!({"type":"object","required": ["batch_id","file_name"],"properties":{"company_id":{"type":"integer","minimum":1},"batch_id":{"type":"integer","minimum":1},"file_name":{"type":"string","maxLength":255},"content":{"type":"string","maxLength":524288},"content_base64":{"type":"string","maxLength":699056},"content_type":{"type":"string","maxLength":128,"nullable":true}}})
 }
 fn cancel_schema() -> Value {
-    json!({"type":"object","required":["company_id","batch_id","reason"],"properties":{"company_id":{"type":"integer","minimum":1},"batch_id":{"type":"integer","minimum":1},"reason":{"type":"string","maxLength":500}}})
+    json!({"type":"object","required": ["batch_id","reason"],"properties":{"company_id":{"type":"integer","minimum":1},"batch_id":{"type":"integer","minimum":1},"reason":{"type":"string","maxLength":500}}})
 }
 fn output_schema() -> Value {
     json!({"type":"object"})

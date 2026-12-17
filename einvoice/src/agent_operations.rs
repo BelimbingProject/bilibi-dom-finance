@@ -47,6 +47,10 @@ pub(super) fn id(input: &Value, key: &str) -> Result<i64> {
         .filter(|v| *v > 0)
         .ok_or(EinvoiceError::InvalidOption)
 }
+pub(super) fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| EinvoiceError::InvalidOption)
+}
 
 fn draft(input: &Value) -> Result<Draft> {
     let mut body = input.clone();
@@ -144,7 +148,7 @@ impl Einvoice {
         scope: &Scope,
         input: &Value,
     ) -> Result<PreparedIssue> {
-        let company = id(input, "company_id")?;
+        let company = company(scope, input)?;
         let target = self
             .operation_company(client, scope, company, ISSUE)
             .await?;
@@ -244,7 +248,7 @@ impl WriteHandler for Issue {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let prepared = owner()?
                 .operation_issue(client, scope, input)
                 .await
@@ -269,7 +273,7 @@ impl WriteHandler for Issue {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             authorize(tx.sql(), scope, company, ISSUE)
                 .await
                 .map_err(failure)?;
@@ -349,7 +353,7 @@ impl WriteHandler for Submit {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let document = id(input, "document_id").map_err(failure)?;
             let target = service
                 .operation_company(client, scope, company, SUBMIT)
@@ -381,7 +385,7 @@ impl WriteHandler for Submit {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let document = id(input, "document_id").map_err(failure)?;
             authorize(tx.sql(), scope, company, SUBMIT)
                 .await
@@ -459,7 +463,7 @@ impl WriteHandler for StageSettlementNotes {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let target = service
                 .operation_company(client, scope, company, ISSUE)
                 .await
@@ -492,7 +496,7 @@ impl WriteHandler for StageSettlementNotes {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             authorize(tx.sql(), scope, company, ISSUE)
                 .await
                 .map_err(failure)?;
@@ -554,7 +558,7 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let result = match self {
                 Self::PrefillParty => {
                     service
@@ -649,6 +653,13 @@ pub(super) fn string(max: usize) -> Value {
     json!({"type":"string","maxLength":max})
 }
 pub(super) fn object(required: &[&str], properties: Value) -> Value {
+    // A company-scoped operation defaults company_id to the connection's work
+    // company, so a schema never requires it; the property stays documented.
+    let required: Vec<_> = required
+        .iter()
+        .copied()
+        .filter(|field| *field != "company_id")
+        .collect();
     json!({"type":"object","required":required,"properties":properties})
 }
 fn party() -> Value {

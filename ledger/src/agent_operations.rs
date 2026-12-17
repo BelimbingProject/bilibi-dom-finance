@@ -294,7 +294,7 @@ impl Write {
         input: &Value,
         tx: Option<&MutationTransaction<'_>>,
     ) -> Result<Value> {
-        let company = id(input, "company_id")?;
+        let company = crate::company_input::ledger_target(scope, input)?;
         authorize_on(client, scope, company, self.capability()).await?;
         if matches!(self, Self::CloseYear | Self::ReopenYear) {
             authorize_on(client, scope, company, POST_ENTRIES).await?;
@@ -969,7 +969,7 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id").map_err(invalid)?;
+            let company = crate::company_input::ledger_target(scope, input).map_err(invalid)?;
             join(tx, scope, company, self.capability())
                 .await
                 .map_err(invalid)?;
@@ -1291,7 +1291,7 @@ impl ReadHandler for Read {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id").map_err(invalid)?;
+            let company = crate::company_input::ledger_target(scope, input).map_err(invalid)?;
             authorize_on(client, scope, company, VIEW)
                 .await
                 .map_err(invalid)?;

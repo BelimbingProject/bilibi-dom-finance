@@ -16,11 +16,9 @@ fn failure(e: PayablesError) -> bilibi_agent_api::Error {
     error(e, "lines")
 }
 
-fn company(input: &Value) -> Result<i64> {
-    input["company_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| invalid("company_id", "must identify the current company"))
+fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| invalid("company_id", "must identify the current company"))
 }
 
 fn document_id(input: &Value) -> Result<i64> {
@@ -44,7 +42,7 @@ fn approval_of(input: &Value) -> Result<MatchApproval> {
 fn schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "document_id", "held_event_id", "reason"],
+        "required": ["document_id", "held_event_id", "reason"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "document_id": {"type": "integer", "minimum": 1},
@@ -84,7 +82,7 @@ impl WriteHandler for Approve {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let id = document_id(input).map_err(failure)?;
             let approval = approval_of(input).map_err(failure)?;
             let can_read = can_read(c, s, company).await?;
@@ -114,7 +112,7 @@ impl WriteHandler for Approve {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let id = document_id(input).map_err(failure)?;
             let approval = approval_of(input).map_err(failure)?;
             // Recheck the live capability before the fence, so a caller who

@@ -1,6 +1,6 @@
 # Bills, supplier credits and payments
 
-Read the book and accounts through `finance.ledger` before configuring payables. Supply an explicit company ID on every operation. The authenticated person, tenant and impersonator are never inputs. Use decimal strings in the book's minor units, not JSON numbers; rates and quantities too.
+Read the book and accounts through `finance.ledger` before configuring payables. company_id is optional: omitted, it is your work company. The person, tenant and impersonator are never inputs. Use decimal strings in the book's minor units, not JSON numbers; rates and quantities too.
 
 Before every write, run the shared dry check, show the review and get consent before commit. Consent is not accounting approval: document and payment approval still need their own capability and separation of duties. An override reason does not bypass same-person refusal while separation is required.
 

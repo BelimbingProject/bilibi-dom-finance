@@ -1,4 +1,4 @@
-Use an explicit company_id on every operation. A contra settlement offsets an open customer invoice in Receivables against an open supplier bill in Payables for the same Core party (company or person) and currency in one audited ledger transaction.
+company_id is optional: omit it to act in your active work company, or pass one you can work in. A contra settlement offsets an open customer invoice in Receivables against an open supplier bill in Payables for the same Core party (company or person) and currency in one audited ledger transaction.
 
 Read finance.ledger.contra.context first to list Core parties with both open invoices and open bills, or pass party_kind and party_id to inspect one party's eligible open documents and available balances. Use finance.ledger.contra.list (optionally filtered by party_kind/party_id or status all, posted, reversed) and finance.ledger.contra.get to read recorded contras.
 

@@ -5,6 +5,7 @@ use bilibi_agent_api::{
     WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
+use bilibi_finance_ledger::company_input;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
@@ -127,6 +128,7 @@ impl ReadHandler for SetupRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let input = &company_input::resolved(scope, input)?;
             let company = input["company_id"]
                 .as_i64()
                 .and_then(|id| OrganisationId::new(id).ok())
@@ -155,6 +157,7 @@ impl ReadHandler for HomeRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let input = &company_input::resolved(scope, input)?;
             let company = input["company_id"]
                 .as_i64()
                 .and_then(|id| OrganisationId::new(id).ok())
@@ -221,7 +224,10 @@ impl ReadHandler for Layout {
         scope: &'a Scope,
         input: &'a Value,
     ) -> OperationFuture<'a> {
-        Box::pin(async move { Ok(json!({"sections":read(client,scope,input,VIEW).await?}).into()) })
+        Box::pin(async move {
+            let input = &company_input::resolved(scope, input)?;
+            Ok(json!({"sections":read(client,scope,input,VIEW).await?}).into())
+        })
     }
 }
 impl WriteHandler for Layout {
@@ -235,6 +241,7 @@ impl WriteHandler for Layout {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let input = &company_input::resolved(scope, input)?;
             let value = review(client, scope, input).await?;
             fence(client, &value, false).await?;
             Ok(value.into())
@@ -247,6 +254,7 @@ impl WriteHandler for Layout {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
+            let input = &company_input::resolved(scope, input)?;
             let value = review(tx.sql(), scope, input).await?;
             fence(tx.sql(), &value, true).await?;
             let company = OrganisationId::new(input["company_id"].as_i64().ok_or(Error::Invalid)?)
@@ -268,18 +276,20 @@ impl WriteHandler for Layout {
     }
 }
 fn get_schema() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
+    let mut s = json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}});
+    company_input::optional(&mut s);
+    s
 }
 fn home_schema() -> Value {
     let mut s = get_schema();
-    s["required"] = json!(["company_id", "as_of", "timezone"]);
+    s["required"] = json!(["as_of", "timezone"]);
     s["properties"]["as_of"] = json!({"type":"string","format":"date"});
     s["properties"]["timezone"] = json!({"type":"string","maxLength":100});
     s
 }
 fn set_schema() -> Value {
     let mut s = get_schema();
-    s["required"] = json!(["company_id", "sections"]);
+    s["required"] = json!(["sections"]);
     s["properties"]["sections"] = json!({"type":"array","items":{"type":"object","required":["report","name","accounts"],"properties":{"report":{"type":"string","enum":["profit_and_loss","balance_sheet","cash_position"]},"name":{"type":"string","maxLength":100},"accounts":{"type":"array","items":{"type":"string","maxLength":50}}}}});
     s
 }

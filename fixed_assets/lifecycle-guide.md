@@ -6,7 +6,7 @@ For example, an opening asset with cost 1,200, source accumulation 300 and nine 
 
 ## Prepare and continue a register
 
-1. Read `finance.ledger.book.get` and `finance.ledger.account.list` for the explicit `company_id`.
+1. Read `finance.ledger.book.get` and `finance.ledger.account.list` for your active work company, or the `company_id` you pass.
 2. Read `finance.fixed_assets.category.list`. Use `category.save` to create a category or append a complete revision. Choose active accounts that accept postings: asset accounts for cost and accumulation, expense accounts for depreciation and losses, and an income account for gains. Cost and accumulation must differ. Every revision needs a reason. Existing assets retain their saved revision.
 3. For opening assets, read `opening.context` and use `opening.import` with its CSV header. Import the complete source register against approved opening balances. See the opening guide for independent approval and exact reconciliation.
 4. For a later acquisition, use `asset.acquire` with a live posted entry or supplier bill and its complete debit line. It retains the source's owner and creates no acquisition posting. Opening aggregate debits are refused here. Omit `dimensions` to keep the purchase line's tags. A partial list replaces only the dimensions it names and keeps the purchase line's other values.
@@ -25,7 +25,7 @@ Every write requires a reviewed plan. Review each dependent step after its prere
 
 Save the `as_of` date, any source or status filters, and all four boundaries returned by `register.get`: `through_entry_number`, `through_asset_number`, `through_event_number` and `through_category_revision_id`. Supply them together to reproduce the selected rows and whole-register reconciliation after later activity, including backdated corrections. Show every difference; never net accounts or companies together.
 
-All actions name `company_id` and recheck access and company status. Writes retain period controls, source ownership and row audits. Amounts finer than the book permits are refused without rounding.
+All actions take `company_id` (omitted: your active work company) and recheck access and company status. Writes retain period controls, source ownership and row audits. Amounts finer than the book permits are refused without rounding.
 
 ## Where to go next
 

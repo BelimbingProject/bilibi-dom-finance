@@ -1,6 +1,6 @@
 # Payment batches and bank confirmation files
 
-Group approved, unreversed supplier payments paid from the same bank or cash account into one batch run (`finance.payables.payment_batch.*`). Reads require `finance.payables.view`; writes require `finance.payables.payments.post`. Always supply an explicit `company_id` and run the shared dry check before committing.
+Group approved, unreversed supplier payments paid from the same bank or cash account into one batch run (`finance.payables.payment_batch.*`). Reads require `finance.payables.view`; writes require `finance.payables.payments.post`. `company_id` is optional (omitted: your active work company); run the shared dry check before committing.
 
 1. Read installed payment file formats with `payment_batch.formats` (returns `formats`, including the built-in `generic_csv` Standard CSV format and any extension-supplied formats), and configure optional paying bank details per ledger account with `bank_account.put` (requires `finance.payables.settings.manage`) / `bank_account.list` (`bank_account_number`, `bank_code`, `payer_id`).
 2. Read eligible payments with `payment_batch.candidates` (optional `paid_from_account_id`; returns `candidates` and `last_paid_from_account_id`). Only approved, unreversed supplier payments not already in an active or bank-accepted batch are eligible.

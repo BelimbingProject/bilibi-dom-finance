@@ -50,7 +50,7 @@ fn schema(required: &[&str], properties: Value) -> Value {
         .as_object_mut()
         .expect("object")
         .extend(properties.as_object().expect("object").clone());
-    let mut fields = vec!["company_id"];
+    let mut fields: Vec<&str> = Vec::new();
     fields.extend(required);
     json!({"type":"object","required":fields,"properties":props})
 }
@@ -115,7 +115,7 @@ fn reverse_run_schema() -> Value {
     let p = s["properties"].as_object_mut().expect("object");
     p.remove("asset_id");
     p.insert("run_id".into(), json!({"type":"integer","minimum":1}));
-    s["required"] = json!(["company_id", "run_id", "effective_date", "reason"]);
+    s["required"] = json!(["run_id", "effective_date", "reason"]);
     s
 }
 fn disposal_schema() -> Value {
@@ -175,7 +175,7 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let result = match self {
                 Self::Categories => {
                     json!({"records":owner.list_categories_on(c,s,company).await.map_err(failure)?})
@@ -441,7 +441,7 @@ impl WriteHandler for Write {
                     owner().map_err(failure)?,
                     c,
                     s,
-                    company(input).map_err(failure)?,
+                    company(s, input).map_err(failure)?,
                     input,
                 )
                 .await
@@ -463,7 +463,7 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let o = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             o.lifecycle_writable(tx, s, company, self.cap())
                 .await
                 .map_err(failure)?;

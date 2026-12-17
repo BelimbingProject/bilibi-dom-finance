@@ -16,11 +16,8 @@ use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
-fn company_id(input: &Value) -> Result<i64> {
-    input["company_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or(LedgerError::InvalidOption)
+fn company_id(scope: &Scope, input: &Value) -> Result<i64> {
+    crate::company_input::ledger_target(scope, input)
 }
 
 fn reason(input: &Value) -> Option<&str> {
@@ -50,7 +47,7 @@ fn output() -> Value {
 fn controlled_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "controlled"],
+        "required": ["controlled"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "controlled": {"type": "boolean", "description": "True turns controlled bookkeeping on. False turns it off and records an override."},
@@ -62,7 +59,7 @@ fn controlled_schema() -> Value {
 fn separation_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "required"],
+        "required": ["required"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "required": {"type": "boolean", "description": "True requires someone else to approve. False allows same-person approvals and lists them."},
@@ -74,7 +71,7 @@ fn separation_schema() -> Value {
 fn review_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "exception_id"],
+        "required": ["exception_id"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "exception_id": {"type": "integer", "minimum": 1},
@@ -86,7 +83,7 @@ fn review_schema() -> Value {
 fn exception_list_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id"],
+        "required": [],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "recorded_from": {"type": "string", "format": "date-time"},
@@ -111,7 +108,7 @@ impl ReadHandler for ListExceptions {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input).map_err(invalid)?;
+            let company = company_id(scope, input).map_err(invalid)?;
             let timestamp = |field: &str| {
                 input[field]
                     .as_str()
@@ -396,7 +393,7 @@ impl Control {
         input: &Value,
         can_read: bool,
     ) -> Result<Value> {
-        let company = company_id(input)?;
+        let company = company_id(scope, input)?;
         preview_lock(client, scope, company, self.capability()).await?;
         match self {
             Self::Bookkeeping => {
@@ -427,8 +424,10 @@ impl Control {
                 }))
             }
             Self::Review => {
-                let exception_id = company_id(&json!({"company_id": input["exception_id"]}))
-                    .map_err(|_| {
+                let exception_id = input["exception_id"]
+                    .as_i64()
+                    .filter(|id| *id > 0)
+                    .ok_or_else(|| {
                         LedgerError::Invalid(vec![FieldError::new("exception_id", "is required")])
                     })?;
                 let (exception, note) =
@@ -458,7 +457,7 @@ impl WriteHandler for Control {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input).map_err(invalid)?;
+            let company = company_id(scope, input).map_err(invalid)?;
             let can_read = can_read(client, scope, company).await?;
             let review = self
                 .review(client, scope, input, can_read)
@@ -497,7 +496,7 @@ impl WriteHandler for Control {
         Box::pin(async move {
             // Authorize before the fence, so a caller without the capability
             // is refused even when this step was not previewed.
-            let company = company_id(input).map_err(invalid)?;
+            let company = company_id(scope, input).map_err(invalid)?;
             let can_read = can_read(tx.sql(), scope, company).await?;
             let review = self
                 .review(tx.sql(), scope, input, can_read)

@@ -619,7 +619,7 @@ impl Write {
     }
     async fn review(self, c: &dyn OperationClient, s: &Scope, v: &Value) -> Result<Value> {
         let p = owner()?;
-        let company = id(v, "company_id")?;
+        let company = company(s, v)?;
         preview_lock(c, s, company, self.capability()).await?;
         if matches!(self, Self::Replace) {
             authorize_on(c, s, company, APPROVE_DOCUMENTS).await?;
@@ -928,7 +928,7 @@ impl WriteHandler for Write {
         v: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(v, "company_id").map_err(|e| error(e, self.array()))?;
+            let company = company(s, v).map_err(|e| error(e, self.array()))?;
             // review locks NOWAIT before the concrete facade joins the write.
             let review = self
                 .review(tx.sql(), s, v)
@@ -1139,7 +1139,7 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let result:Result<Value>=async {
-                let company=id(v,"company_id")?;
+                let company=company(s, v)?;
                 let pinned_document = matches!(self, Self::Document)
                     && (!v["as_of"].is_null()
                         || ["through_entry_number", "through_opening_batch_id", "through_settlement_number"]
@@ -1245,12 +1245,14 @@ fn boolean() -> Value {
 fn object(required: &[&str], props: Value) -> Value {
     json!({"type":"object","required":required,"properties":props})
 }
+fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| PayablesError::InvalidOption)
+}
 fn schema(required: &[&str], props: Value) -> Value {
     let mut props = props.as_object().cloned().unwrap_or_default();
     props.insert("company_id".into(), identifier());
-    let required: Vec<_> = std::iter::once("company_id")
-        .chain(required.iter().copied())
-        .collect();
+    let required = required.to_vec();
     object(&required, json!(props))
 }
 fn complete_pins(value: Value) -> Value {
