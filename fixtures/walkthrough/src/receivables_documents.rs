@@ -16,6 +16,19 @@ use jiff::civil::date;
 use serde_json::{json, Value};
 use std::fmt::Debug;
 
+fn snippet(text: &str, at: usize) -> String {
+    let start = at.saturating_sub(100);
+    let mut start = start.min(text.len());
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = (at + 160).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[start..end].to_owned()
+}
+
 async fn commerce_source_draft(
     db: &mut Db,
     services: &Services,
@@ -74,8 +87,35 @@ async fn commerce_source_draft(
             scope.mutation_context("finance.walkthrough.commerce.draft"),
         )
         .await?;
-    handler.preview(tx.sql(), scope, &input).await?;
-    let written = handler.commit(&mut tx, scope, &input).await?;
+    // Two previews must agree. A mismatch is the review fence's Conflict, and
+    // the windows name the field that moved.
+    let first = handler
+        .preview(tx.sql(), scope, &input)
+        .await
+        .map_err(|e| format!("draft preview failed: {e:?}"))?;
+    let first_text = first.envelope(key).to_string();
+    let second = handler
+        .preview(tx.sql(), scope, &input)
+        .await
+        .map_err(|e| format!("second draft preview failed: {e:?}"))?;
+    let second_text = second.envelope(key).to_string();
+    if first_text != second_text {
+        let at = first_text
+            .bytes()
+            .zip(second_text.bytes())
+            .position(|(a, b)| a != b)
+            .unwrap_or(0);
+        return Err(format!(
+            "draft reviews differ at {at}: [{}] vs [{}]",
+            snippet(&first_text, at),
+            snippet(&second_text, at)
+        )
+        .into());
+    }
+    let written = handler
+        .commit(&mut tx, scope, &input)
+        .await
+        .map_err(|e| format!("draft commit failed after equal reviews: {e:?}"))?;
     tx.commit().await?;
     let id = written.envelope(key)["result"]["record"]["id"]
         .as_i64()
