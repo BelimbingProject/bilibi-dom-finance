@@ -1,6 +1,8 @@
 //! Publishing and proposing reusable charts from the existing chart page.
 use super::*;
 use crate::MANAGE_TEMPLATES;
+use bilibi_ui::MultiSelect;
+use std::collections::HashSet;
 
 pub(super) struct Publication {
     company: i64,
@@ -150,18 +152,32 @@ impl Publication {
                         .errors(errors(key)),
                 )?);
             }
-            body.push(&render(SectionHeading {id:"ledger-publish-optional",title:"Optional sections",description:"Pick the groups a company can leave out. Everything under a picked group becomes optional too.",..SectionHeading::default()})?);
-            for group in &self.groups {
-                body.push(&render(
-                    Field::in_form("publish_groups", &group.id.to_string())
-                        .id(format!("ledger-publish-group-{}", group.id))
-                        .label(format!("{} · {}", group.name, group.code))
-                        .kind(InputKind::Checkbox)
-                        .value("true")
-                        .checked(self.chosen.contains(&group.code))
-                        .errors(errors("optional_group_codes")),
-                )?);
-            }
+            body.push(&render(
+                MultiSelect::in_form("publish", "optional_group_codes")
+                    .id("ledger-publish-optional-groups")
+                    .label("Optional sections")
+                    .placeholder("No optional sections")
+                    .selection_label(":count group selected|:count groups selected")
+                    .hint("Pick the groups a company can leave out. Everything under a picked group becomes optional too.")
+                    .searchable()
+                    .wrap_chips()
+                    .options(
+                        self.groups
+                            .iter()
+                            .map(|group| {
+                                Choice::new(view::account_label(group), group.id.to_string())
+                            })
+                            .collect(),
+                    )
+                    .values(
+                        self.groups
+                            .iter()
+                            .filter(|group| self.chosen.contains(&group.code))
+                            .map(|group| group.id.to_string())
+                            .collect(),
+                    )
+                    .errors(errors("optional_group_codes")),
+            )?);
         }
         let mut actions = render(Button {
             id: "ledger-publish-cancel",
@@ -323,10 +339,15 @@ impl Accounts {
                 draft.key = fields.get("key").cloned().unwrap_or_default();
                 draft.name = fields.get("name").cloned().unwrap_or_default();
                 draft.description = fields.get("description").cloned().unwrap_or_default();
+                let selected: HashSet<&str> = match value.get("publish[optional_group_codes][]") {
+                    Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+                    Some(Value::String(item)) => std::iter::once(item.as_str()).collect(),
+                    _ => HashSet::new(),
+                };
                 draft.chosen = draft
                     .groups
                     .iter()
-                    .filter(|g| value[format!("publish_groups[{}]", g.id)].as_str() == Some("true"))
+                    .filter(|g| selected.contains(g.id.to_string().as_str()))
                     .map(|g| g.code.clone())
                     .collect();
                 draft.refusal = Refusal::default();
