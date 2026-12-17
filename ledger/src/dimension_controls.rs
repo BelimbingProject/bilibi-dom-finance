@@ -228,7 +228,6 @@ impl DimensionControls {
                     .label(format!("{} values", dimension.name))
                     .placeholder(format!("Any {}", dimension.name.to_lowercase()))
                     .selection_label(":count value|:count values")
-                    .searchable()
                     .options(options)
                     .values(selected),
             ));
