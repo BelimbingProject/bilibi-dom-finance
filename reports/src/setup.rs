@@ -463,24 +463,22 @@ impl Reports {
         {
             Ok(series) => {
                 let active = |kind: &str| series.iter().any(|row| row.active && row.kind == kind);
-                let receipts = active("payment");
+                let ready = active("invoice") && active("credit_note") && active("payment");
                 let any = series.iter().any(|row| row.active);
                 areas.push(area(
                     "receivables-series",
                     "Numbering series",
                     false,
                     "/finance/receivables/settings",
-                    if receipts {
+                    if ready {
                         SetupState::SetUp
                     } else if any {
                         SetupState::Incomplete
                     } else {
                         SetupState::NotSetUp
                     },
-                    if receipts {
+                    if ready {
                         String::new()
-                    } else if any {
-                        "Add an active series for receipts.".to_owned()
                     } else {
                         "No numbering series yet. Invoices, credit notes and receipts each need one."
                             .to_owned()

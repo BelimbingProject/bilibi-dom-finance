@@ -14,6 +14,7 @@ use std::collections::HashMap;
 impl LiveState<Scope, Error> for Document {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let shown = matches!(r.input, LiveInput::Refresh | LiveInput::Params(_));
             match r.input {
                 LiveInput::Event(v) => {
                     self.event(r.db, r.scope, r.credential, v).await?;
@@ -32,7 +33,7 @@ impl LiveState<Scope, Error> for Document {
                         .iter()
                         .any(|line| line.tax_rate.is_sign_positive() && !line.tax_rate.is_zero())
             });
-            if taxable && self.can_issue && self.draft() && self.issuing.is_none() {
+            if shown && taxable && self.can_issue && self.draft() && self.issuing.is_none() {
                 match Issue::ask(
                     r.db,
                     &self.pages,

@@ -239,14 +239,12 @@ impl Settings {
     /// except the one already saved; `setup.configure` refuses them too, which
     /// covers receipts not read here.
     fn receivable_choices(&self) -> Vec<Choice> {
-        let receivables = super::receivable_ids(&self.accounts);
         self.accounts
             .iter()
             .filter(|a| {
                 let current = self.setup.as_ref().map(|s| s.receivable_account_id) == Some(a.id);
                 a.postable()
                     && a.account_type == "asset"
-                    && (receivables.contains(&a.id) || current)
                     && (!self.receipts_into.contains(&a.id) || current)
             })
             .map(Account::choice)
@@ -570,13 +568,9 @@ impl Settings {
             .as_ref()
             .map(|s| s.invoice_layout.clone())
             .unwrap_or_default();
-        // An empty company name means the company's own name. The field shows
-        // that name; saving it records the override.
-        let company_name = if l.company_name.trim().is_empty() {
-            self.company.clone()
-        } else {
-            l.company_name.clone()
-        };
+        // An empty company name means the company's own name. The field stays
+        // empty so saving another layout line does not store that name.
+        let company_name = l.company_name.clone();
         for (key, label, value, multiline) in [
             ("company_name", "Company name", &company_name, false),
             (
@@ -599,6 +593,9 @@ impl Settings {
                     .allow_empty();
             field.save_event = "save_layout".into();
             field.id_value = "layout".into();
+            if key == "company_name" && value.trim().is_empty() {
+                field.placeholder = self.company.clone();
+            }
             if !self.can_manage || self.setup.is_none() {
                 field = field.readonly();
             }

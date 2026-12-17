@@ -106,11 +106,14 @@ impl Document {
 
         let mut document = Html::EMPTY;
         if let Some(message) = self.issue_block.clone() {
-            let company_id = super::super::Pages::company(scope).unwrap_or(0);
-            let company = self.pages.company_name(db, scope).await;
             let mut text = Html::text(&message);
-            text.push(&Html::text(" "));
-            text.push(&f::link(&format!("/companies/{company_id}"), &company)?);
+            if message.contains("Record a company address before issuing a taxable document.") {
+                if let Some(company_id) = super::super::Pages::company(scope).filter(|id| *id > 0) {
+                    let company = self.pages.company_name(db, scope).await;
+                    text.push(&Html::text(" "));
+                    text.push(&f::link(&format!("/companies/{company_id}"), &company)?);
+                }
+            }
             document.push(&render(Alert {
                 id: "receivables-invoice-issue-block",
                 kind: StatusKind::Warning,
@@ -539,8 +542,15 @@ impl Document {
         if let Some(opening) = &d.opening {
             items.extend(self.opening_facts(d, opening));
         }
-        if d.status == "issued" && !self.bank_details.is_empty() {
-            items.push(f::fact("Bank details", &self.bank_details));
+        if d.status == "issued" {
+            if let Some(bank) = d
+                .print_facts
+                .as_ref()
+                .map(|facts| facts.bank_details.trim())
+                .filter(|bank| !bank.is_empty())
+            {
+                items.push(f::fact("Bank details", bank));
+            }
         }
         let mut b = render(SectionHeading {
             id: "receivables-invoice-document-heading",
@@ -575,7 +585,7 @@ impl Document {
                     f::fact("Address", &billed_address(d)),
                 ],
             })?);
-            b.push(&render(PartyBlock { body: party })?);
+            b.push(&party);
         }
         render(Card {
             id: "receivables-invoice-document",
@@ -811,12 +821,6 @@ fn billed_address(d: &crate::Document) -> String {
     ext = "html"
 )]
 struct AttachmentsSlot;
-
-#[derive(askama::Template)]
-#[template(source = r#"<div class="mt-6">{{ body|safe }}</div>"#, ext = "html")]
-struct PartyBlock {
-    body: Html,
-}
 
 fn attachments_slot() -> Result<Html> {
     render(AttachmentsSlot)

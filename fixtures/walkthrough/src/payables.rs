@@ -146,11 +146,6 @@ pub async fn run(
     let attachments = services.get::<Attachments>(bilibi_finance_attachments::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let manager = sign_in(db, services, 1, 1).await?;
-    // A new book lets the preparer approve. This proof still refuses that,
-    // which is a saved change.
-    ledger
-        .set_duty_separation(db, &manager, COMPANY, true, None)
-        .await?;
     let vendor = crate::vendors::vendor(
         db,
         services,
@@ -372,6 +367,25 @@ pub async fn run(
         Decimal::from(6)
     );
     println!("tax snapshot kept at 6 after code changed to 8; no-op history unchanged");
+    let own = p
+        .create_bill(
+            db,
+            &manager,
+            COMPANY,
+            &draft(vendor, "SELF-OK", expense, code.id, units),
+        )
+        .await?;
+    let approved = p.approve_document(db, &manager, COMPANY, own.id).await?;
+    assert!(matches!(approved.status.as_str(), "approved" | "posted"));
+    assert!(ledger
+        .list_approval_exceptions(db, &manager, COMPANY, &ApprovalExceptionQuery::default())
+        .await?
+        .iter()
+        .any(|exception| exception.subject_id == own.id && exception.same_person));
+    println!("a new book lets the preparer approve their own bill");
+    ledger
+        .set_duty_separation(db, &manager, COMPANY, true, None)
+        .await?;
     refused(
         "same-person approval",
         p.approve_document(db, &manager, COMPANY, bill.id).await,

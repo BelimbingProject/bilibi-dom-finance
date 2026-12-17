@@ -223,10 +223,16 @@ impl Receivables {
         } else {
             None
         };
+        let frozen_bank = document
+            .print_facts
+            .as_ref()
+            .map(|facts| facts.bank_details.trim())
+            .filter(|bank| !bank.is_empty());
+        let bank = frozen_bank.unwrap_or(letterhead.bank_details.as_str());
         let print_letterhead = print_values::Letterhead {
             lines: &letterhead.contact,
             terms: &letterhead.payment_terms,
-            bank: &letterhead.bank_details,
+            bank,
             footer: &letterhead.footer,
             logo: logo.as_ref().and_then(|image| {
                 image

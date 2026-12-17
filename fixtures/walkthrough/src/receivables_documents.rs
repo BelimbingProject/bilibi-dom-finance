@@ -37,6 +37,36 @@ async fn commerce_source_draft(
         "customer_id": customer_id,
         "lines": [{"description": "From the sales order", "quantity": "2", "unit_price": "15.00"}]
     });
+    let unmatched = json!({
+        "company_id": 1,
+        "kind": "invoice",
+        "source_kind": "commerce/sales_order",
+        "source_id": 4243,
+        "customer_id": customer_id,
+        "lines": [{"description": "Unmatched tax", "quantity": "1", "unit_price": "10.00", "tax_code": "NOT-A-CODE", "tax_rate": "6"}]
+    });
+    let client = db.get_mut().await?;
+    let tx = boundary
+        .begin(
+            client,
+            scope.mutation_context("finance.walkthrough.commerce.draft.tax"),
+        )
+        .await?;
+    let refused = handler.preview(tx.sql(), scope, &unmatched).await;
+    tx.rollback().await?;
+    let Err(err) = refused else {
+        return Err("an unmatched tax code was accepted".into());
+    };
+    let bilibi_agent_api::Error::InvalidInput(fields) = err else {
+        return Err("the unmatched tax code was not a field refusal".into());
+    };
+    assert_eq!(
+        fields
+            .get("tax_code")
+            .and_then(|messages| messages.first())
+            .map(String::as_str),
+        Some("is invalid")
+    );
     let client = db.get_mut().await?;
     let mut tx = boundary
         .begin(
@@ -80,7 +110,34 @@ async fn commerce_source_draft(
             .map(String::as_str),
         Some("has already been taken")
     );
-    println!("commerce sales order {id} drafted once; a second draft is refused");
+    let discard_key = "finance.receivables.draft.discard";
+    let bilibi_agent_api::Handler::SafeWrite(discard) =
+        registry.operations[discard_key].definition.handler
+    else {
+        return Err("draft.discard must be a reviewed write".into());
+    };
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(
+            client,
+            scope.mutation_context("finance.walkthrough.commerce.draft.discard"),
+        )
+        .await?;
+    let dropping = json!({"company_id": 1, "document_id": id});
+    discard.preview(tx.sql(), scope, &dropping).await?;
+    discard.commit(&mut tx, scope, &dropping).await?;
+    tx.commit().await?;
+    let client = db.get_mut().await?;
+    let mut tx = boundary
+        .begin(
+            client,
+            scope.mutation_context("finance.walkthrough.commerce.draft.after"),
+        )
+        .await?;
+    handler.preview(tx.sql(), scope, &input).await?;
+    handler.commit(&mut tx, scope, &input).await?;
+    tx.commit().await?;
+    println!("commerce sales order {id} drafted once; a discarded source can be drafted again");
     Ok(())
 }
 

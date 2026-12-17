@@ -10,4 +10,4 @@ ALTER TABLE finance_receivables_documents
   );
 CREATE UNIQUE INDEX finance_receivables_documents_source_unique
   ON finance_receivables_documents (company_id, source_kind, source_id)
-  WHERE source_kind IS NOT NULL;
+  WHERE source_kind IS NOT NULL AND status <> 'discarded';

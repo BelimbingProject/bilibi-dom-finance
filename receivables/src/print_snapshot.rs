@@ -71,6 +71,9 @@ pub(crate) struct PrintSnapshot {
     pub seller_address: Vec<String>,
     pub original_invoice: Option<String>,
     pub original_date: Option<String>,
+    /// Bank details from the invoice layout at issue. Empty when none were set.
+    #[serde(default)]
+    pub bank_details: String,
 }
 
 pub(super) struct PrintIssue<'a> {
@@ -226,6 +229,11 @@ impl Receivables {
             ringgit,
             original_invoice: original.and_then(|doc| doc.document_reference.clone()),
             original_date: original.and_then(|doc| doc.issue_date.clone()),
+            bank_details: configured["bank_details"]
+                .as_str()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned(),
         })
     }
 }

@@ -99,19 +99,21 @@ impl Subscribe for Requested {
         event: &'a Event,
     ) -> SubscriberFuture<'a> {
         Box::pin(async move {
-            if event.version != 1
-                || event.tenant != scope.tenant()
-                || invoice_args(event.payload.clone()).is_err()
-            {
-                return Err(Error::Invalid);
+            if event.version != 1 || event.tenant != scope.tenant() {
+                return Ok(Vec::new());
             }
-            // The delivery transaction only records the receipt. The draft is
-            // the handoff, on the principal's own write, after this commits.
+            // A payload the worker will refuse is still accepted here. Returning
+            // an error would retry this delivery forever and hold later events
+            // for the same subject. The worker cancels, and its ending records
+            // invoice_draft_failed.
             Ok(Vec::new())
         })
     }
 
     fn handoff(&self, event: &Event, _changes: &[bilibi_database::Change]) -> Option<Handoff> {
+        if event.version != 1 {
+            return None;
+        }
         Some(Handoff {
             worker: WORKER,
             principal: PRINCIPAL,
@@ -191,7 +193,7 @@ impl Handler for CommerceInvoice {
             match self.run(db, execution, args).await {
                 Ok(()) => Outcome::Completed,
                 Err(R::Unauthorized) => Outcome::Cancel("actor_refused"),
-                Err(R::Invalid(_)) => Outcome::Cancel("invoice_request_refused"),
+                Err(R::Invalid(_) | R::InvalidOption) => Outcome::Cancel("invoice_request_refused"),
                 Err(_) => Outcome::Retry("commerce_invoice_failed"),
             }
         })
@@ -244,15 +246,25 @@ impl CommerceInvoice {
                 let kind =
                     source_kind(args["kind"].as_str().unwrap_or("")).ok_or(R::InvalidOption)?;
                 let source_id = args["id"].as_i64().ok_or(R::InvalidOption)?;
-                let id: i64 = tx
-                    .sql()
-                    .query_one(
-                        "SELECT id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND source_kind=$3 AND source_id=$4",
-                        &[&scope.tenant(), &company, &kind, &source_id],
+                let id = if kind == "commerce/sales_order" {
+                    crate::orders::active_order_invoice_id(
+                        tx.sql(),
+                        scope.tenant(),
+                        company,
+                        source_id,
                     )
-                    .await
-                    .map_err(Error::from)?
-                    .get(0);
+                    .await?
+                } else {
+                    tx.sql()
+                        .query_opt(
+                            "SELECT id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND source_kind=$3 AND source_id=$4 AND status <> 'discarded'",
+                            &[&scope.tenant(), &company, &kind, &source_id],
+                        )
+                        .await
+                        .map_err(Error::from)?
+                        .map(|row| row.get(0))
+                }
+                .ok_or(R::InvalidOption)?;
                 let document = documents::read(tx.sql(), scope.tenant(), company, id).await?;
                 owner
                     .publish_invoice_draft(&mut tx, company, &document)

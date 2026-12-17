@@ -44,10 +44,7 @@ use bilibi_ui::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) const PAGES: &str = "finance/receivables.pages";
 pub(crate) const CUSTOMERS: &str = "/finance/receivables/customers";
@@ -599,70 +596,6 @@ impl Account {
     pub(super) fn choice(&self) -> Choice {
         Choice::new(&self.name, self.id.to_string()).detail(&self.code)
     }
-}
-
-/// Accounts named as cash or a bank account, including what sits under such a
-/// group, plus any account linked to a bank account. Indexed once for the list.
-pub(super) fn cash_or_bank_ids(accounts: &[Account]) -> HashSet<i64> {
-    let named = named_ids(accounts, &["cash", "bank"]);
-    accounts
-        .iter()
-        .filter(|account| account.bank_linked || named.contains(&account.id))
-        .map(|account| account.id)
-        .collect()
-}
-
-/// Accounts named as receivables, including what sits under such a group.
-pub(super) fn receivable_ids(accounts: &[Account]) -> HashSet<i64> {
-    named_ids(accounts, &["receivable"])
-}
-
-fn named_ids(accounts: &[Account], needles: &[&str]) -> HashSet<i64> {
-    let by_id: HashMap<i64, &Account> = accounts
-        .iter()
-        .map(|account| (account.id, account))
-        .collect();
-    let mut memo = HashMap::new();
-    accounts
-        .iter()
-        .filter(|account| named_chain(account.id, &by_id, needles, &mut memo))
-        .map(|account| account.id)
-        .collect()
-}
-
-fn named_chain(
-    start: i64,
-    by_id: &HashMap<i64, &Account>,
-    needles: &[&str],
-    memo: &mut HashMap<i64, bool>,
-) -> bool {
-    if let Some(known) = memo.get(&start) {
-        return *known;
-    }
-    let mut id = Some(start);
-    let mut seen = Vec::new();
-    let mut matched = false;
-    for _ in 0..12 {
-        let Some(current) = id else { break };
-        if let Some(known) = memo.get(&current) {
-            matched = *known;
-            break;
-        }
-        let Some(row) = by_id.get(&current) else {
-            break;
-        };
-        seen.push(current);
-        let name = row.name.to_ascii_lowercase();
-        if needles.iter().any(|needle| name.contains(needle)) {
-            matched = true;
-            break;
-        }
-        id = row.parent_id;
-    }
-    for id in seen {
-        memo.insert(id, matched);
-    }
-    matched
 }
 
 /// An account's label from a list, or a neutral label when unreadable.

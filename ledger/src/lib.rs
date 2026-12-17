@@ -44,7 +44,9 @@
 //! entry's owner from anywhere else reverses it without the owner's record, and
 //! the owner's control-account tie-out then shows the difference.
 //!
-//! A new book lets the preparer approve their own Finance records. A company
+//! A new book records that the preparer may approve their own Finance records.
+//! No duty-separation row means a second person must approve, which is what an
+//! existing book keeps until someone changes it. A company
 //! that has recorded separation of duties keeps that setting: the person who
 //! approves a record, or whoever impersonated them, is not the person who
 //! prepared it, nor anyone they impersonated. [`Ledger::check_approval`] is how
@@ -201,7 +203,6 @@ inventory::submit! {
             ("finance-ledger-021-batch-balance-triggers", include_str!("../migrations/021-batch-balance-triggers.sql")),
             ("finance-ledger-022-inventory-accounting", include_str!("../migrations/022-inventory-accounting.sql")),
             ("finance-ledger-023-contra-settlements", include_str!("../migrations/023-contra-settlements.sql")),
-            ("finance-ledger-024-self-approval-default", include_str!("../migrations/024-self-approval-default.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
@@ -1068,8 +1069,9 @@ pub struct DutySeparationChange {
     #[serde(serialize_with = "as_text")]
     pub changed_at: Timestamp,
 }
-/// The company's separation of duties: the setting and its latest change. A
-/// company that never changed it lets the preparer approve their own records.
+/// The company's separation of duties: the setting and its latest change. No
+/// change means a second person must approve. A new book records a change that
+/// lets the preparer approve.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DutySeparation {
     pub required: bool,
@@ -1527,7 +1529,7 @@ impl Ledger {
                 "finance.ledger.open_book",
             )
             .await?;
-        let book = Self::open_book_on(&mut tx, scope, company_id, new).await?;
+        let book = Self::open_book_on(&mut tx, scope, company_id, new, true).await?;
         tx.commit().await?;
         Ok(book)
     }
@@ -1537,6 +1539,7 @@ impl Ledger {
         scope: &Scope,
         company_id: i64,
         new: &NewBook,
+        self_approval: bool,
     ) -> Result<Book> {
         join(tx, scope, company_id, MANAGE_ACCOUNTS).await?;
         let tenant = scope.tenant();
@@ -1577,6 +1580,20 @@ impl Ledger {
                             old: serde_json::Value::Null,
                             new: recorded,
                         });
+                    }
+                    if self_approval {
+                        changes.push(
+                            duties::record_change(
+                                sql,
+                                tenant,
+                                company_id,
+                                actor,
+                                impersonator,
+                                false,
+                                Some(duties::SELF_APPROVAL_REASON),
+                            )
+                            .await?,
+                        );
                     }
                     Ok((book, changes))
                 })

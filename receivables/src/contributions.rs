@@ -34,7 +34,9 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, Provenance { module: 
         RoleDefinition { code: SALES_WORKFLOW, name: "Sales workflow", description: "Customers and draft invoices only: no ledger, reports, receipts, issuing, payables or payroll. A workflow boundary, not strict data segregation.", grant_all: false, capabilities: &[VIEW, MANAGE_CUSTOMERS, MANAGE_DOCUMENTS] }],
     system_principals: &[bilibi_authz::SystemPrincipalDefinition {name:crate::orders::PRINCIPAL,capabilities:&[MANAGE_DOCUMENTS,MANAGE_CUSTOMERS,ISSUE,bilibi_finance_ledger::VIEW,bilibi_finance_ledger::POST_ENTRIES,bilibi_company::VIEW,bilibi_company::UPDATE,"admin.person.view","admin.address.view"]}, bilibi_authz::SystemPrincipalDefinition {name:crate::mail::PRINCIPAL,capabilities:&[MANAGE_DOCUMENTS,VIEW]}, bilibi_authz::SystemPrincipalDefinition {name:crate::mail::MONITOR,capabilities:&[crate::mail::MONITOR_CAPABILITY]}, bilibi_authz::SystemPrincipalDefinition {name:crate::commerce_invoice::FAILURE_PRINCIPAL,capabilities:&[crate::commerce_invoice::RECORD_FAILURE]}],
 }) }
-// Drafts from Commerce need documents and customers with no setup step.
-// Issue, ledger posting and the other declared keys stay off until a tenant
-// administrator allows them. A denying grant still wins.
-inventory::submit! { Contribution::new(bilibi_authz::STANDING_GRANTS, crate::orders::PRINCIPAL, Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_authz::StandingGrant { principal: crate::orders::PRINCIPAL, capabilities: &[MANAGE_DOCUMENTS, MANAGE_CUSTOMERS] }) }
+// Drafts from Commerce need documents, customers, and company update: the
+// first invoice for a party assigns the Core customer relationship, which
+// customers.manage does not cover. Issue, ledger posting and the other
+// declared keys stay off until a tenant administrator allows them. A denying
+// grant still wins.
+inventory::submit! { Contribution::new(bilibi_authz::STANDING_GRANTS, crate::orders::PRINCIPAL, Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_authz::StandingGrant { principal: crate::orders::PRINCIPAL, capabilities: &[MANAGE_DOCUMENTS, MANAGE_CUSTOMERS, bilibi_company::UPDATE] }) }

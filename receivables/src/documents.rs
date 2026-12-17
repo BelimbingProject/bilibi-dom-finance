@@ -282,12 +282,27 @@ impl Receivables {
                     let source_id = data["source_id"].as_i64();
                     let existing = client
                         .query_opt(
-                            "SELECT id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND source_kind=$3 AND source_id=$4",
+                            "SELECT id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND source_kind=$3 AND source_id=$4 AND status <> 'discarded'",
                             &[&tenant, &company, &source_kind, &source_id],
                         )
                         .await?;
                     if existing.is_some() {
                         return Err(invalid("source_id", "has already been taken"));
+                    }
+                    if source_kind == "commerce/sales_order" {
+                        if let Some(source_id) = source_id {
+                            if crate::orders::order_invoiced_actively(
+                                client, tenant, company, source_id,
+                            )
+                            .await?
+                                || crate::orders::order_delivery_invoiced(
+                                    client, tenant, company, source_id,
+                                )
+                                .await?
+                            {
+                                return Err(invalid("source_id", "has already been taken"));
+                            }
+                        }
                     }
                 }
                 Some(_) => return Err(invalid("source_kind", "is invalid")),
@@ -552,7 +567,7 @@ impl Receivables {
         // None preserves the stored lines AND their frozen tax/account snapshots.
         let replacement = if !attrs["lines"].is_null() || id.is_none() {
             let tax_codes = store::list(client, TAX, tenant, company).await?;
-            let lines_in = map_tax(&attrs["lines"], &tax_codes);
+            let lines_in = map_tax(&attrs["lines"], &tax_codes)?;
             let (lines, mut taxes, subtotal, tax_total, total) =
                 calculate(&lines_in, &setup, &chart, &tax_codes, txn_units)?;
             computed_func_tax = apply_functional_taxes(
@@ -760,8 +775,8 @@ impl Receivables {
 }
 
 /// A Commerce line may name a tax code and rate instead of a Finance id.
-/// A code and rate that match an active Finance tax code are kept. Anything
-/// else is left untaxed so the draft can still be saved.
+/// A code and rate that match an active Finance tax code, in that code's own
+/// case, are kept. A code or rate with no match refuses the draft.
 fn stored_rate(value: &Value) -> Option<Decimal> {
     match value {
         Value::String(text) => text.parse().ok(),
@@ -770,47 +785,44 @@ fn stored_rate(value: &Value) -> Option<Decimal> {
     }
 }
 
-fn map_tax(lines: &Value, codes: &[Value]) -> Value {
+fn map_tax(lines: &Value, codes: &[Value]) -> Result<Value> {
     let Some(rows) = lines.as_array() else {
-        return lines.clone();
+        return Ok(lines.clone());
     };
-    Value::Array(
-        rows.iter()
-            .map(|line| {
-                let mut line = line.clone();
-                if line.get("tax_code_id").and_then(Value::as_i64).is_none() {
-                    if let Some(code) = line
-                        .get("tax_code")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|code| !code.is_empty())
-                    {
-                        let wanted = line
-                            .get("tax_rate")
-                            .and_then(Value::as_str)
-                            .and_then(|rate| rate.parse::<Decimal>().ok());
-                        let found = codes.iter().find(|candidate| {
-                            candidate["active"] == true
-                                && candidate["code"]
-                                    .as_str()
-                                    .is_some_and(|existing| existing.eq_ignore_ascii_case(code))
-                                && wanted.is_none_or(|rate| {
-                                    stored_rate(&candidate["rate"]) == Some(rate)
-                                })
-                        });
-                        if let Some(id) = found.and_then(|candidate| candidate["id"].as_i64()) {
-                            line["tax_code_id"] = json!(id);
-                        }
-                    }
+    let mut mapped = Vec::with_capacity(rows.len());
+    for line in rows {
+        let mut line = line.clone();
+        if line.get("tax_code_id").and_then(Value::as_i64).is_none() {
+            let code = line
+                .get("tax_code")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|code| !code.is_empty());
+            let wanted = match line.get("tax_rate") {
+                None => None,
+                Some(value) => {
+                    Some(stored_rate(value).ok_or_else(|| invalid("tax_rate", "is invalid"))?)
                 }
-                if let Some(object) = line.as_object_mut() {
-                    object.remove("tax_code");
-                    object.remove("tax_rate");
-                }
-                line
-            })
-            .collect(),
-    )
+            };
+            if code.is_some() || wanted.is_some() {
+                let found = codes.iter().find(|candidate| {
+                    candidate["active"] == true
+                        && code.is_some_and(|code| candidate["code"].as_str() == Some(code))
+                        && wanted.is_none_or(|rate| stored_rate(&candidate["rate"]) == Some(rate))
+                });
+                let Some(id) = found.and_then(|candidate| candidate["id"].as_i64()) else {
+                    return Err(invalid("tax_code", "is invalid"));
+                };
+                line["tax_code_id"] = json!(id);
+            }
+        }
+        if let Some(object) = line.as_object_mut() {
+            object.remove("tax_code");
+            object.remove("tax_rate");
+        }
+        mapped.push(line);
+    }
+    Ok(Value::Array(mapped))
 }
 
 pub(super) async fn draft(

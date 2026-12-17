@@ -111,8 +111,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let opener = sign_in(db, &services, 1, 1).await?;
     let duty = opened.get_duty_separation(db, &opener, COMPANY).await?;
     assert!(
-        !duty.required && duty.change.is_none(),
-        "a new book lets the preparer approve: {duty:?}"
+        !duty.required && duty.change.as_ref().is_some_and(|change| !change.required),
+        "a new book records that the preparer may approve: {duty:?}"
     );
     println!("new book default: the preparer may approve their own");
     bilibi_finance_walkthrough_fixture::receivables::run(&pool, db, &services).await?;

@@ -38,6 +38,13 @@ pub(crate) const ORDER_NOT_INVOICED_SQL: &str = "NOT EXISTS (\
       AND ao.company_id = d.company_id \
       AND ao.order_id = d.order_id \
       AND adoc.status <> 'discarded'\
+) AND NOT EXISTS (\
+    SELECT 1 FROM finance_receivables_documents src \
+    WHERE src.tenant_id = d.tenant_id \
+      AND src.company_id = d.company_id \
+      AND src.source_kind = 'commerce/sales_order' \
+      AND src.source_id = d.order_id \
+      AND src.status <> 'discarded'\
 )";
 
 /// True when `order_id` has a directly linked sales-order invoice whose
@@ -58,11 +65,77 @@ pub(crate) async fn order_invoiced_actively(
                  AND doc.id = o.document_id \
                 WHERE o.tenant_id = $1 AND o.company_id = $2 \
                   AND o.order_id = $3 AND doc.status <> 'discarded'\
+            ) OR EXISTS(\
+                SELECT 1 FROM finance_receivables_documents src \
+                WHERE src.tenant_id = $1 AND src.company_id = $2 \
+                  AND src.source_kind = 'commerce/sales_order' \
+                  AND src.source_id = $3 AND src.status <> 'discarded'\
             )",
             &[&tenant, &company, &order_id],
         )
         .await?
         .get(0))
+}
+
+/// A delivery of this order already has an invoice that was not discarded.
+pub(crate) async fn order_delivery_invoiced(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    order_id: i64,
+) -> bilibi_database::Result<bool> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS(\
+                SELECT 1 FROM finance_receivables_sales_deliveries d \
+                JOIN finance_receivables_documents doc \
+                  ON doc.tenant_id = d.tenant_id \
+                 AND doc.company_id = d.company_id \
+                 AND doc.id = d.document_id \
+                WHERE d.tenant_id = $1 AND d.company_id = $2 \
+                  AND d.order_id = $3 AND doc.status <> 'discarded'\
+            )",
+            &[&tenant, &company, &order_id],
+        )
+        .await?
+        .get(0))
+}
+
+/// The invoice a Commerce redelivery should announce: the active source draft,
+/// the order's direct invoice, or a delivery invoice. Discarded documents are
+/// not announced.
+pub(crate) async fn active_order_invoice_id(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    order_id: i64,
+) -> bilibi_database::Result<Option<i64>> {
+    Ok(client
+        .query_opt(
+            "SELECT id FROM (\
+                SELECT doc.id FROM finance_receivables_documents doc \
+                WHERE doc.tenant_id = $1 AND doc.company_id = $2 \
+                  AND doc.source_kind = 'commerce/sales_order' AND doc.source_id = $3 \
+                  AND doc.status <> 'discarded' \
+                UNION \
+                SELECT doc.id FROM finance_receivables_sales_orders o \
+                JOIN finance_receivables_documents doc \
+                  ON doc.tenant_id = o.tenant_id AND doc.company_id = o.company_id \
+                 AND doc.id = o.document_id \
+                WHERE o.tenant_id = $1 AND o.company_id = $2 AND o.order_id = $3 \
+                  AND doc.status <> 'discarded' \
+                UNION \
+                SELECT doc.id FROM finance_receivables_sales_deliveries d \
+                JOIN finance_receivables_documents doc \
+                  ON doc.tenant_id = d.tenant_id AND doc.company_id = d.company_id \
+                 AND doc.id = d.document_id \
+                WHERE d.tenant_id = $1 AND d.company_id = $2 AND d.order_id = $3 \
+                  AND doc.status <> 'discarded'\
+            ) taken ORDER BY id LIMIT 1",
+            &[&tenant, &company, &order_id],
+        )
+        .await?
+        .map(|row| row.get(0)))
 }
 macro_rules! provenance {
     () => {
