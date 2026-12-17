@@ -304,7 +304,14 @@ impl Receivables {
             return Ok(());
         };
         let subject = format!("source:{kind}:{source_id}");
-        let key = format!("company:{company}:source:{kind}:{source_id}:invoice_draft");
+        // The document id is part of the key. Republishing this same draft
+        // repeats the key and the payload, so the event store keeps the one
+        // event. A discarded source drafted again is a new document and a new
+        // event; the discarded document's payload must not collide with it.
+        let key = format!(
+            "company:{company}:source:{kind}:{source_id}:document:{}:invoice_draft",
+            document.id
+        );
         self.events
             .record(
                 tx,
