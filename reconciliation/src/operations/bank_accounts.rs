@@ -81,7 +81,7 @@ impl ReadHandler for ListBankAccounts {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let sql = c.sql_client().await?;
             let records = owner()
                 .map_err(failure)?
@@ -106,7 +106,7 @@ impl ReadHandler for GetBankAccount {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let id = positive_id(input, "bank_account_id").map_err(failure)?;
             authorize_op(c, s, company_id, VIEW)
                 .await
@@ -164,7 +164,7 @@ impl WriteHandler for CreateBankAccount {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             authorize_op(c, s, company_id, MANAGE_BANK_ACCOUNTS)
                 .await
                 .map_err(failure)?;
@@ -214,7 +214,7 @@ impl WriteHandler for CreateBankAccount {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             authorize_op(tx.sql(), s, company_id, MANAGE_BANK_ACCOUNTS)
                 .await
                 .map_err(failure)?;
@@ -278,7 +278,7 @@ impl WriteHandler for UpdateBankAccount {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let id = positive_id(input, "bank_account_id").map_err(failure)?;
             authorize_op(c, s, company_id, MANAGE_BANK_ACCOUNTS)
                 .await
@@ -360,7 +360,7 @@ impl WriteHandler for UpdateBankAccount {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let id = positive_id(input, "bank_account_id").map_err(failure)?;
             authorize_op(tx.sql(), s, company_id, MANAGE_BANK_ACCOUNTS)
                 .await

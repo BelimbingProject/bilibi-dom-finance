@@ -20,11 +20,9 @@ fn owner() -> Result<&'static Reconciliation> {
         .map(Arc::as_ref)
         .ok_or_else(|| Error::Internal.into())
 }
-fn company(input: &Value) -> Result<i64> {
-    input["company_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or(ReconciliationError::InvalidOption)
+fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| ReconciliationError::InvalidOption)
 }
 fn failure(error: ReconciliationError) -> bilibi_agent_api::Error {
     use bilibi_agent_api::Error as E;
@@ -48,12 +46,12 @@ fn failure(error: ReconciliationError) -> bilibi_agent_api::Error {
     }
 }
 fn context_schema() -> Value {
-    json!({"type":"object","required":["company_id","bank_account_id"],"properties":{"company_id":{"type":"integer","minimum":1},"bank_account_id":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required": ["bank_account_id"],"properties":{"company_id":{"type":"integer","minimum":1},"bank_account_id":{"type":"integer","minimum":1}}})
 }
 fn schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "bank_account_id", "source_reference", "statement_source", "statement_balance", "currency_code", "csv"],
+        "required": ["bank_account_id", "source_reference", "statement_source", "statement_balance", "currency_code", "csv"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "bank_account_id": {"type": "integer", "minimum": 1},
@@ -71,10 +69,10 @@ fn schema() -> Value {
     })
 }
 fn match_schema() -> Value {
-    json!({"type":"object","required":["company_id","bank_account_id","opening_item_id","statement_line_id"],"properties":{"company_id":{"type":"integer","minimum":1},"bank_account_id":{"type":"integer","minimum":1},"opening_item_id":{"type":"integer","minimum":1},"statement_line_id":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required": ["bank_account_id","opening_item_id","statement_line_id"],"properties":{"company_id":{"type":"integer","minimum":1},"bank_account_id":{"type":"integer","minimum":1},"opening_item_id":{"type":"integer","minimum":1},"statement_line_id":{"type":"integer","minimum":1}}})
 }
 fn unmatch_schema() -> Value {
-    json!({"type":"object","required":["company_id","match_id","reason"],"properties":{"company_id":{"type":"integer","minimum":1},"match_id":{"type":"integer","minimum":1},"reason":{"type":"string","maxLength":500}}})
+    json!({"type":"object","required": ["match_id","reason"],"properties":{"company_id":{"type":"integer","minimum":1},"match_id":{"type":"integer","minimum":1},"reason":{"type":"string","maxLength":500}}})
 }
 fn output() -> Value {
     json!({"type":"object"})
@@ -119,7 +117,7 @@ impl ReadHandler for Context {
         Box::pin(async move {
             Ok(owner()
                 .map_err(failure)?
-                .opening_context(c, s, company(input).map_err(failure)?, input)
+                .opening_context(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?
                 .into())
@@ -140,7 +138,7 @@ impl ReadHandler for Current {
         Box::pin(async move {
             Ok(owner()
                 .map_err(failure)?
-                .opening_current(c, s, company(input).map_err(failure)?, input)
+                .opening_current(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?
                 .into())
@@ -161,7 +159,7 @@ impl WriteHandler for Import {
         Box::pin(async move {
             let p = owner()
                 .map_err(failure)?
-                .prepare_opening(c, s, company(input).map_err(failure)?, input)
+                .prepare_opening(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?;
             fence(c, &json!({"input":input,"review":p.review}), false).await?;
@@ -176,7 +174,7 @@ impl WriteHandler for Import {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let p = owner
                 .prepare_opening(tx.sql(), s, company, input)
                 .await
@@ -204,7 +202,7 @@ impl WriteHandler for MatchOpening {
         Box::pin(async move {
             let review = owner()
                 .map_err(failure)?
-                .prepare_opening_match(c, s, company(input).map_err(failure)?, input)
+                .prepare_opening_match(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?;
             fence(c, &json!({"input":input,"review":review}), false).await?;
@@ -219,7 +217,7 @@ impl WriteHandler for MatchOpening {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let review = owner
                 .prepare_opening_match(tx.sql(), s, company, input)
                 .await
@@ -247,7 +245,7 @@ impl WriteHandler for UnmatchOpening {
         Box::pin(async move {
             let review = owner()
                 .map_err(failure)?
-                .prepare_opening_unmatch(c, s, company(input).map_err(failure)?, input)
+                .prepare_opening_unmatch(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?;
             fence(c, &json!({"input":input,"review":review}), false).await?;
@@ -262,7 +260,7 @@ impl WriteHandler for UnmatchOpening {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let review = owner
                 .prepare_opening_unmatch(tx.sql(), s, company, input)
                 .await

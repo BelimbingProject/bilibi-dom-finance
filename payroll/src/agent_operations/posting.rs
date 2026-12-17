@@ -65,7 +65,7 @@ impl WriteHandler for SourcePost {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let tx_sql = sql(client)?;
             authorize(tx_sql, scope, company, POST_POSTINGS)
                 .await
@@ -138,7 +138,7 @@ impl WriteHandler for SourcePost {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             authorize(tx.sql(), scope, company, POST_POSTINGS)
                 .await
                 .map_err(failure)?;
@@ -232,7 +232,7 @@ impl WriteHandler for ReversePosting {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let tx_sql = sql(client)?;
             authorize(tx_sql, scope, company, POST_POSTINGS)
                 .await
@@ -314,7 +314,7 @@ impl WriteHandler for ReversePosting {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             authorize(tx.sql(), scope, company, POST_POSTINGS)
                 .await
                 .map_err(failure)?;

@@ -1,7 +1,7 @@
 //! Shared browser and AI Connect operations for e-invoice control pages:
 //! posting accounts, monthly consolidation, and ledger posting/reversal retries.
 use crate::agent_operations::{
-    failure, fence, get, id, identifier, invalid, object, output, owner, string,
+    company, failure, fence, get, id, identifier, invalid, object, output, owner, string,
 };
 use crate::{
     authorize, company_write,
@@ -53,7 +53,7 @@ impl WriteHandler for ChoosePostingAccount {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let target = service
                 .operation_company(client, scope, company, SETTINGS)
                 .await
@@ -94,7 +94,7 @@ impl WriteHandler for ChoosePostingAccount {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             authorize(tx.sql(), scope, company, SETTINGS)
                 .await
                 .map_err(failure)?;
@@ -206,7 +206,7 @@ impl WriteHandler for IssueConsolidated {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(consolidation_failure)?;
+            let company = company(scope, input).map_err(consolidation_failure)?;
             let target = service
                 .operation_company(client, scope, company, ISSUE)
                 .await
@@ -273,7 +273,7 @@ impl WriteHandler for IssueConsolidated {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(consolidation_failure)?;
+            let company = company(scope, input).map_err(consolidation_failure)?;
             authorize(tx.sql(), scope, company, ISSUE)
                 .await
                 .map_err(consolidation_failure)?;
@@ -391,7 +391,7 @@ impl WriteHandler for RetryPosting {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(retry_failure)?;
+            let company = company(scope, input).map_err(retry_failure)?;
             let document_id = id(input, "document_id").map_err(retry_failure)?;
             let tx_sql = client
                 .transaction()
@@ -459,7 +459,7 @@ impl WriteHandler for RetryPosting {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(retry_failure)?;
+            let company = company(scope, input).map_err(retry_failure)?;
             let document_id = id(input, "document_id").map_err(retry_failure)?;
             let can_read = match authorize(tx.sql(), scope, company, VIEW).await {
                 Ok(()) => true,

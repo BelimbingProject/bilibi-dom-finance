@@ -20,9 +20,7 @@ fn boolean() -> Value {
 fn schema(required: &[&str], properties: Value) -> Value {
     let mut properties = properties.as_object().cloned().unwrap_or_default();
     properties.insert("company_id".into(), identifier());
-    let required: Vec<_> = std::iter::once("company_id")
-        .chain(required.iter().copied())
-        .collect();
+    let required = required.to_vec();
     json!({"type":"object","required":required,"properties":properties})
 }
 pub(crate) fn output() -> Value {

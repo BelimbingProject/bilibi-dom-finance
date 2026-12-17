@@ -142,7 +142,7 @@ The NR2 section proves issue-time snapshots, numbering races, revoked grants, is
 
 ## Reviewed agent operations (H2)
 
-Discover `finance.receivables.*` through the shared `/api/v1` or `/mcp` edge; its generated operation descriptions are the authoritative inventory and input schemas. Read the contributed `finance.receivables` guide ([guide.md](guide.md)) for the workflows. All inputs name `company_id`; identity and tenant come from the credential.
+Discover `finance.receivables.*` through the shared `/api/v1` or `/mcp` edge; its generated operation descriptions are the authoritative inventory and input schemas. Read the contributed `finance.receivables` guide ([guide.md](guide.md)) for the workflows. Every input offers `company_id`; omitting it acts in the connection’s active work company, and an explicit id still wins. Identity and tenant come from the credential.
 
 Writes reuse the same private facade preparation and transaction-taking methods as pooled callers. Preview validates on the handed `OperationClient`, without allocating IDs or touching business/audit/queue rows. Ledger's posting/reversal previews own accounting validation. Execution joins the plan's `MutationTransaction`; no nested commit or pooled side read escapes its rollback. The owner reauthorizes and locks the writable company at preview and execution. Required capabilities remain the facade's existing ones, including reversal without setup/ledger view and issuance without source view. Committed results carry `record` and `path`, the record's page or the settings page.
 

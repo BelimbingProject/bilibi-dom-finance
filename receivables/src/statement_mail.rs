@@ -53,7 +53,7 @@ pub(super) const DRAFT: &str = "finance.receivables.statement.draft";
 struct DraftStatement;
 
 fn draft_input() -> Value {
-    json!({"type":"object","required":["company_id","customer_id","as_of"],"properties":{
+    json!({"type":"object","required": ["customer_id","as_of"],"properties":{
         "company_id":{"type":"integer","minimum":1},"customer_id":{"type":"integer","minimum":1},
         "as_of":{"type":"string","format":"date"},"language":{"type":"string","maxLength":80}
     }})
@@ -85,7 +85,9 @@ impl ReadHandler for DraftStatement {
     }
 }
 
-fn statement_request(input: &Value) -> Result<(i64, i64, jiff::civil::Date)> {
+fn statement_request(scope: &Scope, input: &Value) -> Result<(i64, i64, jiff::civil::Date)> {
+    let company = bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| ReceivableError::InvalidOption)?;
     let id = |name: &str| {
         input[name]
             .as_i64()
@@ -97,7 +99,7 @@ fn statement_request(input: &Value) -> Result<(i64, i64, jiff::civil::Date)> {
         .ok_or(ReceivableError::InvalidOption)?
         .parse()
         .map_err(|_| invalid("as_of", "Choose a valid date."))?;
-    Ok((id("company_id")?, id("customer_id")?, date))
+    Ok((company, id("customer_id")?, date))
 }
 
 async fn draft(
@@ -106,7 +108,7 @@ async fn draft(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    let (company, customer_id, as_of) = statement_request(input)?;
+    let (company, customer_id, as_of) = statement_request(scope, input)?;
     service
         .authorize_on(tx, scope, company, MANAGE_DOCUMENTS)
         .await?;
@@ -172,7 +174,7 @@ fn statement_customer(report: &crate::AgedReceivables, id: i64) -> Result<&crate
 
 struct SendStatement;
 fn input() -> Value {
-    json!({"type":"object","required":["company_id","customer_id","as_of","recipient","subject","body"],"properties":{
+    json!({"type":"object","required": ["customer_id","as_of","recipient","subject","body"],"properties":{
         "company_id":{"type":"integer","minimum":1},"customer_id":{"type":"integer","minimum":1},"as_of":{"type":"string","format":"date"},
         "recipient":{"type":"string","maxLength":254},"subject":{"type":"string","maxLength":SUBJECT_LIMIT},"body":{"type":"string","maxLength":BODY_LIMIT}}})
 }
@@ -191,7 +193,7 @@ async fn review(
     scope: &Scope,
     input: &Value,
 ) -> Result<Value> {
-    let (company, customer, as_of) = statement_request(input)?;
+    let (company, customer, as_of) = statement_request(scope, input)?;
     service.join(tx, scope, company, MANAGE_DOCUMENTS).await?;
     let recipient = input["recipient"].as_str().unwrap_or("").trim();
     bilibi_mail::Address::new(None, recipient)

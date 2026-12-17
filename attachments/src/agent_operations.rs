@@ -56,11 +56,9 @@ fn failure(error: AttachmentError) -> bilibi_agent_api::Error {
     }
 }
 
-fn company_id(input: &Value) -> Result<i64, AttachmentError> {
-    input["company_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or(AttachmentError::InvalidOption)
+fn company_id(scope: &Scope, input: &Value) -> Result<i64, AttachmentError> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| AttachmentError::InvalidOption)
 }
 
 fn attachment_id(input: &Value) -> Result<i64, AttachmentError> {
@@ -185,7 +183,7 @@ impl ReadHandler for ListAttachments {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input).map_err(failure)?;
+            let company = company_id(scope, input).map_err(failure)?;
             let source = input["source"]
                 .as_str()
                 .ok_or_else(|| failure(AttachmentError::InvalidSource))?;
@@ -225,7 +223,7 @@ impl WriteHandler for RetentionSet {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = company_id(input).map_err(failure)?;
+            let company = company_id(scope, input).map_err(failure)?;
             let years = years_of(input).map_err(failure)?;
             preview_lock(client, scope, company, MANAGE_RETENTION)
                 .await
@@ -253,7 +251,7 @@ impl WriteHandler for RetentionSet {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = company_id(input).map_err(failure)?;
+            let company = company_id(scope, input).map_err(failure)?;
             let years = years_of(input).map_err(failure)?;
             let reason = reason_of(input);
             // Recheck before the fence, so a caller without the capability
@@ -310,7 +308,7 @@ impl WriteHandler for Remove {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = company_id(input).map_err(failure)?;
+            let company = company_id(scope, input).map_err(failure)?;
             let attachment = attachment_id(input).map_err(failure)?;
             preview_lock(client, scope, company, DELETE)
                 .await
@@ -333,7 +331,7 @@ impl WriteHandler for Remove {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = company_id(input).map_err(failure)?;
+            let company = company_id(scope, input).map_err(failure)?;
             let attachment = attachment_id(input).map_err(failure)?;
             let reason = reason_of(input);
             crate::operations::authorize(tx.sql(), scope, company, DELETE)
@@ -378,7 +376,7 @@ impl WriteHandler for Remove {
 fn retention_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "years", "reason"],
+        "required": ["years", "reason"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "years": {"type": "integer", "minimum": 1, "maximum": 100, "description": "How many years source documents are kept. Only a longer period is accepted."},
@@ -390,7 +388,7 @@ fn retention_schema() -> Value {
 fn remove_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "attachment_id", "reason"],
+        "required": ["attachment_id", "reason"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "attachment_id": {"type": "integer", "minimum": 1},
@@ -402,7 +400,7 @@ fn remove_schema() -> Value {
 fn list_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "source", "document_id"],
+        "required": ["source", "document_id"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "source": {"type": "string", "maxLength": 100, "description": "The source record kind, for example finance/payables/document."},

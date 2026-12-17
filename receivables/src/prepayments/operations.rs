@@ -28,6 +28,9 @@ fn owner() -> bilibi_agent_api::Result<&'static Receivables> {
     OWNER.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
 
+fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input).map_err(|_| R::InvalidOption)
+}
 fn req_id(input: &Value, key: &str) -> Result<i64> {
     input[key]
         .as_i64()
@@ -59,7 +62,7 @@ impl ReadHandler for ReadPrepayment {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = req_id(input, "company_id").map_err(|e| failure(e, "allocations"))?;
+            let company = company(scope, input).map_err(|e| failure(e, "allocations"))?;
             let id = req_id(input, "prepayment_id").map_err(|e| failure(e, "allocations"))?;
             service
                 .authorize_on(client, scope, company, VIEW)
@@ -87,7 +90,7 @@ impl ReadHandler for ListPrepayments {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = req_id(input, "company_id").map_err(|e| failure(e, "allocations"))?;
+            let company = company(scope, input).map_err(|e| failure(e, "allocations"))?;
             let limit = input["page_size"].as_i64().unwrap_or(100).clamp(1, 100);
             let query = PrepaymentQuery {
                 page: Page {
@@ -124,7 +127,7 @@ impl ReadHandler for ReadOpenSummary {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = req_id(input, "company_id").map_err(|e| failure(e, "allocations"))?;
+            let company = company(scope, input).map_err(|e| failure(e, "allocations"))?;
             let customer_id = input["customer_id"].as_i64();
             let currency_code = input["currency_code"].as_str();
             let as_of = match input.get("as_of").and_then(Value::as_str) {
@@ -202,7 +205,7 @@ impl WritePrepayment {
         input: &Value,
     ) -> Result<Value> {
         let service = owner().map_err(|_| Error::Internal)?;
-        let company = req_id(input, "company_id")?;
+        let company = company(scope, input)?;
         let mut review = match self {
             Self::Record => {
                 let p = service
@@ -328,7 +331,7 @@ impl WriteHandler for WritePrepayment {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = req_id(input, "company_id").map_err(|e| self.failure(e))?;
+            let company = company(scope, input).map_err(|e| self.failure(e))?;
             let review = self
                 .review(tx.sql(), scope, input)
                 .await
@@ -399,7 +402,7 @@ fn prep_get_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id", "prepayment_id"],
+        "required": ["prepayment_id"],
         "properties": {
             "company_id": id_schema(),
             "prepayment_id": id_schema()
@@ -411,7 +414,7 @@ fn prep_list_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id"],
+        "required": [],
         "properties": {
             "company_id": id_schema(),
             "customer_id": id_schema(),
@@ -427,7 +430,7 @@ fn prep_open_summary_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id"],
+        "required": [],
         "properties": {
             "company_id": id_schema(),
             "customer_id": id_schema(),
@@ -441,7 +444,7 @@ fn prep_record_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id", "customer_id", "deposit_date", "amount", "deposit_account_id"],
+        "required": ["customer_id", "deposit_date", "amount", "deposit_account_id"],
         "properties": {
             "company_id": id_schema(),
             "customer_id": id_schema(),
@@ -462,7 +465,7 @@ fn prep_reverse_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id", "prepayment_id", "reversal_date", "reason"],
+        "required": ["prepayment_id", "reversal_date", "reason"],
         "properties": {
             "company_id": id_schema(),
             "prepayment_id": id_schema(),
@@ -476,7 +479,7 @@ fn prep_allocate_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id", "prepayment_id", "allocation_date", "allocations"],
+        "required": ["prepayment_id", "allocation_date", "allocations"],
         "properties": {
             "company_id": id_schema(),
             "prepayment_id": id_schema(),
@@ -503,7 +506,7 @@ fn prep_alloc_reverse_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["company_id", "allocation_id", "reversal_date", "reason"],
+        "required": ["allocation_id", "reversal_date", "reason"],
         "properties": {
             "company_id": id_schema(),
             "allocation_id": id_schema(),

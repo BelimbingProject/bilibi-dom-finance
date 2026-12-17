@@ -58,11 +58,10 @@ pub(crate) fn refusal(error: ReportsError) -> bilibi_agent_api::Error {
     }
 }
 
-fn company_id(input: &Value) -> bilibi_agent_api::Result<OrganisationId> {
-    input["company_id"]
-        .as_i64()
-        .and_then(|id| OrganisationId::new(id).ok())
-        .ok_or_else(|| bilibi_agent_api::invalid("company_id", "Choose a company."))
+fn company_id(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<OrganisationId> {
+    let id = bilibi_finance_ledger::company_input::target(scope, input)?;
+    OrganisationId::new(id)
+        .map_err(|_| bilibi_agent_api::invalid("company_id", "Choose a company."))
 }
 
 fn parse_periods(input: &Value) -> bilibi_agent_api::Result<Vec<Period>> {
@@ -200,7 +199,7 @@ impl ReadHandler for CashFlowRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             let periods = parse_periods(input)?;
             let through = through_entry(input)?;
             let sql = client.sql_client().await?;
@@ -228,7 +227,7 @@ impl ReadHandler for ProfitAndLossRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             let periods = parse_periods(input)?;
             let through = through_entry(input)?;
             let view =
@@ -262,7 +261,7 @@ impl ReadHandler for EquityRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             let periods = parse_periods(input)?;
             let through = through_entry(input)?;
             let sql = client.sql_client().await?;
@@ -290,7 +289,7 @@ impl ReadHandler for Classifications {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             let sql = client.sql_client().await?;
             authorize(sql, scope, company.get(), VIEW)
                 .await
@@ -336,7 +335,7 @@ async fn review_classifications(
     input: &Value,
     lock: bool,
 ) -> bilibi_agent_api::Result<(OrganisationId, Value, Value)> {
-    let company = company_id(input)?;
+    let company = company_id(scope, input)?;
     check_company_writable(client, scope, company.get(), MANAGE_ACCOUNTS, lock).await?;
     let before = owner()?
         .settings
@@ -445,7 +444,7 @@ async fn review_classification_update(
     input: &Value,
     lock: bool,
 ) -> bilibi_agent_api::Result<(OrganisationId, Value, Value)> {
-    let company = company_id(input)?;
+    let company = company_id(scope, input)?;
     check_company_writable(client, scope, company.get(), MANAGE_ACCOUNTS, lock).await?;
     let code = input["account"].as_str().unwrap_or_default().trim();
     if code.is_empty() || code.chars().count() > 50 {
@@ -548,7 +547,7 @@ async fn build_checked_issue_payload(
     input: &Value,
     lock: bool,
 ) -> bilibi_agent_api::Result<(i64, issued::IssuedPayload, Value)> {
-    let company = company_id(input)?.get();
+    let company = company_id(scope, input)?.get();
     let issue = parse_issue(input)?;
     let through = through_entry(input)?;
     let expected = input["expected_fingerprint"]
@@ -643,7 +642,7 @@ impl ReadHandler for IssuedList {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             let after = input["after"].as_i64().unwrap_or(0);
             if after < 0 {
                 return Err(bilibi_agent_api::invalid(
@@ -682,7 +681,7 @@ impl ReadHandler for IssuedGet {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             let report_id = input["report_id"]
                 .as_i64()
                 .filter(|id| *id > 0)
@@ -698,11 +697,13 @@ impl ReadHandler for IssuedGet {
 }
 
 fn company_schema() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
+    let mut s = json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}});
+    bilibi_finance_ledger::company_input::optional(&mut s);
+    s
 }
 fn periods_schema() -> Value {
     let mut s = company_schema();
-    s["required"] = json!(["company_id", "periods"]);
+    s["required"] = json!(["periods"]);
     s["properties"]["periods"] = json!({"type":"array","items":{"type":"object","required":["from","to"],"properties":{"from":{"type":"string","format":"date"},"to":{"type":"string","format":"date"}}}});
     s["properties"]["through_entry_number"] = json!({"type":"integer","minimum":0,"nullable":true});
     s
@@ -717,20 +718,20 @@ fn profit_and_loss_schema() -> Value {
 }
 fn set_classifications_schema() -> Value {
     let mut s = company_schema();
-    s["required"] = json!(["company_id", "classifications"]);
+    s["required"] = json!(["classifications"]);
     s["properties"]["classifications"] = json!({"type":"array","items":{"type":"object","required":["account","classification"],"properties":{"account":{"type":"string","maxLength":50},"classification":{"type":"string","enum":["operating_working_capital","non_cash_adjustment","investing","financing","cash_and_cash_equivalents","excluded"]}}}});
     s
 }
 fn update_classification_schema() -> Value {
     let mut s = company_schema();
-    s["required"] = json!(["company_id", "account", "classification"]);
+    s["required"] = json!(["account", "classification"]);
     s["properties"]["account"] = json!({"type":"string","maxLength":50});
     s["properties"]["classification"] = json!({"type":"string","enum":["default","operating_working_capital","non_cash_adjustment","investing","financing","cash_and_cash_equivalents","excluded"]});
     s
 }
 fn issue_schema() -> Value {
     let mut s = company_schema();
-    s["required"] = json!(["company_id", "kind"]);
+    s["required"] = json!(["kind"]);
     s["properties"]["kind"] = json!({"type":"string","enum":["profit_and_loss","balance_sheet","cash_position","cash_flow","changes_in_equity","trial_balance"]});
     s["properties"]["periods"] = json!({"type":"array","items":{"type":"object","required":["from","to"],"properties":{"from":{"type":"string","format":"date"},"to":{"type":"string","format":"date"}}}});
     s["properties"]["dates"] = json!({"type":"array","items":{"type":"string","format":"date"}});
@@ -748,7 +749,7 @@ fn issued_list_schema() -> Value {
 }
 fn issued_get_schema() -> Value {
     let mut s = company_schema();
-    s["required"] = json!(["company_id", "report_id"]);
+    s["required"] = json!(["report_id"]);
     s["properties"]["report_id"] = json!({"type":"integer","minimum":1});
     s
 }

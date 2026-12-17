@@ -49,6 +49,14 @@ they govern this code and are not copied here.
 
 - One `Definitions` and one `PageWrites` contribution per module: add a new operation or write event to the existing `inventory::submit!` in `agent_operations.rs` / `web/mod.rs`, never a second contribution for the same module (the registry refuses a duplicate at boot).
 
+- A company-scoped agent operation's `company_id` is optional: resolve it with
+  `bilibi_finance_ledger::company_input::resolved(scope, input)` at the start of
+  the handler and call `company_input::optional(&mut schema)` in its input
+  schema, so an omitted id means the connection's active work company and an
+  explicit one still wins. Keep it required only where the operation genuinely
+  cannot use the work company, and say why in the refusal
+  (`ledger/src/company_input.rs`).
+
 - Authorize every facade call inside the facade with
   `bilibi_company::authorize_work_target` and the scope it was
   handed, and open every transaction it owns with `Ledger::write` (the capability, then the

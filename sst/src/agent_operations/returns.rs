@@ -22,7 +22,7 @@ impl WriteHandler for PrepareReturn {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let tx_sql = sql(client)?;
             authorize(tx_sql, scope, company, PREPARE_RETURNS)
                 .await
@@ -63,7 +63,7 @@ impl WriteHandler for PrepareReturn {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             authorize(tx.sql(), scope, company, PREPARE_RETURNS)
                 .await
                 .map_err(failure)?;
@@ -114,7 +114,7 @@ impl WriteHandler for FinaliseReturn {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let return_id = id(input, "return_id").map_err(failure)?;
             let tx_sql = sql(client)?;
             authorize(tx_sql, scope, company, FINALISE_RETURNS)
@@ -158,7 +158,7 @@ impl WriteHandler for FinaliseReturn {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let return_id = id(input, "return_id").map_err(failure)?;
             authorize(tx.sql(), scope, company, FINALISE_RETURNS)
                 .await
@@ -220,7 +220,7 @@ impl WriteHandler for DiscardReturn {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let return_id = id(input, "return_id").map_err(failure)?;
             let reason = input["reason"].as_str();
             let tx_sql = sql(client)?;
@@ -260,7 +260,7 @@ impl WriteHandler for DiscardReturn {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let return_id = id(input, "return_id").map_err(failure)?;
             let reason = input["reason"].as_str();
             authorize(tx.sql(), scope, company, PREPARE_RETURNS)
@@ -311,7 +311,7 @@ impl WriteHandler for AmendReturn {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let return_id = id(input, "return_id").map_err(failure)?;
             let reason = input["reason"].as_str();
             let tx_sql = sql(client)?;
@@ -355,7 +355,7 @@ impl WriteHandler for AmendReturn {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let return_id = id(input, "return_id").map_err(failure)?;
             let reason = input["reason"].as_str();
             authorize(tx.sql(), scope, company, AMEND_RETURNS)

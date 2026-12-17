@@ -82,6 +82,9 @@ fn id(input: &Value, key: &'static str) -> crate::Result<i64> {
         .filter(|v| *v > 0)
         .ok_or(SstError::InvalidOption)
 }
+fn company(scope: &Scope, input: &Value) -> crate::Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input).map_err(|_| SstError::InvalidOption)
+}
 
 async fn can_read_view(
     tx_sql: &tokio_postgres::Transaction<'_>,
@@ -292,6 +295,13 @@ use adjustments::{AddAdjustment, WithdrawAdjustment};
 use registration::{SetMapping, SetRegistration};
 use returns::{AmendReturn, DiscardReturn, FinaliseReturn, PrepareReturn};
 fn object(required: &[&str], properties: Value) -> Value {
+    // company_id defaults to the connection's work company, so it is offered
+    // but never required.
+    let required: Vec<_> = required
+        .iter()
+        .copied()
+        .filter(|field| *field != "company_id")
+        .collect();
     json!({"type": "object", "required": required, "additionalProperties": false, "properties": properties})
 }
 fn identifier() -> Value {

@@ -79,7 +79,7 @@ impl ReadHandler for ReadOp {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id").map_err(invalid)?;
+            let company = crate::company_input::ledger_target(scope, input).map_err(invalid)?;
             authorize_on(client, scope, company, VIEW)
                 .await
                 .map_err(invalid)?;
@@ -289,7 +289,7 @@ impl WriteHandler for WriteOp {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id").map_err(invalid)?;
+            let company = crate::company_input::ledger_target(scope, input).map_err(invalid)?;
             authorize_on(client, scope, company, self.capability())
                 .await
                 .map_err(invalid)?;
@@ -314,7 +314,7 @@ impl WriteHandler for WriteOp {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id").map_err(invalid)?;
+            let company = crate::company_input::ledger_target(scope, input).map_err(invalid)?;
             join(tx, scope, company, self.capability())
                 .await
                 .map_err(invalid)?;
@@ -384,9 +384,7 @@ fn string(max: usize) -> Value {
 fn schema(required: &[&str], properties: Value) -> Value {
     let mut props = properties.as_object().cloned().unwrap_or_default();
     props.insert("company_id".into(), identifier());
-    let req: Vec<_> = std::iter::once("company_id")
-        .chain(required.iter().copied())
-        .collect();
+    let req = required.to_vec();
     json!({"type": "object", "required": req, "properties": props})
 }
 fn output() -> Value {

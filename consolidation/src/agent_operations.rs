@@ -92,10 +92,11 @@ fn group_input(input: &Value) -> crate::Result<NewGroup> {
     })
 }
 
-fn member_input(input: &Value) -> crate::Result<NewMember> {
+fn member_input(scope: &Scope, input: &Value) -> crate::Result<NewMember> {
     Ok(NewMember {
         group_id: id(input, "group_id")?,
-        company_id: id(input, "company_id")?,
+        company_id: bilibi_finance_ledger::company_input::target(scope, input)
+            .map_err(|_| invalid("company_id", "Choose a company."))?,
         method: method(input)?,
         share: decimal(input, "share")?,
         adjustment: flag(input, "adjustment"),
@@ -153,7 +154,7 @@ fn group_get_schema() -> Value {
 }
 
 fn member_add_schema() -> Value {
-    json!({"type": "object", "required": ["group_id", "company_id", "method", "share"], "properties": {
+    json!({"type": "object", "required": ["group_id", "method", "share"], "properties": {
         "group_id": {"type": "integer", "minimum": 1},
         "company_id": {"type": "integer", "minimum": 1},
         "method": {"type": "string", "enum": ["full", "equity"]},
@@ -296,7 +297,7 @@ impl WriteHandler for AddMember {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let input = member_input(input).map_err(failure)?;
+            let input = member_input(scope, input).map_err(failure)?;
             let share =
                 clean_terms(input.method, input.share, input.adjustment).map_err(failure)?;
             let conn = preview_connection(client).await?;
@@ -354,7 +355,7 @@ impl WriteHandler for AddMember {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let input = member_input(input).map_err(failure)?;
+            let input = member_input(scope, input).map_err(failure)?;
             let member = owner
                 .add_member_on(tx, scope, &input)
                 .await

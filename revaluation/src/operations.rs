@@ -47,11 +47,9 @@ fn failure(error: impl Into<RevaluationError>) -> bilibi_agent_api::Error {
     }
 }
 
-fn company(input: &Value) -> crate::Result<i64> {
-    input["company_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| crate::invalid("company_id", "Choose the current company."))
+fn company(scope: &Scope, input: &Value) -> crate::Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| crate::invalid("company_id", "Choose the current company."))
 }
 
 fn post_input(input: &Value) -> crate::Result<PostInput> {
@@ -148,15 +146,17 @@ fn output() -> Value {
 }
 
 fn company_schema() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
+    let mut s = json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}});
+    bilibi_finance_ledger::company_input::optional(&mut s);
+    s
 }
 
 fn run_schema() -> Value {
-    json!({"type":"object","required":["company_id","run_id"],"properties":{"company_id":{"type":"integer","minimum":1},"run_id":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required":["run_id"],"properties":{"company_id":{"type":"integer","minimum":1},"run_id":{"type":"integer","minimum":1}}})
 }
 
 fn post_schema() -> Value {
-    json!({"type":"object","required":["company_id","valuation_date","rate_type","auto_reverse"],"properties":{
+    json!({"type":"object","required":["valuation_date","rate_type","auto_reverse"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "valuation_date":{"type":"string","format":"date"},
         "rate_type":{"type":"string","maxLength":40},
@@ -165,7 +165,7 @@ fn post_schema() -> Value {
 }
 
 fn settings_schema() -> Value {
-    json!({"type":"object","required":["company_id","gain_account_id","loss_account_id"],"properties":{
+    json!({"type":"object","required":["gain_account_id","loss_account_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "gain_account_id":{"type":"integer","minimum":1},
         "loss_account_id":{"type":"integer","minimum":1}
@@ -185,7 +185,7 @@ impl ReadHandler for SettingsGet {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let settings =
                 on_connection!(client, owner, get_settings_on(scope, company)).map_err(failure)?;
             let accounts = owner
@@ -224,7 +224,7 @@ impl ReadHandler for Preview {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let input = post_input(input).map_err(failure)?;
             let preview = on_connection!(client, owner, preview_on(scope, company, &input))
                 .map_err(failure)?;
@@ -246,7 +246,7 @@ impl ReadHandler for Runs {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let runs =
                 on_connection!(client, owner, list_runs_on(scope, company)).map_err(failure)?;
             Ok(json!({"runs": runs}).into())
@@ -267,7 +267,7 @@ impl ReadHandler for RunGet {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let run_id = input["run_id"]
                 .as_i64()
                 .filter(|id| *id > 0)
@@ -292,7 +292,7 @@ impl WriteHandler for SaveSettings {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let (gain, loss) = accounts(input).map_err(failure)?;
             let chart = owner
                 .ledger
@@ -316,7 +316,7 @@ impl WriteHandler for SaveSettings {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let (gain, loss) = accounts(input).map_err(failure)?;
             let facts = json!({"gain_account_id": gain, "loss_account_id": loss});
             fence(tx.sql(), &facts, true).await?;
@@ -342,7 +342,7 @@ impl WriteHandler for PostRun {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let posted = post_input(input).map_err(failure)?;
             if let Some(tx) = client.transaction() {
                 crate::settings::company_lock(tx, scope, company)
@@ -368,7 +368,7 @@ impl WriteHandler for PostRun {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(scope, input).map_err(failure)?;
             let posted = post_input(input).map_err(failure)?;
             crate::settings::company_lock(tx.sql(), scope, company)
                 .await

@@ -78,7 +78,7 @@ async fn review_replace(
         .get()
         .ok_or(Error::Internal)?;
     let mut result = review(owner, client, scope, input).await?;
-    let company = company(input)?;
+    let company = company(scope, input)?;
     let kind = kind(input)?;
     let replaces = target(
         client,
@@ -100,7 +100,7 @@ async fn review_withdraw(
     scope: &Scope,
     input: &Value,
 ) -> bilibi_agent_api::Result<Value> {
-    let company = company(input)?;
+    let company = company(scope, input)?;
     let kind = kind(input)?;
     authorise(client, scope, company, MANAGE).await?;
     authorise(client, scope, company, capability(kind, true)).await?;
@@ -277,7 +277,9 @@ fn replace_schema() -> Value {
     schema
 }
 fn withdraw_schema() -> Value {
-    json!({"type":"object","required":["company_id","kind","id","reason"],"properties":{"company_id":{"type":"integer","minimum":1},"kind":{"type":"string","enum":["comparative","movement","sst","payroll"]},"id":{"type":"integer","minimum":1},"reason":{"type":"string","maxLength":500}}})
+    let mut s = json!({"type":"object","required":["company_id","kind","id","reason"],"properties":{"company_id":{"type":"integer","minimum":1},"kind":{"type":"string","enum":["comparative","movement","sst","payroll"]},"id":{"type":"integer","minimum":1},"reason":{"type":"string","maxLength":500}}});
+    bilibi_finance_ledger::company_input::optional(&mut s);
+    s
 }
 fn output() -> Value {
     json!({"type":"object"})

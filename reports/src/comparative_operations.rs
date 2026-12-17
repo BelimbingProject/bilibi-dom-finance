@@ -31,11 +31,10 @@ fn owner() -> bilibi_agent_api::Result<&'static Reports> {
     Ok(OWNER.get().ok_or(Error::Internal)?)
 }
 
-fn company_id(input: &Value) -> bilibi_agent_api::Result<OrganisationId> {
-    input["company_id"]
-        .as_i64()
-        .and_then(|id| OrganisationId::new(id).ok())
-        .ok_or_else(|| bilibi_agent_api::invalid("company_id", "Choose a company."))
+fn company_id(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<OrganisationId> {
+    let id = bilibi_finance_ledger::company_input::target(scope, input)?;
+    OrganisationId::new(id)
+        .map_err(|_| bilibi_agent_api::invalid("company_id", "Choose a company."))
 }
 
 fn report_kind(input: &Value) -> bilibi_agent_api::Result<ComparativeKind> {
@@ -154,7 +153,7 @@ impl ReadHandler for ComparativeRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(client, scope, company.get(), VIEW).await?;
             let report = report_kind(input)?;
             let request = ComparativeRequest {
@@ -198,7 +197,7 @@ impl ReadHandler for LayoutList {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(client, scope, company.get(), VIEW).await?;
             let layouts = before(client, scope, company.get()).await?;
             Ok(json!({"layouts": layouts}).into())
@@ -218,7 +217,7 @@ impl WriteHandler for LayoutSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(client, scope, company.get(), MANAGE_ACCOUNTS)
                 .await?;
             let layout = layout_input(input)?;
@@ -233,7 +232,7 @@ impl WriteHandler for LayoutSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(tx.sql(), scope, company.get(), MANAGE_ACCOUNTS)
                 .await?;
             let layout = layout_input(input)?;
@@ -299,7 +298,7 @@ impl ReadHandler for ConsolidatedRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(client, scope, company.get(), VIEW).await?;
             let report = report_kind(input)?;
             let group_id = input["group_id"]
@@ -373,7 +372,9 @@ impl ReadHandler for ConsolidatedRead {
 }
 
 fn company_schema() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
+    let mut s = json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}});
+    bilibi_finance_ledger::company_input::optional(&mut s);
+    s
 }
 fn columns_schema() -> Value {
     json!({"type":"array","items":{"type":"object","required":["kind"],"properties":{
@@ -388,7 +389,7 @@ fn columns_schema() -> Value {
 }
 fn read_schema() -> Value {
     let mut schema = company_schema();
-    schema["required"] = json!(["company_id", "report", "anchor"]);
+    schema["required"] = json!(["report", "anchor"]);
     schema["properties"]["report"] =
         json!({"type":"string","enum":["profit_and_loss","balance_sheet"]});
     schema["properties"]["anchor"] = json!({"type":"string","format":"date"});
@@ -400,7 +401,7 @@ fn read_schema() -> Value {
 }
 fn save_schema() -> Value {
     let mut schema = company_schema();
-    schema["required"] = json!(["company_id", "name", "report", "columns"]);
+    schema["required"] = json!(["name", "report", "columns"]);
     schema["properties"]["name"] = json!({"type":"string","maxLength":100});
     schema["properties"]["report"] =
         json!({"type":"string","enum":["profit_and_loss","balance_sheet"]});
@@ -409,7 +410,7 @@ fn save_schema() -> Value {
 }
 fn consolidated_schema() -> Value {
     let mut schema = company_schema();
-    schema["required"] = json!(["company_id", "group_id", "report", "anchor"]);
+    schema["required"] = json!(["group_id", "report", "anchor"]);
     schema["properties"]["group_id"] = json!({"type":"integer","minimum":1});
     schema["properties"]["report"] =
         json!({"type":"string","enum":["profit_and_loss","balance_sheet"]});

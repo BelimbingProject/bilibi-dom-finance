@@ -196,6 +196,59 @@ async fn prove_setup(
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let reports = services.get::<Reports>(bilibi_finance_reports::SERVICE)?;
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    // An agent operation's company_id is optional: omitted, it acts in the
+    // connection's active work company, and an explicit id still wins.
+    {
+        let authentication =
+            services.get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
+        let work = {
+            let client = db.get().await?;
+            authentication
+                .authenticate_session(&**client, 1, 1, None, Some(1), String::new())
+                .await?
+        };
+        let defaulted = registry
+            .read(db, &work, "finance.reports.setup.get", &json!({}))
+            .await?;
+        assert_eq!(defaulted["result"]["company_id"], 1);
+        let named = registry
+            .read(
+                db,
+                &work,
+                "finance.reports.setup.get",
+                &json!({"company_id": 2}),
+            )
+            .await?;
+        assert_eq!(named["result"]["company_id"], 2);
+        let mut compared = 0;
+        for key in [
+            "finance.reports.sections.get",
+            "finance.receivables.setup.get",
+            "finance.receivables.tax_code.list",
+            "finance.receivables.series.list",
+            "finance.payables.payment_batch.formats",
+            "finance.payables.vendor.list",
+            "finance.receivables.customer.list",
+            "finance.ledger.book.get",
+            "finance.ledger.account.list",
+            "finance.ledger.fiscal_year.list",
+        ] {
+            let named = registry
+                .read(db, &work, key, &json!({"company_id": 1}))
+                .await;
+            let omitted = registry.read(db, &work, key, &json!({})).await;
+            match (named, omitted) {
+                (Ok(named), Ok(omitted)) => {
+                    assert_eq!(named["result"], omitted["result"], "{key}");
+                    compared += 1;
+                }
+                (named, omitted) => {
+                    panic!("{key}: named={named:?} omitted={omitted:?}")
+                }
+            }
+        }
+        assert_eq!(compared, 10, "every sampled operation proved the default");
+    }
     for (company, code, origin) in [(3, "MYR", "tenant"), (4, "SGD", "company")] {
         let read = registry
             .read(

@@ -93,6 +93,11 @@ fn id(input: &Value, key: &'static str) -> Result<i64> {
         .ok_or_else(|| invalid(key, "is invalid"))
 }
 
+fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| invalid("company_id", "is invalid"))
+}
+
 fn optional_id(input: &Value, key: &'static str) -> Result<Option<i64>> {
     match input.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -273,6 +278,13 @@ mod settings;
 use posting::{ReversePosting, SourcePost};
 use settings::{SaveMapping, SetSettings};
 fn object(required: &[&str], properties: Value) -> Value {
+    // company_id defaults to the connection's work company, so it is offered
+    // but never required.
+    let required: Vec<_> = required
+        .iter()
+        .copied()
+        .filter(|field| *field != "company_id")
+        .collect();
     json!({"type": "object", "required": required, "additionalProperties": false, "properties": properties})
 }
 fn identifier() -> Value {

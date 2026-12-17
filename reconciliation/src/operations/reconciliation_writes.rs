@@ -20,7 +20,7 @@ pub(super) struct AbandonReconciliation;
 pub(super) fn match_create_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "bank_account_id", "statement_line_ids", "entry_ids"],
+        "required": ["bank_account_id", "statement_line_ids", "entry_ids"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "bank_account_id": {"type": "integer", "minimum": 1},
@@ -34,7 +34,7 @@ pub(super) fn match_create_schema() -> Value {
 pub(super) fn reconciliation_open_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "bank_account_id", "statement_balance"],
+        "required": ["bank_account_id", "statement_balance"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "bank_account_id": {"type": "integer", "minimum": 1},
@@ -47,7 +47,7 @@ pub(super) fn reconciliation_open_schema() -> Value {
 pub(super) fn reconciliation_finalise_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "reconciliation_id"],
+        "required": ["reconciliation_id"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "reconciliation_id": {"type": "integer", "minimum": 1},
@@ -59,7 +59,7 @@ pub(super) fn reconciliation_finalise_schema() -> Value {
 pub(super) fn reconciliation_abandon_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "reconciliation_id", "reason"],
+        "required": ["reconciliation_id", "reason"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "reconciliation_id": {"type": "integer", "minimum": 1},
@@ -203,7 +203,7 @@ impl WriteHandler for CreateMatch {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let bank_account_id = positive_id(input, "bank_account_id").map_err(failure)?;
             let new = parse_match(input).map_err(failure)?;
             let sql = tx(c)?;
@@ -245,7 +245,7 @@ impl WriteHandler for CreateMatch {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let bank_account_id = positive_id(input, "bank_account_id").map_err(failure)?;
             let new = parse_match(input).map_err(failure)?;
             authorize_op(tx.sql(), s, company_id, MANAGE_MATCHES)
@@ -306,7 +306,7 @@ impl WriteHandler for OpenReconciliation {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let bank_account_id = positive_id(input, "bank_account_id").map_err(failure)?;
             let new = parse_open(input).map_err(failure)?;
             let sql = tx(c)?;
@@ -347,7 +347,7 @@ impl WriteHandler for OpenReconciliation {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let bank_account_id = positive_id(input, "bank_account_id").map_err(failure)?;
             let new = parse_open(input).map_err(failure)?;
             authorize_op(tx.sql(), s, company_id, MANAGE_RECONCILIATIONS)
@@ -405,7 +405,7 @@ impl WriteHandler for FinaliseReconciliation {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let reconciliation_id = positive_id(input, "reconciliation_id").map_err(failure)?;
             let reason = input["reason"].as_str();
             let sql = tx(c)?;
@@ -456,7 +456,7 @@ impl WriteHandler for FinaliseReconciliation {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let reconciliation_id = positive_id(input, "reconciliation_id").map_err(failure)?;
             let reason = input["reason"].as_str();
             authorize_op(tx.sql(), s, company_id, FINALISE_RECONCILIATIONS)
@@ -517,7 +517,7 @@ impl WriteHandler for AbandonReconciliation {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let reconciliation_id = positive_id(input, "reconciliation_id").map_err(failure)?;
             let reason = input["reason"].as_str();
             let sql = tx(c)?;
@@ -565,7 +565,7 @@ impl WriteHandler for AbandonReconciliation {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let reconciliation_id = positive_id(input, "reconciliation_id").map_err(failure)?;
             let reason = input["reason"].as_str();
             authorize_op(tx.sql(), s, company_id, MANAGE_RECONCILIATIONS)

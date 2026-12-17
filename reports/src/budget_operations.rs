@@ -34,11 +34,10 @@ fn owner() -> bilibi_agent_api::Result<&'static Reports> {
         ))
 }
 
-fn company_id(input: &Value) -> bilibi_agent_api::Result<OrganisationId> {
-    input["company_id"]
-        .as_i64()
-        .and_then(|id| OrganisationId::new(id).ok())
-        .ok_or_else(|| bilibi_agent_api::invalid("company_id", "Choose a company."))
+fn company_id(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<OrganisationId> {
+    let id = bilibi_finance_ledger::company_input::target(scope, input)?;
+    OrganisationId::new(id)
+        .map_err(|_| bilibi_agent_api::invalid("company_id", "Choose a company."))
 }
 
 fn fiscal_year(input: &Value) -> bilibi_agent_api::Result<i64> {
@@ -138,7 +137,7 @@ impl ReadHandler for BookRead {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(client, scope, company.get(), VIEW).await?;
             let book = owner()?
                 .budget_book_on(
@@ -166,7 +165,7 @@ impl WriteHandler for LineSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(client, scope, company.get(), MANAGE_ACCOUNTS)
                 .await?;
             let line = line_input(input)?;
@@ -189,7 +188,7 @@ impl WriteHandler for LineSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             let line = line_input(input)?;
             let saved = owner()?
                 .save_budget_line_on(tx, scope, company.get(), &line)
@@ -212,7 +211,7 @@ impl WriteHandler for LineRemove {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(client, scope, company.get(), MANAGE_ACCOUNTS)
                 .await?;
             Ok(json!({
@@ -231,7 +230,7 @@ impl WriteHandler for LineRemove {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             let account_id = account(input)?;
             owner()?
                 .remove_budget_line_on(tx, scope, company.get(), fiscal_year(input)?, account_id)
@@ -254,7 +253,7 @@ impl WriteHandler for ImportSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             bilibi_company::authorize_work_target(client, scope, company.get(), MANAGE_ACCOUNTS)
                 .await?;
             let rows = import_rows(input)?;
@@ -274,7 +273,7 @@ impl WriteHandler for ImportSave {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company_id(input)?;
+            let company = company_id(scope, input)?;
             let rows = import_rows(input)?;
             let kept = owner()?
                 .import_budget_on(tx, scope, company.get(), fiscal_year(input)?, &rows)
@@ -286,13 +285,15 @@ impl WriteHandler for ImportSave {
 }
 
 fn company_schema() -> Value {
-    json!({"type":"object","required":["company_id","fiscal_year_id"],"properties":{
+    let mut s = json!({"type":"object","required":["fiscal_year_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "fiscal_year_id":{"type":"integer","minimum":1}}})
+        "fiscal_year_id":{"type":"integer","minimum":1}}});
+    bilibi_finance_ledger::company_input::optional(&mut s);
+    s
 }
 fn line_schema() -> Value {
     let mut schema = company_schema();
-    schema["required"] = json!(["company_id", "fiscal_year_id", "account_id"]);
+    schema["required"] = json!(["fiscal_year_id", "account_id"]);
     schema["properties"]["account_id"] = json!({"type":"integer","minimum":1});
     schema["properties"]["annual"] = json!({"type":"string","description":"The annual amount. Without months, an existing line's phasing is scaled to it and a new line is phased evenly."});
     schema["properties"]["months"] = json!({"type":"array","items":{"type":"string"},"description":"One amount per fiscal month; their total becomes the annual amount."});
@@ -300,7 +301,7 @@ fn line_schema() -> Value {
 }
 fn remove_schema() -> Value {
     let mut schema = line_schema();
-    schema["required"] = json!(["company_id", "fiscal_year_id", "account_id"]);
+    schema["required"] = json!(["fiscal_year_id", "account_id"]);
     if let Some(properties) = schema["properties"].as_object_mut() {
         properties.remove("annual");
         properties.remove("months");
@@ -309,7 +310,7 @@ fn remove_schema() -> Value {
 }
 fn import_schema() -> Value {
     let mut schema = company_schema();
-    schema["required"] = json!(["company_id", "fiscal_year_id", "rows"]);
+    schema["required"] = json!(["fiscal_year_id", "rows"]);
     schema["properties"]["rows"] = json!({"type":"array","items":{
         "type":"object","required":["account","months"],"properties":{
             "account":{"type":"string","maxLength":200},
