@@ -479,7 +479,8 @@ pub async fn run(
         "approved"
     );
     let posted = p.post_document(db, &manager, COMPANY, bill.id).await?;
-    assert_eq!(posted.document_number, Some(1));
+    // The self-approval bill posted first, so this one is the second bill.
+    assert_eq!(posted.document_number, Some(2));
     let entry = ledger
         .get_entry(
             db,

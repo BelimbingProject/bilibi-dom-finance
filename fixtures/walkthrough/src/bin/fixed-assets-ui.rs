@@ -750,7 +750,8 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     has(&body, "Skipped assets");
-    has(&body, "data-op=\"add\" data-spec=\"exceptions\"");
+    // The column picker keeps its offers in data-choices, drawn by the page script.
+    has(&body, "&quot;exceptions&quot;,&quot;Skipped assets&quot;");
     let body = event(
         db,
         &mut columns,
