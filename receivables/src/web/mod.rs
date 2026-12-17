@@ -224,6 +224,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("save_write_off", "finance.receivables.write_off.reject"),
         ("save_write_off", "finance.receivables.write_off.reverse"),
         ("create_customer", "finance.receivables.customer.create"),
+        ("draft_change", "finance.receivables.customer.create"),
         ("save_customer", "finance.receivables.customer.update"),
         ("record_relationship", "core.company.relationship.assign"),
         ("create_draft", "finance.receivables.draft.create"),

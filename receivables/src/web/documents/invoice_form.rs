@@ -117,7 +117,7 @@ impl InvoiceForm {
         needs_lookup
     }
 
-    fn refuse(&mut self, path: &str, message: &str) {
+    pub(super) fn refuse(&mut self, path: &str, message: &str) {
         self.errors
             .0
             .entry(path.into())
@@ -198,8 +198,11 @@ impl Documents {
         match kind {
             "cancel_create" => self.create = None,
             "draft_change" => {
+                let mut pending = None;
+                let mut needs_lookup = false;
+                let mut prev_customer = String::new();
                 if let Some(form) = &mut self.create {
-                    let prev_customer = form.customer.clone();
+                    prev_customer = form.customer.clone();
                     let default_rate_type = self.fx_catalog.default_rate_type();
                     let next_credited = v[format!("{FORM}[credited_document_id]")]
                         .as_str()
@@ -214,13 +217,20 @@ impl Documents {
                     } else {
                         None
                     };
-                    let needs_lookup = form.read(
+                    needs_lookup = form.read(
                         v,
                         &self.figures.currency,
                         &default_rate_type,
                         credited_currency.as_deref(),
                     );
-                    if form.credit() && form.customer.is_empty() {
+                    if let Some(name) = form.customer.strip_prefix("new-company:") {
+                        pending = Some(("company", name.trim().to_string()));
+                        form.customer.clear();
+                    } else if let Some(name) = form.customer.strip_prefix("new-person:") {
+                        pending = Some(("person", name.trim().to_string()));
+                        form.customer.clear();
+                    }
+                    if form.credit() && form.customer.is_empty() && pending.is_none() {
                         if let Some(cid) = form
                             .credited
                             .trim()
@@ -232,6 +242,12 @@ impl Documents {
                             form.customer = cid.to_string();
                         }
                     }
+                }
+                if let Some((kind, name)) = pending {
+                    self.add_named_customer(db, scope, credential, kind, &name)
+                        .await?;
+                }
+                if let Some(form) = &mut self.create {
                     if !form.credit() && form.customer != prev_customer && !form.term_touched {
                         let default_term = self
                             .customers
@@ -441,25 +457,29 @@ impl Documents {
             .customers
             .iter()
             .find(|c| c.id.to_string() == form.customer);
-        let mut who = render(
-            Combobox::new(at("customer_id"), format!("{FORM}[customer_id]"))
-                .label("Customer *")
-                .aria_label("Customer")
-                .placeholder("Choose a customer")
-                .options(
-                    self.customers
-                        .iter()
-                        .filter(|c| c.active || credit)
-                        .map(|c| Choice::new(&c.name, c.id.to_string()).detail(&c.code))
-                        .collect(),
-                )
-                .value(&form.customer)
-                .errors(form.errors.under("customer_id", "Customer"))
-                .attrs(Attrs {
-                    required: true,
-                    ..Attrs::default()
-                }),
-        )?;
+        let mut customer_box = Combobox::new(at("customer_id"), format!("{FORM}[customer_id]"))
+            .label("Customer *")
+            .aria_label("Customer")
+            .placeholder("Choose a customer")
+            .options(
+                self.customers
+                    .iter()
+                    .filter(|c| c.active || credit)
+                    .map(|c| Choice::new(&c.name, c.id.to_string()).detail(&c.code))
+                    .collect(),
+            )
+            .value(&form.customer)
+            .errors(form.errors.under("customer_id", "Customer"))
+            .attrs(Attrs {
+                required: true,
+                ..Attrs::default()
+            });
+        if self.can_add_customer {
+            customer_box = customer_box
+                .create("new-company:", "Create company")
+                .also_create("new-person:", "Create person");
+        }
+        let mut who = render(customer_box)?;
         if credit {
             let invoices: Vec<Choice> = self
                 .credit_invoices
