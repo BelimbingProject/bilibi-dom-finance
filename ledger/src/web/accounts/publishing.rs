@@ -159,7 +159,6 @@ impl Publication {
                     .placeholder("No optional sections")
                     .selection_label(":count group selected|:count groups selected")
                     .hint("Pick the groups a company can leave out. Everything under a picked group becomes optional too.")
-                    .searchable()
                     .wrap_chips()
                     .options(
                         self.groups
