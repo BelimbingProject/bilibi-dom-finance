@@ -47,6 +47,52 @@ pub(crate) const ORDER_NOT_INVOICED_SQL: &str = "NOT EXISTS (\
       AND src.status <> 'discarded'\
 )";
 
+const ORDER_INVOICED_SQL: &str = "SELECT EXISTS(\
+    SELECT 1 FROM finance_receivables_sales_orders o \
+    JOIN finance_receivables_documents doc \
+      ON doc.tenant_id = o.tenant_id \
+     AND doc.company_id = o.company_id \
+     AND doc.id = o.document_id \
+    WHERE o.tenant_id = $1 AND o.company_id = $2 \
+      AND o.order_id = $3 AND doc.status <> 'discarded'\
+) OR EXISTS(\
+    SELECT 1 FROM finance_receivables_documents src \
+    WHERE src.tenant_id = $1 AND src.company_id = $2 \
+      AND src.source_kind = 'commerce/sales_order' \
+      AND src.source_id = $3 AND src.status <> 'discarded'\
+)";
+
+const DELIVERY_INVOICED_SQL: &str = "SELECT EXISTS(\
+    SELECT 1 FROM finance_receivables_sales_deliveries d \
+    JOIN finance_receivables_documents doc \
+      ON doc.tenant_id = d.tenant_id \
+     AND doc.company_id = d.company_id \
+     AND doc.id = d.document_id \
+    WHERE d.tenant_id = $1 AND d.company_id = $2 \
+      AND d.order_id = $3 AND doc.status <> 'discarded'\
+)";
+
+const ACTIVE_INVOICE_SQL: &str = "SELECT id FROM (\
+    SELECT doc.id FROM finance_receivables_documents doc \
+    WHERE doc.tenant_id = $1 AND doc.company_id = $2 \
+      AND doc.source_kind = 'commerce/sales_order' AND doc.source_id = $3 \
+      AND doc.status <> 'discarded' \
+    UNION \
+    SELECT doc.id FROM finance_receivables_sales_orders o \
+    JOIN finance_receivables_documents doc \
+      ON doc.tenant_id = o.tenant_id AND doc.company_id = o.company_id \
+     AND doc.id = o.document_id \
+    WHERE o.tenant_id = $1 AND o.company_id = $2 AND o.order_id = $3 \
+      AND doc.status <> 'discarded' \
+    UNION \
+    SELECT doc.id FROM finance_receivables_sales_deliveries d \
+    JOIN finance_receivables_documents doc \
+      ON doc.tenant_id = d.tenant_id AND doc.company_id = d.company_id \
+     AND doc.id = d.document_id \
+    WHERE d.tenant_id = $1 AND d.company_id = $2 AND d.order_id = $3 \
+      AND doc.status <> 'discarded'\
+) taken ORDER BY id LIMIT 1";
+
 /// True when `order_id` has a directly linked sales-order invoice whose
 /// document is not `discarded`.
 pub(crate) async fn order_invoiced_actively(
@@ -56,23 +102,20 @@ pub(crate) async fn order_invoiced_actively(
     order_id: i64,
 ) -> bilibi_database::Result<bool> {
     Ok(client
-        .query_one(
-            "SELECT EXISTS(\
-                SELECT 1 FROM finance_receivables_sales_orders o \
-                JOIN finance_receivables_documents doc \
-                  ON doc.tenant_id = o.tenant_id \
-                 AND doc.company_id = o.company_id \
-                 AND doc.id = o.document_id \
-                WHERE o.tenant_id = $1 AND o.company_id = $2 \
-                  AND o.order_id = $3 AND doc.status <> 'discarded'\
-            ) OR EXISTS(\
-                SELECT 1 FROM finance_receivables_documents src \
-                WHERE src.tenant_id = $1 AND src.company_id = $2 \
-                  AND src.source_kind = 'commerce/sales_order' \
-                  AND src.source_id = $3 AND src.status <> 'discarded'\
-            )",
-            &[&tenant, &company, &order_id],
-        )
+        .query_one(ORDER_INVOICED_SQL, &[&tenant, &company, &order_id])
+        .await?
+        .get(0))
+}
+
+/// Same check on the operation client a draft is prepared with.
+pub(crate) async fn order_invoiced_on(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    order_id: i64,
+) -> bilibi_database::Result<bool> {
+    Ok(client
+        .query_one(ORDER_INVOICED_SQL, &[&tenant, &company, &order_id])
         .await?
         .get(0))
 }
@@ -85,18 +128,20 @@ pub(crate) async fn order_delivery_invoiced(
     order_id: i64,
 ) -> bilibi_database::Result<bool> {
     Ok(client
-        .query_one(
-            "SELECT EXISTS(\
-                SELECT 1 FROM finance_receivables_sales_deliveries d \
-                JOIN finance_receivables_documents doc \
-                  ON doc.tenant_id = d.tenant_id \
-                 AND doc.company_id = d.company_id \
-                 AND doc.id = d.document_id \
-                WHERE d.tenant_id = $1 AND d.company_id = $2 \
-                  AND d.order_id = $3 AND doc.status <> 'discarded'\
-            )",
-            &[&tenant, &company, &order_id],
-        )
+        .query_one(DELIVERY_INVOICED_SQL, &[&tenant, &company, &order_id])
+        .await?
+        .get(0))
+}
+
+/// Same check on the operation client a draft is prepared with.
+pub(crate) async fn order_delivery_invoiced_on(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    order_id: i64,
+) -> bilibi_database::Result<bool> {
+    Ok(client
+        .query_one(DELIVERY_INVOICED_SQL, &[&tenant, &company, &order_id])
         .await?
         .get(0))
 }
@@ -111,29 +156,7 @@ pub(crate) async fn active_order_invoice_id(
     order_id: i64,
 ) -> bilibi_database::Result<Option<i64>> {
     Ok(client
-        .query_opt(
-            "SELECT id FROM (\
-                SELECT doc.id FROM finance_receivables_documents doc \
-                WHERE doc.tenant_id = $1 AND doc.company_id = $2 \
-                  AND doc.source_kind = 'commerce/sales_order' AND doc.source_id = $3 \
-                  AND doc.status <> 'discarded' \
-                UNION \
-                SELECT doc.id FROM finance_receivables_sales_orders o \
-                JOIN finance_receivables_documents doc \
-                  ON doc.tenant_id = o.tenant_id AND doc.company_id = o.company_id \
-                 AND doc.id = o.document_id \
-                WHERE o.tenant_id = $1 AND o.company_id = $2 AND o.order_id = $3 \
-                  AND doc.status <> 'discarded' \
-                UNION \
-                SELECT doc.id FROM finance_receivables_sales_deliveries d \
-                JOIN finance_receivables_documents doc \
-                  ON doc.tenant_id = d.tenant_id AND doc.company_id = d.company_id \
-                 AND doc.id = d.document_id \
-                WHERE d.tenant_id = $1 AND d.company_id = $2 AND d.order_id = $3 \
-                  AND doc.status <> 'discarded'\
-            ) taken ORDER BY id LIMIT 1",
-            &[&tenant, &company, &order_id],
-        )
+        .query_opt(ACTIVE_INVOICE_SQL, &[&tenant, &company, &order_id])
         .await?
         .map(|row| row.get(0)))
 }

@@ -291,11 +291,9 @@ impl Receivables {
                     }
                     if source_kind == "commerce/sales_order" {
                         if let Some(source_id) = source_id {
-                            if crate::orders::order_invoiced_actively(
-                                client, tenant, company, source_id,
-                            )
-                            .await?
-                                || crate::orders::order_delivery_invoiced(
+                            if crate::orders::order_invoiced_on(client, tenant, company, source_id)
+                                .await?
+                                || crate::orders::order_delivery_invoiced_on(
                                     client, tenant, company, source_id,
                                 )
                                 .await?
