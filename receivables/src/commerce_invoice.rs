@@ -1,15 +1,15 @@
-//! Commerce `sales.invoice_requested` v1 becomes a draft invoice, and Finance
-//! answers with `invoice_draft_created` v1. No Commerce crate, descriptor edge
-//! or SQL: the subscriber is skipped when that publisher is not mounted.
+//! A Commerce invoice request becomes a draft invoice, and Finance answers
+//! with `invoice_draft_created` v1. No Commerce crate, descriptor edge or SQL.
+//! The subscriber is not registered until Commerce declares
+//! `commerce/sales.invoice_requested` v1. Boot refuses a subscriber to an
+//! event a mounted publisher does not declare, and Commerce does not declare
+//! it until https://github.com/BelimbingProject/bilibi-dom-commerce/pull/28.
 use crate::{
     documents, orders::PRINCIPAL, Document, ReceivableError as R, Receivables, Result,
     MANAGE_DOCUMENTS, MODULE,
 };
 use bilibi_database::{Db, Error, MutationTransaction};
-use bilibi_events::{
-    Event, EventType, Handoff, NewEvent, On, Subscribe, Subscriber, SubscriberFuture, EVENTS,
-    SUBSCRIBERS,
-};
+use bilibi_events::{EventType, NewEvent, EVENTS};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{
     Ended, Ending, EndingBinding, EndingFuture, Execution, Handler, HandlerBinding, HandlerFuture,
@@ -18,7 +18,6 @@ use bilibi_queue::{
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio_postgres::Transaction;
 
 pub(crate) const INVOICE_DRAFT_CREATED: &str = "finance/receivables.invoice_draft_created";
 pub(crate) const INVOICE_DRAFT_FAILED: &str = "finance/receivables.invoice_draft_failed";
@@ -26,8 +25,6 @@ pub(crate) const INVOICE_DRAFT_FAILED: &str = "finance/receivables.invoice_draft
 /// Standing, so a revocation of the worker cannot hide the failure.
 pub(crate) const FAILURE_PRINCIPAL: &str = "finance-receivables-invoice-failures";
 pub(crate) const RECORD_FAILURE: &str = "finance.receivables.invoice.record-failure";
-const REQUESTED: &str = "commerce/sales.invoice_requested";
-const SUBSCRIBER: &str = "finance/receivables.invoice_requested";
 const WORKER: &str = "finance/receivables-commerce-invoice";
 pub(crate) const JOB_SERVICE: &str = "finance/receivables.commerce_invoices";
 pub(crate) const ENDING_SERVICE: &str = "finance/receivables.commerce_invoice_ended";
@@ -48,14 +45,11 @@ inventory::submit! {
         &EventType { version: 1 }
     )
 }
-inventory::submit! {
-    Contribution::new(
-        SUBSCRIBERS,
-        SUBSCRIBER,
-        Provenance { module: MODULE, source: file!(), line: line!() },
-        &Subscriber { events: &[On { event: REQUESTED, versions: &[1] }], handler: &Requested }
-    )
-}
+// TODO(domain events): register the subscriber to commerce/sales.invoice_requested
+// v1 once Commerce declares it (BelimbingProject/bilibi-dom-commerce#28). The
+// handoff uses WORKER and PRINCIPAL. A payload the worker will refuse is still
+// accepted, so a bad delivery does not retry forever; the worker cancels and
+// its ending records invoice_draft_failed.
 inventory::submit! {
     Contribution::new(
         WORKERS,
@@ -87,39 +81,6 @@ inventory::submit! {
         Provenance { module: MODULE, source: file!(), line: line!() },
         &bilibi_authz::StandingGrant { principal: FAILURE_PRINCIPAL, capabilities: &[RECORD_FAILURE] }
     )
-}
-
-struct Requested;
-
-impl Subscribe for Requested {
-    fn handle<'a>(
-        &'a self,
-        _tx: &'a Transaction<'_>,
-        scope: &'a bilibi_authz::SystemScope,
-        event: &'a Event,
-    ) -> SubscriberFuture<'a> {
-        Box::pin(async move {
-            if event.version != 1 || event.tenant != scope.tenant() {
-                return Ok(Vec::new());
-            }
-            // A payload the worker will refuse is still accepted here. Returning
-            // an error would retry this delivery forever and hold later events
-            // for the same subject. The worker cancels, and its ending records
-            // invoice_draft_failed.
-            Ok(Vec::new())
-        })
-    }
-
-    fn handoff(&self, event: &Event, _changes: &[bilibi_database::Change]) -> Option<Handoff> {
-        if event.version != 1 {
-            return None;
-        }
-        Some(Handoff {
-            worker: WORKER,
-            principal: PRINCIPAL,
-            args: event.payload.clone(),
-        })
-    }
 }
 
 pub(crate) struct CommerceInvoice {
