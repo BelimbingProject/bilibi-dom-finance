@@ -568,8 +568,6 @@ pub(super) struct Account {
     pub active: bool,
     #[serde(default)]
     pub is_group: bool,
-    #[serde(default)]
-    pub parent_id: Option<i64>,
     /// Linked to an active bank account: listed first where money is paid in.
     #[serde(default)]
     pub bank_linked: bool,

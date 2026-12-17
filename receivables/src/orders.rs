@@ -153,19 +153,6 @@ pub(crate) async fn order_invoiced_on(
 }
 
 /// A delivery of this order already has an invoice that was not discarded.
-pub(crate) async fn order_delivery_invoiced(
-    client: &(impl tokio_postgres::GenericClient + Sync),
-    tenant: i64,
-    company: i64,
-    order_id: i64,
-) -> bilibi_database::Result<bool> {
-    Ok(client
-        .query_one(DELIVERY_INVOICED_SQL, &[&tenant, &company, &order_id])
-        .await?
-        .get(0))
-}
-
-/// Same check on the operation client a draft is prepared with.
 pub(crate) async fn order_delivery_invoiced_on(
     client: &dyn OperationClient,
     tenant: i64,
