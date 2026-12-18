@@ -125,7 +125,7 @@ impl Book {
                     Some(book) => body.push(&self.facts(db, scope, &state, book).await?),
                     None => {
                         self.load_options(db, scope).await?;
-                        body.push(&self.open_form(db, scope).await?)
+                        body.push(&self.open_form(db, scope, &state).await?)
                     }
                 },
             }
@@ -314,7 +314,15 @@ impl Book {
         Ok(html)
     }
 
-    async fn open_form(&self, db: &bilibi_database::Db, scope: &Scope) -> Result<Html> {
+    async fn open_form(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        state: &view::BookState,
+    ) -> Result<Html> {
+        // A saved setting is the company's and stands: opening the book
+        // neither overwrites nor silently contradicts it.
+        let saved_approval = state.duty_separation.as_ref().and_then(|c| c.required);
         if !self.pages.allowed(db, scope, MANAGE_ACCOUNTS).await? {
             return render(
                 bilibi_ui::EmptyState::missing(
@@ -427,18 +435,33 @@ impl Book {
                 .hint(units_hint)
                 .errors(errors("minor_units")),
         )?);
-        body.push(&render(
-            Field::in_form("book", "approver")
-                .id("ledger-book-approver")
-                .label("Finance approvals")
-                .kind(InputKind::Select)
-                .value(&self.approver)
-                .options(vec![
-                    Choice::new("Someone else must approve", "someone_else"),
-                    Choice::new("The preparer may approve their own", "one_person"),
-                ])
-                .hint("For bills, payments and other Finance records. Manual journals follow their own approval rules."),
-        )?);
+        if let Some(required) = saved_approval {
+            body.push(&render(Facts {
+                id: "ledger-book-approver-saved",
+                items: vec![Fact {
+                    title: "Finance approvals",
+                    id: "ledger-book-approver",
+                    value: Html::text(if required {
+                        "Someone else must approve. This is the company's saved setting; change it on Bookkeeping controls."
+                    } else {
+                        "The preparer may approve their own. This is the company's saved setting; change it on Bookkeeping controls."
+                    }),
+                }],
+            })?);
+        } else {
+            body.push(&render(
+                Field::in_form("book", "approver")
+                    .id("ledger-book-approver")
+                    .label("Finance approvals")
+                    .kind(InputKind::Select)
+                    .value(&self.approver)
+                    .options(vec![
+                        Choice::new("Someone else must approve", "someone_else"),
+                        Choice::new("The preparer may approve their own", "one_person"),
+                    ])
+                    .hint("For bills, payments and other Finance records. Manual journals follow their own approval rules."),
+            )?);
+        }
         let actions = render(Button {
             id: "ledger-book-open",
             button_type: "button",
@@ -489,7 +512,8 @@ impl Book {
                     "The currency list is not installed, so Bilibi cannot check {code}. "
                 ));
             }
-            detail.push_str(if self.approver == "one_person" { "The currency and decimal places are permanent. The preparer may approve their own bills, payments and other Finance records; each such approval is listed in Approval exceptions. Manual journals follow their own approval rules." } else { "The currency and decimal places are permanent. Bills, payments and other Finance records need someone else's approval. Manual journals follow their own approval rules." });
+            let separation_required = saved_approval.unwrap_or(self.approver != "one_person");
+            detail.push_str(if separation_required { "The currency and decimal places are permanent. Bills, payments and other Finance records need someone else's approval. Manual journals follow their own approval rules." } else { "The currency and decimal places are permanent. The preparer may approve their own bills, payments and other Finance records; each such approval is listed in Approval exceptions. Manual journals follow their own approval rules." });
             html.push(&render(ConfirmDialog {
                 id: "ledger-book-confirm",
                 consequence: &format!(

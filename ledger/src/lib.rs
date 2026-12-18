@@ -1552,6 +1552,12 @@ impl Ledger {
             return Err(LedgerError::Invalid(vec![refused]));
         }
         let controlled = bookkeeping::controlled(tx.sql(), tenant, company_id).await?;
+        // A saved separation setting stands. Only a company with none records
+        // the one the person chose while opening the book.
+        let record_self_approval = self_approval
+            && duties::latest_change(tx.sql(), tenant, company_id)
+                .await?
+                .is_none();
         let actor = scope.user();
         let impersonator = scope.impersonator().map(|operator| operator.user());
         let book = tx
@@ -1582,7 +1588,7 @@ impl Ledger {
                             new: recorded,
                         });
                     }
-                    if self_approval {
+                    if record_self_approval {
                         changes.push(
                             duties::record_change(
                                 sql,

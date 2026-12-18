@@ -55,8 +55,10 @@ pub struct SetupOverview {
     pub company_id: i64,
     pub areas: Vec<SetupArea>,
     /// The required areas that are set up, and how many there are. Both are
-    /// absent unless every required area could be read, so a count is never
-    /// shown for a company the person can only partly see.
+    /// absent unless every required area the reader can see could be read, so
+    /// a count is never shown for a company the person can only partly see.
+    /// An area they may not read is left out of both: it cannot be a step
+    /// they could complete.
     pub required_set_up: Option<usize>,
     pub required_total: Option<usize>,
 }
@@ -785,8 +787,14 @@ impl Reports {
             "Give your accountant access.",
         ));
 
-        // A count is shown only when it is true: every required area read.
-        let required: Vec<&SetupArea> = areas.iter().filter(|a| !a.optional).collect();
+        // A count is shown only when it is true: every required area the
+        // reader can see was read. An area they may not read cannot be a step
+        // for them, so it stays listed as no access without blocking the count
+        // (a Ledger-only reader still reaches Finance Home).
+        let required: Vec<&SetupArea> = areas
+            .iter()
+            .filter(|a| !a.optional && a.state != SetupState::NoAccess)
+            .collect();
         let readable = required.iter().all(|a| {
             matches!(
                 a.state,

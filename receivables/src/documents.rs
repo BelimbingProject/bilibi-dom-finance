@@ -7,7 +7,7 @@ use crate::{
     authorize, invalid,
     store::{self, CUSTOMERS, DOCUMENTS, LINES, SERIES, SETUPS, TAX, TAX_LINES},
     validation as v, Document, DocumentQuery, ReceivableError as R, Receivables, Result,
-    MANAGE_DOCUMENTS, VIEW,
+    MANAGE_CUSTOMERS, MANAGE_DOCUMENTS, VIEW,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
@@ -376,9 +376,24 @@ impl Receivables {
         let customer = if pending_customer {
             let kind = record_kind.ok_or_else(|| invalid("customer_id", "can't be blank"))?;
             let record_id = record_id.ok_or_else(|| invalid("customer_id", "can't be blank"))?;
-            let party = bilibi_finance_ledger::PartyLinks::new(&self.parties)
-                .summary(client, scope, kind, record_id)
+            if !matches!(kind, "company" | "person") {
+                return Err(invalid("customer_record_kind", "is invalid"));
+            }
+            // A draft that would create its customer runs the same checks as
+            // the customer write: a preview must not say yes where the commit
+            // would refuse, and it must not read a party it is not allowed to.
+            self.join(client, scope, company, MANAGE_CUSTOMERS).await?;
+            let target = self
+                .prepare_target(
+                    client,
+                    scope,
+                    company,
+                    &json!({"record_kind": kind, "record_id": record_id}),
+                )
                 .await?;
+            let party = target
+                .party
+                .ok_or_else(|| invalid("customer_id", "can't be blank"))?;
             if !party.active() {
                 return Err(invalid(
                     "customer_id",

@@ -503,56 +503,21 @@ impl WriteHandler for Write {
                         }
                     }
                     Self::Draft(update) => {
-                        let mut filled = input.clone();
-                        if !update
-                            && filled.get("customer_id").and_then(Value::as_i64).is_none()
-                        {
-                            if let (Some(kind), Some(record_id)) = (
-                                filled.get("customer_record_kind").and_then(Value::as_str),
-                                filled.get("customer_record_id").and_then(Value::as_i64),
-                            ) {
-                                let existing = tx
-                                    .sql()
-                                    .query_opt(
-                                        "SELECT id FROM finance_receivables_customers WHERE tenant_id=$1 AND company_id=$2 AND record_kind=$3 AND record_id=$4",
-                                        &[&scope.tenant(), &company, &kind, &record_id.to_string()],
-                                    )
-                                    .await
-                                    .map_err(bilibi_database::Error::from)?;
-                                let customer_id = if let Some(row) = existing {
-                                    row.get(0)
-                                } else {
-                                    service
-                                        .save_customer_on(
-                                            tx,
-                                            scope,
-                                            company,
-                                            None,
-                                            &json!({"record_kind": kind, "record_id": record_id}),
-                                        )
-                                        .await?
-                                        .id
-                                };
-                                filled["customer_id"] = json!(customer_id);
-                            }
-                        }
-                        {
-                            let document = service
-                                .save_draft_on(
-                                    tx,
-                                    scope,
-                                    company,
-                                    update.then(|| id(input, "document_id")).transpose()?,
-                                    &filled,
-                                )
+                        let document = service
+                            .save_draft_on(
+                                tx,
+                                scope,
+                                company,
+                                update.then(|| id(input, "document_id")).transpose()?,
+                                input,
+                            )
+                            .await?;
+                        if !update {
+                            service
+                                .publish_invoice_draft(tx, company, &document)
                                 .await?;
-                            if !update {
-                                service
-                                    .publish_invoice_draft(tx, company, &document)
-                                    .await?;
-                            }
-                            json!(document)
                         }
+                        json!(document)
                     }
                     Self::Discard => json!(
                         service

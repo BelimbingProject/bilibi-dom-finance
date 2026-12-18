@@ -327,13 +327,19 @@ impl Write {
                 })
                 .map_err(LedgerError::Invalid)?;
                 let currency = currency::facts(&valid.currency_code, units, &chosen);
-                let separation_required = input["separation_required"].as_bool().unwrap_or(false);
-                if separation_required {
+                let requested = input["separation_required"].as_bool().unwrap_or(false);
+                // A saved setting is the company's, already in force: opening a
+                // book neither overwrites nor silently contradicts it.
+                let existing = duties::latest_change(client, tenant, company).await?;
+                let separation_required = existing
+                    .as_ref()
+                    .map_or(requested, |change| change.required);
+                if separation_required && existing.is_none() {
                     authorize_on(client, scope, company, MANAGE_DUTY_SEPARATION).await?;
                 }
-                let reason =
-                    (!separation_required).then(|| duties::SELF_APPROVAL_REASON.to_owned());
-                json!({"before":null,"after":{"company_id":company,"currency_code":valid.currency_code,"minor_units":valid.minor_units,"currency":currency,"controlled":true,"separation_required":separation_required,"approval_reason":reason},"duty_separation":duties::latest_change(client,tenant,company).await?})
+                let reason = (existing.is_none() && !separation_required)
+                    .then(|| duties::SELF_APPROVAL_REASON.to_owned());
+                json!({"before":null,"after":{"company_id":company,"currency_code":valid.currency_code,"minor_units":valid.minor_units,"currency":currency,"controlled":true,"separation_required":separation_required,"approval_reason":reason},"duty_separation":existing})
             }
             Self::CreateAccount | Self::UpdateAccount => {
                 let all = accounts::list(client, tenant, company).await?;
