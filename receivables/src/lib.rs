@@ -3,6 +3,7 @@
 //! `web/` adds them, calling those same operations (ADR 01).
 mod agent_operations;
 mod cash_discounts;
+mod chart_defaults;
 mod commerce_invoice;
 mod companies;
 mod configuration;

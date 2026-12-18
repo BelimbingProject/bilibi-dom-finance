@@ -206,7 +206,7 @@ pub(crate) async fn prepare(
     }
     Ok(ChartTemplate { key, name: new.name.trim().into(), description: new.description.trim().into(),
         review: "Company chart snapshot; review before use".into(),
-        notes: vec!["Shared within this tenant. Active accounts and groups only; no balances, currency, report layout or subledger settings. Later changes to the source chart do not change this template.".into()], sections, rows })
+        notes: vec!["Shared within this tenant. Active accounts and groups only; no balances, currency, report layout or subledger settings. Later changes to the source chart do not change this template.".into()], sections, defaults: Default::default(), rows })
 }
 
 impl Ledger {

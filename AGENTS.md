@@ -208,7 +208,13 @@ they govern this code and are not copied here.
   bundled data in `ledger/templates/*.json` (its `review` field is a product note, never shown in the UI) or an authorized saved company snapshot
   (`ledger/README.md#starter-charts`), previewed and applied only to an empty chart.
   A configured proposal creates no accounts when a book opens; never seed at boot
-  or hard-code a chart in Rust.
+  or hard-code a chart in Rust. A starter chart's module defaults are account
+  roles in its template data (`defaults`), wired by the module that owns the
+  settings as a `CHART_DEFAULTS` reader (`ledger/src/chart_defaults.rs`), never a
+  Cargo edge from the ledger to a module or an account code in Rust: a reader
+  writes only where its module has no settings and the person may manage them,
+  and the same reader answers `describe` for the review so the page lists what
+  the commit would apply or skip (its lines carry the module's name).
 - Post an entry only through `Ledger::post_entry` and read it through
   `get_entry`/`list_entries`; never insert into or select from
   `finance_ledger_entries`/`_entry_lines` from a sibling. Pass `owner` for an

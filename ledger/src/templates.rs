@@ -28,6 +28,10 @@ struct File {
     notes: Vec<String>,
     #[serde(default)]
     sections: Vec<Section>,
+    /// Account roles modules wire their defaults from, by role name, as the
+    /// code of the row that fills it.
+    #[serde(default)]
+    defaults: BTreeMap<String, String>,
     rows: Vec<Row>,
 }
 
@@ -131,6 +135,16 @@ fn parse(source: &str) -> std::result::Result<ChartTemplate, String> {
     if retained > 1 {
         return Err("more than one retained earnings account".into());
     }
+    for (role, code) in &file.defaults {
+        if role.trim().is_empty() {
+            return Err("a default has an empty role".into());
+        }
+        match rows.iter().find(|row| &row.code == code) {
+            Some(row) if !row.is_group => {}
+            Some(_) => return Err(format!("{role}: {code} is a group, not an account")),
+            None => return Err(format!("{role}: {code} is not a row of the chart")),
+        }
+    }
     Ok(ChartTemplate {
         key: file.key,
         name: file.name,
@@ -146,6 +160,7 @@ fn parse(source: &str) -> std::result::Result<ChartTemplate, String> {
                 description: section.description,
             })
             .collect(),
+        defaults: file.defaults,
         rows,
     })
 }

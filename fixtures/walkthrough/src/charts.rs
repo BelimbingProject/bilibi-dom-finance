@@ -204,13 +204,28 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
             .iter()
             .filter_map(|r| r["code"].as_str())
             .collect();
+        let defaults: Vec<String> = envelope["result"]["changes"]["defaults"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .flat_map(|report| {
+                let module = report["module"].as_str().unwrap_or_default();
+                report["applied"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(report["skipped"].as_array().into_iter().flatten())
+                    .filter_map(move |line| Some(format!("{module}: {}", line.as_str()?)))
+            })
+            .collect();
         println!(
-            "contract chart_template.apply review with sections {sections}: {} groups, {} accounts, {} rows listed; SST group 2140 listed: {}, payroll group 2150 listed: {}",
+            "contract chart_template.apply review with sections {sections}: {} groups, {} accounts, {} rows listed; SST group 2140 listed: {}, payroll group 2150 listed: {}; defaults: {:?}",
             envelope["result"]["changes"]["groups"],
             envelope["result"]["changes"]["accounts"],
             listed.len(),
             listed.contains(&"2140"),
             listed.contains(&"2150"),
+            defaults,
         );
         handler.commit(&mut tx, &manager, &input).await?;
         tx.rollback().await?;
@@ -249,9 +264,11 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
     handler.preview(tx.sql(), &manager, &input).await?;
     let record = handler.commit(&mut tx, &manager, &input).await?;
     tx.commit().await?;
+    let committed = record.envelope("finance.ledger.chart_template.apply");
+    println!("contract apply committed: {committed}");
     println!(
-        "contract apply committed: {}",
-        record.envelope("finance.ledger.chart_template.apply")
+        "contract apply reported defaults: {:?}",
+        committed["result"]["record"]["defaults"]
     );
 
     // What exists is exactly what the preview listed.
@@ -291,6 +308,30 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
         chart.len(),
         chart.iter().filter(|a| a.is_group).count(),
         chart.iter().filter(|a| a.retained_earnings).count()
+    );
+
+    // Applying the chart also wires the defaults of the modules that keep
+    // their own settings above the ledger, only where they have none yet.
+    let receivables = services
+        .get::<bilibi_finance_receivables::Receivables>(bilibi_finance_receivables::SERVICE)?;
+    let payables =
+        services.get::<bilibi_finance_payables::Payables>(bilibi_finance_payables::SERVICE)?;
+    let account = |code: &str| chart.iter().find(|a| a.code == code).map(|a| a.id).unwrap();
+    let setup = receivables.get_setup(db, &manager, COMPANY).await?;
+    assert_eq!(setup.receivable_account_id, account("1130"));
+    assert_eq!(setup.income_account_id, account("4200"));
+    let series = receivables.list_series(db, &manager, COMPANY).await?;
+    for kind in ["invoice", "credit_note", "payment"] {
+        assert!(
+            series.iter().any(|s| s.kind == kind && s.active),
+            "active {kind} series: {series:?}"
+        );
+    }
+    let settings = payables.get_settings(db, &manager, COMPANY).await?;
+    assert_eq!(settings.payable_account_id, account("2110"));
+    println!(
+        "starter chart wired the defaults: Receivables 1130/4200 with {} active series, Payables 2110",
+        series.iter().filter(|s| s.active).count()
     );
     show(
         "manager applies the starter chart again",

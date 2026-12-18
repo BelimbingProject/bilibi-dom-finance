@@ -100,6 +100,17 @@ pub(crate) struct TemplateSummary {
     pub applicable: bool,
 }
 
+/// What a module would wire from a starter chart, or wired: its own lines for
+/// the review and the result.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct DefaultsReport {
+    pub module: String,
+    #[serde(default)]
+    pub applied: Vec<String>,
+    #[serde(default)]
+    pub skipped: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Owner {
     pub module: String,

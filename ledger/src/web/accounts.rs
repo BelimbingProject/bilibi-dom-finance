@@ -146,6 +146,8 @@ struct Preview {
     name: String,
     notes: Vec<String>,
     rows: Vec<view::TemplateRow>,
+    /// What each mounted module would wire from the chart's account roles.
+    defaults: Vec<view::DefaultsReport>,
     /// The apply confirmation, in this same preview rather than a second write.
     confirming: bool,
 }
@@ -1148,7 +1150,7 @@ impl Accounts {
         })?;
         body.push(&render(Note {
             id: "ledger-preview-note",
-            text: "Review every group and account below. The core chart is always created; tick the optional sections that apply to this business and the list shows exactly what would be created. Nothing is ticked to start. Applying creates them as this company's own chart, with the retained earnings account marked. The chart is never changed once it has accounts.",
+            text: "Review every group and account below. The core chart is always created; tick the optional sections that apply to this business and the list shows exactly what would be created. Nothing is ticked to start. Applying creates them as this company's own chart, with the retained earnings account marked. It also sets up the Finance modules that keep their own settings above the ledger from the accounts this chart names, only where they have none yet; the list below says what would be applied or skipped. The chart is never changed once it has accounts.",
         })?);
         if !preview.sections.is_empty() {
             let mut choices = Html::EMPTY;
@@ -1171,6 +1173,23 @@ impl Accounts {
                 body: choices,
                 actions: Html::EMPTY,
             })?);
+        }
+        if !preview.defaults.is_empty() {
+            body.push(&render(SectionHeading {
+                id: "ledger-preview-defaults-heading",
+                title: "Also set up from this chart",
+                ..SectionHeading::default()
+            })?);
+            let mut line = 0;
+            for report in &preview.defaults {
+                for text in report.applied.iter().chain(report.skipped.iter()) {
+                    body.push(&render(Note {
+                        id: &format!("ledger-preview-default-{line}"),
+                        text: &format!("{}: {text}.", report.module),
+                    })?);
+                    line += 1;
+                }
+            }
         }
         for (index, note) in preview.notes.iter().enumerate() {
             body.push(&render(Note {
@@ -1213,7 +1232,7 @@ impl Accounts {
             html.push(&render(ConfirmDialog {
                 id: "ledger-preview-confirm",
                 consequence: "Apply this chart",
-                detail: "The chart is never changed once it has accounts.",
+                detail: "It also sets up the Finance modules listed above from the accounts this chart names, only where they have none yet. The chart is never changed once it has accounts.",
                 confirm: "Apply this chart",
                 working: "Applying…",
                 confirm_event: "apply_template",
@@ -1262,6 +1281,7 @@ impl Accounts {
                     notes: view::parse(review.facts["template"]["notes"].clone())
                         .unwrap_or_default(),
                     rows,
+                    defaults: view::parse(review.facts["defaults"].clone()).unwrap_or_default(),
                     review,
                     confirming: false,
                 });
@@ -1294,11 +1314,25 @@ impl Accounts {
         {
             Ok(done) => {
                 let record = &done["results"][0]["result"]["result"]["record"];
-                self.flash.success(format!(
+                let defaults: Vec<view::DefaultsReport> =
+                    view::parse(record["defaults"].clone()).unwrap_or_default();
+                let mut message = format!(
                     "Chart applied: {} account groups and {} accounts.",
                     record["groups"].as_u64().unwrap_or_default(),
                     record["accounts"].as_u64().unwrap_or_default()
-                ));
+                );
+                for report in defaults {
+                    let lines: Vec<&str> = report
+                        .applied
+                        .iter()
+                        .chain(report.skipped.iter())
+                        .map(String::as_str)
+                        .collect();
+                    if !lines.is_empty() {
+                        message.push_str(&format!(" {}: {}.", report.module, lines.join("; ")));
+                    }
+                }
+                self.flash.success(message);
             }
             Err(failure) => self.flash.error(failure.text("The starter chart")),
         }

@@ -219,42 +219,7 @@ impl Receivables {
             default_series,
             ..
         } = self.prepare_setup(tx.sql(), scope, company, attrs).await?;
-        let tenant = scope.tenant();
-        let fields: Vec<_> = SETUPS
-            .columns
-            .iter()
-            .copied()
-            .filter(|f| {
-                old.as_ref().and_then(|o| o.get(*f)).unwrap_or(&Value::Null)
-                    != data.get(*f).unwrap_or(&Value::Null)
-            })
-            .collect();
-        let result = if fields.is_empty() && default_series.is_empty() {
-            old.expect("existing unchanged setup")
-        } else {
-            let actor = scope.user();
-            let impersonator = scope.impersonator().map(|a| a.user());
-            tx.mutate(move |sql| Box::pin(async move {
-                let mut changes = Vec::new();
-                let new = if fields.is_empty() {
-                    old.clone().expect("existing unchanged setup")
-                } else {
-                    let saved = store::save(sql, SETUPS, tenant, company, old.clone(), data, &mut changes).await?;
-                    for field in fields.into_iter().filter(|field| {
-                        !matches!(*field, "invoice_layout" | "auto_issue_delivery_invoices")
-                    }) {
-                        store::save(sql, HISTORY, tenant, company, None, json!({"field": field, "old_value": old.as_ref().map(|o| &o[field]), "new_value": saved[field], "changed_by_user_id": actor, "changed_by_impersonator_id": impersonator}), &mut changes).await?;
-                    }
-                    saved
-                };
-                for row in default_series {
-                    store::save(sql, SERIES, tenant, company, None, row, &mut changes).await?;
-                }
-                Ok((new, changes))
-            })).await?
-        };
-        let setup = store::decode(result)?;
-        Ok(setup)
+        write_setup(tx, scope, company, old, data, default_series).await
     }
 
     pub async fn list_setup_changes(
@@ -757,6 +722,54 @@ impl Receivables {
             .await?;
         Ok(new)
     }
+}
+
+/// Saves one setup row, its history and any standard series in the caller's
+/// transaction. Shared by the setup contract and the defaults wired from a
+/// starter chart.
+pub(crate) async fn write_setup(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    old: Option<Value>,
+    data: Value,
+    default_series: Vec<Value>,
+) -> Result<Setup> {
+    let tenant = scope.tenant();
+    let fields: Vec<_> = SETUPS
+        .columns
+        .iter()
+        .copied()
+        .filter(|f| {
+            old.as_ref().and_then(|o| o.get(*f)).unwrap_or(&Value::Null)
+                != data.get(*f).unwrap_or(&Value::Null)
+        })
+        .collect();
+    let result = if fields.is_empty() && default_series.is_empty() {
+        old.expect("existing unchanged setup")
+    } else {
+        let actor = scope.user();
+        let impersonator = scope.impersonator().map(|a| a.user());
+        tx.mutate(move |sql| Box::pin(async move {
+            let mut changes = Vec::new();
+            let new = if fields.is_empty() {
+                old.clone().expect("existing unchanged setup")
+            } else {
+                let saved = store::save(sql, SETUPS, tenant, company, old.clone(), data, &mut changes).await?;
+                for field in fields.into_iter().filter(|field| {
+                    !matches!(*field, "invoice_layout" | "auto_issue_delivery_invoices")
+                }) {
+                    store::save(sql, HISTORY, tenant, company, None, json!({"field": field, "old_value": old.as_ref().map(|o| &o[field]), "new_value": saved[field], "changed_by_user_id": actor, "changed_by_impersonator_id": impersonator}), &mut changes).await?;
+                }
+                saved
+            };
+            for row in default_series {
+                store::save(sql, SERIES, tenant, company, None, row, &mut changes).await?;
+            }
+            Ok((new, changes))
+        })).await?
+    };
+    store::decode(result).map_err(R::from)
 }
 
 // The shared image setting editor owns upload inspection, Media storage and

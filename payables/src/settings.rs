@@ -135,21 +135,21 @@ impl Payables {
     }
     pub(super) async fn validate_settings(
         &self,
+        accounts: &[Account],
         c: &dyn OperationClient,
         s: &Scope,
         company: i64,
         input: &SettingsInput,
     ) -> Result<(Option<(i64, Settings)>, Option<String>)> {
-        let accounts = self.ledger.list_accounts_on(c, s, company).await?;
         account(
-            &accounts,
+            accounts,
             input.settings.payable_account_id,
             "payable_account_id",
             &[AccountType::Liability],
         )?;
         if let Some(id) = input.settings.realized_fx_gain_account_id {
             account(
-                &accounts,
+                accounts,
                 id,
                 "realized_fx_gain_account_id",
                 &[AccountType::Income, AccountType::Expense],
@@ -157,7 +157,7 @@ impl Payables {
         }
         if let Some(id) = input.settings.realized_fx_loss_account_id {
             account(
-                &accounts,
+                accounts,
                 id,
                 "realized_fx_loss_account_id",
                 &[AccountType::Income, AccountType::Expense],
@@ -165,7 +165,7 @@ impl Payables {
         }
         if let Some(id) = input.settings.supplier_advance_account_id {
             account(
-                &accounts,
+                accounts,
                 id,
                 "supplier_advance_account_id",
                 &[AccountType::Asset],
@@ -185,35 +185,11 @@ impl Payables {
         input: &SettingsInput,
     ) -> Result<Settings> {
         join(tx, s, company, MANAGE_SETTINGS).await?;
-        let (previous, reason) = self.validate_settings(tx.sql(), s, company, input).await?;
-        if previous.as_ref().is_some_and(|(_, p)| p == &input.settings) {
-            return Ok(input.settings.clone());
-        }
-        let next = input.settings.clone();
-        let tenant = s.tenant();
-        let actor = s.user();
-        let imp = s.impersonator().map(|p| p.user());
-        tx.mutate(move |sql|Box::pin(async move {
-            let values=store::settings_json(&next);
-            let mut changes=Vec::new();
-            if let Some((id,_))=&previous {
-                let before=store::raw(sql,Table::Settings,tenant,company,*id).await?;
-                sql.execute("UPDATE finance_payables_settings SET payable_account_id=$4,quantity_tolerance_kind=$5,quantity_tolerance=$6,price_tolerance_kind=$7,price_tolerance=$8,realized_fx_gain_account_id=$9,realized_fx_loss_account_id=$10,supplier_advance_account_id=$11,updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,id,&next.payable_account_id,&next.quantity_tolerance.as_ref().map(|t|match t.kind {ToleranceKind::Percent=>"percent",ToleranceKind::Amount=>"amount"}),&next.quantity_tolerance.as_ref().map(|t|t.value),&next.price_tolerance.as_ref().map(|t|match t.kind {ToleranceKind::Percent=>"percent",ToleranceKind::Amount=>"amount"}),&next.price_tolerance.as_ref().map(|t|t.value),&next.realized_fx_gain_account_id,&next.realized_fx_loss_account_id,&next.supplier_advance_account_id]).await?;
-                let after=store::raw(sql,Table::Settings,tenant,company,*id).await?;
-                changes.push(store::update_change(Table::Settings,*id,before,after));
-            } else {
-                let mut row=values.clone(); row["tenant_id"]=json!(tenant);row["company_id"]=json!(company);
-                changes.push(store::insert(sql,Table::Settings,row).await?.1);
-            }
-            let mut history=json!({"tenant_id":tenant,"company_id":company,"reason":reason,"changed_by_user_id":actor,"changed_by_impersonator_id":imp});
-            let old=previous.as_ref().map(|(_,p)|store::settings_json(p)).unwrap_or(Value::Null);
-            for key in ["payable_account_id","quantity_tolerance_kind","quantity_tolerance","price_tolerance_kind","price_tolerance","realized_fx_gain_account_id","realized_fx_loss_account_id","supplier_advance_account_id"] {
-                history[format!("old_{key}")]=old[key].clone();history[format!("new_{key}")]=values[key].clone();
-            }
-            changes.push(store::insert(sql,Table::SettingsChanges,history).await?.1);
-            Ok(((),changes))
-        })).await?;
-        Ok(input.settings.clone())
+        let accounts = self.ledger.list_accounts_on(tx.sql(), s, company).await?;
+        let (previous, reason) = self
+            .validate_settings(&accounts, tx.sql(), s, company, input)
+            .await?;
+        write_settings(tx, s, company, input, previous, reason).await
     }
     pub async fn list_tax_codes(&self, db: &Db, s: &Scope, company: i64) -> Result<Vec<TaxCode>> {
         let c = db.get().await.map_err(Error::from)?;
@@ -412,4 +388,43 @@ impl Payables {
         };
         Ok(HistoryPage { rows, next_after })
     }
+}
+
+/// Writes one settings row and its history in the caller's transaction.
+pub(crate) async fn write_settings(
+    tx: &mut MutationTransaction<'_>,
+    s: &Scope,
+    company: i64,
+    input: &SettingsInput,
+    previous: Option<(i64, Settings)>,
+    reason: Option<String>,
+) -> Result<Settings> {
+    if previous.as_ref().is_some_and(|(_, p)| p == &input.settings) {
+        return Ok(input.settings.clone());
+    }
+    let next = input.settings.clone();
+    let tenant = s.tenant();
+    let actor = s.user();
+    let imp = s.impersonator().map(|p| p.user());
+    tx.mutate(move |sql|Box::pin(async move {
+        let values=store::settings_json(&next);
+        let mut changes=Vec::new();
+        if let Some((id,_))=&previous {
+            let before=store::raw(sql,Table::Settings,tenant,company,*id).await?;
+            sql.execute("UPDATE finance_payables_settings SET payable_account_id=$4,quantity_tolerance_kind=$5,quantity_tolerance=$6,price_tolerance_kind=$7,price_tolerance=$8,realized_fx_gain_account_id=$9,realized_fx_loss_account_id=$10,supplier_advance_account_id=$11,updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3",&[&tenant,&company,id,&next.payable_account_id,&next.quantity_tolerance.as_ref().map(|t|match t.kind {ToleranceKind::Percent=>"percent",ToleranceKind::Amount=>"amount"}),&next.quantity_tolerance.as_ref().map(|t|t.value),&next.price_tolerance.as_ref().map(|t|match t.kind {ToleranceKind::Percent=>"percent",ToleranceKind::Amount=>"amount"}),&next.price_tolerance.as_ref().map(|t|t.value),&next.realized_fx_gain_account_id,&next.realized_fx_loss_account_id,&next.supplier_advance_account_id]).await?;
+            let after=store::raw(sql,Table::Settings,tenant,company,*id).await?;
+            changes.push(store::update_change(Table::Settings,*id,before,after));
+        } else {
+            let mut row=values.clone(); row["tenant_id"]=json!(tenant);row["company_id"]=json!(company);
+            changes.push(store::insert(sql,Table::Settings,row).await?.1);
+        }
+        let mut history=json!({"tenant_id":tenant,"company_id":company,"reason":reason,"changed_by_user_id":actor,"changed_by_impersonator_id":imp});
+        let old=previous.as_ref().map(|(_,p)|store::settings_json(p)).unwrap_or(Value::Null);
+        for key in ["payable_account_id","quantity_tolerance_kind","quantity_tolerance","price_tolerance_kind","price_tolerance","realized_fx_gain_account_id","realized_fx_loss_account_id","supplier_advance_account_id"] {
+            history[format!("old_{key}")]=old[key].clone();history[format!("new_{key}")]=values[key].clone();
+        }
+        changes.push(store::insert(sql,Table::SettingsChanges,history).await?.1);
+        Ok(((),changes))
+    })).await?;
+    Ok(input.settings.clone())
 }

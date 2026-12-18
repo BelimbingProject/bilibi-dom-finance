@@ -639,8 +639,11 @@ impl Write {
             }
             Self::Settings => {
                 let input = settings_input(c, s, company, v).await?;
-                let (before, reason) = p.validate_settings(c, s, company, &input).await?;
-                json!({"before":before.map(|(_,s)|s),"after":input.settings,"reason":reason,"accounts":p.ledger.list_accounts_on(c,s,company).await?})
+                let accounts = p.ledger.list_accounts_on(c, s, company).await?;
+                let (before, reason) = p
+                    .validate_settings(&accounts, c, s, company, &input)
+                    .await?;
+                json!({"before":before.map(|(_,s)|s),"after":input.settings,"reason":reason,"accounts":accounts})
             }
             Self::BankAccountPut => {
                 let input = bank_account_input(c, s, company, v).await?;
