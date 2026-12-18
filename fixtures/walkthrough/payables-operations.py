@@ -123,7 +123,15 @@ for channel, company in [("api", 1), ("mcp", 2)]:
     for code, kind in [("A", "asset"), ("L", "liability"), ("M", "liability"), ("T", "asset"), ("X", "expense")]:
         accounts[code] = write(channel, "finance.ledger.account.create", company, code=code, name=code, account_type=kind)["id"]
     year = write(channel, "finance.ledger.fiscal_year.open", company, start_date="2026-01-01", end_date="2026-03-31")
-    write(channel, "settings.put", company, payable_account_id=accounts["L"], quantity_tolerance={"kind": "percent", "value": "2.5"}, price_tolerance={"kind": "amount", "value": "0.01"})
+    grouped = [
+        op("finance.ledger.account.create", company, code="G1", name="Grouped 1", account_type="expense"),
+        op("finance.ledger.account.create", company, code="G2", name="Grouped 2", account_type="expense"),
+        op("settings.put", company, payable_account_id=accounts["L"], quantity_tolerance={"kind": "percent", "value": "2.5"}, price_tolerance={"kind": "amount", "value": "0.01"}),
+    ]
+    grouped_review = plan(channel, grouped)
+    require(grouped_review.get("valid") is True, "grouped account.create + settings.put plan refused")
+    grouped_commit = commit(channel, grouped, grouped_review)
+    require(len(grouped_commit.get("results", [])) == 3, f"grouped account.create + settings.put commit failed: {grouped_commit}")
     original = read(channel, "settings.get", company)["settings"]
     before = sql(f"SELECT count(*) FROM finance_payables_settings_changes WHERE company_id={company}")
     write(channel, "settings.put", company, reason="No change")

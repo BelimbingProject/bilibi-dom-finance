@@ -14,7 +14,10 @@
 //! - Refusals for missing FX accounts, invalid rates, mismatched currencies
 //! - Aging report, control-account tie-out, auditor evidence, agent contracts,
 //!   live UI page checks, and `--serve` mode for browser verification.
-use bilibi_agent_api::page::PageContracts;
+use bilibi_agent_api::{
+    page::PageContracts,
+    plans::{PlannedOperation, Plans},
+};
 use bilibi_finance_ledger::{
     AccountType, Ledger, NewAccount, NewExchangeRate, NewExchangeRateType,
 };
@@ -29,6 +32,7 @@ use bilibi_finance_walkthrough_fixture::{
         prove_fx_payment_batches, prove_reports_and_pages, setup_desks_and_storage, usd,
         write_contract, Outcome,
     },
+    payment_batches::Browser,
     without_step_up, COMPANY, PASSWORD,
 };
 use jiff::civil::date;
@@ -483,7 +487,8 @@ async fn main() -> Outcome<()> {
             if errs.iter().any(|e| e.field == "realized_fx_gain_account_id")
     ));
 
-    // Configure realized FX gain & loss accounts through the agent operation contract!
+    // Configure realized FX gain via PageContracts, then group two account
+    // creations with realized FX loss settings in a single agent plan commit.
     write_contract(
         db,
         &contracts,
@@ -494,11 +499,48 @@ async fn main() -> Outcome<()> {
         json!({
             "company_id": COMPANY,
             "realized_fx_gain_account_id": fx_gain_acct,
-            "realized_fx_loss_account_id": fx_loss_acct,
-            "reason": "Enable multi-currency settlements",
+            "reason": "Enable multi-currency gain account",
         }),
     )
     .await?;
+    let live = app.security.guard(db, &manager_token).await?;
+    let browser = Browser {
+        app: &app,
+        token: &manager_token,
+    };
+    let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let grouped_ops = vec![
+        PlannedOperation {
+            key: "finance.ledger.account.create".into(),
+            input: json!({
+                "company_id": COMPANY,
+                "code": "5191",
+                "name": "Grouped Expense 1",
+                "account_type": "expense",
+            }),
+        },
+        PlannedOperation {
+            key: "finance.ledger.account.create".into(),
+            input: json!({
+                "company_id": COMPANY,
+                "code": "5192",
+                "name": "Grouped Expense 2",
+                "account_type": "expense",
+            }),
+        },
+        PlannedOperation {
+            key: "finance.payables.settings.put".into(),
+            input: json!({
+                "company_id": COMPANY,
+                "realized_fx_loss_account_id": fx_loss_acct,
+                "reason": "Enable multi-currency settlements",
+            }),
+        },
+    ];
+    let grouped_preview = plans.preview(db, &browser, &grouped_ops).await?;
+    assert_eq!(grouped_preview["valid"], true);
+    let grouped_commit = plans.commit(db, &live, &browser, &grouped_ops).await?;
+    assert_eq!(grouped_commit["results"].as_array().map_or(0, Vec::len), 3);
     let updated_settings = payables.get_settings(db, &manager, COMPANY).await?;
     assert_eq!(
         updated_settings.realized_fx_gain_account_id,
