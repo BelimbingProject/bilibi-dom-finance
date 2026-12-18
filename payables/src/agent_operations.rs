@@ -639,16 +639,8 @@ impl Write {
             }
             Self::Settings => {
                 let input = settings_input(c, s, company, v).await?;
-                let input_ids = [
-                    Some(input.settings.payable_account_id),
-                    input.settings.realized_fx_gain_account_id,
-                    input.settings.realized_fx_loss_account_id,
-                    input.settings.supplier_advance_account_id,
-                ];
-                let input_accounts = referenced_accounts(p, c, s, company, &input_ids).await?;
-                let (before, reason) = p
-                    .validate_settings(&input_accounts, c, s, company, &input)
-                    .await?;
+                let chart = p.ledger.list_accounts_on(c, s, company).await?;
+                let (before, reason) = p.validate_settings(&chart, c, s, company, &input).await?;
                 let before = before.map(|(_, s)| s);
                 let mut account_ids = vec![
                     Some(input.settings.payable_account_id),
@@ -664,7 +656,7 @@ impl Write {
                         prev.supplier_advance_account_id,
                     ]);
                 }
-                let accounts = referenced_accounts(p, c, s, company, &account_ids).await?;
+                let accounts = filter_accounts(chart, &account_ids);
                 json!({"before":before,"after":input.settings,"reason":reason,"accounts":accounts})
             }
             Self::BankAccountPut => {
@@ -725,12 +717,12 @@ impl Write {
                     .iter()
                     .chain(&taxes)
                     .map(|row| row["account_id"].as_i64())
-                    .chain(
-                        replaced
-                            .as_ref()
-                            .and_then(|d| d.payable_account_id)
-                            .map(Some),
-                    )
+                    .chain(replaced.iter().flat_map(|d| {
+                        d.lines
+                            .iter()
+                            .map(|l| Some(l.account_id))
+                            .chain(d.tax_lines.iter().map(|t| Some(t.account_id)))
+                    }))
                     .collect();
                 let accounts = referenced_accounts(p, c, s, company, &account_ids).await?;
                 let mut review = json!({"document":header,"lines":lines,"tax_lines":taxes,"capacity":capacity,"book":book,"accounts":accounts});
@@ -849,6 +841,14 @@ impl Write {
                 } else {
                     Value::Null
                 };
+                let account_ids: Vec<Option<i64>> = [
+                    Some(input.paid_from_account_id),
+                    plan.fx_gain_account_id,
+                    plan.fx_loss_account_id,
+                ]
+                .into_iter()
+                .chain(plan.allocations.iter().map(|a| Some(a.payable_account_id)))
+                .collect();
                 json!({
                     "request": request,
                     "payment": value,
@@ -860,7 +860,7 @@ impl Write {
                     "realized_fx_gain_loss": plan.total_realized_fx,
                     "capacity": capacity,
                     "posting": posting,
-                    "accounts": referenced_accounts(p, c, s, company, &[Some(input.paid_from_account_id)]).await?,
+                    "accounts": referenced_accounts(p, c, s, company, &account_ids).await?,
                 })
             }
             Self::Reject => {
@@ -900,6 +900,16 @@ impl Write {
     }
 }
 
+fn filter_accounts(
+    accounts: Vec<bilibi_finance_ledger::Account>,
+    ids: &[Option<i64>],
+) -> Vec<bilibi_finance_ledger::Account> {
+    accounts
+        .into_iter()
+        .filter(|a| ids.contains(&Some(a.id)))
+        .collect()
+}
+
 async fn referenced_accounts(
     p: &Payables,
     c: &dyn OperationClient,
@@ -907,12 +917,10 @@ async fn referenced_accounts(
     company: i64,
     ids: &[Option<i64>],
 ) -> Result<Vec<bilibi_finance_ledger::Account>> {
-    Ok(p.ledger
-        .list_accounts_on(c, s, company)
-        .await?
-        .into_iter()
-        .filter(|a| ids.contains(&Some(a.id)))
-        .collect())
+    Ok(filter_accounts(
+        p.ledger.list_accounts_on(c, s, company).await?,
+        ids,
+    ))
 }
 
 // The pin previews all steps before executing any. Re-review each step at
