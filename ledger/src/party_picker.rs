@@ -463,6 +463,8 @@ impl MultiPartyChooser {
         let was_new = self.is_new();
         self.chooser.choose(db, pages, scope, id).await?;
         self.capture()?;
+        self.chooser.query.clear();
+        self.chooser.hits.clear();
         if was_new {
             self.chooser.mode = Mode::New;
         }

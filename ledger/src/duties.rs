@@ -77,9 +77,15 @@ pub(crate) async fn changes(
         .collect()
 }
 
-/// Whether the latest change (or none) requires separation.
+/// The reason stored when a book opens with the preparer allowed to approve.
+/// The same sentence is on the open-book confirmation.
+pub(crate) const SELF_APPROVAL_REASON: &str = "The preparer may approve their own bills, payments and other Finance records; each such approval is listed in Approval exceptions.";
+
+/// Whether the latest change requires a second person to approve.
+/// No change means it is required. A new book records an explicit row that
+/// allows the preparer to approve (Owner, 8 Dec 2026).
 pub(crate) fn required(latest: Option<&DutySeparationChange>) -> bool {
-    latest.is_none_or(|change| change.required)
+    latest.map(|change| change.required).unwrap_or(true)
 }
 
 /// `DutySeparationChange.changeset/2`'s `reason`: trimmed, blank as none, at

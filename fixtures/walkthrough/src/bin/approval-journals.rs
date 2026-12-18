@@ -177,6 +177,11 @@ async fn main() -> Outcome<()> {
     let ledger = app.services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
     let engine = app.services.get::<Engine>(bilibi_workflow::SERVICE)?;
     let manager = sign_in(db, &app.services, 1, 1).await?;
+    // A new book lets the preparer approve. This proof is the case that still
+    // requires someone else, which is a saved change, not the default.
+    ledger
+        .set_duty_separation(db, &manager, COMPANY, true, None)
+        .await?;
     let reviewer = sign_in(db, &app.services, 1, 4).await?;
     let grants = app
         .services

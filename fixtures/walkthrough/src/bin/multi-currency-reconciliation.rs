@@ -1325,6 +1325,11 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
+    // A new book lets the preparer approve. This finalise is the case that
+    // still requires someone else.
+    ledger
+        .set_duty_separation(db, &manager, COMPANY, true, None)
+        .await?;
     // Same person (manager) cannot finalise under separation of duties.
     let err = reconciliation
         .finalise_reconciliation(

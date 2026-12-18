@@ -190,6 +190,15 @@ impl Receivables {
         }
         let row_id = row["id"].as_i64().ok_or(Error::Internal)?;
         let commerce_order_id = row["order_id"].as_i64().ok_or(Error::Internal)?;
+        // A Commerce source draft does not write this row's document_id.
+        // Return that invoice instead of preparing a second one.
+        if let Some(existing) =
+            super::direct_invoice_id_on(client, tenant, company, commerce_order_id).await?
+        {
+            let mut linked = row;
+            linked["document_id"] = json!(existing);
+            return Ok(json!({"order": linked}));
+        }
         let order_number = row["order_number"].as_str().ok_or(Error::Internal)?;
         if row["status"] != "confirmed" {
             return Err(invalid(

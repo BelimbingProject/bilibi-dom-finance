@@ -614,7 +614,8 @@ impl InventoryPage {
                 working: "Removing…",
                 confirm_event: "confirm_remove",
                 cancel_event: "cancel_remove",
-            })?);
+            }
+            .destructive())?);
         }
         if let Some(post) = &self.post_review {
             let (consequence, detail) = events::post_confirm_text(post);

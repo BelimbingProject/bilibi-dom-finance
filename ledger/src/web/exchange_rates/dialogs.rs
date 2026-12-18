@@ -164,14 +164,9 @@ pub(super) fn currency_control(
     errors: Vec<String>,
 ) -> Result<Html> {
     if options.listed() {
-        let display_label = if required {
-            format!("{label} *")
-        } else {
-            label.to_owned()
-        };
         render(
             Combobox::new(id, name)
-                .label(display_label)
+                .label(label)
                 .aria_label(label)
                 .value(value.trim().to_uppercase())
                 .options(options.choices())

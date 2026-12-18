@@ -172,24 +172,16 @@ impl Receivables {
                 format!("sales order {} was cancelled", del.order_number),
             ));
         }
-        if let Some(order_doc_id) = order_row["document_id"].as_i64() {
-            let active = client
-                .query_opt(
-                    "SELECT 1 FROM finance_receivables_documents \
-                     WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND status <> 'discarded'",
-                    &[&tenant, &company, &order_doc_id],
-                )
-                .await?
-                .is_some();
-            if active {
-                return Err(invalid(
-                    field,
-                    format!(
-                        "sales order {} already has an invoice (document {order_doc_id}); cannot invoice a delivery for the same order",
-                        del.order_number
-                    ),
-                ));
-            }
+        if let Some(order_doc_id) =
+            orders::direct_invoice_id_on(client, tenant, company, del.order_id).await?
+        {
+            return Err(invalid(
+                field,
+                format!(
+                    "sales order {} already has an invoice (document {order_doc_id}); cannot invoice a delivery for the same order",
+                    del.order_number
+                ),
+            ));
         }
         let order_row_id = order_row["id"].as_i64().ok_or(Error::Internal)?;
         let order_parts = client

@@ -55,8 +55,10 @@ pub struct SetupOverview {
     pub company_id: i64,
     pub areas: Vec<SetupArea>,
     /// The required areas that are set up, and how many there are. Both are
-    /// absent unless every required area could be read, so a count is never
-    /// shown for a company the person can only partly see.
+    /// absent unless every required area the reader can see could be read, so
+    /// a count is never shown for a company the person can only partly see.
+    /// An area they may not read is left out of both: it cannot be a step
+    /// they could complete.
     pub required_set_up: Option<usize>,
     pub required_total: Option<usize>,
 }
@@ -328,17 +330,14 @@ impl Reports {
                 "",
             )
         } else {
-            match &book {
-                Err(state) => area(
-                    "journals",
-                    "Journals",
-                    true,
-                    open_book.clone(),
-                    *state,
-                    failed(*state),
-                ),
-                _ => blocked("journals", "Journals"),
-            }
+            area(
+                "journals",
+                "Journals",
+                true,
+                "/finance/ledger/journals",
+                SetupState::NotTracked,
+                "Open the book first.",
+            )
         });
 
         // Controls start on for a new book: a measured fact, not a to-do.
@@ -459,6 +458,54 @@ impl Reports {
                 ),
             },
         );
+        match s
+            .receivables
+            .list_series_on(client, scope, company_id)
+            .await
+        {
+            Ok(series) => {
+                let active = |kind: &str| series.iter().any(|row| row.active && row.kind == kind);
+                let ready = active("invoice") && active("credit_note") && active("payment");
+                let any = series.iter().any(|row| row.active);
+                areas.push(area(
+                    "receivables-series",
+                    "Numbering series",
+                    false,
+                    "/finance/receivables/settings",
+                    if ready {
+                        SetupState::SetUp
+                    } else if any {
+                        SetupState::Incomplete
+                    } else {
+                        SetupState::NotSetUp
+                    },
+                    if ready {
+                        String::new()
+                    } else if any {
+                        "Invoices, credit notes and receipts each need one.".to_owned()
+                    } else {
+                        "No numbering series yet. Invoices, credit notes and receipts each need one."
+                            .to_owned()
+                    },
+                ));
+            }
+            Err(bilibi_finance_receivables::ReceivableError::Unauthorized) => areas.push(area(
+                "receivables-series",
+                "Numbering series",
+                false,
+                "/finance/receivables/settings",
+                SetupState::NoAccess,
+                NO_ACCESS,
+            )),
+            Err(_) => areas.push(area(
+                "receivables-series",
+                "Numbering series",
+                false,
+                "/finance/receivables/settings",
+                SetupState::Unavailable,
+                UNAVAILABLE,
+            )),
+        }
 
         areas.push(
             match read(
@@ -740,8 +787,14 @@ impl Reports {
             "Give your accountant access.",
         ));
 
-        // A count is shown only when it is true: every required area read.
-        let required: Vec<&SetupArea> = areas.iter().filter(|a| !a.optional).collect();
+        // A count is shown only when it is true: every required area the
+        // reader can see was read. An area they may not read cannot be a step
+        // for them, so it stays listed as no access without blocking the count
+        // (a Ledger-only reader still reaches Finance Home).
+        let required: Vec<&SetupArea> = areas
+            .iter()
+            .filter(|a| !a.optional && a.state != SetupState::NoAccess)
+            .collect();
         let readable = required.iter().all(|a| {
             matches!(
                 a.state,

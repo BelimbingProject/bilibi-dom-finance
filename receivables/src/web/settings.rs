@@ -242,10 +242,10 @@ impl Settings {
         self.accounts
             .iter()
             .filter(|a| {
+                let current = self.setup.as_ref().map(|s| s.receivable_account_id) == Some(a.id);
                 a.postable()
                     && a.account_type == "asset"
-                    && (!self.receipts_into.contains(&a.id)
-                        || self.setup.as_ref().map(|s| s.receivable_account_id) == Some(a.id))
+                    && (!self.receipts_into.contains(&a.id) || current)
             })
             .map(Account::choice)
             .collect()
@@ -568,8 +568,11 @@ impl Settings {
             .as_ref()
             .map(|s| s.invoice_layout.clone())
             .unwrap_or_default();
+        // An empty company name means the company's own name. The field stays
+        // empty so saving another layout line does not store that name.
+        let company_name = l.company_name.clone();
         for (key, label, value, multiline) in [
-            ("company_name", "Company name", &l.company_name, false),
+            ("company_name", "Company name", &company_name, false),
             (
                 "registration_number",
                 "Registration number",
@@ -590,6 +593,9 @@ impl Settings {
                     .allow_empty();
             field.save_event = "save_layout".into();
             field.id_value = "layout".into();
+            if key == "company_name" && value.trim().is_empty() {
+                field.placeholder = self.company.clone();
+            }
             if !self.can_manage || self.setup.is_none() {
                 field = field.readonly();
             }
