@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 askama.workspace = true
+base64.workspace = true
 bilibi-agent-api.workspace = true
 bilibi-party-ids.workspace = true
 bilibi-principal-directory.workspace = true
@@ -22,6 +23,7 @@ bilibi-finance-attachments = { path = "../attachments" }
 bilibi-finance-ledger = { path = "../ledger" }
 bilibi-module-registry.workspace = true
 bilibi-tenancy.workspace = true
+flate2.workspace = true
 inventory.workspace = true
 jiff = "0.2.38"
 rust_decimal.workspace = true

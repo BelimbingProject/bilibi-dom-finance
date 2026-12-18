@@ -93,6 +93,7 @@ WALKTHROUGHS=(
   'reconciliation-ui|bilibi-finance-reconciliation-ui|'
   'reconciliation-pages|bilibi-finance-reconciliation-pages|'
   'multi-currency-reconciliation|multi-currency-reconciliation|'
+  'reconciliation-statement-import|reconciliation-statement-import|'
   'attachments-ui|bilibi-finance-walkthrough-ui|'
   'attachments-ai-attach|attachments-ai-attach|'
 )

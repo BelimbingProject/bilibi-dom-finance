@@ -21,33 +21,36 @@ use tokio_postgres::GenericClient;
 /// The most lines one statement may hold.
 pub const MAX_LINES: usize = 10_000;
 const DEFAULT_CONTENT_TYPE: &str = "text/csv";
-const FILE_NAME_LIMIT: usize = 255;
-const DESCRIPTION_LIMIT: usize = 500;
-const REFERENCE_LIMIT: usize = 100;
+pub(crate) const FILE_NAME_LIMIT: usize = 255;
+pub(crate) const DESCRIPTION_LIMIT: usize = 500;
+pub(crate) const REFERENCE_LIMIT: usize = 100;
 
 /// One line read from the file.
-struct Line {
+pub(crate) struct Line {
     /// The row of the file it came from, among its non-blank rows.
-    row: usize,
-    line_number: i32,
-    date: Date,
-    description: String,
-    reference: Option<String>,
-    amount: Money,
-    balance: Option<Money>,
-    fingerprint: String,
+    pub(crate) row: usize,
+    pub(crate) line_number: i32,
+    pub(crate) date: Date,
+    pub(crate) description: String,
+    pub(crate) reference: Option<String>,
+    pub(crate) amount: Money,
+    pub(crate) balance: Option<Money>,
+    pub(crate) fingerprint: String,
 }
 
 /// A statement ready to record: everything [`prepare`] checked.
 pub(crate) struct Prepared {
     /// The file to keep: trimmed name, the bytes, `text/csv` unless given.
     pub file: NewFile,
-    sha256: String,
-    lines: Vec<Line>,
+    pub(crate) source_kind: &'static str,
+    pub(crate) sha256: String,
+    pub(crate) lines: Vec<Line>,
     pub skipped: usize,
-    start_date: Date,
+    pub(crate) start_date: Date,
     pub end_date: Date,
-    mapping: ImportMapping,
+    pub(crate) opening_balance: Option<Money>,
+    pub(crate) closing_balance: Option<Money>,
+    pub(crate) mapping: ImportMapping,
 }
 
 /// Reads `file` as a statement of the bank account, before the transaction
@@ -74,6 +77,7 @@ pub(crate) async fn prepare(
     let lines = fingerprinted(ordered(lines, mapping)?);
     fresh_lines(client, tenant, company_id, bank_account_id, &lines).await?;
     check_cutover(client, tenant, company_id, bank_account_id, &lines).await?;
+    let (opening_balance, closing_balance) = derived_balances(&lines);
     let dates = lines.iter().map(|line| line.date);
     Ok(Prepared {
         file: NewFile {
@@ -88,13 +92,28 @@ pub(crate) async fn prepare(
                     .to_owned(),
             ),
         },
+        source_kind: "file",
         sha256,
         skipped,
         start_date: dates.clone().min().expect("a statement has lines"),
         end_date: dates.max().expect("a statement has lines"),
+        opening_balance,
+        closing_balance,
         mapping: mapping.clone(),
         lines,
     })
+}
+
+pub(crate) fn derived_balances(lines: &[Line]) -> (Option<Money>, Option<Money>) {
+    match (
+        lines.first().and_then(|l| l.balance),
+        lines.last().and_then(|l| l.balance),
+    ) {
+        (Some(first_balance), Some(last_balance)) => {
+            (Some(first_balance - lines[0].amount), Some(last_balance))
+        }
+        _ => (None, None),
+    }
 }
 
 /// The duplicate and opening-cutoff checks again, under the company lock:
@@ -111,7 +130,7 @@ pub(crate) async fn check_fresh(
     check_cutover(client, tenant, company_id, bank_account_id, &prepared.lines).await
 }
 
-async fn check_cutover(
+pub(crate) async fn check_cutover(
     client: &impl GenericClient,
     tenant: i64,
     company_id: i64,
@@ -127,7 +146,7 @@ async fn check_cutover(
     Ok(())
 }
 
-fn hash(content: &[u8]) -> String {
+pub(crate) fn hash(content: &[u8]) -> String {
     hex(&Sha256::digest(content))
 }
 
@@ -135,7 +154,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-async fn fresh_file(
+pub(crate) async fn fresh_file(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
@@ -158,13 +177,13 @@ async fn fresh_file(
 }
 
 /// A line read from the file before it is numbered and fingerprinted.
-struct Read {
-    row: usize,
-    date: Date,
-    description: String,
-    reference: Option<String>,
-    amount: Money,
-    balance: Option<Money>,
+pub(crate) struct Read {
+    pub(crate) row: usize,
+    pub(crate) date: Date,
+    pub(crate) description: String,
+    pub(crate) reference: Option<String>,
+    pub(crate) amount: Money,
+    pub(crate) balance: Option<Money>,
 }
 
 fn read(
@@ -172,12 +191,32 @@ fn read(
     mapping: &ImportMapping,
     units: MinorUnits,
 ) -> Result<(Vec<Read>, usize), ReconciliationError> {
-    let rows = csv::parse(content, &mapping.delimiter).map_err(|error| match error {
-        CsvError::TooLarge => ReconciliationError::FileTooLarge,
-        CsvError::NotUtf8 => ReconciliationError::NotUtf8,
-        CsvError::StrayQuote(row) => ReconciliationError::StrayQuote(row),
-        CsvError::UnterminatedQuote(row) => ReconciliationError::UnterminatedQuote(row),
-    })?;
+    read_with_limit(content, mapping, units, csv::MAX_BYTES)
+}
+
+pub(crate) fn read_with_limit(
+    content: &[u8],
+    mapping: &ImportMapping,
+    units: MinorUnits,
+    max_bytes: usize,
+) -> Result<(Vec<Read>, usize), ReconciliationError> {
+    let rows =
+        csv::parse_with_limit(content, &mapping.delimiter, max_bytes).map_err(
+            |error| match error {
+                CsvError::TooLarge => ReconciliationError::FileTooLarge,
+                CsvError::NotUtf8 => ReconciliationError::NotUtf8,
+                CsvError::StrayQuote(row) => ReconciliationError::StrayQuote(row),
+                CsvError::UnterminatedQuote(row) => ReconciliationError::UnterminatedQuote(row),
+            },
+        )?;
+    parse_table_rows(&rows, mapping, units)
+}
+
+pub(crate) fn parse_table_rows(
+    rows: &[Vec<String>],
+    mapping: &ImportMapping,
+    units: MinorUnits,
+) -> Result<(Vec<Read>, usize), ReconciliationError> {
     let header_rows = usize::from(mapping.header_rows);
     let (header, data) = rows.split_at(header_rows.min(rows.len()));
     let headers: &[String] = header.last().map_or(&[], Vec::as_slice);
@@ -317,11 +356,11 @@ fn inspect(text: Option<&str>) -> String {
 /// With a running balance each line's balance is the previous line's plus its
 /// amount, read in whichever direction the bank wrote the file; without one
 /// the file is read oldest first.
-fn ordered(
+pub(crate) fn ordered_by_balance(
     mut lines: Vec<Read>,
-    mapping: &ImportMapping,
+    has_balance: bool,
 ) -> Result<Vec<Read>, ReconciliationError> {
-    if mapping.balance.is_none() {
+    if !has_balance {
         if lines.first().map(|line| line.date) > lines.last().map(|line| line.date) {
             lines.reverse();
         }
@@ -336,6 +375,10 @@ fn ordered(
     } else {
         Err(ReconciliationError::RunningBalanceMismatch(row))
     }
+}
+
+fn ordered(lines: Vec<Read>, mapping: &ImportMapping) -> Result<Vec<Read>, ReconciliationError> {
+    ordered_by_balance(lines, mapping.balance.is_some())
 }
 
 /// The row of the first line whose balance is not the previous line's plus its
@@ -353,7 +396,26 @@ fn chain_break(lines: &[Read]) -> Option<usize> {
 /// the same file, or an overlapping export, brings the same fingerprints again
 /// and is refused. Amounts are written without trailing zeros, so `12.5` and
 /// `12.50` are the same line.
-fn fingerprinted(lines: Vec<Read>) -> Vec<Line> {
+pub(crate) fn line_fingerprint(
+    date: Date,
+    description: &str,
+    reference: Option<&str>,
+    amount: Money,
+    balance: Option<Money>,
+    occurrence: usize,
+) -> String {
+    let identity = [
+        date.to_string(),
+        description.to_owned(),
+        reference.unwrap_or_default().to_owned(),
+        amount.amount().to_string(),
+        balance.map_or_else(String::new, |b| b.amount().to_string()),
+    ]
+    .join("\n");
+    hash(format!("{identity}\n{occurrence}").as_bytes())
+}
+
+pub(crate) fn fingerprinted(lines: Vec<Read>) -> Vec<Line> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     lines
         .into_iter()
@@ -384,7 +446,7 @@ fn fingerprinted(lines: Vec<Read>) -> Vec<Line> {
         .collect()
 }
 
-async fn fresh_lines(
+pub(crate) async fn fresh_lines(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
@@ -435,20 +497,12 @@ pub(crate) async fn insert(
     account: &BankAccount,
     prepared: &Prepared,
 ) -> DbResult<i64> {
-    let first = &prepared.lines[0];
-    let last = &prepared.lines[prepared.lines.len() - 1];
-    // With a running balance the statement opens at the first line's balance
-    // before its amount and closes at the last line's.
-    let (opening, closing) = match (first.balance, last.balance) {
-        (Some(first_balance), Some(last_balance)) => (
-            Some((first_balance - first.amount).amount()),
-            Some(last_balance.amount()),
-        ),
-        _ => (None, None),
-    };
+    let opening = prepared.opening_balance.map(Money::amount);
+    let closing = prepared.closing_balance.map(Money::amount);
     let statement = Statement {
         bank_account_id: account.id,
         currency_code: account.currency_code.clone(),
+        source_kind: prepared.source_kind,
         file_name: prepared.file.file_name.clone(),
         file_sha256: prepared.sha256.clone(),
         import_mapping: prepared.mapping.to_json(),
@@ -495,13 +549,14 @@ pub(crate) async fn insert(
         Box::pin(async move {
             let row = sql
                 .query_one(
-                    "INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,currency_code,file_name,file_sha256,import_mapping,line_count,start_date,end_date,opening_balance,closing_balance,imported_by_user_id,imported_by_impersonator_id,imported_at) \
-                     VALUES($1,$2,$3,NULL,$4,$5,$6,$7,$8,$9::text::date,$10::text::date,$11,$12,$13,$14,NULL) RETURNING id,statement_number",
+                    "INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,currency_code,source_kind,file_name,file_sha256,import_mapping,line_count,start_date,end_date,opening_balance,closing_balance,imported_by_user_id,imported_by_impersonator_id,imported_at) \
+                     VALUES($1,$2,$3,NULL,$4,$5,$6,$7,$8,$9,$10::text::date,$11::text::date,$12,$13,$14,$15,NULL) RETURNING id,statement_number",
                     &[
                         &tenant,
                         &company_id,
                         &statement.bank_account_id,
                         &statement.currency_code,
+                        &statement.source_kind,
                         &statement.file_name,
                         &statement.file_sha256,
                         &statement.import_mapping,
@@ -526,6 +581,7 @@ pub(crate) async fn insert(
                     "bank_account_id": statement.bank_account_id,
                     "statement_number": statement_number,
                     "currency_code": statement.currency_code,
+                    "source_kind": statement.source_kind,
                     "file_name": statement.file_name,
                     "file_sha256": statement.file_sha256,
                     "import_mapping": statement.import_mapping,
@@ -592,6 +648,7 @@ pub(crate) async fn insert(
 struct Statement {
     bank_account_id: i64,
     currency_code: String,
+    source_kind: &'static str,
     file_name: String,
     file_sha256: String,
     import_mapping: Value,

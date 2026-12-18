@@ -59,12 +59,17 @@ mod guess;
 mod import;
 mod mapping;
 mod matching;
+mod ofx;
 mod opening;
 mod opening_operations;
 mod operations;
+mod pdf;
 mod posting;
 mod reconciliations;
 mod source;
+mod statement_checks;
+mod statement_import;
+mod statement_lines;
 mod statements;
 mod web;
 
@@ -110,6 +115,7 @@ inventory::submit! {
             ("finance-reconciliation-002-opening-bridge", include_str!("../migrations/002-opening-bridge.sql")),
             ("finance-reconciliation-003-mapping-on-first-import", include_str!("../migrations/003-mapping-on-first-import.sql")),
             ("finance-reconciliation-004-multi-currency", include_str!("../migrations/004-multi-currency.sql")),
+            ("finance-reconciliation-005-statement-line-additions", include_str!("../migrations/005-statement-line-additions.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             let reconciliation = Arc::new(Reconciliation {

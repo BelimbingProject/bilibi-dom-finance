@@ -54,6 +54,40 @@ pub enum ReconciliationError {
     /// The balance column does not follow from the amounts in either order.
     #[error("The running balance does not follow from the amounts at row {0}")]
     RunningBalanceMismatch(usize),
+    /// Statement date range overlaps an existing statement on this bank account.
+    #[error("Statement period overlaps existing statement {statement_number} ({start_date} to {end_date})")]
+    PeriodOverlap {
+        statement_number: i64,
+        start_date: Date,
+        end_date: Date,
+    },
+    /// Opening balance does not match the prior statement's closing balance.
+    #[error("Opening balance {actual} does not match prior statement {prior_statement_number} closing balance {expected}")]
+    OpeningBalanceMismatch {
+        expected: Money,
+        actual: Money,
+        prior_statement_number: i64,
+    },
+    /// Closing balance does not match opening balance plus lines, or next statement's opening.
+    #[error("{0}")]
+    BalanceMismatch(String),
+    /// Statement is covered by a finalised reconciliation and cannot accept new lines.
+    #[error("That statement is covered by a finalised reconciliation and cannot be modified.")]
+    StatementFinalised,
+    /// Statement was imported from a bank file and cannot accept manual line additions.
+    #[error("this statement came from a bank file; import a corrected file instead")]
+    StatementFileBacked,
+    /// Changing this statement's closing balance would break a later statement's opening balance.
+    #[error(
+        "Cannot change the closing balance of a statement that a later statement chains from."
+    )]
+    StatementBalanceChained,
+    /// Uploaded statement format is not supported.
+    #[error("Unsupported statement format: {0}")]
+    UnsupportedFormat(String),
+    /// Uploaded OFX or PDF file could not be parsed.
+    #[error("{0}")]
+    UnreadableFile(String),
     /// The reader accepts files of at most 5 MiB.
     #[error("The file is larger than 5 MB")]
     FileTooLarge,

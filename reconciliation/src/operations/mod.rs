@@ -6,18 +6,23 @@
 //! review fence and joins the plan's `MutationTransaction` on commit via the
 //! module's `*_on` methods.
 mod bank_accounts;
+mod import;
 mod reconciliation_ops;
 mod reconciliation_writes;
+mod statement_line;
 mod unmatch;
 
 use crate::{
     currency, FieldError, Reconciliation, ReconciliationError, Result, FINALISE_RECONCILIATIONS,
-    MANAGE_BANK_ACCOUNTS, MANAGE_MATCHES, MANAGE_RECONCILIATIONS, MODULE, POST_STATEMENT_LINES,
-    VIEW,
+    IMPORT_STATEMENTS, MANAGE_BANK_ACCOUNTS, MANAGE_MATCHES, MANAGE_RECONCILIATIONS, MODULE,
+    POST_STATEMENT_LINES, VIEW,
 };
-use bilibi_agent_api::{Channels, Definitions, Handler, Operation, OperationClient, DEFINITIONS};
+use bilibi_agent_api::{
+    Channels, Definitions, Guide, Handler, Operation, OperationClient, DEFINITIONS,
+};
 use bilibi_company::WriteError;
 use bilibi_database::Error;
+use bilibi_finance_attachments::AttachmentError;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
@@ -89,6 +94,68 @@ pub(super) fn failure(error: ReconciliationError) -> bilibi_agent_api::Error {
                     .push(field.message);
             }
             E::InvalidInput(result)
+        }
+        ReconciliationError::Attachment(AttachmentError::RequestKeyConflict) => {
+            bilibi_agent_api::invalid(
+                "request_key",
+                "This request key was already used for a different pending upload; use a new request key or wait for it to expire.",
+            )
+        }
+        ReconciliationError::Attachment(AttachmentError::TooManyStagedUploads) => {
+            bilibi_agent_api::invalid(
+                "content",
+                "Too many pending uploads; commit an existing upload or wait for older ones to expire.",
+            )
+        }
+        ReconciliationError::Attachment(AttachmentError::StagedStorageQuotaExceeded) => {
+            bilibi_agent_api::invalid(
+                "content",
+                "Pending upload storage limit reached; commit an existing upload or wait for older ones to expire.",
+            )
+        }
+        ReconciliationError::Attachment(AttachmentError::Invalid(fields)) => {
+            let mut result = BTreeMap::new();
+            for field in fields {
+                result
+                    .entry(field.field.to_owned())
+                    .or_insert_with(Vec::new)
+                    .push(field.message);
+            }
+            E::InvalidInput(result)
+        }
+        ReconciliationError::DuplicateLines(dups) => {
+            let details: Vec<String> = dups
+                .iter()
+                .take(10)
+                .map(|d| {
+                    if d.statement_number == 0 {
+                        format!(
+                            "row {} duplicates line {} in the same batch",
+                            d.row, d.statement_line_number
+                        )
+                    } else {
+                        format!(
+                            "row {} duplicates statement {} line {}",
+                            d.row, d.statement_number, d.statement_line_number
+                        )
+                    }
+                })
+                .collect();
+            E::InvalidInput(BTreeMap::from([(
+                "duplicate_lines".into(),
+                vec![format!("Duplicate statement lines: {}", details.join("; "))],
+            )]))
+        }
+        ReconciliationError::InvalidLines(lines) => {
+            let details: Vec<String> = lines
+                .iter()
+                .take(10)
+                .map(|l| format!("row {}: {}", l.row, l.message))
+                .collect();
+            E::InvalidInput(BTreeMap::from([(
+                "lines".into(),
+                vec![format!("Unreadable rows: {}", details.join("; "))],
+            )]))
         }
         other => E::InvalidInput(BTreeMap::from([("base".into(), vec![other.to_string()])])),
     }
@@ -180,7 +247,7 @@ fn bank_account_get_schema() -> Value {
     })
 }
 
-fn import_mapping_schema() -> Value {
+pub(super) fn import_mapping_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -459,6 +526,30 @@ inventory::submit! { Contribution::new(
                 step_up: &[],
             },
             Operation {
+                key: "finance.reconciliation.statement.import",
+                title: "Import a bank statement",
+                summary: "Preview and import bank statement lines from structured tabular rows or an uploaded CSV, OFX, or PDF statement file.",
+                keywords: &["bank", "reconciliation", "statement", "import", "csv", "ofx", "pdf"],
+                capability: IMPORT_STATEMENTS,
+                input: import::statement_import_schema,
+                output,
+                handler: Handler::SafeWrite(&import::ImportStatement),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            Operation {
+                key: "finance.reconciliation.statement_line.create",
+                title: "Add a bank statement line",
+                summary: "Add one statement line onto an existing unfinalised rows-mode bank statement within its period.",
+                keywords: &["bank", "reconciliation", "statement", "line", "create"],
+                capability: IMPORT_STATEMENTS,
+                input: statement_line::statement_line_create_schema,
+                output,
+                handler: Handler::SafeWrite(&statement_line::CreateStatementLine),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            Operation {
                 key: "finance.reconciliation.statement_line.post",
                 title: "Post bank charge or interest",
                 summary: "Post an unmatched statement line as a bank charge or interest with spot or explicit exchange rate and match it.",
@@ -471,6 +562,13 @@ inventory::submit! { Contribution::new(
                 step_up: &[],
             },
         ],
-        guides: &[],
+        guides: &[Guide {
+            key: "finance.reconciliation",
+            title: "Bank reconciliation statements, matching and closing",
+            summary: "Import bank statements (tabular rows, CSV, OFX, PDF), add edge-case statement lines, match ledger entries, post bank charges or interest, and finalise reconciliations.",
+            keywords: &["bank", "reconciliation", "statement", "import", "matching"],
+            capability: VIEW,
+            body: include_str!("../../guide.md"),
+        }],
     },
 ) }

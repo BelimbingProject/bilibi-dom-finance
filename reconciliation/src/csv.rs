@@ -30,7 +30,16 @@ enum State {
 
 /// The file's rows as lists of strings. Blank rows are dropped.
 pub(crate) fn parse(content: &[u8], delimiter: &str) -> Result<Vec<Vec<String>>, CsvError> {
-    if content.len() > MAX_BYTES {
+    parse_with_limit(content, delimiter, MAX_BYTES)
+}
+
+/// Parses CSV rows with an explicit decoded byte ceiling.
+pub(crate) fn parse_with_limit(
+    content: &[u8],
+    delimiter: &str,
+    max_bytes: usize,
+) -> Result<Vec<Vec<String>>, CsvError> {
+    if content.len() > max_bytes {
         return Err(CsvError::TooLarge);
     }
     let text = std::str::from_utf8(content).map_err(|_| CsvError::NotUtf8)?;
