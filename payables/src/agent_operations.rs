@@ -639,11 +639,33 @@ impl Write {
             }
             Self::Settings => {
                 let input = settings_input(c, s, company, v).await?;
-                let accounts = p.ledger.list_accounts_on(c, s, company).await?;
+                let input_ids = [
+                    Some(input.settings.payable_account_id),
+                    input.settings.realized_fx_gain_account_id,
+                    input.settings.realized_fx_loss_account_id,
+                    input.settings.supplier_advance_account_id,
+                ];
+                let input_accounts = referenced_accounts(p, c, s, company, &input_ids).await?;
                 let (before, reason) = p
-                    .validate_settings(&accounts, c, s, company, &input)
+                    .validate_settings(&input_accounts, c, s, company, &input)
                     .await?;
-                json!({"before":before.map(|(_,s)|s),"after":input.settings,"reason":reason,"accounts":accounts})
+                let before = before.map(|(_, s)| s);
+                let mut account_ids = vec![
+                    Some(input.settings.payable_account_id),
+                    input.settings.realized_fx_gain_account_id,
+                    input.settings.realized_fx_loss_account_id,
+                    input.settings.supplier_advance_account_id,
+                ];
+                if let Some(prev) = &before {
+                    account_ids.extend([
+                        Some(prev.payable_account_id),
+                        prev.realized_fx_gain_account_id,
+                        prev.realized_fx_loss_account_id,
+                        prev.supplier_advance_account_id,
+                    ]);
+                }
+                let accounts = referenced_accounts(p, c, s, company, &account_ids).await?;
+                json!({"before":before,"after":input.settings,"reason":reason,"accounts":accounts})
             }
             Self::BankAccountPut => {
                 let input = bank_account_input(c, s, company, v).await?;
@@ -664,7 +686,18 @@ impl Write {
                         &input,
                     )
                     .await?;
-                json!({"before":before,"after":after,"reason":reason,"accounts":p.ledger.list_accounts_on(c,s,company).await?})
+                let accounts = referenced_accounts(
+                    p,
+                    c,
+                    s,
+                    company,
+                    &[
+                        before.as_ref().map(|t| t.account_id),
+                        Some(after.account_id),
+                    ],
+                )
+                .await?;
+                json!({"before":before,"after":after,"reason":reason,"accounts":accounts})
             }
             Self::Bill | Self::Replace | Self::Note => {
                 let book = p.ledger.get_book_on(c, s, company).await?;
@@ -688,7 +721,19 @@ impl Write {
                         replaced.as_ref().map(|d| d.id),
                     )
                     .await?;
-                let mut review = json!({"document":header,"lines":lines,"tax_lines":taxes,"capacity":capacity,"book":book,"accounts":p.ledger.list_accounts_on(c,s,company).await?});
+                let account_ids: Vec<Option<i64>> = lines
+                    .iter()
+                    .chain(&taxes)
+                    .map(|row| row["account_id"].as_i64())
+                    .chain(
+                        replaced
+                            .as_ref()
+                            .and_then(|d| d.payable_account_id)
+                            .map(Some),
+                    )
+                    .collect();
+                let accounts = referenced_accounts(p, c, s, company, &account_ids).await?;
+                let mut review = json!({"document":header,"lines":lines,"tax_lines":taxes,"capacity":capacity,"book":book,"accounts":accounts});
                 if let Some(old) = replaced {
                     review["replaces"] = document_value(old);
                     review["void_reason"] = json!(documents::REPLACED);
@@ -815,7 +860,7 @@ impl Write {
                     "realized_fx_gain_loss": plan.total_realized_fx,
                     "capacity": capacity,
                     "posting": posting,
-                    "accounts": p.ledger.list_accounts_on(c, s, company).await?,
+                    "accounts": referenced_accounts(p, c, s, company, &[Some(input.paid_from_account_id)]).await?,
                 })
             }
             Self::Reject => {
@@ -853,6 +898,21 @@ impl Write {
         };
         Ok(json!({"company_id":company,"changes":changes}))
     }
+}
+
+async fn referenced_accounts(
+    p: &Payables,
+    c: &dyn OperationClient,
+    s: &Scope,
+    company: i64,
+    ids: &[Option<i64>],
+) -> Result<Vec<bilibi_finance_ledger::Account>> {
+    Ok(p.ledger
+        .list_accounts_on(c, s, company)
+        .await?
+        .into_iter()
+        .filter(|a| ids.contains(&Some(a.id)))
+        .collect())
 }
 
 // The pin previews all steps before executing any. Re-review each step at

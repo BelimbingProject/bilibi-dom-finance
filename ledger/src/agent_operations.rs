@@ -368,12 +368,24 @@ impl Write {
                     .map_err(LedgerError::Invalid)?;
                     (json!(current), json!(after))
                 };
-                let released = all.iter().find(|a| {
-                    a.retained_earnings
-                        && after["retained_earnings"] == true
-                        && after["id"].as_i64() != Some(a.id)
-                });
-                json!({"before":before,"after":after,"released_retained_earnings":released,"accounts":all})
+                let released = all
+                    .iter()
+                    .find(|a| {
+                        a.retained_earnings
+                            && after["retained_earnings"] == true
+                            && after["id"].as_i64() != Some(a.id)
+                    })
+                    .cloned();
+                let accounts = referenced_accounts(
+                    all,
+                    &[
+                        before["id"].as_i64(),
+                        before["parent_id"].as_i64(),
+                        after["parent_id"].as_i64(),
+                        released.as_ref().map(|a| a.id),
+                    ],
+                );
+                json!({"before":before,"after":after,"released_retained_earnings":released,"accounts":accounts})
             }
             Self::Opening => {
                 opening::prepare(client, scope, company, &opening_input(input)?)
@@ -406,7 +418,15 @@ impl Write {
                     .map_err(LedgerError::Invalid)?;
                     (json!(current), json!(after))
                 };
-                json!({"before":before,"after":after,"accounts":all})
+                let accounts = referenced_accounts(
+                    all,
+                    &[
+                        before["id"].as_i64(),
+                        before["parent_id"].as_i64(),
+                        after["parent_id"].as_i64(),
+                    ],
+                );
+                json!({"before":before,"after":after,"accounts":accounts})
             }
             Self::SaveTemplate => {
                 json!({"after": saved_templates::prepare(client, scope, company, &new_template(input)?).await?})
@@ -531,7 +551,21 @@ impl Write {
                     )
                     .await?
                     .map_err(LedgerError::Invalid)?;
-                    json!({"before":current,"entry":valid,"posts_when_approval_complete":matches!(self,Self::Approve),"withdraws":matches!(self,Self::Replace),"approval":approval,"journal_policy":journal_policy,"accounts":accounts::list(client,tenant,company).await?,"periods":periods::state(client,tenant,company).await?.years})
+                    let account_ids: Vec<Option<i64>> = valid
+                        .lines
+                        .iter()
+                        .map(|l| Some(l.account_id))
+                        .chain(
+                            current
+                                .iter()
+                                .flat_map(|j| j.lines.iter().map(|l| Some(l.account_id))),
+                        )
+                        .collect();
+                    let accounts = referenced_accounts(
+                        accounts::list(client, tenant, company).await?,
+                        &account_ids,
+                    );
+                    json!({"before":current,"entry":valid,"posts_when_approval_complete":matches!(self,Self::Approve),"withdraws":matches!(self,Self::Replace),"approval":approval,"journal_policy":journal_policy,"accounts":accounts,"periods":periods::state(client,tenant,company).await?.years})
                 }
             }
             Self::ReviewLate => {
@@ -813,6 +847,13 @@ impl Write {
             }
         }
     }
+}
+
+fn referenced_accounts(accounts: Vec<Account>, ids: &[Option<i64>]) -> Vec<Account> {
+    accounts
+        .into_iter()
+        .filter(|a| ids.contains(&Some(a.id)))
+        .collect()
 }
 
 // The pinned engine previews all operations before running any. Its digest

@@ -149,7 +149,7 @@ List reads that accept `page_size` return at most that many records (1–100, de
 
 For bookkeeping control, duty separation and exception review writes, detailed previews and successful results require `finance.ledger.view`. Callers with only the write grant receive the requested setting or review outcome.
 
-The pinned Platform previews every step before executing any. A transaction-local FIFO of review hashes rechecks each step immediately before mutation, so earlier steps cannot silently change later reviewed facts. Dependent steps need separate plans. Same-company account edits conservatively review the full chart, so even independent account edits need separate plans. Whole-year lock composes existing period locks in date order on the same transaction; it adds no year-lock event. No operation exposes direct posting, owner/settlement bypasses or disabling controls. See [guide.md](guide.md) for consent, staleness and safe ordering.
+The pinned Platform previews every step before executing any. A transaction-local FIFO of review hashes rechecks each step immediately before mutation, so earlier steps cannot silently change later reviewed facts. Dependent steps need separate plans. Account, group and journal reviews include only the accounts they reference, so independent account creations and unrelated writes may share a plan while conflicting retained-earnings designations still fence. Whole-year lock composes existing period locks in date order on the same transaction; it adds no year-lock event. No operation exposes direct posting, owner/settlement bypasses or disabling controls. See [guide.md](guide.md) for consent, staleness and safe ordering.
 
 ### Live HTTP and MCP proof
 
