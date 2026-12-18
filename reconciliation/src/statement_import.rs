@@ -396,6 +396,7 @@ pub(crate) async fn prepare_import(
     let (opening_balance, closing_balance) = resolve_balances(
         &lines,
         net_amount,
+        units,
         explicit_opening,
         explicit_closing.or(file_closing),
     )?;
@@ -464,6 +465,11 @@ pub(crate) async fn prepare_import(
 
     let prepared = Prepared {
         file,
+        source_kind: if retains_source_document {
+            "file"
+        } else {
+            "rows"
+        },
         sha256,
         lines,
         skipped,
@@ -639,6 +645,7 @@ fn totals(lines: &[Line], units: MinorUnits) -> Result<(Money, Money, Money)> {
 fn resolve_balances(
     lines: &[Line],
     net_amount: Money,
+    units: MinorUnits,
     explicit_opening: Option<Money>,
     explicit_closing: Option<Money>,
 ) -> Result<(Option<Money>, Option<Money>)> {
@@ -660,17 +667,32 @@ fn resolve_balances(
         }
         return Ok((Some(d_open), Some(d_close)));
     }
+    let wrap = |value: Option<Decimal>| -> Result<Money> {
+        let dec = value.ok_or_else(|| {
+            ReconciliationError::BalanceMismatch("statement balance exceeds currency bounds".into())
+        })?;
+        Money::new(dec, units).map_err(|_| {
+            ReconciliationError::BalanceMismatch("statement balance exceeds currency bounds".into())
+        })
+    };
     match (explicit_opening, explicit_closing) {
         (Some(open), Some(close)) => {
-            if open + net_amount != close {
+            let expected = wrap(open.amount().checked_add(net_amount.amount()))?;
+            if expected != close {
                 return Err(ReconciliationError::BalanceMismatch(format!(
                     "Closing balance {close} does not equal opening balance {open} plus net line amount {net_amount}"
                 )));
             }
             Ok((Some(open), Some(close)))
         }
-        (Some(open), None) => Ok((Some(open), Some(open + net_amount))),
-        (None, Some(close)) => Ok((Some(close - net_amount), Some(close))),
+        (Some(open), None) => {
+            let close = wrap(open.amount().checked_add(net_amount.amount()))?;
+            Ok((Some(open), Some(close)))
+        }
+        (None, Some(close)) => {
+            let open = wrap(close.amount().checked_sub(net_amount.amount()))?;
+            Ok((Some(open), Some(close)))
+        }
         (None, None) => Ok((None, None)),
     }
 }

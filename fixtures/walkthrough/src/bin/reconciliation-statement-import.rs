@@ -725,6 +725,9 @@ async fn main() -> Outcome<()> {
     // Retry with identical request_key must REUSE the exact same artifact (still 1 artifact total)
     // and promote it via `retain_in` inside commit!
     let csv_commit = plan_commit(db, &plans, &manager, &mgr_auth, &[csv_op]).await?;
+    let csv_stmt_id = csv_commit["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .expect("csv statement id");
     let att_id = csv_commit["results"][0]["result"]["result"]["attachment"]["id"]
         .as_i64()
         .expect("attachment id");
@@ -929,6 +932,9 @@ async fn main() -> Outcome<()> {
         "580.00",
     );
     let pdf_done = plan_commit(db, &plans, &manager, &mgr_auth, &[pdf_op]).await?;
+    let pdf_stmt_id = pdf_done["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .expect("pdf statement id");
     let pdf_att_id = pdf_done["results"][0]["result"]["result"]["attachment"]["id"]
         .as_i64()
         .expect("pdf attachment id");
@@ -1120,6 +1126,62 @@ async fn main() -> Outcome<()> {
         "1400.00",
     );
 
+    // Identical unreferenced lines on the same rows-mode statement increment occurrence cleanly.
+    for (expected_line_no, expected_closing) in [(5, "1395.00"), (6, "1390.00")] {
+        let same_fee_op = PlannedOperation {
+            key: "finance.reconciliation.statement_line.create".into(),
+            input: json!({
+                "company_id": COMPANY,
+                "statement_id": stmt2_id,
+                "line_date": "2026-01-14",
+                "description": "Same-day bank fee",
+                "amount": "-5.00"
+            }),
+        };
+        let fee_done = plan_commit(db, &plans, &manager, &mgr_auth, &[same_fee_op]).await?;
+        assert_eq!(
+            fee_done["results"][0]["result"]["result"]["record"]["line_number"],
+            expected_line_no
+        );
+        assert_money_eq(
+            &fee_done["results"][0]["result"]["result"]["statement"]["closing_balance"],
+            expected_closing,
+        );
+    }
+
+    // Refuses file-backed statements (CSV and PDF) cleanly.
+    for (label, file_stmt_id, line_date) in [
+        ("CSV", csv_stmt_id, "2026-02-03"),
+        ("PDF", pdf_stmt_id, "2026-04-03"),
+    ] {
+        let file_backed_prev = plan_preview(
+            db,
+            &plans,
+            &mgr_auth,
+            &[PlannedOperation {
+                key: "finance.reconciliation.statement_line.create".into(),
+                input: json!({
+                    "company_id": COMPANY,
+                    "statement_id": file_stmt_id,
+                    "line_date": line_date,
+                    "description": format!("Attempt on {label} file statement"),
+                    "amount": "10.00"
+                }),
+            }],
+        )
+        .await?;
+        assert_eq!(
+            file_backed_prev["valid"], false,
+            "{label} file-backed statement must refuse statement_line.create"
+        );
+        assert!(
+            file_backed_prev
+                .to_string()
+                .contains("this statement came from a bank file; import a corrected file instead"),
+            "{label} refusal mismatch: {file_backed_prev}"
+        );
+    }
+
     // Refuses duplicate `(date, amount, reference)` on statement_line.create.
     let dup_line_prev = plan_preview(
         db,
@@ -1240,7 +1302,7 @@ async fn main() -> Outcome<()> {
         .await
         .is_err());
 
-    // Finalise a reconciliation through 2026-01-15 on `rows_bank` (balance 1400.00), then prove
+    // Finalise a reconciliation through 2026-01-15 on `rows_bank` (balance 1390.00), then prove
     // `statement_line.create` and direct SQL UPDATE are both refused on finalised statements!
     ledger
         .post_entry(
@@ -1255,14 +1317,14 @@ async fn main() -> Outcome<()> {
                     NewLine::debit(
                         gl_rows.id,
                         bilibi_finance_ledger::Money::parse(
-                            "1400.00",
+                            "1390.00",
                             bilibi_finance_ledger::MinorUnits::new(2).unwrap(),
                         )?,
                     ),
                     NewLine::credit(
                         gl_income.id,
                         bilibi_finance_ledger::Money::parse(
-                            "1400.00",
+                            "1390.00",
                             bilibi_finance_ledger::MinorUnits::new(2).unwrap(),
                         )?,
                     ),
@@ -1279,7 +1341,7 @@ async fn main() -> Outcome<()> {
             rows_bank.id,
             &bilibi_finance_reconciliation::NewReconciliation {
                 end_date: Some(date(2026, 1, 15)),
-                statement_balance: "1400.00".into(),
+                statement_balance: "1390.00".into(),
             },
         )
         .await?;
@@ -1328,9 +1390,33 @@ async fn main() -> Outcome<()> {
         "{finalised_prev}"
     );
 
-    // Verify PostgreSQL triggers refuse direct UPDATE on a finalised statement and standalone INSERT.
+    // Verify PostgreSQL triggers refuse direct UPDATE on a file-backed statement, standalone INSERT
+    // onto a file-backed statement, UPDATE on a finalised statement, and immutable column changes.
     {
         let client = db.get().await?;
+        assert!(
+            client
+                .execute(
+                    "UPDATE finance_reconciliation_statements SET line_count = line_count + 1 WHERE id = $1",
+                    &[&csv_stmt_id],
+                )
+                .await
+                .is_err(),
+            "DB trigger must refuse updating a file-backed statement"
+        );
+        assert!(
+            client
+                .execute(
+                    "INSERT INTO finance_reconciliation_statement_lines(\
+                        tenant_id,company_id,statement_id,bank_account_id,line_number,\
+                        line_date,description,reference,amount,running_balance,fingerprint) \
+                     VALUES(1,$1,$2,$3,99,'2026-02-03'::date,'Direct insert',NULL,10.00,NULL,'direct-fp-1')",
+                    &[&COMPANY, &csv_stmt_id, &files_bank.id],
+                )
+                .await
+                .is_err(),
+            "DB trigger must refuse inserting lines onto a file-backed statement"
+        );
         assert!(
             client
                 .execute(

@@ -405,7 +405,7 @@ impl WriteHandler for ImportStatement {
     fn prepare<'a>(
         &'a self,
         db: &'a mut Db,
-        s: &'a Scope,
+        _s: &'a Scope,
         input: &'a Value,
         authority: &'a dyn PlanAuthority,
     ) -> PrepareFuture<'a> {
@@ -414,26 +414,27 @@ impl WriteHandler for ImportStatement {
                 return Ok(None);
             }
             let service = owner().map_err(failure)?;
-            let company_id = company(s, input).map_err(failure)?;
             let parsed = parse_input(input).map_err(failure)?;
 
             // Verify live plan authority and validate statement payload before
             // writing any expiring staging bytes to disk.
-            let (account_id, file, end_date, explicit_request_key) = {
+            let (live_scope, company_id, account_id, file, end_date, explicit_request_key) = {
                 let explicit_request_key = parsed.explicit_request_key.clone();
                 let client = db.get_mut().await.map_err(Error::from)?;
                 let tx = client.transaction().await.map_err(Error::from)?;
                 let verified = authority.verify(&tx).await?;
-                let live_scope = &verified.scope;
-                require_writable_op(&*tx, live_scope, company_id, false)
+                let company_id = company(&verified.scope, input).map_err(failure)?;
+                require_writable_op(&*tx, &verified.scope, company_id, false)
                     .await
                     .map_err(failure)?;
                 let (account, evaluated) =
-                    evaluate_on(service, &*tx, live_scope, company_id, parsed)
+                    evaluate_on(service, &*tx, &verified.scope, company_id, parsed)
                         .await
                         .map_err(failure)?;
                 tx.rollback().await.map_err(Error::from)?;
                 (
+                    verified.scope,
+                    company_id,
                     account.id,
                     evaluated.prepared.file,
                     evaluated.prepared.end_date,
@@ -446,7 +447,7 @@ impl WriteHandler for ImportStatement {
                 .attachments
                 .stage_file(
                     db,
-                    s,
+                    &live_scope,
                     company_id,
                     STATEMENT_SOURCE,
                     end_date,

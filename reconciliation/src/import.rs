@@ -42,6 +42,7 @@ pub(crate) struct Line {
 pub(crate) struct Prepared {
     /// The file to keep: trimmed name, the bytes, `text/csv` unless given.
     pub file: NewFile,
+    pub(crate) source_kind: &'static str,
     pub(crate) sha256: String,
     pub(crate) lines: Vec<Line>,
     pub skipped: usize,
@@ -91,6 +92,7 @@ pub(crate) async fn prepare(
                     .to_owned(),
             ),
         },
+        source_kind: "file",
         sha256,
         skipped,
         start_date: dates.clone().min().expect("a statement has lines"),
@@ -500,6 +502,7 @@ pub(crate) async fn insert(
     let statement = Statement {
         bank_account_id: account.id,
         currency_code: account.currency_code.clone(),
+        source_kind: prepared.source_kind,
         file_name: prepared.file.file_name.clone(),
         file_sha256: prepared.sha256.clone(),
         import_mapping: prepared.mapping.to_json(),
@@ -546,13 +549,14 @@ pub(crate) async fn insert(
         Box::pin(async move {
             let row = sql
                 .query_one(
-                    "INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,currency_code,file_name,file_sha256,import_mapping,line_count,start_date,end_date,opening_balance,closing_balance,imported_by_user_id,imported_by_impersonator_id,imported_at) \
-                     VALUES($1,$2,$3,NULL,$4,$5,$6,$7,$8,$9::text::date,$10::text::date,$11,$12,$13,$14,NULL) RETURNING id,statement_number",
+                    "INSERT INTO finance_reconciliation_statements(tenant_id,company_id,bank_account_id,statement_number,currency_code,source_kind,file_name,file_sha256,import_mapping,line_count,start_date,end_date,opening_balance,closing_balance,imported_by_user_id,imported_by_impersonator_id,imported_at) \
+                     VALUES($1,$2,$3,NULL,$4,$5,$6,$7,$8,$9,$10::text::date,$11::text::date,$12,$13,$14,$15,NULL) RETURNING id,statement_number",
                     &[
                         &tenant,
                         &company_id,
                         &statement.bank_account_id,
                         &statement.currency_code,
+                        &statement.source_kind,
                         &statement.file_name,
                         &statement.file_sha256,
                         &statement.import_mapping,
@@ -577,6 +581,7 @@ pub(crate) async fn insert(
                     "bank_account_id": statement.bank_account_id,
                     "statement_number": statement_number,
                     "currency_code": statement.currency_code,
+                    "source_kind": statement.source_kind,
                     "file_name": statement.file_name,
                     "file_sha256": statement.file_sha256,
                     "import_mapping": statement.import_mapping,
@@ -643,6 +648,7 @@ pub(crate) async fn insert(
 struct Statement {
     bank_account_id: i64,
     currency_code: String,
+    source_kind: &'static str,
     file_name: String,
     file_sha256: String,
     import_mapping: Value,

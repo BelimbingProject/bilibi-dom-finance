@@ -1,18 +1,25 @@
 -- finance/reconciliation 005: controlled single-line additions onto an
--- unfinalised bank statement (`finance.reconciliation.statement_line.create`).
+-- unfinalised rows-mode bank statement (`finance.reconciliation.statement_line.create`).
 --
--- Statements remain never deleted and never truncated, and every identity and
--- period column (`bank_account_id`, `statement_number`, `currency_code`,
+-- Statements remain never deleted and never truncated. File-backed statements
+-- (`source_kind = 'file'`, including every existing statement and every CSV,
+-- OFX, or PDF import) stay strictly append-only and immutable forever.
+--
+-- On an open (unfinalised) rows-mode statement (`source_kind = 'rows'`),
+-- adding a single line atomically updates `line_count` (strictly increasing)
+-- and, when balances are tracked, `closing_balance`, in the same transaction
+-- that inserts the new line(s). Every identity and period column
+-- (`bank_account_id`, `statement_number`, `currency_code`, `source_kind`,
 -- `file_name`, `file_sha256`, `import_mapping`, `start_date`, `end_date`,
--- `opening_balance`, importer metadata) stays immutable forever.
---
--- Adding a single line to an open (unfinalised) statement atomically updates
--- `line_count` (strictly increasing) and, when balances are tracked,
--- `closing_balance`, in the same transaction that inserts the new line(s).
--- PostgreSQL's `xmin` check in `finance_reconciliation_refuse_closed_part`
--- continues to refuse any standalone line insert outside a statement write,
--- while a statement covered by any finalised reconciliation remains strictly
--- immutable.
+-- `opening_balance`, importer metadata) stays immutable forever. PostgreSQL's
+-- `xmin` check in `finance_reconciliation_refuse_closed_part` continues to
+-- refuse any standalone line insert outside a statement write, so neither
+-- file-backed statements nor statements covered by a finalised reconciliation
+-- can ever accept extra lines.
+
+ALTER TABLE finance_reconciliation_statements
+  ADD COLUMN source_kind text NOT NULL DEFAULT 'file'
+  CHECK (source_kind IN ('file', 'rows'));
 
 DROP TRIGGER finance_reconciliation_statements_append_only ON finance_reconciliation_statements;
 
@@ -23,12 +30,18 @@ CREATE TRIGGER finance_reconciliation_statements_no_delete
 CREATE FUNCTION finance_reconciliation_guard_statement_update() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  IF OLD.source_kind <> 'rows' THEN
+    RAISE EXCEPTION 'file-backed statement % is immutable and cannot be modified', OLD.id
+      USING ERRCODE = 'restrict_violation';
+  END IF;
+
   IF NEW.id IS DISTINCT FROM OLD.id
      OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
      OR NEW.company_id IS DISTINCT FROM OLD.company_id
      OR NEW.bank_account_id IS DISTINCT FROM OLD.bank_account_id
      OR NEW.statement_number IS DISTINCT FROM OLD.statement_number
      OR NEW.currency_code IS DISTINCT FROM OLD.currency_code
+     OR NEW.source_kind IS DISTINCT FROM OLD.source_kind
      OR NEW.file_name IS DISTINCT FROM OLD.file_name
      OR NEW.file_sha256 IS DISTINCT FROM OLD.file_sha256
      OR NEW.import_mapping IS DISTINCT FROM OLD.import_mapping

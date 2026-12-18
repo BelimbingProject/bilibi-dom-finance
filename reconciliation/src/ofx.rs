@@ -100,13 +100,13 @@ pub(crate) fn parse(
 
     while let Some(rel) = body_upper[pos..].find("<STMTTRN>") {
         let block_start = pos + rel + "<STMTTRN>".len();
-        let next_close = body_upper[block_start..].find("</STMTTRN>");
-        let next_open = body_upper[block_start..].find("<STMTTRN>");
-        let block_end = match (next_close, next_open) {
-            (Some(c), Some(o)) if c < o => block_start + c,
-            (Some(c), None) => block_start + c,
-            (_, Some(o)) => block_start + o,
-            (None, None) => body.len(),
+        let search_end = match body_upper[block_start..].find("<STMTTRN>") {
+            Some(o) => block_start + o,
+            None => body.len(),
+        };
+        let block_end = match body_upper[block_start..search_end].find("</STMTTRN>") {
+            Some(c) => block_start + c,
+            None => search_end,
         };
         row += 1;
         if row > MAX_LINES {

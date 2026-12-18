@@ -540,7 +540,7 @@ inventory::submit! { Contribution::new(
             Operation {
                 key: "finance.reconciliation.statement_line.create",
                 title: "Add a bank statement line",
-                summary: "Add one statement line onto an existing unfinalised bank statement within its period.",
+                summary: "Add one statement line onto an existing unfinalised rows-mode bank statement within its period.",
                 keywords: &["bank", "reconciliation", "statement", "line", "create"],
                 capability: IMPORT_STATEMENTS,
                 input: statement_line::statement_line_create_schema,

@@ -63,6 +63,19 @@ pub(crate) async fn prepare_create_line_on(
         return Err(ReconciliationError::BankAccountInactive);
     }
 
+    let source_kind: String = client
+        .query_one(
+            "SELECT source_kind FROM finance_reconciliation_statements \
+             WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+            &[&tenant, &company_id, &statement.id],
+        )
+        .await
+        .map_err(Error::from)?
+        .get(0);
+    if source_kind != "rows" {
+        return Err(ReconciliationError::StatementFileBacked);
+    }
+
     // Refuse if any finalised reconciliation covers this statement or line date.
     let finalised = client
         .query_opt(
@@ -185,7 +198,19 @@ pub(crate) async fn prepare_create_line_on(
             if chained {
                 return Err(ReconciliationError::StatementBalanceChained);
             }
-            let expected = prev_closing + amount;
+            let sum = prev_closing
+                .amount()
+                .checked_add(amount.amount())
+                .ok_or_else(|| {
+                    ReconciliationError::BalanceMismatch(
+                        "statement closing balance exceeds currency bounds".into(),
+                    )
+                })?;
+            let expected = Money::new(sum, units).map_err(|_| {
+                ReconciliationError::BalanceMismatch(
+                    "statement closing balance exceeds currency bounds".into(),
+                )
+            })?;
             if let Some(given) = new.running_balance {
                 if given != expected {
                     return Err(ReconciliationError::Invalid(vec![FieldError::new(
@@ -202,13 +227,31 @@ pub(crate) async fn prepare_create_line_on(
     };
 
     let next_line_number = statement.line_count + 1;
+    let existing_same: i64 = client
+        .query_one(
+            "SELECT count(*) FROM finance_reconciliation_statement_lines \
+             WHERE tenant_id=$1 AND company_id=$2 AND statement_id=$3 \
+               AND line_date=$4::text::date AND amount=$5 AND description=$6",
+            &[
+                &tenant,
+                &company_id,
+                &statement.id,
+                &new.line_date.to_string(),
+                &amount.amount(),
+                &description,
+            ],
+        )
+        .await
+        .map_err(Error::from)?
+        .get(0);
+    let occurrence = usize::try_from(existing_same).unwrap_or(0) + 1;
     let fingerprint = import::line_fingerprint(
         new.line_date,
         description,
         reference.as_deref(),
         amount,
         running_balance,
-        1,
+        occurrence,
     );
 
     // Check fingerprint uniqueness on this bank account.

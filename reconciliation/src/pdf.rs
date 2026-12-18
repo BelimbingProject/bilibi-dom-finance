@@ -180,13 +180,15 @@ fn extract_text_lines(content: &[u8]) -> Result<Vec<String>, ReconciliationError
         if !is_image {
             let decoded_owned;
             let stream_bytes: &[u8] = if is_flate {
-                decoded_owned = inflate_bounded(raw_stream)?;
-                total_decompressed = total_decompressed.saturating_add(decoded_owned.len());
+                let remaining = MAX_TOTAL_DECOMPRESSED.saturating_sub(total_decompressed);
+                let (bytes, consumed) = inflate_bounded(raw_stream, remaining)?;
+                total_decompressed = total_decompressed.saturating_add(consumed);
                 if total_decompressed > MAX_TOTAL_DECOMPRESSED {
                     return Err(ReconciliationError::UnreadableFile(
                         "PDF content streams exceed the 16 MiB decompressed size limit".into(),
                     ));
                 }
+                decoded_owned = bytes;
                 &decoded_owned
             } else {
                 raw_stream
@@ -199,16 +201,37 @@ fn extract_text_lines(content: &[u8]) -> Result<Vec<String>, ReconciliationError
     Ok(lines)
 }
 
-fn inflate_bounded(data: &[u8]) -> Result<Vec<u8>, ReconciliationError> {
-    let mut decoder = ZlibDecoder::new(data).take((MAX_STREAM_DECOMPRESSED + 1) as u64);
+fn inflate_bounded(data: &[u8], remaining: usize) -> Result<(Vec<u8>, usize), ReconciliationError> {
+    let cap = MAX_STREAM_DECOMPRESSED.min(remaining);
+    let mut decoder = ZlibDecoder::new(data).take((cap + 1) as u64);
     let mut out = Vec::new();
     match decoder.read_to_end(&mut out) {
         Ok(_) if out.len() > MAX_STREAM_DECOMPRESSED => Err(ReconciliationError::UnreadableFile(
             "PDF stream exceeds the 8 MiB decompressed size limit".into(),
         )),
-        Ok(_) => Ok(out),
-        // Non-zlib/unknown streams (e.g. font streams or metadata) are skipped safely.
-        Err(_) => Ok(Vec::new()),
+        Ok(_) if out.len() > remaining => Err(ReconciliationError::UnreadableFile(
+            "PDF content streams exceed the 16 MiB decompressed size limit".into(),
+        )),
+        Ok(_) => {
+            let consumed = out.len();
+            Ok((out, consumed))
+        }
+        // Non-zlib or corrupt streams are skipped safely, while any bytes
+        // decompressed before failure still count toward the total budget.
+        Err(_) => {
+            let consumed = out.len();
+            if consumed > MAX_STREAM_DECOMPRESSED {
+                return Err(ReconciliationError::UnreadableFile(
+                    "PDF stream exceeds the 8 MiB decompressed size limit".into(),
+                ));
+            }
+            if consumed > remaining {
+                return Err(ReconciliationError::UnreadableFile(
+                    "PDF content streams exceed the 16 MiB decompressed size limit".into(),
+                ));
+            }
+            Ok((Vec::new(), consumed))
+        }
     }
 }
 
