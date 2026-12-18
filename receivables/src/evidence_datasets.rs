@@ -337,6 +337,8 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "company_id",
             "kind",
             "status",
+            "source_kind",
+            "source_id",
             "series_id",
             "customer_id",
             "credited_document_id",

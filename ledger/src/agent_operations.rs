@@ -327,18 +327,19 @@ impl Write {
                 })
                 .map_err(LedgerError::Invalid)?;
                 let currency = currency::facts(&valid.currency_code, units, &chosen);
-                let latest = duties::latest_change(client, tenant, company).await?;
-                let separation_required = input["separation_required"]
-                    .as_bool()
-                    .unwrap_or(duties::required(latest.as_ref()));
-                let reason = if separation_required != duties::required(latest.as_ref()) {
+                let requested = input["separation_required"].as_bool().unwrap_or(false);
+                // A saved setting is the company's, already in force: opening a
+                // book neither overwrites nor silently contradicts it.
+                let existing = duties::latest_change(client, tenant, company).await?;
+                let separation_required = existing
+                    .as_ref()
+                    .map_or(requested, |change| change.required);
+                if separation_required && existing.is_none() {
                     authorize_on(client, scope, company, MANAGE_DUTY_SEPARATION).await?;
-                    duties::validate_change(separation_required, input["approval_reason"].as_str())
-                        .map_err(LedgerError::Invalid)?
-                } else {
-                    None
-                };
-                json!({"before":null,"after":{"company_id":company,"currency_code":valid.currency_code,"minor_units":valid.minor_units,"currency":currency,"controlled":true,"separation_required":separation_required,"approval_reason":reason},"duty_separation":duties::latest_change(client,tenant,company).await?})
+                }
+                let reason = (existing.is_none() && !separation_required)
+                    .then(|| duties::SELF_APPROVAL_REASON.to_owned());
+                json!({"before":null,"after":{"company_id":company,"currency_code":valid.currency_code,"minor_units":valid.minor_units,"currency":currency,"controlled":true,"separation_required":separation_required,"approval_reason":reason},"duty_separation":existing})
             }
             Self::CreateAccount | Self::UpdateAccount => {
                 let all = accounts::list(client, tenant, company).await?;
@@ -1000,41 +1001,10 @@ impl WriteHandler for Write {
                             currency_code: code,
                             minor_units,
                         },
+                        !input["separation_required"].as_bool().unwrap_or(false),
                     )
                     .await
                     .map_err(invalid)?;
-                    if let Some(required) = input["separation_required"].as_bool() {
-                        let latest =
-                            duties::latest_change(tx.sql(), scope.tenant(), company).await?;
-                        if required != duties::required(latest.as_ref()) {
-                            authorize_on(tx.sql(), scope, company, MANAGE_DUTY_SEPARATION)
-                                .await
-                                .map_err(invalid)?;
-                            let reason = duties::validate_change(
-                                required,
-                                input["approval_reason"].as_str(),
-                            )
-                            .map_err(|e| invalid(LedgerError::Invalid(e)))?;
-                            let tenant = scope.tenant();
-                            let (actor, impersonator) = people(scope);
-                            tx.mutate(move |sql| {
-                                Box::pin(async move {
-                                    let change = duties::record_change(
-                                        sql,
-                                        tenant,
-                                        company,
-                                        actor,
-                                        impersonator,
-                                        required,
-                                        reason.as_deref(),
-                                    )
-                                    .await?;
-                                    Ok(((), vec![change]))
-                                })
-                            })
-                            .await?;
-                        }
-                    }
                     json!(book)
                 }
                 Self::CreateAccount => json!(Ledger::create_account_on(

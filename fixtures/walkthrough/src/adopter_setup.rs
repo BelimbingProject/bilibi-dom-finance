@@ -40,20 +40,20 @@ pub async fn opening(
     let input = json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2,"separation_required":false,"approval_reason":"One-person company"});
     for (label, scope, input, accepted) in [
         (
-            "missing reason",
+            "default allows the preparer",
             &manager,
             json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2,"separation_required":false}),
-            false,
+            true,
         ),
         (
-            "chart manager without duty permission",
+            "chart manager cannot require a second approver",
             &staff,
-            input.clone(),
+            json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2,"separation_required":true}),
             false,
         ),
         ("one-person company", &manager, input, true),
         (
-            "default independent approval",
+            "omitted setting allows the preparer",
             &manager,
             json!({"company_id":COMPANY,"currency_code":"MYR","minor_units":2}),
             true,

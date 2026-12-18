@@ -18,8 +18,9 @@ use bilibi_finance_ledger::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    BackLink, Button, ButtonVariant, Card, Cell, Combobox, EmptyState, Facts, FlexRow, Header,
-    Html, InlineChoice, InlineEdit, InlineLongText, PageVariant, SectionHeading,
+    Alert, BackLink, Button, ButtonVariant, Card, Cell, Combobox, EmptyState, Facts, FlexRow,
+    Header, Html, InlineChoice, InlineEdit, InlineLongText, PageVariant, SectionHeading,
+    StatusKind,
 };
 use serde_json::Value;
 
@@ -103,7 +104,24 @@ impl Document {
             actions: self.header_actions(&d, back)?,
         })?);
 
-        let mut document = self.document_card(&d, kind, &customer_name, &display)?;
+        let mut document = Html::EMPTY;
+        if let Some(message) = self.issue_block.clone() {
+            let mut text = Html::text(&message);
+            if message.contains("Record a company address before issuing a taxable document.") {
+                if let Some(company_id) = super::super::Pages::company(scope).filter(|id| *id > 0) {
+                    let company = self.pages.company_name(db, scope).await;
+                    text.push(&Html::text(" "));
+                    text.push(&f::link(&format!("/companies/{company_id}"), &company)?);
+                }
+            }
+            document.push(&render(Alert {
+                id: "receivables-invoice-issue-block",
+                kind: StatusKind::Warning,
+                class: "mb-4",
+                body: text,
+            })?);
+        }
+        document.push(&self.document_card(&d, kind, &customer_name, &display)?);
         document.push(&self.lines_card(&d)?);
         document.push(&self.write_offs.body(
             &d,
@@ -464,6 +482,28 @@ impl Document {
                 self.series.as_ref().map_or("—", |s| s.name.as_str()),
             ));
         }
+        if let (Some(kind), Some(source_id)) = (d.source_kind.as_deref(), d.source_id) {
+            let href = match kind {
+                "commerce/quotation" => format!("/commerce/quotations/{source_id}"),
+                "commerce/sales_order" => format!("/commerce/sales-orders/{source_id}"),
+                _ => String::new(),
+            };
+            if !href.is_empty() {
+                // TODO(copy): use the quotation or sales order number when Commerce sends one. The link shows the source id.
+                let title = if kind == "commerce/sales_order" {
+                    "Sales order"
+                } else {
+                    "Quotation"
+                };
+                let link = render(Button {
+                    id: "receivables-invoice-source",
+                    href: &href,
+                    body: Html::text(&format!("#{source_id}")),
+                    ..Button::default()
+                })?;
+                items.push(f::fact_html(title, link));
+            }
+        }
         if let Some(order) = &d.sales_order {
             items.push(f::fact("Sales order", &order.order_number));
             if order.status == "cancelled" {
@@ -502,6 +542,16 @@ impl Document {
         if let Some(opening) = &d.opening {
             items.extend(self.opening_facts(d, opening));
         }
+        if d.status == "issued" {
+            if let Some(bank) = d
+                .print_facts
+                .as_ref()
+                .map(|facts| facts.bank_details.trim())
+                .filter(|bank| !bank.is_empty())
+            {
+                items.push(f::fact("Bank details", bank));
+            }
+        }
         let mut b = render(SectionHeading {
             id: "receivables-invoice-document-heading",
             title: kind,
@@ -512,13 +562,13 @@ impl Document {
             items,
         })?);
         if d.status == "issued" {
-            b.push(&render(SectionHeading {
+            let mut party = render(SectionHeading {
                 id: "receivables-invoice-party-heading",
                 title: "Billed to",
-                class: "mt-4",
+                class: "mt-6",
                 ..SectionHeading::default()
-            })?);
-            b.push(&render(Facts {
+            })?;
+            party.push(&render(Facts {
                 id: "receivables-invoice-party",
                 items: vec![
                     f::fact_html(
@@ -535,6 +585,7 @@ impl Document {
                     f::fact("Address", &billed_address(d)),
                 ],
             })?);
+            b.push(&party);
         }
         render(Card {
             id: "receivables-invoice-document",

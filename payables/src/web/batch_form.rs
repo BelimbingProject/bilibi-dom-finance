@@ -537,7 +537,7 @@ impl BatchForm {
             .collect();
         let account_combo = render(
             Combobox::new("new-batch-account-input", "batch[paid_from_account_id]")
-                .label("Paid from *")
+                .label("Paid from")
                 .aria_label("Paid from")
                 .placeholder("Search bank or cash account…")
                 .value(&self.account)
@@ -552,7 +552,7 @@ impl BatchForm {
             .collect();
         let format_combo = render(
             Combobox::new("new-batch-format-input", "batch[format_key]")
-                .label("Payment file format *")
+                .label("Payment file format")
                 .aria_label("Payment file format")
                 .placeholder("Search file format…")
                 .value(&self.format_key)

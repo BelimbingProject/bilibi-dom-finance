@@ -69,6 +69,8 @@ pub(super) struct Document {
     mailing: Option<Mailing>,
     /// The reviewed issue that waits for the person's confirmation.
     issuing: Option<Issue>,
+    /// Why this draft cannot be issued yet, shown on the invoice.
+    issue_block: Option<String>,
     /// Where to go once this event is answered: the page itself after an
     /// issue, so the browser tab takes the document's new name.
     redirect: Option<String>,
@@ -118,6 +120,7 @@ impl Document {
             discarding: false,
             mailing: None,
             issuing: None,
+            issue_block: None,
             redirect: None,
             editing: None,
             lines_cols: f::columns(
@@ -650,8 +653,11 @@ impl Document {
                     match Issue::ask(db, &self.pages, scope, credential, "ask_issue", self.id)
                         .await?
                     {
-                        Asked::Ready(issuing) => self.issuing = Some(issuing),
-                        Asked::Refused(message) => self.flash.set(StatusKind::Error, message),
+                        Asked::Ready(issuing) => {
+                            self.issue_block = None;
+                            self.issuing = Some(issuing);
+                        }
+                        Asked::Refused(message) => self.issue_block = Some(message),
                     }
                 } else {
                     self.flash.set(
@@ -702,6 +708,7 @@ impl Document {
                             self.redirect = Some(format!("{INVOICES}/{}", self.id));
                             self.flash.set(StatusKind::Success, issue::issued(&record));
                         } else {
+                            self.issue_block = None;
                             self.flash.set(StatusKind::Success, "Draft discarded.");
                         }
                     }
@@ -775,6 +782,7 @@ impl Document {
                     {
                         Written::Done(_) => {
                             self.editing = None;
+                            self.issue_block = None;
                             self.flash.set(StatusKind::Success, "Lines saved.");
                         }
                         Written::Invalid(fields) => editing.errors = Errors(fields),

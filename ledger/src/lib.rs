@@ -44,8 +44,11 @@
 //! entry's owner from anywhere else reverses it without the owner's record, and
 //! the owner's control-account tie-out then shows the difference.
 //!
-//! A company requires separation of duties unless it turns it off: the person
-//! who approves a record, or whoever impersonated them, is not the person who
+//! A new book records that the preparer may approve their own Finance records.
+//! No duty-separation row means a second person must approve, which is what an
+//! existing book keeps until someone changes it. A company
+//! that has recorded separation of duties keeps that setting: the person who
+//! approves a record, or whoever impersonated them, is not the person who
 //! prepared it, nor anyone they impersonated. [`Ledger::check_approval`] is how
 //! Finance approvals outside manual journals ask, inside the approving transaction, and it
 //! records what an independent reviewer reads: a same-person approval while
@@ -1081,8 +1084,9 @@ pub struct DutySeparationChange {
     #[serde(serialize_with = "as_text")]
     pub changed_at: Timestamp,
 }
-/// The company's separation of duties: the setting and its latest change. A
-/// company that never changed it requires separation.
+/// The company's separation of duties: the setting and its latest change. No
+/// change means a second person must approve. A new book records a change that
+/// lets the preparer approve.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DutySeparation {
     pub required: bool,
@@ -1540,7 +1544,7 @@ impl Ledger {
                 "finance.ledger.open_book",
             )
             .await?;
-        let book = Self::open_book_on(&mut tx, scope, company_id, new).await?;
+        let book = Self::open_book_on(&mut tx, scope, company_id, new, true).await?;
         tx.commit().await?;
         Ok(book)
     }
@@ -1550,6 +1554,7 @@ impl Ledger {
         scope: &Scope,
         company_id: i64,
         new: &NewBook,
+        self_approval: bool,
     ) -> Result<Book> {
         join(tx, scope, company_id, MANAGE_ACCOUNTS).await?;
         let tenant = scope.tenant();
@@ -1561,6 +1566,12 @@ impl Ledger {
             return Err(LedgerError::Invalid(vec![refused]));
         }
         let controlled = bookkeeping::controlled(tx.sql(), tenant, company_id).await?;
+        // A saved separation setting stands. Only a company with none records
+        // the one the person chose while opening the book.
+        let record_self_approval = self_approval
+            && duties::latest_change(tx.sql(), tenant, company_id)
+                .await?
+                .is_none();
         let actor = scope.user();
         let impersonator = scope.impersonator().map(|operator| operator.user());
         let book = tx
@@ -1590,6 +1601,20 @@ impl Ledger {
                             old: serde_json::Value::Null,
                             new: recorded,
                         });
+                    }
+                    if record_self_approval {
+                        changes.push(
+                            duties::record_change(
+                                sql,
+                                tenant,
+                                company_id,
+                                actor,
+                                impersonator,
+                                false,
+                                Some(duties::SELF_APPROVAL_REASON),
+                            )
+                            .await?,
+                        );
                     }
                     Ok((book, changes))
                 })
@@ -2631,8 +2656,9 @@ impl Ledger {
     // Separation of duties
 
     /// The company's separation of duties (`finance.ledger.view`): the
-    /// setting and its latest change. A company that never changed it
-    /// requires separation.
+    /// setting and its latest change. No recorded change means someone else
+    /// must approve. Opening a book records that the preparer may approve
+    /// their own Finance records.
     pub async fn get_duty_separation(
         &self,
         db: &Db,

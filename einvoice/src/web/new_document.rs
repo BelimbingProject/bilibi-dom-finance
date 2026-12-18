@@ -634,7 +634,7 @@ impl NewDocument {
         if !self.choices.is_empty() {
             body.push(&render(
                 Combobox::new(at("source"), format!("{FORM}[source]"))
-                    .label("Invoice or credit note *")
+                    .label("Invoice or credit note")
                     .aria_label("Invoice or credit note")
                     .placeholder("Choose an issued document")
                     .options(self.choices.clone())
@@ -699,7 +699,7 @@ impl NewDocument {
                             required,
                             ..Attrs::default()
                         });
-                    c = c.label(format!("{label} *"));
+                    c = c.label(label);
                     render(c)
                 };
                 buyer.push(&match key {
@@ -743,7 +743,7 @@ impl NewDocument {
                         at(&format!("classification-{n}")),
                         format!("{FORM}[classification_{n}]"),
                     )
-                    .label("Classification *")
+                    .label("Classification")
                     .aria_label(format!("Classification of line {}", n + 1))
                     .placeholder("Choose what was sold")
                     .options(self.codes("classification"))
@@ -759,7 +759,7 @@ impl NewDocument {
                         at(&format!("tax-type-{n}")),
                         format!("{FORM}[tax_type_{n}]"),
                     )
-                    .label("Tax type *")
+                    .label("Tax type")
                     .aria_label(format!("Tax type of line {}", n + 1))
                     .placeholder("Choose a tax type")
                     .options(self.codes("tax_type"))

@@ -324,13 +324,14 @@ impl Account {
         })?);
         page.push(&content);
         if let Some((ask, review)) = &self.asking {
-            let (consequence, detail, confirm, working, event) = match ask {
+            let (consequence, detail, confirm, working, event, destructive) = match ask {
                 Ask::Deactivate => (
                     format!("Deactivate {} ({})?", account.name, account.code),
                     "No one can post to it until you activate it again. Its history stays. An account with a balance cannot be deactivated.".to_owned(),
                     "Deactivate",
                     "Deactivating…",
                     "deactivate",
+                    true,
                 ),
                 Ask::Designate => (
                     format!(
@@ -341,9 +342,10 @@ impl Account {
                     "Use for retained earnings",
                     "Saving…",
                     "designate",
+                    false,
                 ),
             };
-            page.push(&render(ConfirmDialog {
+            let dialog = ConfirmDialog {
                 id: "ledger-account-confirm",
                 consequence: &consequence,
                 detail: &format!("{company_name}. {detail}"),
@@ -351,7 +353,12 @@ impl Account {
                 working,
                 confirm_event: event,
                 cancel_event: "cancel_ask",
-            })?);
+            };
+            page.push(&if destructive {
+                render(dialog.destructive())?
+            } else {
+                render(dialog)?
+            });
         }
         Ok(LiveBody {
             html: shell(

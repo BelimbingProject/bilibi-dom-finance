@@ -393,10 +393,7 @@ impl Documents {
                     self.issuing = Some(issuing);
                     return Ok(None);
                 }
-                Asked::Refused(message) => self.flash.set(
-                    StatusKind::Error,
-                    format!("The draft is saved, but it cannot be issued yet. {message}"),
-                ),
+                Asked::Refused(_) => {}
             }
         } else {
             self.flash.set(StatusKind::Success, "Draft saved.");
@@ -495,7 +492,7 @@ impl Documents {
                     at("credited_document_id"),
                     format!("{FORM}[credited_document_id]"),
                 )
-                .label("Credited invoice *")
+                .label("Credited invoice")
                 .aria_label("Credited invoice")
                 .placeholder("Choose the invoice this credits")
                 .options(invoices)

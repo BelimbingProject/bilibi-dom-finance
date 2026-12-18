@@ -336,15 +336,25 @@ impl Payments {
         Ok(())
     }
 
-    /// Where a receipt may be deposited: accounts linked to a bank account
-    /// first, then the other asset accounts, never the receivable control.
+    /// Where a receipt may be deposited: asset accounts, bank-linked ones
+    /// first, never the receivable control. The facade still accepts the
+    /// wider set; this list is an order, not a name match.
     fn deposit_accounts(&self) -> Vec<&Account> {
+        let selected = self.draft.as_ref().and_then(|d| {
+            d.values
+                .get("deposit_account_id")
+                .and_then(|v| v.parse::<i64>().ok())
+        });
         let mut accounts: Vec<&Account> = self
             .accounts
             .iter()
-            .filter(|a| a.postable() && a.account_type == "asset" && Some(a.id) != self.control)
+            .filter(|a| {
+                a.postable()
+                    && (a.account_type == "asset" || selected == Some(a.id))
+                    && Some(a.id) != self.control
+            })
             .collect();
-        accounts.sort_by_key(|a| !a.bank_linked);
+        accounts.sort_by_key(|a| (!a.bank_linked, a.code.as_str()));
         accounts
     }
 

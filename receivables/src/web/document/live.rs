@@ -25,6 +25,12 @@ impl LiveState<Scope, Error> for Document {
                 LiveInput::Refresh => {}
             }
             self.load(r.db, r.scope).await?;
+            // The issue review takes the company row. A page load does not run it.
+            // The alert is set when the person chooses Issue, and dropped once the
+            // draft is no longer one that can be issued.
+            if !(self.can_issue && self.draft()) {
+                self.issue_block = None;
+            }
             if let Some(action) = self.requested.take() {
                 self.open(r.db, r.scope, &action).await?;
             }

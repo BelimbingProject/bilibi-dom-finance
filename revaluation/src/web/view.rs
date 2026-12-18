@@ -118,7 +118,7 @@ fn account_box(
 ) -> Result<Html, Error> {
     render(
         Combobox::new(id, name)
-            .label(format!("{label} *"))
+            .label(label)
             .aria_label(label)
             .value(value)
             .options(options)

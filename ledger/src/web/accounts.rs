@@ -14,10 +14,10 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice,
-    ColumnsOutcome, Combobox, CreateButton, EmptyState, Field, Filter, FilterToolbar, FlexRow,
-    FlexTable, Form, Header, Html, InputKind, ListColumns, ListSpec, ListState, Modal, PageCounts,
-    PageVariant, Pagination, RecordLink, SectionHeading, SortDir, StatusKind, TableEmpty,
-    ToolbarControl,
+    ColumnsOutcome, Combobox, ConfirmDialog, CreateButton, EmptyState, Field, Filter,
+    FilterToolbar, FlexRow, FlexTable, Form, Header, Html, InputKind, ListColumns, ListSpec,
+    ListState, Modal, PageCounts, PageVariant, Pagination, RecordLink, SectionHeading, SortDir,
+    StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{
@@ -148,6 +148,8 @@ struct Preview {
     rows: Vec<view::TemplateRow>,
     /// What each mounted module would wire from the chart's account roles.
     defaults: Vec<view::DefaultsReport>,
+    /// The apply confirmation, in this same preview rather than a second write.
+    confirming: bool,
 }
 
 struct Chart {
@@ -368,7 +370,9 @@ impl Accounts {
                     ("propose_chart", "Starter chart"),
                     ("publish_chart", "Save as starter chart"),
                 ] {
-                    if event == "publish_chart" && chart.is_empty() {
+                    // An empty chart already offers "Preview this chart". The
+                    // header action proposes a template for other companies.
+                    if chart.is_empty() {
                         continue;
                     }
                     actions.push(&render(Button {
@@ -956,6 +960,16 @@ impl LiveState<Scope, Error> for Accounts {
                             .await?;
                         }
                     }
+                    "review_template" => {
+                        if let Some(preview) = &mut self.preview {
+                            preview.confirming = true;
+                        }
+                    }
+                    "cancel_apply" => {
+                        if let Some(preview) = &mut self.preview {
+                            preview.confirming = false;
+                        }
+                    }
                     "apply_template" => self.apply_template(r.db, r.scope, r.credential).await?,
                     "cancel_template" => self.preview = None,
                     "validate" => {
@@ -1193,7 +1207,7 @@ impl Accounts {
         actions.push(&render(Button {
             id: "ledger-preview-apply",
             button_type: "button",
-            event: "apply_template",
+            event: "review_template",
             variant: ButtonVariant::Primary,
             working: "Applying…",
             body: Html::text("Apply this chart"),
@@ -1214,6 +1228,17 @@ impl Accounts {
             body: render(table)?,
             ..Card::default()
         })?);
+        if self.preview.as_ref().is_some_and(|p| p.confirming) {
+            html.push(&render(ConfirmDialog {
+                id: "ledger-preview-confirm",
+                consequence: "Apply this chart",
+                detail: "It also sets up the Finance modules listed above from the accounts this chart names, only where they have none yet. The chart is never changed once it has accounts.",
+                confirm: "Apply this chart",
+                working: "Applying…",
+                confirm_event: "apply_template",
+                cancel_event: "cancel_apply",
+            })?);
+        }
         Ok(html)
     }
 
@@ -1258,6 +1283,7 @@ impl Accounts {
                     rows,
                     defaults: view::parse(review.facts["defaults"].clone()).unwrap_or_default(),
                     review,
+                    confirming: false,
                 });
             }
             Err(failure) => self.flash.error(failure.text("The starter chart")),

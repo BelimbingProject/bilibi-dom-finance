@@ -748,6 +748,21 @@ async fn main() -> Outcome<()> {
     // event below is the server-side effect that matters.
     has(&body, "data-hook=\"ColumnPicker\"");
     has(&body, "Skipped assets");
+    // Offers live in data-choices. Quotes may be &quot;, &#34;, or already decoded.
+    let html = &body.html;
+    let offered = html.contains("&quot;exceptions&quot;")
+        || html.contains("&#34;exceptions&#34;")
+        || html.contains("\"exceptions\"");
+    let at = html.find("data-choices").unwrap_or(0);
+    let mut end = (at + 280).min(html.len());
+    while !html.is_char_boundary(end) {
+        end -= 1;
+    }
+    assert!(
+        html.contains("data-choices=") && offered,
+        "missing exceptions offer: {}",
+        &html[at..end]
+    );
     let body = event(
         db,
         &mut columns,
