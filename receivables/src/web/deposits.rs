@@ -403,7 +403,15 @@ impl DepositsTab {
             rows,
         )
         .phone_columns(&["customer", "remaining", "status"])
-        .sorted(list.sort_by.as_deref(), list.sort_dir);
+        .sorted(list.sort_by.as_deref(), list.sort_dir)
+        .pagination(Pagination {
+            filters_event: "filter",
+            ..Pagination::new(
+                "receivables-deposits-pagination",
+                PageCounts::new(list.page, size, total),
+                &SIZES,
+            )
+        });
         table.event = "deposits_grid";
         table.caption = "Customer deposits";
         table.actions = can_record;
@@ -431,14 +439,6 @@ impl DepositsTab {
         }
         table.empty = Some(TableEmpty::Content(render(empty)?));
         content.push(&render(table)?);
-        content.push(&render(Pagination {
-            filters_event: "filter",
-            ..Pagination::new(
-                "receivables-deposits-pagination",
-                PageCounts::new(list.page, size, total),
-                &SIZES,
-            )
-        })?);
         if self.cut {
             content.push(&Html::text(
                 "Only the first deposits are listed. Search to narrow them.",

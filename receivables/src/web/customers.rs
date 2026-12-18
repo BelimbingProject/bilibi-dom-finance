@@ -380,7 +380,15 @@ impl Customers {
             flex_rows,
         )
         .phone_columns(&["name", "owed", "overdue"])
-        .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+        .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+        .pagination(Pagination {
+            filters_event: "filter",
+            ..Pagination::new(
+                "receivables-customers-pagination",
+                PageCounts::new(self.list.page, self.list.page_size, total),
+                &SIZES,
+            )
+        });
         table.caption = "Customers";
         table.actions = self.actions.any();
         table.framed = false;
@@ -395,14 +403,6 @@ impl Customers {
             },
         ))?));
         content.push(&render(table)?);
-        content.push(&render(Pagination {
-            filters_event: "filter",
-            ..Pagination::new(
-                "receivables-customers-pagination",
-                PageCounts::new(self.list.page, self.list.page_size, total),
-                &SIZES,
-            )
-        })?);
         if self.cut {
             content.push(&Html::text(
                 "Only the first customers are listed. Search to narrow them.",

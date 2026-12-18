@@ -585,14 +585,13 @@ impl Payments {
             })?;
         }
         table.empty = Some(TableEmpty::Content(render(empty)?));
-        content.push(&render(table)?);
         let mut pager = Pagination::new(
             "payables-payments-pagination",
             PageCounts::new(self.list.page, self.list.page_size, self.total),
             &SIZES,
         );
         pager.filters_event = "filter";
-        content.push(&render(pager)?);
+        content.push(&render(table.pagination(pager))?);
         Ok(())
     }
 

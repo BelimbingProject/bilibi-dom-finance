@@ -113,14 +113,14 @@ fn cols(id: &str, labels: &[(&str, &str)]) -> Result<ListColumns> {
     )
     .map_err(|_| Error::Internal)
 }
-fn table(
-    id: &str,
+fn flex_table<'a>(
+    id: &'a str,
     columns: &ListColumns,
     rows: Vec<FlexRow>,
-    caption: &str,
+    caption: &'a str,
     event: &'static str,
     empty: &str,
-) -> Result<Html> {
+) -> FlexTable<'a> {
     let mut t = FlexTable::new(id, columns.flex_columns(), rows);
     t.event = event;
     t.zoom = columns.zoom;
@@ -130,7 +130,17 @@ fn table(
     // Rows that offer a next step get the trailing actions column.
     t.actions = t.rows.iter().any(|r| !r.actions.is_empty());
     t.empty = Some(TableEmpty::Content(Html::text(empty)));
-    render(t)
+    t
+}
+fn table(
+    id: &str,
+    columns: &ListColumns,
+    rows: Vec<FlexRow>,
+    caption: &str,
+    event: &'static str,
+    empty: &str,
+) -> Result<Html> {
+    render(flex_table(id, columns, rows, caption, event, empty))
 }
 fn time_cell(display: &DisplayContext, value: &str) -> Result<Cell> {
     let at = value

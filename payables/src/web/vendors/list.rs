@@ -108,7 +108,12 @@ impl Vendors {
             });
         }
         let mut table = FlexTable::new("payables-vendors-table", self.columns.flex_columns(), rows)
-            .phone_columns(&["company", "owed", "overdue"]);
+            .phone_columns(&["company", "owed", "overdue"])
+            .pagination(Pagination::new(
+                "vendor-pagination",
+                PageCounts::new(self.list.page, self.list.page_size, total),
+                &[25, 50, 100],
+            ));
         table.actions = self.actions.values().any(|offered| !offered.is_empty());
         table.caption = "Suppliers";
         table.zoom = self.columns.zoom;
@@ -118,11 +123,6 @@ impl Vendors {
             "Add a supplier before recording a bill.",
         ))?));
         body.push(&render(table)?);
-        body.push(&render(Pagination::new(
-            "vendor-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, total),
-            &[25, 50, 100],
-        ))?);
         if let Some(create) = &self.create {
             body.push(&self.create_dialog(create)?);
         }

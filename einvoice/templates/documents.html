@@ -9,7 +9,7 @@
   {% if unavailable %}
     {% call lists::empty_state(e=EmptyState::missing("Documents unavailable", "This company's documents cannot be read with your current access.").id("einvoice-documents-unavailable")) %}{% endcall %}
   {% else %}
-    <div class="mt-4">{{ table }}{{ pagination }}</div>
+    <div class="mt-4">{{ table }}</div>
   {% endif %}
   {{ dialog }}
 {% endcall %}

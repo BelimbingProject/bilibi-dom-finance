@@ -347,7 +347,12 @@ impl Groups {
             });
         }
         let mut table = FlexTable::new("ledger-groups-table", self.columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .pagination(Pagination::new(
+                "ledger-groups-pagination",
+                PageCounts::new(self.list.page, self.list.page_size, total),
+                &SIZES,
+            ));
         table.caption = "Account groups";
         table.framed = false;
         table.zoom = self.columns.zoom;
@@ -372,16 +377,10 @@ impl Groups {
             }
             empty
         }));
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "ledger-groups-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, total),
-            &SIZES,
-        ))?);
         body.push(&render(Card {
             id: "ledger-groups-card",
             inner_class: "p-0",
-            body: card,
+            body: render(table)?,
             ..Card::default()
         })?);
         Ok(page.len())
