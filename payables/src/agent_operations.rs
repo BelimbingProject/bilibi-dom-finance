@@ -1180,7 +1180,7 @@ enum Read {
     Payment,
     Payments,
 }
-fn document_value(document: Document) -> Value {
+pub(super) fn document_value(document: Document) -> Value {
     let mut value = json!(document);
     let fields = value.as_object_mut().expect("document object");
     fields.remove("debit_note_ids");

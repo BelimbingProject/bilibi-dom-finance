@@ -66,6 +66,7 @@ Resolve `Payables` through `finance/payables.payables`. Every call takes the sea
 | `submit_payment` | `finance.payables.payments.submit` |
 | `approve_payment`, `approve_payment_with_override`, `reject_payment`, `reverse_payment`, `create_payment_batch`, `preview_payment_batch_export`, `export_payment_batch`, `preview_payment_batch_confirmation`, `confirm_payment_batch`, `cancel_payment_batch`, `record_prepayment`, `reverse_prepayment`, `allocate_prepayment`, `reverse_prepayment_allocation` | `finance.payables.payments.post` |
 | `get_payment_request`, `list_payment_requests`, `page_payment_requests`, `get_payment`, `list_payments`, `get_payment_bank_account`, `list_payment_bank_accounts`, `get_payment_batch`, `list_payment_batches`, `page_payment_batches`, `list_payment_batch_candidates`, `list_payment_file_formats`, `read_payment_batch_export`, `read_payment_batch_confirmation`, `get_prepayment`, `list_prepayments`, `open_prepayment_summary`, `aged_payables`, `tax_totals`, `tie_out_control_accounts`, `evidence_page` | `finance.payables.view` |
+| `record_direct_expense` | `finance.payables.documents.create`, `.approve`, `.post`, `finance.payables.payments.submit`, `.post` (plus ledger view & post; refused when `duty_separation` requires a second approver) |
 | `approve_match_exception` | `finance.payables.match.approve` |
 | `billed_quantities` | `finance.payables.view` |
 
@@ -204,6 +205,16 @@ Payables defines no bank-branded file layout. Instead, it exposes `PaymentFileFo
 - **Extension upgrade notes (v2 format seam).** Extensions implementing `PaymentFileFormat` must update both trait methods to the async signature taking `&PaymentFormatReader<'_>` (plus `&BatchConfirmationContext` on `parse_confirmation`), add `payment_reference: None` when constructing `BatchConfirmationRow`, and may consume the new paying/supplier statutory and bank fields on `BatchExportContext` (`company_tax_id`, `company_registration_number`, `paid_from_bank_account_number`, `paid_from_bank_code`, `paid_from_payer_id`), `BatchExportItem` (`party_kind`, `party_tax_id`, `party_registration_number`, `party_national_id`, `bank_account_number`, `bank_code`, `payee_id`), and `BatchConfirmationContext`. Return files no longer need to mention every line in a single file.
 
 Evidence exports `payment_bank_account`, `payment_batch`, `payment_batch_item` and `payment_batch_confirmation` so the Reports auditor pack includes paying account metadata and every batch run and confirmation outcome. Run the disposable proof with `DATABASE_URL=… cargo run -p bilibi-finance-walkthrough-fixture --bin payment-batches` (pass `--serve` to inspect the pages in a browser).
+
+## Direct expenses
+
+Record and settle an already-paid supplier expense (company card receipt, petty cash, or director out-of-pocket expense paid via a clearing/payable liability account) in one atomic audited transaction with `Payables::record_direct_expense` or `finance.payables.expense.record`.
+
+- **Atomic posting & settlement.** Creates, approves and posts the supplier bill (`due_date = document_date`), then submits and approves the full settlement payment against `paid_from_account_id` inside one `MutationTransaction`. Both entries stay owned (`document:<id>` and `payment:<id>`), so vendor history, tax totals, attachments, bank reconciliation, payment reversal, aging (zero unpaid balance) and control-account tie-out remain unified without separate tables.
+- **Validation & `paid_from_account_id`.** Accepts any active postable asset or liability account of the company (bank, cash, corporate card or director clearing/payable account) other than the bill's own payable control account. Supports multi-line expenses, tax codes, explicit `tax_lines` overrides, `tariff_code`, analytical `dimensions`, book or foreign currencies (spot rate or explicit `exchange_rate`), and optional `payment_date` (`>= document_date`, defaulting to `document_date`) and `reference` (defaulting to `party_document_number`). Purchase-order matching (`order_line_id` / `quantity`) is refused; use `bill.create` for PO-linked bills.
+- **Capabilities & `duty_separation`.** Requires all five Payables lifecycle capabilities (`documents.create`, `documents.approve`, `documents.post`, `payments.submit`, `payments.post`) plus `finance.ledger.view` and `finance.ledger.entries.post`. Honors `duty_separation` strictly: when the company requires an independent approver, both preview and commit fail closed with `PayablesError::Ledger(LedgerError::SamePerson)` and write nothing. When separation is disabled, Ledger records the same-person approval exceptions automatically. Multiple distinct receipts can run inside a single agent plan without tripping the review fence.
+
+Run the direct-expense walkthrough on a disposable database with `DATABASE_URL=… cargo run -p bilibi-finance-walkthrough-fixture --bin direct-expenses`.
 
 ## Supplier prepayment advances
 

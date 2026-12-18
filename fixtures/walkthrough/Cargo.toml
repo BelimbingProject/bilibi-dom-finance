@@ -164,3 +164,8 @@ path = "src/bin/return-matching.rs"
 [[bin]]
 name = "return-credit-notes"
 path = "src/bin/return-credit-notes.rs"
+
+# One-step direct expenses ("spend money" / paid-by-card or director): atomic posting, duty separation, multi-currency and refusals.
+[[bin]]
+name = "direct-expenses"
+path = "src/bin/direct-expenses.rs"

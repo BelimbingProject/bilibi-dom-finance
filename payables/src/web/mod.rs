@@ -65,7 +65,7 @@ bilibi_records::drop_target!(
         max: 20,
     }
 );
-const INDEX: &str = "/finance/payables/bills";
+pub(crate) const INDEX: &str = "/finance/payables/bills";
 pub(crate) const PAYMENTS: &str = "/finance/payables/payments";
 pub(crate) const PAYABLE_CONTRA_URL_PREFIX: &str = "/finance/ledger/contras";
 pub(crate) const ADVANCES: &str = "/finance/payables/advances";
