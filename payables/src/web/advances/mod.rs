@@ -436,14 +436,13 @@ impl AdvancesTab {
             })?;
         }
         table.empty = Some(TableEmpty::Content(render(empty)?));
-        content.push(&render(table)?);
         let mut pager = Pagination::new(
             "payables-advances-pagination",
             PageCounts::new(page, size, total),
             &super::payments::SIZES,
         );
         pager.filters_event = "filter";
-        content.push(&render(pager)?);
+        content.push(&render(table.pagination(pager))?);
         if self.cut {
             content.push(&Html::text(
                 "Only the first supplier advances are listed. Search or filter to narrow them.",

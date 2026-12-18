@@ -537,7 +537,15 @@ impl Documents {
         }
         let mut table = FlexTable::new("receivables-invoices-table", columns, rows)
             .phone_columns(&["customer", "outstanding", "status"])
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .pagination(Pagination {
+                filters_event: "filter",
+                ..Pagination::new(
+                    "receivables-invoices-pagination",
+                    PageCounts::new(self.list.page, self.list.page_size, self.total),
+                    &SIZES,
+                )
+            });
         table.caption = "Invoices and credit notes";
         table.actions = self.can_add
             || self.can_receive
@@ -566,14 +574,6 @@ impl Documents {
         }
         table.empty = Some(TableEmpty::Content(render(empty)?));
         content.push(&render(table)?);
-        content.push(&render(Pagination {
-            filters_event: "filter",
-            ..Pagination::new(
-                "receivables-invoices-pagination",
-                PageCounts::new(self.list.page, self.list.page_size, self.total),
-                &SIZES,
-            )
-        })?);
         let mut body = render(Header {
             title: Html::text("Invoices"),
             title_actions: bilibi_ui::Html::EMPTY,

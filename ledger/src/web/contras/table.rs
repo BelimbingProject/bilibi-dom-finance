@@ -71,7 +71,12 @@ impl Contras {
         }
 
         let mut table = FlexTable::new("ledger-contras-table", self.columns.flex_columns(), rows)
-            .phone_columns(&["contra", "party", "amount", "status"]);
+            .phone_columns(&["contra", "party", "amount", "status"])
+            .pagination(Pagination::new(
+                "ledger-contras-pagination",
+                PageCounts::new(self.list.page, self.list.page_size, total),
+                &SIZES,
+            ));
         table.caption = "Contra settlements";
         table.framed = false;
         table.zoom = self.columns.zoom;
@@ -81,16 +86,10 @@ impl Contras {
             "Offset an open customer invoice against an open supplier bill for a party traded on both sides.",
         ))?));
 
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "ledger-contras-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, total),
-            &SIZES,
-        ))?);
         render(Card {
             id: "ledger-contras-card",
             inner_class: "p-0",
-            body: card,
+            body: render(table)?,
             ..Card::default()
         })
     }

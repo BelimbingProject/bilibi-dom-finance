@@ -668,7 +668,15 @@ impl Payments {
             rows,
         )
         .phone_columns(&["customer", "amount", "status"])
-        .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+        .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+        .pagination(Pagination {
+            filters_event: "filter",
+            ..Pagination::new(
+                "receivables-receipts-pagination",
+                PageCounts::new(self.list.page, self.list.page_size, total),
+                &SIZES,
+            )
+        });
         table.caption = "Receipts";
         table.actions = self.can_record;
         table.framed = false;
@@ -695,14 +703,6 @@ impl Payments {
         }
         table.empty = Some(TableEmpty::Content(render(empty)?));
         content.push(&render(table)?);
-        content.push(&render(Pagination {
-            filters_event: "filter",
-            ..Pagination::new(
-                "receivables-receipts-pagination",
-                PageCounts::new(self.list.page, self.list.page_size, total),
-                &SIZES,
-            )
-        })?);
         if self.cut {
             content.push(&Html::text(
                 "Only the first receipts are listed. Search to narrow them.",

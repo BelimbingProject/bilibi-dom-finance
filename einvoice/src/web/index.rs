@@ -76,7 +76,6 @@ struct View<'a> {
     toolbar: Html,
     settlement_banner: Html,
     table: Html,
-    pagination: Html,
     unavailable: bool,
     dialog: Html,
     flash: FlashMap<'a>,
@@ -378,17 +377,15 @@ impl Index {
         grid.empty = Some(TableEmpty::Content(Html::text(
             "No documents match the current filters.",
         )));
-        let pagination = if let Some(page) = &self.documents {
+        if let Some(page) = &self.documents {
             let mut p = Pagination::new(
                 "einvoice-documents-pagination",
                 PageCounts::new(self.list.page, self.list.page_size, page.total_entries),
                 &[25, 50, 100, 300],
             );
             p.filters_event = "filter";
-            render(p)?
-        } else {
-            Html::EMPTY
-        };
+            grid = grid.pagination(p);
+        }
         let mut actions = render(HeaderLinks)?;
         if self.documents.is_some() && self.can_start(db, scope).await? {
             actions.push(&render(CreateButton {
@@ -442,7 +439,6 @@ impl Index {
             toolbar: render(toolbar)?,
             settlement_banner,
             table: render(grid)?,
-            pagination,
             unavailable: self.documents.is_none(),
             flash,
         }

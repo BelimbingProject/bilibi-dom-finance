@@ -558,13 +558,19 @@ impl Index {
             empty = empty.action(self.create_button(db, s, "assets-empty-create").await?);
             render(empty)?
         } else {
-            table(
-                &format!("assets-{}-table", self.kind.key()),
-                &self.columns,
-                rows,
-                self.kind.title(),
-                "grid",
-                &format!("No {} match these filters.", self.kind.noun()),
+            let mut pager = Pagination::new("assets-pagination", counts, &[25, 50, 100]);
+            pager.filters_event = "filter";
+            let id = format!("assets-{}-table", self.kind.key());
+            render(
+                flex_table(
+                    &id,
+                    &self.columns,
+                    rows,
+                    self.kind.title(),
+                    "grid",
+                    &format!("No {} match these filters.", self.kind.noun()),
+                )
+                .pagination(pager),
             )?
         };
         let mut toolbar = FilterToolbar::new(
@@ -611,8 +617,6 @@ impl Index {
             ));
         }
         toolbar.event = "filter";
-        let mut pager = Pagination::new("assets-pagination", counts, &[25, 50, 100]);
-        pager.filters_event = "filter";
         let after = match self.kind {
             Kind::Register => match &report {
                 Some(r) => self.ledger_check(r, units, &accounts)?,
@@ -682,11 +686,7 @@ impl Index {
             flash: flash_map(&self.flash),
             filters,
             unavailable,
-            list: {
-                let mut list = table;
-                list.push(&render(pager)?);
-                list
-            },
+            list: table,
             after,
             dialogs,
         };

@@ -198,14 +198,8 @@ impl Documents {
             "receivables-delivery-invoices",
             self.delivery_columns.flex_columns(),
             rows,
-        );
-        table.zoom = self.delivery_columns.zoom;
-        table.event = "delivery_grid";
-        table.suggestions = self.delivery_columns.flex_suggestions();
-        table.framed = false;
-        table.caption = "Sales deliveries waiting for invoicing";
-        body.push(&render(table)?);
-        body.push(&render(Pagination {
+        )
+        .pagination(Pagination {
             page_event: "delivery_page",
             filters_event: "delivery_filter",
             ..Pagination::new(
@@ -213,7 +207,13 @@ impl Documents {
                 PageCounts::new(self.delivery_list.page, 25, self.delivery_total),
                 &[25],
             )
-        })?);
+        });
+        table.zoom = self.delivery_columns.zoom;
+        table.event = "delivery_grid";
+        table.suggestions = self.delivery_columns.flex_suggestions();
+        table.framed = false;
+        table.caption = "Sales deliveries waiting for invoicing";
+        body.push(&render(table)?);
         Ok(body)
     }
 }

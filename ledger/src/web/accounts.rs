@@ -698,7 +698,12 @@ impl Accounts {
             });
         }
         let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows)
-            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+            .pagination(Pagination::new(
+                "ledger-accounts-pagination",
+                PageCounts::new(self.list.page, self.list.page_size, total),
+                &SIZES,
+            ));
         table.caption = "Chart of accounts";
         table.framed = false;
         table.zoom = columns.zoom;
@@ -706,16 +711,10 @@ impl Accounts {
         table.empty = Some(TableEmpty::Content(Html::text(
             "Nothing matches. Change the filters, or add an account.",
         )));
-        let mut card = render(table)?;
-        card.push(&render(Pagination::new(
-            "ledger-accounts-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, total),
-            &SIZES,
-        ))?);
         body.push(&render(Card {
             id: "ledger-accounts-card",
             inner_class: "p-0",
-            body: card,
+            body: render(table)?,
             ..Card::default()
         })?);
         Ok(page.len())

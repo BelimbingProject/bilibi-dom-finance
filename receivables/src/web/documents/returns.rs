@@ -244,14 +244,8 @@ impl Documents {
             "receivables-return-credits",
             self.return_columns.flex_columns(),
             rows,
-        );
-        table.zoom = self.return_columns.zoom;
-        table.event = "return_grid";
-        table.suggestions = self.return_columns.flex_suggestions();
-        table.framed = false;
-        table.caption = "Sales returns waiting for credit notes";
-        body.push(&render(table)?);
-        body.push(&render(Pagination {
+        )
+        .pagination(Pagination {
             page_event: "return_page",
             filters_event: "return_filter",
             ..Pagination::new(
@@ -259,7 +253,13 @@ impl Documents {
                 PageCounts::new(self.return_list.page, 25, self.return_total),
                 &[25],
             )
-        })?);
+        });
+        table.zoom = self.return_columns.zoom;
+        table.event = "return_grid";
+        table.suggestions = self.return_columns.flex_suggestions();
+        table.framed = false;
+        table.caption = "Sales returns waiting for credit notes";
+        body.push(&render(table)?);
         Ok(body)
     }
 }

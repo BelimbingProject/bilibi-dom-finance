@@ -428,12 +428,17 @@ impl Bills {
                 row.actions = self.row_actions(d)?;
                 rows.push(row);
             }
-            let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
+            let mut pager = Pagination::new(
+                "payables-bills-pagination",
+                PageCounts::new(self.list.page, self.list.page_size, self.total),
+                &SIZES,
+            );
+            pager.filters_event = "filter";
             let mut table =
                 FlexTable::new("payables-bills-table", self.columns.flex_columns(), rows)
                     .phone_columns(&["party", "outstanding", "status"])
-                    .counts(counts)
-                    .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+                    .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
+                    .pagination(pager);
             table.actions = self.can_approve || self.can_match || self.can_pay;
             table.event = "bills_grid";
             table.caption = "Bills";
@@ -446,9 +451,6 @@ impl Bills {
                 "No documents match the current filters."
             })));
             content.push(&render(table)?);
-            let mut pager = Pagination::new("payables-bills-pagination", counts, &SIZES);
-            pager.filters_event = "filter";
-            content.push(&render(pager)?);
         }
         if let Some(opening) = &mut self.opening {
             content.push(&opening.body(db, scope).await?);
