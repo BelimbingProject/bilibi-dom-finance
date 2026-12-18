@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 askama.workspace = true
+bilibi-address.workspace = true
 bilibi-agent-api.workspace = true
 bilibi-artifacts.workspace = true
 bilibi-audit.workspace = true
@@ -20,6 +21,7 @@ bilibi-integration.workspace = true
 bilibi-locale.workspace = true
 bilibi-menu.workspace = true
 bilibi-module-registry.workspace = true
+bilibi-party.workspace = true
 bilibi-party-ids.workspace = true
 bilibi-queue.workspace = true
 bilibi-settings.workspace = true

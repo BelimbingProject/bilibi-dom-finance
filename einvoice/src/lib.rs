@@ -25,6 +25,7 @@
 //! archived company is [`EinvoiceError::CompanyArchived`].
 mod agent_operations;
 mod authority;
+mod buyer_prefill;
 mod certificate;
 mod clearance;
 mod code_lists;
@@ -43,8 +44,10 @@ pub mod myinvois;
 mod pdf;
 mod posting;
 mod posting_setup;
+mod prefill_check;
 mod print_layouts;
 mod print_values;
+mod readiness;
 mod settlement_notes;
 mod web;
 mod workers;
@@ -78,6 +81,11 @@ pub(crate) use fiscal::NAMED_SOURCES;
 pub use list::{DocumentPage, DocumentQuery, FailedDocuments};
 pub use myinvois::signer::SigningKey;
 pub use pdf::{qr_code_svg, PdfArtifact, PdfFile, ARTIFACT_OWNER};
+pub use readiness::{
+    BuyerReadiness, EinvoiceReadiness, EnvironmentCredentialsReadiness, EnvironmentsReadiness,
+    MissingField, PrefillReadiness, ReadinessItem, ReadinessQuery, ReadinessStatus,
+    SigningReadiness, SupplierReadiness,
+};
 pub use settlement_notes::SettlementNoteStatus;
 
 use bilibi_artifacts::Artifacts;
@@ -110,7 +118,7 @@ inventory::submit! {
         dependencies: &[
             "base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/branding", "base/database", "base/integration",
             "base/datetime", "base/locale", "base/menu", "base/ui",
-            "base/party_ids", "base/principal_directory", "base/queue", "base/settings", "base/templates", "base/tenancy", "core/company",
+            "base/party_ids", "base/principal_directory", "base/queue", "base/settings", "base/templates", "base/tenancy", "core/address", "core/company", "core/party",
             "finance/ledger",
         ],
         migrations: &[

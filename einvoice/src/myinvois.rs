@@ -17,6 +17,7 @@
 //! self-billed document (§8.3) names the supplier as the counterparty.
 mod api;
 mod client;
+mod geo;
 pub(crate) use api::sha256_hex;
 pub mod json;
 pub mod signer;
@@ -280,10 +281,11 @@ impl Authority for MyInvois {
         ]
     }
 
-    // Only the home country: every other country is the person's choice from
-    // the authority's list.
     fn country_code(&self, iso: &str) -> Option<&'static str> {
-        matches!(iso.trim().to_ascii_uppercase().as_str(), "MY" | "MYS").then_some(HOME_COUNTRY)
+        geo::country_code(iso)
+    }
+    fn state_code(&self, admin1: &str) -> Option<&'static str> {
+        geo::state_code(admin1)
     }
 
     fn dialable(&self, phone: &str) -> String {

@@ -78,6 +78,7 @@ WALKTHROUGHS=(
   'einvoice-ui|einvoice-ui|'
   'einvoice-pages|einvoice-pages|'
   'einvoice-delegated-settings|einvoice-delegated-settings|'
+  'einvoice-readiness|einvoice-readiness|'
   'bills-ui|bills-ui|'
   'payment-batches|payment-batches|'
   'multi-currency-payables|multi-currency-payables|'

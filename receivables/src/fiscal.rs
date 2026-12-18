@@ -369,10 +369,14 @@ async fn may_view(
     }
 }
 
-fn describe(d: Document) -> Option<FiscalSource> {
+fn describe(d: Document, linked: Option<(String, i64)>) -> Option<FiscalSource> {
     if !eligible(&d.kind, &d.status, d.opening.is_some()) {
         return None;
     }
+    let (party_kind, party_id) = match linked {
+        Some((kind, id)) => (Some(kind), Some(id)),
+        None => (None, None),
+    };
     Some(FiscalSource {
         record: record(d.id),
         kind: if d.kind == "credit_note" {
@@ -401,6 +405,8 @@ fn describe(d: Document) -> Option<FiscalSource> {
             postcode: d.party_postcode,
             state: d.party_admin1_code,
             country: d.party_country_iso,
+            party_kind,
+            party_id,
         },
         lines: d
             .lines
@@ -435,7 +441,25 @@ impl FiscalSources for Issued {
                 return Ok(None);
             }
             match documents::read(client, scope.tenant(), company_id, id).await {
-                Ok(document) => Ok(describe(document)),
+                Ok(document) => {
+                    let linked = client
+                        .query_opt(
+                            "SELECT record_kind, record_id FROM finance_receivables_customers \
+                             WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                            &[&scope.tenant(), &company_id, &document.customer_id],
+                        )
+                        .await?
+                        .and_then(|row| {
+                            let kind: String = row.get(0);
+                            let raw_id: String = row.get(1);
+                            raw_id
+                                .parse::<i64>()
+                                .ok()
+                                .filter(|n| *n > 0)
+                                .map(|n| (kind, n))
+                        });
+                    Ok(describe(document, linked))
+                }
                 Err(ReceivableError::Failed(error)) => Err(error),
                 Err(_) => Ok(None),
             }

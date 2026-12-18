@@ -104,12 +104,14 @@ impl crate::Einvoice {
 
     pub(crate) async fn prefill_party_on(
         &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
+        client: &dyn bilibi_agent_api::OperationClient,
         scope: &bilibi_tenancy::Scope,
         company_id: i64,
         counterparty_id: i64,
     ) -> crate::Result<DraftParty> {
-        crate::authorize(client, scope, company_id, crate::VIEW).await?;
+        bilibi_company::authorize_work_target(client, scope, company_id, crate::VIEW)
+            .await
+            .map_err(crate::refusal)?;
         let party = bilibi_finance_ledger::PartyLinks::new(&self.parties)
             .frozen_party(client, scope, "company", counterparty_id, "buyer", true)
             .await
@@ -127,14 +129,24 @@ impl crate::Einvoice {
                 }
                 _ => crate::EinvoiceError::Failed(bilibi_database::Error::Internal),
             })?;
+        let authority = Self::authority();
+        let today = crate::buyer_prefill::today_calendar_date();
+        let (address, address_phone) = crate::buyer_prefill::core_billing_address_on(
+            client,
+            scope,
+            counterparty_id,
+            &today,
+            &authority,
+        )
+        .await?;
         let fact = |name: &str| party[name].as_str().map(str::to_owned);
         Ok(DraftParty {
             name: fact("party_name"),
             tax_id: fact("party_tax_identifier"),
             registration_number: fact("party_registration_identifier"),
             email: fact("party_email"),
-            phone: fact("party_phone"),
-            // TODO(platform): Core does not expose billing addresses on this connection.
+            phone: fact("party_phone").or(address_phone),
+            address,
             ..DraftParty::default()
         })
     }

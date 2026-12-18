@@ -82,6 +82,10 @@ pub struct FiscalParty {
     pub state: Option<String>,
     /// The country code as the owner stores it.
     pub country: Option<String>,
+    /// Linked Core party kind (`"company"` or `"person"`), when known.
+    pub party_kind: Option<String>,
+    /// Linked Core party record ID, when known.
+    pub party_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
