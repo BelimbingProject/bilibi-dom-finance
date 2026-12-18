@@ -547,7 +547,9 @@ impl WriteHandler for RetryPosting {
                     }
                 }
             };
-            Ok(json!({"record": record, "path": null}).into())
+            Ok(json!({"record": record,
+                "path": can_read.then(|| format!("/finance/einvoice/documents/{document_id}"))})
+            .into())
         })
     }
 }

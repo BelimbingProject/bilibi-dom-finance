@@ -287,6 +287,11 @@ impl WriteHandler for Issue {
                         _ => EinvoiceError::Failed(Error::Internal),
                     })
                 })?;
+            let can_read = match authorize(tx.sql(), scope, company, VIEW).await {
+                Ok(()) => true,
+                Err(EinvoiceError::Unauthorized) => false,
+                Err(error) => return Err(failure(error)),
+            };
             let draft = draft(input).map_err(failure)?;
             let name = service
                 .operation_company(tx.sql(), scope, company, ISSUE)
@@ -321,7 +326,9 @@ impl WriteHandler for Issue {
                 .view_on(tx.sql(), scope, company, recorded, "")
                 .await
                 .map_err(failure)?;
-            Ok(json!({"record":record,"path":null}).into())
+            Ok(json!({"record":record,
+                "path": can_read.then(|| format!("/finance/einvoice/documents/{document}"))})
+            .into())
         })
     }
 }
@@ -400,11 +407,18 @@ impl WriteHandler for Submit {
                         _ => EinvoiceError::Failed(Error::Internal),
                     })
                 })?;
+            let can_read = match authorize(tx.sql(), scope, company, VIEW).await {
+                Ok(()) => true,
+                Err(EinvoiceError::Unauthorized) => false,
+                Err(error) => return Err(failure(error)),
+            };
             let job = service
                 .submit_document_on(tx, scope, company, document)
                 .await
                 .map_err(submit_failure)?;
-            Ok(json!({"record":{"document_id":document,"job_id":job},"path":null}).into())
+            Ok(json!({"record":{"document_id":document,"job_id":job},
+                "path": can_read.then(|| format!("/finance/einvoice/documents/{document}"))})
+            .into())
         })
     }
 }
@@ -738,7 +752,7 @@ fn settlement_note_stage() -> Value {
     )
 }
 pub(super) fn output() -> Value {
-    json!({"type":"object","description":"Immutable fiscal document with exact decimal strings and ISO instants, a newest-first summary cursor page, or reviewed immutable issue snapshots. No credentials. Issuance returns a null navigation path."})
+    json!({"type":"object","description":"Immutable fiscal document with exact decimal strings and ISO instants, a newest-first summary cursor page, or reviewed immutable issue snapshots. No credentials. A write returns the document page path when the actor may read it, null otherwise."})
 }
 
 inventory::submit! { Contribution::new(DEFINITIONS,"finance/einvoice.operations",Provenance {module:MODULE,source:file!(),line:line!()},&Definitions {
