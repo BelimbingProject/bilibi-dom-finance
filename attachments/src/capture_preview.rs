@@ -1,13 +1,13 @@
-//! Pre-commit preview and capture preparation for attaching source documents
-//! through AI Connect or sibling create flows (`finance/payables`).
+//! Pre-commit preview for attaching source documents through AI Connect or
+//! sibling create flows (`finance/payables`).
 use crate::{
     files,
     operations::{authorize, ensure_writable},
     retention,
     source::SourceClient,
-    AttachmentError, Attachments, Capture, NewFile, Result, SourceDocument, CREATE,
+    staged::StageKey,
+    store, AttachmentError, Attachments, NewFile, Result, SourceDocument, CREATE,
 };
-use bilibi_database::{Db, Error};
 use bilibi_tenancy::Scope;
 use jiff::{civil::Date, Timestamp};
 use serde::Serialize;
@@ -38,6 +38,14 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+pub(crate) struct AttachInput<'a> {
+    pub company_id: i64,
+    pub source: &'a str,
+    pub document_id: i64,
+    pub file: &'a NewFile,
+    pub request_key: Option<&'a str>,
+}
+
 impl Attachments {
     /// Checks permissions, company writability, file rules and retention for
     /// capturing `file` against a record of `source` dated `document_date`,
@@ -45,7 +53,7 @@ impl Attachments {
     ///
     /// Authorizes `finance.attachments.create`, `finance.ledger.view` and
     /// every view capability declared by `source`, matching what
-    /// [`Attachments::capture_file`] and [`Attachments::attach_capture`]
+    /// [`Attachments::stage_file`] and [`Attachments::attach_staged`]
     /// enforce on commit.
     pub async fn preview_capture_on(
         &self,
@@ -81,61 +89,70 @@ impl Attachments {
         })
     }
 
-    /// Checks permissions, target record existence and file rules for
+    /// Checks permissions, target record existence, standing SHA-256
+    /// deduplication, request-key conflicts, pending caps and file rules for
     /// attaching `file` to an existing record without storing any bytes.
     pub(crate) async fn prepare_attach(
         &self,
         client: SourceClient<'_>,
         scope: &Scope,
-        company_id: i64,
-        source: &str,
-        document_id: i64,
-        file: &NewFile,
+        input: AttachInput<'_>,
     ) -> Result<(SourceDocument, CapturePreview)> {
-        let registered = self.registered(source)?;
+        let registered = self.registered(input.source)?;
         crate::on_source_client!(client, |sql| {
-            authorize(sql, scope, company_id, CREATE).await?;
-            authorize(sql, scope, company_id, bilibi_finance_ledger::VIEW).await?;
-            ensure_writable(sql, scope, company_id, false).await?;
+            authorize(sql, scope, input.company_id, CREATE).await?;
+            authorize(sql, scope, input.company_id, bilibi_finance_ledger::VIEW).await?;
+            ensure_writable(sql, scope, input.company_id, false).await?;
         });
         let document = self
-            .source_document(client, scope, company_id, registered, document_id)
+            .source_document(
+                client,
+                scope,
+                input.company_id,
+                registered,
+                input.document_id,
+            )
             .await?;
         let preview = crate::on_source_client!(client, |sql| {
-            self.preview_capture_on(sql, scope, company_id, source, document.date, file)
-                .await?
-        });
-        Ok((document, preview))
-    }
-
-    /// Stores `file` in Base Artifacts for an existing record of `source`,
-    /// re-checking permissions, company writability and the target record
-    /// before writing bytes outside any transaction.
-    pub(crate) async fn capture_for_document(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company_id: i64,
-        source: &str,
-        document_id: i64,
-        file: &NewFile,
-    ) -> Result<Capture> {
-        let registered = self.registered(source)?;
-        let document = {
-            let client = db.get().await.map_err(Error::from)?;
-            authorize(&**client, scope, company_id, CREATE).await?;
-            authorize(&**client, scope, company_id, bilibi_finance_ledger::VIEW).await?;
-            ensure_writable(&**client, scope, company_id, false).await?;
-            self.source_document(
-                SourceClient::Client(client),
-                scope,
-                company_id,
-                registered,
-                document_id,
+            let preview = self
+                .preview_capture_on(
+                    sql,
+                    scope,
+                    input.company_id,
+                    input.source,
+                    document.date,
+                    input.file,
+                )
+                .await?;
+            if store::has_standing_sha256(
+                sql,
+                scope.tenant(),
+                input.company_id,
+                registered.id,
+                input.document_id,
+                &preview.sha256,
             )
             .await?
-        };
-        self.store_file(db, scope, company_id, registered, file, document.date)
-            .await
+            {
+                return Err(AttachmentError::DuplicateAttachment);
+            }
+            let target_key = format!("doc:{}", input.document_id);
+            self.check_stage_on(
+                sql,
+                scope,
+                input.company_id,
+                registered.id,
+                document.date,
+                input.file,
+                StageKey {
+                    target_key: &target_key,
+                    request_key: input.request_key,
+                    slot_index: 0,
+                },
+            )
+            .await?;
+            preview
+        });
+        Ok((document, preview))
     }
 }

@@ -1,14 +1,22 @@
 //! Optional receipt-to-draft-bill source document capture on
 //! `finance.payables.bill.create`.
+//!
+//! Files are staged as expiring, non-retained artifacts during `prepare`
+//! (idempotent by `request_key` or file digest), then promoted to statutory
+//! retention via `Attachments::attach_staged` inside the bill creation
+//! `MutationTransaction`.
 use crate::{Payables, CREATE_DOCUMENTS, DOCUMENT_SOURCE};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bilibi_agent_api::{OperationClient, INLINE_FILE_BASE64, INLINE_FILE_BYTES};
 use bilibi_database::{Db, Error, MutationTransaction};
-use bilibi_finance_attachments::{Attachment, AttachmentError, Capture, CapturePreview, NewFile};
+use bilibi_finance_attachments::{
+    Attachment, AttachmentError, CapturePreview, NewFile, StageKey, StagedCapture,
+};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum number of source files linked in one `bill.create` call.
 const MAX_BILL_ATTACHMENTS: usize = 10;
@@ -52,6 +60,45 @@ pub(crate) fn fence_input(input: &Value) -> Value {
     cleaned
 }
 
+fn parse_request_key(input: &Value) -> bilibi_agent_api::Result<Option<String>> {
+    let Some(raw) = input.get("request_key") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let Some(text) = raw.as_str() else {
+        return Err(bilibi_agent_api::invalid(
+            "request_key",
+            "must be a string of 1 to 128 characters",
+        ));
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+        return Err(bilibi_agent_api::invalid(
+            "request_key",
+            "must be 1 to 128 printable characters",
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn target_key(input: &Value) -> String {
+    let vendor = input["vendor_id"].as_i64().unwrap_or(0);
+    let number = input["party_document_number"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("");
+    format!("bill:{vendor}:{number}")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 pub(crate) fn parse(input: &Value) -> bilibi_agent_api::Result<Vec<NewFile>> {
     let Some(raw) = input.get("attachments") else {
         return Ok(Vec::new());
@@ -75,6 +122,7 @@ pub(crate) fn parse(input: &Value) -> bilibi_agent_api::Result<Vec<NewFile>> {
         ));
     }
     let mut files = Vec::with_capacity(items.len());
+    let mut seen_digests = BTreeSet::new();
     let mut total_bytes: usize = 0;
     for (index, item) in items.iter().enumerate() {
         let prefix = format!("attachments.{index}");
@@ -109,6 +157,13 @@ pub(crate) fn parse(input: &Value) -> bilibi_agent_api::Result<Vec<NewFile>> {
             return Err(bilibi_agent_api::invalid(
                 &format!("{prefix}.content"),
                 "The file is empty.",
+            ));
+        }
+        let digest = sha256_hex(&bytes);
+        if !seen_digests.insert(digest) {
+            return Err(bilibi_agent_api::invalid(
+                &format!("{prefix}.content"),
+                "This file is duplicated in this request.",
             ));
         }
         total_bytes = total_bytes.saturating_add(bytes.len());
@@ -149,14 +204,34 @@ pub(crate) async fn preview(
     scope: &Scope,
     company: i64,
     document_date: Date,
+    input: &Value,
     files: &[NewFile],
 ) -> bilibi_agent_api::Result<Vec<CapturePreview>> {
+    let request_key = parse_request_key(input)?;
+    let tkey = target_key(input);
     let sql = client.sql_client().await?;
     let mut previews = Vec::with_capacity(files.len());
     for (index, file) in files.iter().enumerate() {
         let preview = payables
             .attachments
             .preview_capture_on(sql, scope, company, DOCUMENT_SOURCE, document_date, file)
+            .await
+            .map_err(|err| map_error(err, index))?;
+        payables
+            .attachments
+            .check_stage_on(
+                sql,
+                scope,
+                company,
+                DOCUMENT_SOURCE,
+                document_date,
+                file,
+                StageKey {
+                    target_key: &tkey,
+                    request_key: request_key.as_deref(),
+                    slot_index: index as i32,
+                },
+            )
             .await
             .map_err(|err| map_error(err, index))?;
         previews.push(preview);
@@ -170,11 +245,14 @@ pub(crate) async fn prepare(
     scope: &Scope,
     company: i64,
     document_date: Date,
+    input: &Value,
     files: &[NewFile],
 ) -> bilibi_agent_api::Result<Option<Value>> {
     if files.is_empty() {
         return Ok(None);
     }
+    let request_key = parse_request_key(input)?;
+    let tkey = target_key(input);
     {
         let client = db.get().await.map_err(Error::from)?;
         crate::authorize(&**client, scope, company, CREATE_DOCUMENTS)
@@ -195,17 +273,29 @@ pub(crate) async fn prepare(
                 .map_err(|err| map_error(err, index))?;
         }
     }
-    let mut captures = Vec::with_capacity(files.len());
+    let mut staged = Vec::with_capacity(files.len());
     for (index, file) in files.iter().enumerate() {
         let capture = payables
             .attachments
-            .capture_file(db, scope, company, DOCUMENT_SOURCE, file, document_date)
+            .stage_file(
+                db,
+                scope,
+                company,
+                DOCUMENT_SOURCE,
+                document_date,
+                file,
+                StageKey {
+                    target_key: &tkey,
+                    request_key: request_key.as_deref(),
+                    slot_index: index as i32,
+                },
+            )
             .await
             .map_err(|err| map_error(err, index))?;
-        captures.push(capture);
+        staged.push(capture);
     }
     Ok(Some(
-        serde_json::to_value(&captures).map_err(|_| Error::Internal)?,
+        serde_json::to_value(&staged).map_err(|_| Error::Internal)?,
     ))
 }
 
@@ -227,7 +317,7 @@ pub(crate) async fn attach_on(
             "were not staged; send them through plan and commit",
         )
     })?;
-    let captures: Vec<Capture> =
+    let captures: Vec<StagedCapture> =
         serde_json::from_value(staged.clone()).map_err(|_| Error::Internal)?;
     if captures.len() != previews.len() {
         return Err(bilibi_agent_api::invalid(
@@ -251,7 +341,7 @@ pub(crate) async fn attach_on(
         }
         let attached = payables
             .attachments
-            .attach_capture(tx, scope, company, DOCUMENT_SOURCE, document_id, capture)
+            .attach_staged(tx, scope, company, DOCUMENT_SOURCE, document_id, capture)
             .await
             .map_err(|err| map_error(err, index))?;
         records.push(redacted(&attached));
@@ -262,7 +352,7 @@ pub(crate) async fn attach_on(
 pub(crate) fn schema_property() -> Value {
     json!({
         "type": "array",
-        "description": "Optional source documents (such as a supplier invoice or receipt PDF/image) captured and linked atomically with this draft bill. Requires finance.attachments.create and finance.payables.view. Up to 10 files, 8 MiB decoded combined; use plan and commit when supplied.",
+        "description": "Optional source documents (such as a supplier invoice or receipt PDF/image) staged as expiring uploads and linked atomically with this draft bill on commit. Requires finance.attachments.create and finance.payables.view. Up to 10 files, 8 MiB decoded combined; use plan and commit when supplied.",
         "items": {
             "type": "object",
             "required": ["file_name", "content"],
@@ -285,6 +375,14 @@ pub(crate) fn schema_property() -> Value {
                 }
             }
         }
+    })
+}
+
+pub(crate) fn request_key_property() -> Value {
+    json!({
+        "type": "string",
+        "maxLength": 128,
+        "description": "Optional idempotency key (1 to 128 printable characters) when sending attachments so retries reuse pending staged uploads; reusing a key with different bytes is refused."
     })
 }
 
@@ -327,6 +425,22 @@ fn map_error(error: AttachmentError, index: usize) -> bilibi_agent_api::Error {
         AttachmentError::FileTooLarge | AttachmentError::InvalidSize => bilibi_agent_api::invalid(
             &format!("{prefix}.content"),
             "The file is larger than the storage limit.",
+        ),
+        AttachmentError::DuplicateAttachment => bilibi_agent_api::invalid(
+            &format!("{prefix}.content"),
+            "This file is already attached to this record.",
+        ),
+        AttachmentError::RequestKeyConflict => bilibi_agent_api::invalid(
+            "request_key",
+            "This request key was already used for a different pending upload; use a new request key or wait for it to expire.",
+        ),
+        AttachmentError::TooManyStagedUploads => bilibi_agent_api::invalid(
+            &format!("{prefix}.content"),
+            "Too many pending uploads; commit an existing upload or wait for older ones to expire.",
+        ),
+        AttachmentError::StagedStorageQuotaExceeded => bilibi_agent_api::invalid(
+            &format!("{prefix}.content"),
+            "Pending upload storage limit reached; commit an existing upload or wait for older ones to expire.",
         ),
         AttachmentError::InvalidContentType => bilibi_agent_api::invalid(
             &format!("{prefix}.content_type"),

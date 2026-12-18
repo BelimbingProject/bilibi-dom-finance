@@ -1,8 +1,9 @@
 //! Retention and source-document removal. The pages and an agent plan call
 //! these; each write joins the plan transaction and rechecks its capability.
 use crate::{
-    web::refusal, Attachment, AttachmentError, Attachments, Capture, FieldError, NewFile,
-    SourceClient, CREATE, DELETE, MANAGE_RETENTION, MODULE, VIEW,
+    capture_preview::AttachInput, staged::parse_request_key, web::refusal, Attachment,
+    AttachmentError, Attachments, FieldError, NewFile, SourceClient, StagedCapture, CREATE, DELETE,
+    MANAGE_RETENTION, MODULE, VIEW,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bilibi_agent_api::{
@@ -59,7 +60,13 @@ fn failure(error: AttachmentError) -> bilibi_agent_api::Error {
         }
         error @ (AttachmentError::EmptyFile
         | AttachmentError::FileTooLarge
-        | AttachmentError::InvalidSize) => field_refusal("content", error),
+        | AttachmentError::InvalidSize
+        | AttachmentError::DuplicateAttachment
+        | AttachmentError::TooManyStagedUploads
+        | AttachmentError::StagedStorageQuotaExceeded) => field_refusal("content", error),
+        AttachmentError::RequestKeyConflict => {
+            field_refusal("request_key", AttachmentError::RequestKeyConflict)
+        }
         AttachmentError::InvalidContentType => {
             field_refusal("content_type", AttachmentError::InvalidContentType)
         }
@@ -497,6 +504,7 @@ impl WriteHandler for Attach {
             let source = source_of(input)?;
             let document_id = document_id_of(input)?;
             let file = decode_inline_file(input)?;
+            let request_key = parse_request_key(input)?;
             preview_lock(client, scope, company, CREATE)
                 .await
                 .map_err(failure)?;
@@ -505,10 +513,13 @@ impl WriteHandler for Attach {
                 .prepare_attach(
                     SourceClient::Transaction(sql),
                     scope,
-                    company,
-                    source,
-                    document_id,
-                    &file,
+                    AttachInput {
+                        company_id: company,
+                        source,
+                        document_id,
+                        file: &file,
+                        request_key: request_key.as_deref(),
+                    },
                 )
                 .await
                 .map_err(failure)?;
@@ -530,12 +541,21 @@ impl WriteHandler for Attach {
             let source = source_of(input)?;
             let document_id = document_id_of(input)?;
             let file = decode_inline_file(input)?;
-            let capture = service
-                .capture_for_document(db, scope, company, source, document_id, &file)
+            let request_key = parse_request_key(input)?;
+            let staged = service
+                .stage_for_document(
+                    db,
+                    scope,
+                    company,
+                    source,
+                    document_id,
+                    &file,
+                    request_key.as_deref(),
+                )
                 .await
                 .map_err(failure)?;
             Ok(Some(
-                serde_json::to_value(&capture).map_err(|_| Error::Internal)?,
+                serde_json::to_value(&staged).map_err(|_| Error::Internal)?,
             ))
         })
     }
@@ -560,6 +580,7 @@ impl WriteHandler for Attach {
             let source = source_of(input)?;
             let document_id = document_id_of(input)?;
             let file = decode_inline_file(input)?;
+            let request_key = parse_request_key(input)?;
             crate::operations::authorize(tx.sql(), scope, company, CREATE)
                 .await
                 .map_err(failure)?;
@@ -570,10 +591,13 @@ impl WriteHandler for Attach {
                 .prepare_attach(
                     SourceClient::Transaction(tx.sql()),
                     scope,
-                    company,
-                    source,
-                    document_id,
-                    &file,
+                    AttachInput {
+                        company_id: company,
+                        source,
+                        document_id,
+                        file: &file,
+                        request_key: request_key.as_deref(),
+                    },
                 )
                 .await
                 .map_err(failure)?;
@@ -585,19 +609,19 @@ impl WriteHandler for Attach {
                     "was not staged; send it through plan and commit",
                 )
             })?;
-            let capture: Capture =
+            let staged: StagedCapture =
                 serde_json::from_value(staged.clone()).map_err(|_| Error::Internal)?;
-            if capture.source() != preview.source
-                || capture.document_date() != preview.document_date
-                || capture.sha256() != preview.sha256
-                || capture.file_name() != preview.file_name
-                || capture.content_type() != preview.content_type
-                || capture.byte_size() != preview.byte_size
+            if staged.source() != preview.source
+                || staged.document_date() != preview.document_date
+                || staged.sha256() != preview.sha256
+                || staged.file_name() != preview.file_name
+                || staged.content_type() != preview.content_type
+                || staged.byte_size() != preview.byte_size
             {
                 return Err(failure(AttachmentError::CaptureMismatch));
             }
             let record = service
-                .attach_capture(tx, scope, company, source, document_id, &capture)
+                .attach_staged(tx, scope, company, source, document_id, &staged)
                 .await
                 .map_err(failure)?;
             Ok(json!({"record": attachment_record(&record)}).into())
@@ -673,7 +697,8 @@ fn attach_schema() -> Value {
             "document_id": {"type": "integer", "minimum": 1, "description": "The ID of the Finance record to attach the file to."},
             "file_name": {"type": "string", "maxLength": 255, "description": "The file name with its extension, for example supplier-invoice-123.pdf."},
             "content": {"type": "string", "writeOnly": true, "maxLength": INLINE_FILE_BASE64, "description": "The file bytes encoded as standard base64, at most 8 MiB (8388608 bytes) decoded. Use plan and commit, sending content in both; plan does not echo it."},
-            "content_type": {"type": "string", "maxLength": 255, "description": "Optional MIME type such as application/pdf or image/png; defaults to application/octet-stream when omitted."}
+            "content_type": {"type": "string", "maxLength": 255, "description": "Optional MIME type such as application/pdf or image/png; defaults to application/octet-stream when omitted."},
+            "request_key": {"type": "string", "maxLength": 128, "description": "Optional idempotency key (1 to 128 printable characters) so retries reuse the same pending staged upload; reusing a key with different bytes is refused."}
         }
     })
 }

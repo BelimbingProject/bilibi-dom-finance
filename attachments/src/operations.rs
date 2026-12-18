@@ -564,7 +564,7 @@ impl Attachments {
         Ok(self.present(attachment))
     }
 
-    async fn insert(
+    pub(crate) async fn insert(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,

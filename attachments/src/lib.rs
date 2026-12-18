@@ -72,7 +72,10 @@ mod refresh;
 mod retain;
 mod retention;
 mod source;
+mod staged;
+mod staged_store;
 mod store;
+mod sweep;
 mod web;
 
 pub use capture_preview::CapturePreview;
@@ -84,6 +87,7 @@ pub use retention::DEFAULT_YEARS;
 pub use source::{
     Source, SourceClient, SourceDefinition, SourceDocument, SourceFuture, SourceRefusal, SOURCES,
 };
+pub use staged::{StageKey, StagedCapture};
 pub use web::EMBED as PANEL_EMBED;
 
 use bilibi_artifacts::{Artifacts, Error as StorageError};
@@ -107,9 +111,12 @@ inventory::submit! {
         id: MODULE, layer: Layer::Domains,
         dependencies: &[
             "base/agent_api", "base/artifacts", "base/authz", "base/database", "base/datetime", "base/locale",
-            "base/menu", "base/queue", "base/tenancy", "base/ui", "core/company", "finance/ledger",
+            "base/menu", "base/queue", "base/schedule", "base/tenancy", "base/ui", "core/company", "finance/ledger",
         ],
-        migrations: &[("finance-attachments-001-attachments", include_str!("../migrations/001-attachments.sql"))],
+        migrations: &[
+            ("finance-attachments-001-attachments", include_str!("../migrations/001-attachments.sql")),
+            ("finance-attachments-002-staged-uploads", include_str!("../migrations/002-staged-uploads.sql")),
+        ],
         services: &[
             Service { id: SERVICE, factory: |services| {
                 let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
@@ -147,6 +154,12 @@ inventory::submit! {
             Service { id: refresh::REFRESH_SERVICE, factory: |services| {
                 Ok(Arc::new(HandlerService(Arc::new(refresh::RefreshJob {
                     attachments: services.get(SERVICE)?,
+                }))))
+            } },
+            Service { id: sweep::SERVICE, factory: |services| {
+                Ok(Arc::new(HandlerService(Arc::new(sweep::StagedSweep {
+                    schedule: services.get("base/schedule.store")?,
+                    artifacts: services.get("base/artifacts.store")?,
                 }))))
             } },
         ],
@@ -189,6 +202,18 @@ pub enum AttachmentError {
     /// A capture made for another source or another record date.
     #[error("The stored file does not match this record")]
     CaptureMismatch,
+    /// An identical file (same SHA-256) is already standing on this record.
+    #[error("This file is already attached to this record")]
+    DuplicateAttachment,
+    /// An explicit request_key was already used for a different pending staged upload.
+    #[error("This request key was already used for a different pending upload")]
+    RequestKeyConflict,
+    /// The uploader or tenant reached the concurrent pending staged upload cap.
+    #[error("Too many pending staged uploads")]
+    TooManyStagedUploads,
+    /// The uploader or tenant reached the pending staged byte quota.
+    #[error("Pending staged upload storage quota reached")]
+    StagedStorageQuotaExceeded,
     /// A final record keeps its attachments as they are.
     #[error("This record is final: its attachments are kept as they are")]
     DocumentFinal,
@@ -605,5 +630,16 @@ impl Attachments {
         self.sources
             .get(source)
             .and_then(|r| r.source.href(document_id))
+    }
+
+    /// Purges one bounded batch of expired unbound staged attachment artifacts
+    /// across tenants (same path the hourly scheduled sweep runs). Returns the
+    /// number of purged artifacts.
+    pub async fn sweep_staged_expired(&self, db: &mut bilibi_database::Db) -> Result<usize> {
+        let report = self
+            .artifacts
+            .sweep_expired(db, &owner::ArtifactOwner::user())
+            .await?;
+        Ok(report.purged.len())
     }
 }

@@ -869,6 +869,408 @@ async fn main() -> Outcome<()> {
     assert!(audit_bill >= 1 && audit_atts >= 2, "missing audit rows");
     println!("receipt-to-draft-bill capture, rollback, list, download and audit checks passed");
 
+    println!("== 5. Expiring staging, idempotent request_key, retain_in promotion, deduplication and sweep");
+    // 5a. Committed attachments were promoted via retain_in (retain_until set, expires_at cleared, staging row removed)
+    let promoted_count = count_rows(
+        db,
+        &format!(
+            "SELECT count(*) FROM base_artifacts ba \
+             JOIN finance_attachments fa ON fa.artifact_id::text = ba.public_id \
+             WHERE fa.id IN ({att_id},{id1},{id2}) \
+               AND ba.retain_until IS NOT NULL AND ba.expires_at IS NULL"
+        ),
+    )
+    .await?;
+    assert_eq!(
+        promoted_count, 3,
+        "all 3 committed attachments must be promoted to retained with expires_at cleared"
+    );
+    assert_eq!(
+        count_rows(db, "SELECT count(*) FROM finance_attachments_staged").await?,
+        0,
+        "committed staging rows must be consumed"
+    );
+
+    // 5b. Duplicate (source, document_id, sha256) refused on finance.attachments.attach
+    let arts_before_dup = count_rows(db, "SELECT count(*) FROM base_artifacts").await?;
+    let dup_attach = commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.attachments.attach",
+        &attach_input,
+    )
+    .await
+    .expect_err("duplicate standing attachment on same record must be refused");
+    match dup_attach.downcast_ref::<bilibi_agent_api::Error>() {
+        Some(bilibi_agent_api::Error::InvalidInput(fields)) if fields.contains_key("content") => {}
+        other => {
+            return Err(
+                format!("expected InvalidInput(content) on duplicate, got {other:?}").into(),
+            )
+        }
+    }
+    assert_eq!(
+        count_rows(db, "SELECT count(*) FROM base_artifacts").await?,
+        arts_before_dup,
+        "duplicate attach refusal must stage zero new artifacts"
+    );
+
+    // Duplicate file within one bill.create attachments array is also refused
+    let dup_in_bill = commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payables.bill.create",
+        &json!({
+            "company_id": COMPANY,
+            "vendor_id": vendor_id,
+            "party_document_number": "INV-DUP-FILES",
+            "document_date": "2026-03-16",
+            "lines": [{"description": "Dup files", "account_id": expense_account, "amount": "50.00"}],
+            "attachments": [
+                {"file_name": "a.pdf", "content": BASE64.encode(pdf_bytes), "content_type": "application/pdf"},
+                {"file_name": "b.pdf", "content": BASE64.encode(pdf_bytes), "content_type": "application/pdf"}
+            ]
+        }),
+    )
+    .await
+    .expect_err("duplicate files inside bill.create must be refused");
+    match dup_in_bill.downcast_ref::<bilibi_agent_api::Error>() {
+        Some(bilibi_agent_api::Error::InvalidInput(fields))
+            if fields.contains_key("attachments.1.content") => {}
+        other => {
+            return Err(
+                format!("expected InvalidInput(attachments.1.content), got {other:?}").into(),
+            )
+        }
+    }
+
+    // Removing a standing attachment on a draft allows re-attaching the same file later
+    let _removed = commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.attachments.remove",
+        &json!({
+            "company_id": COMPANY,
+            "attachment_id": id1,
+            "reason": "Re-uploading after removal"
+        }),
+    )
+    .await?;
+    let reattached = commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.attachments.attach",
+        &json!({
+            "company_id": COMPANY,
+            "source": DOCUMENT_SOURCE,
+            "document_id": captured_bill_id,
+            "file_name": "supplier-invoice-reattached.pdf",
+            "content": BASE64.encode(pdf_bytes),
+            "content_type": "application/pdf"
+        }),
+    )
+    .await?;
+    assert_eq!(
+        reattached["result"]["record"]["file_name"],
+        "supplier-invoice-reattached.pdf"
+    );
+
+    // 5c. Expiring staging, request_key idempotent reuse, conflict, and rollback leaving zero retained artifacts
+    struct ProofAuthority(bilibi_tenancy::Scope);
+    impl bilibi_agent_api::plans::PlanAuthority for ProofAuthority {
+        fn verify<'a>(
+            &'a self,
+            _tx: &'a tokio_postgres::Transaction<'_>,
+        ) -> bilibi_tenancy::ProofFuture<'a, bilibi_agent_api::plans::PlanIdentity> {
+            let scope = self.0.clone();
+            Box::pin(async move {
+                Ok(bilibi_agent_api::plans::PlanIdentity {
+                    scope,
+                    credential_binding: "walkthrough-proof".into(),
+                })
+            })
+        }
+    }
+    let authority = ProofAuthority(manager.clone());
+    let attach_handler = match registry
+        .operations
+        .get("finance.attachments.attach")
+        .expect("attach registered")
+        .definition
+        .handler
+    {
+        Handler::SafeWrite(handler) => handler,
+        _ => return Err("expected SafeWrite for attach".into()),
+    };
+    let retry_bytes = b"%PDF-1.4\n% Retry idempotent receipt\n%%EOF\n";
+    let retry_input = json!({
+        "company_id": COMPANY,
+        "source": DOCUMENT_SOURCE,
+        "document_id": captured_bill_id,
+        "file_name": "retry-receipt.pdf",
+        "content": BASE64.encode(retry_bytes),
+        "content_type": "application/pdf",
+        "request_key": "req-attach-retry-1"
+    });
+    let arts_before_stage = count_rows(db, "SELECT count(*) FROM base_artifacts").await?;
+    let retained_before_stage = count_rows(
+        db,
+        "SELECT count(*) FROM base_artifacts WHERE retain_until IS NOT NULL",
+    )
+    .await?;
+    let staged_1 = attach_handler
+        .prepare(db, &manager, &retry_input, &authority)
+        .await?
+        .expect("staged capture returned");
+    assert_eq!(
+        count_rows(db, "SELECT count(*) FROM base_artifacts").await?,
+        arts_before_stage + 1
+    );
+    assert_eq!(
+        count_rows(
+            db,
+            "SELECT count(*) FROM base_artifacts WHERE retain_until IS NOT NULL",
+        )
+        .await?,
+        retained_before_stage,
+        "staged upload in prepare must NOT be retained yet"
+    );
+    assert_eq!(
+        count_rows(
+            db,
+            "SELECT count(*) FROM base_artifacts WHERE retain_until IS NULL AND expires_at IS NOT NULL",
+        )
+        .await?,
+        1,
+        "staged upload in prepare must be an expiring non-retained artifact"
+    );
+    assert_eq!(
+        count_rows(db, "SELECT count(*) FROM finance_attachments_staged").await?,
+        1
+    );
+
+    // Retrying prepare with same request_key reuses the staged artifact (zero duplicates!)
+    let staged_2 = attach_handler
+        .prepare(db, &manager, &retry_input, &authority)
+        .await?
+        .expect("reused staged capture");
+    assert_eq!(
+        staged_1, staged_2,
+        "retry with same request_key must reuse identical staged capture"
+    );
+    assert_eq!(
+        count_rows(db, "SELECT count(*) FROM base_artifacts").await?,
+        arts_before_stage + 1,
+        "retry must not create a second artifact row"
+    );
+    assert_eq!(
+        count_rows(db, "SELECT count(*) FROM finance_attachments_staged").await?,
+        1
+    );
+
+    // Reusing same request_key with DIFFERENT bytes is refused on request_key
+    let conflict_input = json!({
+        "company_id": COMPANY,
+        "source": DOCUMENT_SOURCE,
+        "document_id": captured_bill_id,
+        "file_name": "retry-receipt.pdf",
+        "content": BASE64.encode(b"%PDF-1.4\n% DIFFERENT BYTES\n%%EOF\n"),
+        "content_type": "application/pdf",
+        "request_key": "req-attach-retry-1"
+    });
+    let conflict_plan = preview_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.attachments.attach",
+        &conflict_input,
+    )
+    .await?;
+    assert_eq!(
+        conflict_plan["valid"], false,
+        "request_key conflict must fail preview: {conflict_plan}"
+    );
+    let conflict_err = commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.attachments.attach",
+        &conflict_input,
+    )
+    .await
+    .expect_err("request_key conflict must fail commit");
+    match conflict_err.downcast_ref::<bilibi_agent_api::Error>() {
+        Some(bilibi_agent_api::Error::InvalidInput(fields))
+            if fields.contains_key("request_key") => {}
+        other => return Err(format!("expected InvalidInput(request_key), got {other:?}").into()),
+    }
+
+    // Committing retry_input reuses the staged artifact, promotes it via retain_in, and clears staging
+    let retry_committed = commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.attachments.attach",
+        &retry_input,
+    )
+    .await?;
+    let retry_att_id = retry_committed["result"]["record"]["id"]
+        .as_i64()
+        .expect("retry attachment id");
+    assert_eq!(
+        count_rows(db, "SELECT count(*) FROM base_artifacts").await?,
+        arts_before_stage + 1,
+        "commit after staged retry must promote the reused artifact without creating another"
+    );
+    assert_eq!(
+        count_rows(
+            db,
+            &format!(
+                "SELECT count(*) FROM base_artifacts ba \
+                 JOIN finance_attachments fa ON fa.artifact_id::text = ba.public_id \
+                 WHERE fa.id = {retry_att_id} AND ba.retain_until IS NOT NULL AND ba.expires_at IS NULL"
+            ),
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        count_rows(db, "SELECT count(*) FROM finance_attachments_staged").await?,
+        0
+    );
+
+    // 5d. Failed bill.create after prepare (concurrent duplicate bill number) leaves ZERO retained artifacts,
+    //     only an expiring staged artifact that sweep_staged_expired cleans up cleanly.
+    let bill_handler = match registry
+        .operations
+        .get("finance.payables.bill.create")
+        .expect("bill.create registered")
+        .definition
+        .handler
+    {
+        Handler::SafeWrite(handler) => handler,
+        _ => return Err("expected SafeWrite for bill.create".into()),
+    };
+    let race_bytes = b"%PDF-1.4\n% Receipt for raced duplicate bill\n%%EOF\n";
+    let race_input = json!({
+        "company_id": COMPANY,
+        "vendor_id": vendor_id,
+        "party_document_number": "INV-RACE-DUP-001",
+        "document_date": "2026-03-17",
+        "request_key": "req-bill-race-1",
+        "lines": [{"description": "Raced line", "account_id": expense_account, "amount": "75.00"}],
+        "attachments": [{
+            "file_name": "raced-receipt.pdf",
+            "content": BASE64.encode(race_bytes),
+            "content_type": "application/pdf"
+        }]
+    });
+    let retained_before_race = count_rows(
+        db,
+        "SELECT count(*) FROM base_artifacts WHERE retain_until IS NOT NULL",
+    )
+    .await?;
+    let staged_race = bill_handler
+        .prepare(db, &manager, &race_input, &authority)
+        .await?
+        .expect("staged bill attachment");
+    // Another caller wins the invoice number before commit_prepared runs
+    let _winner = commit_write_operation(
+        db,
+        services,
+        &manager,
+        "finance.payables.bill.create",
+        &json!({
+            "company_id": COMPANY,
+            "vendor_id": vendor_id,
+            "party_document_number": "INV-RACE-DUP-001",
+            "document_date": "2026-03-17",
+            "lines": [{"description": "Winner line", "account_id": expense_account, "amount": "75.00"}]
+        }),
+    )
+    .await?;
+    {
+        let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(client, manager.mutation_context("walkthrough.race_dup"))
+            .await?;
+        match bill_handler
+            .commit_prepared(&mut tx, &manager, &race_input, Some(&staged_race))
+            .await
+        {
+            Err(bilibi_agent_api::Error::InvalidInput(fields))
+                if fields.contains_key("party_document_number") => {}
+            Err(err) => {
+                return Err(
+                    format!("expected InvalidInput(party_document_number), got {err:?}").into(),
+                )
+            }
+            Ok(_) => return Err("raced duplicate bill commit must fail".into()),
+        }
+        drop(tx);
+    }
+    assert_eq!(
+        count_rows(
+            db,
+            "SELECT count(*) FROM base_artifacts WHERE retain_until IS NOT NULL",
+        )
+        .await?,
+        retained_before_race,
+        "failed commit after prepare must leave ZERO new retained artifacts"
+    );
+    assert_eq!(
+        count_rows(
+            db,
+            "SELECT count(*) FROM base_artifacts WHERE retain_until IS NULL AND expires_at IS NOT NULL",
+        )
+        .await?,
+        1,
+        "abandoned staged artifact remains expiring and non-retained"
+    );
+    assert_eq!(
+        count_rows(db, "SELECT count(*) FROM finance_attachments_staged").await?,
+        1
+    );
+
+    // Force-expire the abandoned staged artifact and run sweep_staged_expired
+    {
+        let client = db.get().await?;
+        client
+            .batch_execute(
+                "UPDATE base_artifacts \
+                 SET expires_at = created_at + interval '1 microsecond' \
+                 WHERE retain_until IS NULL AND expires_at IS NOT NULL; \
+                 UPDATE finance_attachments_staged \
+                 SET expires_at = clock_timestamp() - interval '1 minute';",
+            )
+            .await?;
+    }
+    let purged = attachments.sweep_staged_expired(db).await?;
+    assert_eq!(
+        purged, 1,
+        "scheduled sweep must purge the expired staged artifact"
+    );
+    assert_eq!(
+        count_rows(db, "SELECT count(*) FROM finance_attachments_staged").await?,
+        0,
+        "ArtifactOwner::expire must delete the expired staging row"
+    );
+    assert_eq!(
+        count_rows(
+            db,
+            "SELECT count(*) FROM base_artifacts WHERE retain_until IS NULL AND purged_at IS NULL",
+        )
+        .await?,
+        0,
+        "expired staged artifact must be purged in base_artifacts"
+    );
+    println!("staging, request_key idempotency, retain_in promotion, deduplication and sweep checks passed");
+
     // Clean up temporary storage directory if we created it under /tmp
     if storage_root.starts_with("/tmp/bilibi-ai-attach-334-") {
         let _ = std::fs::remove_dir_all(&storage_root);

@@ -1015,7 +1015,7 @@ impl WriteHandler for Write {
             let company = company(s, v).map_err(|e| error(e, self.array()))?;
             let doc_date = date(v, "document_date").map_err(|e| error(e, self.array()))?;
             let files = bill_attachments::parse(v)?;
-            bill_attachments::prepare(p, db, s, company, doc_date, &files).await
+            bill_attachments::prepare(p, db, s, company, doc_date, v, &files).await
         })
     }
     fn preview<'a>(
@@ -1035,7 +1035,7 @@ impl WriteHandler for Write {
                 let doc_date = date(v, "document_date").map_err(|e| error(e, self.array()))?;
                 let files = bill_attachments::parse(v)?;
                 let previews =
-                    bill_attachments::preview(p, c, s, company, doc_date, &files).await?;
+                    bill_attachments::preview(p, c, s, company, doc_date, v, &files).await?;
                 review["changes"]["attachments"] = json!(previews);
             }
             let fenced_input = if matches!(self, Self::Bill) {
@@ -1081,7 +1081,7 @@ impl WriteHandler for Write {
                 let doc_date = date(v, "document_date").map_err(|e| error(e, self.array()))?;
                 let files = bill_attachments::parse(v)?;
                 let previews =
-                    bill_attachments::preview(p, tx.sql(), s, company, doc_date, &files).await?;
+                    bill_attachments::preview(p, tx.sql(), s, company, doc_date, v, &files).await?;
                 review["changes"]["attachments"] = json!(previews);
                 previews
             } else {
@@ -1545,6 +1545,7 @@ fn document_schema(note: bool) -> Value {
 fn bill_create_schema() -> Value {
     let mut schema = document_schema(false);
     schema["properties"]["attachments"] = bill_attachments::schema_property();
+    schema["properties"]["request_key"] = bill_attachments::request_key_property();
     schema
 }
 fn replace_schema() -> Value {
