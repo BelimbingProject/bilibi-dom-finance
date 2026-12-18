@@ -62,6 +62,7 @@
 //!
 //! Results are plain records; the schema, SQL and validation stay private.
 mod agent_operations;
+mod capture_preview;
 mod contributions;
 mod evidence;
 mod files;
@@ -74,6 +75,7 @@ mod source;
 mod store;
 mod web;
 
+pub use capture_preview::CapturePreview;
 pub use contributions::{CAPABILITIES, CREATE, DELETE, MANAGE_RETENTION, REFRESH_PRINCIPAL, VIEW};
 pub use evidence::EvidencePage;
 pub use files::{NewFile, MAX_FILE_BYTES};
@@ -91,7 +93,7 @@ use bilibi_queue::{HandlerService, Queue};
 use bilibi_tenancy::{Authentication, Scope};
 use bilibi_ui::{download::DownloadService, page::PageService};
 use jiff::{civil::Date, Timestamp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -428,9 +430,10 @@ pub struct Retention {
 /// A file stored by [`Attachments::capture_file`], waiting for
 /// [`Attachments::attach_capture`]. A capture whose record is never created
 /// stays a retained, unlinked document, so check what can be checked first.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Capture {
     pub(crate) source: String,
+    #[serde(serialize_with = "as_text", deserialize_with = "from_text")]
     pub(crate) document_date: Date,
     pub(crate) artifact_id: String,
     pub(crate) file_name: String,
@@ -438,7 +441,34 @@ pub struct Capture {
     pub(crate) byte_size: i64,
     pub(crate) sha256: String,
     pub(crate) retention_years: i32,
+    #[serde(serialize_with = "as_text", deserialize_with = "from_text")]
     pub(crate) retain_until: Timestamp,
+}
+impl Capture {
+    /// The SHA-256 hex digest of the stored bytes.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+    /// The normalized file name.
+    pub fn file_name(&self) -> &str {
+        &self.file_name
+    }
+    /// The stored MIME content type.
+    pub fn content_type(&self) -> &str {
+        &self.content_type
+    }
+    /// The stored byte size.
+    pub fn byte_size(&self) -> i64 {
+        self.byte_size
+    }
+    /// The source id this capture was prepared for.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+    /// The document date this capture's retention was calculated from.
+    pub fn document_date(&self) -> Date {
+        self.document_date
+    }
 }
 
 /// An attachment's bytes, for a download. Intentionally has no `Debug`.
@@ -486,6 +516,15 @@ fn as_text<T: std::fmt::Display, S: serde::Serializer>(
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     serializer.collect_str(value)
+}
+fn from_text<'de, T, D>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+    D: serde::Deserializer<'de>,
+{
+    let text = String::deserialize(deserializer)?;
+    text.parse().map_err(serde::de::Error::custom)
 }
 fn as_text_option<T: std::fmt::Display, S: serde::Serializer>(
     value: &Option<T>,

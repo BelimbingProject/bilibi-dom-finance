@@ -86,7 +86,7 @@ impl Attachments {
             .await?)
     }
 
-    async fn authorize_source(
+    pub(crate) async fn authorize_source(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
@@ -451,7 +451,7 @@ impl Attachments {
             .await
     }
 
-    async fn store_file(
+    pub(crate) async fn store_file(
         &self,
         db: &mut Db,
         scope: &Scope,

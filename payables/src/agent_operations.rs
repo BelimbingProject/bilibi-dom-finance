@@ -2,13 +2,13 @@
 //! owns authentication, consent-code binding and the outer audited commit.
 use crate::*;
 use bilibi_agent_api::{
-    Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationFuture, ReadHandler,
-    WriteHandler, DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationFuture,
+    PrepareFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_finance_ledger::MinorUnits;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{collections::BTreeMap, future::Future, pin::Pin, sync::OnceLock};
 
 static OWNER: OnceLock<Arc<Payables>> = OnceLock::new();
 pub(super) fn bind(owner: Arc<Payables>) -> bilibi_module_registry::Result<()> {
@@ -972,6 +972,52 @@ impl WriteHandler for Write {
     fn in_import_picker(&self) -> bool {
         false
     }
+    fn inline_file_len(&self, input: &Value) -> usize {
+        if matches!(self, Self::Bill) {
+            bill_attachments::inline_file_len(input)
+        } else {
+            0
+        }
+    }
+    fn check_review_draft<'a>(
+        &'a self,
+        _client: &'a dyn OperationClient,
+        _scope: &'a Scope,
+        input: &'a Value,
+        _review_schema: &'a mut Value,
+    ) -> Pin<Box<dyn Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>> {
+        let refused = matches!(self, Self::Bill) && bill_attachments::has_attachments(input);
+        Box::pin(async move {
+            if refused {
+                return Err(bilibi_agent_api::invalid(
+                    "attachments",
+                    "cannot go through a review card; use plan and commit",
+                ));
+            }
+            Ok(())
+        })
+    }
+    fn prepares(&self) -> bool {
+        matches!(self, Self::Bill)
+    }
+    fn prepare<'a>(
+        &'a self,
+        db: &'a mut bilibi_database::Db,
+        s: &'a Scope,
+        v: &'a Value,
+        _authority: &'a dyn bilibi_agent_api::plans::PlanAuthority,
+    ) -> PrepareFuture<'a> {
+        Box::pin(async move {
+            if !matches!(self, Self::Bill) || !bill_attachments::has_attachments(v) {
+                return Ok(None);
+            }
+            let p = owner().map_err(|e| error(e, self.array()))?;
+            let company = company(s, v).map_err(|e| error(e, self.array()))?;
+            let doc_date = date(v, "document_date").map_err(|e| error(e, self.array()))?;
+            let files = bill_attachments::parse(v)?;
+            bill_attachments::prepare(p, db, s, company, doc_date, &files).await
+        })
+    }
     fn preview<'a>(
         &'a self,
         c: &'a dyn OperationClient,
@@ -979,13 +1025,27 @@ impl WriteHandler for Write {
         v: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let review = self
+            let mut review = self
                 .review(c, s, v)
                 .await
                 .map_err(|e| error(e, self.array()))?;
+            if matches!(self, Self::Bill) && bill_attachments::has_attachments(v) {
+                let p = owner().map_err(|e| error(e, self.array()))?;
+                let company = company(s, v).map_err(|e| error(e, self.array()))?;
+                let doc_date = date(v, "document_date").map_err(|e| error(e, self.array()))?;
+                let files = bill_attachments::parse(v)?;
+                let previews =
+                    bill_attachments::preview(p, c, s, company, doc_date, &files).await?;
+                review["changes"]["attachments"] = json!(previews);
+            }
+            let fenced_input = if matches!(self, Self::Bill) {
+                bill_attachments::fence_input(v)
+            } else {
+                v.clone()
+            };
             fence(
                 c,
-                &json!({"operation":*self as u8,"input":v,"review":review}),
+                &json!({"operation":*self as u8,"input":fenced_input,"review":review}),
                 false,
             )
             .await?;
@@ -998,20 +1058,46 @@ impl WriteHandler for Write {
         s: &'a Scope,
         v: &'a Value,
     ) -> OperationFuture<'a> {
+        self.commit_prepared(tx, s, v, None)
+    }
+    fn commit_prepared<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        s: &'a Scope,
+        v: &'a Value,
+        prepared: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
         Box::pin(async move {
             let company = company(s, v).map_err(|e| error(e, self.array()))?;
+            let p = owner().map_err(|e| error(e, self.array()))?;
             // review locks NOWAIT before the concrete facade joins the write.
-            let review = self
+            let mut review = self
                 .review(tx.sql(), s, v)
                 .await
                 .map_err(|e| error(e, self.array()))?;
+            let attachment_previews = if matches!(self, Self::Bill)
+                && bill_attachments::has_attachments(v)
+            {
+                let doc_date = date(v, "document_date").map_err(|e| error(e, self.array()))?;
+                let files = bill_attachments::parse(v)?;
+                let previews =
+                    bill_attachments::preview(p, tx.sql(), s, company, doc_date, &files).await?;
+                review["changes"]["attachments"] = json!(previews);
+                previews
+            } else {
+                Vec::new()
+            };
+            let fenced_input = if matches!(self, Self::Bill) {
+                bill_attachments::fence_input(v)
+            } else {
+                v.clone()
+            };
             fence(
                 tx.sql(),
-                &json!({"operation":*self as u8,"input":v,"review":review}),
+                &json!({"operation":*self as u8,"input":fenced_input,"review":review}),
                 true,
             )
             .await?;
-            let p = owner().map_err(|e| error(e, self.array()))?;
             let mut not_posted = None;
             let result: Result<Value> = async {
                 Ok(match self {
@@ -1144,11 +1230,24 @@ impl WriteHandler for Write {
             }
             .await;
             let mut record = result.map_err(|e| error(e, self.array()))?;
+            let mut attached_records = Vec::new();
             if matches!(
                 self,
                 Self::Bill | Self::Replace | Self::Note | Self::Approve | Self::Post | Self::Void
             ) {
                 let id = record["id"].as_i64().ok_or(Error::Internal)?;
+                if matches!(self, Self::Bill) && !attachment_previews.is_empty() {
+                    attached_records = bill_attachments::attach_on(
+                        p,
+                        tx,
+                        s,
+                        company,
+                        id,
+                        &attachment_previews,
+                        prepared,
+                    )
+                    .await?;
+                }
                 record = document_value(
                     store::document_record(tx.sql(), s.tenant(), company, id)
                         .await?
@@ -1158,6 +1257,9 @@ impl WriteHandler for Write {
             let mut answer = json!({"record":record,"path":null});
             if matches!(self, Self::Approve) {
                 answer["not_posted"] = json!(not_posted);
+            }
+            if !attached_records.is_empty() {
+                answer["attachments"] = json!(attached_records);
             }
             Ok(answer.into())
         })
@@ -1440,6 +1542,11 @@ fn document_schema(note: bool) -> Value {
         )
     }
 }
+fn bill_create_schema() -> Value {
+    let mut schema = document_schema(false);
+    schema["properties"]["attachments"] = bill_attachments::schema_property();
+    schema
+}
 fn replace_schema() -> Value {
     let mut schema = document_schema(false);
     schema["properties"]["document_id"] = identifier();
@@ -1527,7 +1634,7 @@ inventory::submit! {Contribution::new(DEFINITIONS,"finance/payables.operations",
         Operation {key:"finance.payables.settings.put",title:"Configure payables",summary:"Set the active liability control account and tolerances. Omitted values preserve settings; explicit flags clear tolerances.",keywords:&[],capability:MANAGE_SETTINGS,input:settings_schema,output,handler:Handler::SafeWrite(&Write::Settings),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.tax_code.create",title:"Create a payables tax code",summary:"Create a company-defined code, rate and account; keep an audited change history.",keywords:&[],capability:MANAGE_SETTINGS,input:||tax_schema(false),output,handler:Handler::SafeWrite(&Write::TaxCreate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.tax_code.update",title:"Change a payables tax code",summary:"Change name, rate, account or active flag; omissions preserve values and code is immutable.",keywords:&[],capability:MANAGE_SETTINGS,input:||tax_schema(true),output,handler:Handler::SafeWrite(&Write::TaxUpdate),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.payables.bill.create",title:"Record a bill",summary:"Freeze the party, positive net lines and tax snapshots in a draft without posting. If no active account fits a line, propose finance.ledger.account.create (code, name, type, group) in its own review, then use its returned ID (no $ref).",keywords:&[],capability:CREATE_DOCUMENTS,input:||document_schema(false),output,handler:Handler::SafeWrite(&Write::Bill),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.bill.create",title:"Record a bill",summary:"Freeze the party, positive net lines and tax snapshots in a draft without posting, optionally capturing and linking source receipt/invoice files atomically. If no active account fits a line, propose finance.ledger.account.create (code, name, type, group) in its own review, then use its returned ID (no $ref).",keywords:&["receipt","attachment"],capability:CREATE_DOCUMENTS,input:bill_create_schema,output,handler:Handler::SafeWrite(&Write::Bill),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.bill.replace_draft",title:"Replace a draft bill",summary:"Void a draft bill and record its corrected draft in one step: if the corrected draft is refused, the draft is left as it was, and its supplier invoice number may be reused.",keywords:&[],capability:CREATE_DOCUMENTS,input:replace_schema,output,handler:Handler::SafeWrite(&Write::Replace),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.debit_note.create",title:"Record a debit note",summary:"Draft a reduction against a posted bill, retaining its party, currency and exchange rate (omit currency_code and exchange_rate to inherit from the bill; if supplied, both must match the corrected bill) and respecting future outstanding balances.",keywords:&["exchange rate","currency"],capability:CREATE_DOCUMENTS,input:||document_schema(true),output,handler:Handler::SafeWrite(&Write::Note),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.document.approve",title:"Approve a payable document",summary:"Approve a draft through separation of duties and post its owned entry in the same write. It stays approved, with not_posted saying why (match, permission or refused), when the three-way match would hold it, you may not post, or posting is refused; then use document.post.",keywords:&[],capability:APPROVE_DOCUMENTS,input:document_id,output,handler:Handler::SafeWrite(&Write::Approve),channels:Channels::Every,step_up:&[]},

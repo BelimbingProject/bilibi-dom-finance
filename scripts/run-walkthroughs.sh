@@ -94,6 +94,7 @@ WALKTHROUGHS=(
   'reconciliation-pages|bilibi-finance-reconciliation-pages|'
   'multi-currency-reconciliation|multi-currency-reconciliation|'
   'attachments-ui|bilibi-finance-walkthrough-ui|'
+  'attachments-ai-attach|attachments-ai-attach|'
 )
 
 # Walkthroughs that fail today for a reason that needs a product decision, not
