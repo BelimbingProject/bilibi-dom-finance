@@ -80,6 +80,7 @@ WALKTHROUGHS=(
   'einvoice-delegated-settings|einvoice-delegated-settings|'
   'einvoice-readiness|einvoice-readiness|'
   'bills-ui|bills-ui|'
+  'direct-expenses|direct-expenses|'
   'payment-batches|payment-batches|'
   'multi-currency-payables|multi-currency-payables|'
   'ledger-ui|ledger-ui|'

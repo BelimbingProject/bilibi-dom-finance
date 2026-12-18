@@ -1321,7 +1321,7 @@ pub(super) fn approval(d: &Document) -> Approval {
         override_reason: None,
     }
 }
-async fn advance(
+pub(super) async fn advance(
     tx: &mut MutationTransaction<'_>,
     s: &Scope,
     company: i64,
