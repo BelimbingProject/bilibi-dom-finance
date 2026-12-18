@@ -24,6 +24,86 @@ fn today() -> Date {
         .date()
 }
 
+fn order_by(sort_by: DocumentSort, sort_dir: SortDirection) -> &'static str {
+    match (sort_by, sort_dir) {
+        (DocumentSort::DocumentDate, SortDirection::Asc) => "d.document_date ASC, d.id ASC",
+        (DocumentSort::DocumentDate, SortDirection::Desc) => "d.document_date DESC, d.id DESC",
+        (DocumentSort::DocumentNumber, SortDirection::Asc) => {
+            "d.document_number ASC NULLS LAST, d.id ASC"
+        }
+        (DocumentSort::DocumentNumber, SortDirection::Desc) => {
+            "d.document_number DESC NULLS LAST, d.id DESC"
+        }
+        (DocumentSort::PartyDocumentNumber, SortDirection::Asc) => {
+            "d.party_document_number ASC NULLS LAST, d.id ASC"
+        }
+        (DocumentSort::PartyDocumentNumber, SortDirection::Desc) => {
+            "d.party_document_number DESC NULLS LAST, d.id DESC"
+        }
+        (DocumentSort::DueDate, SortDirection::Asc) => "d.due_date ASC, d.id ASC",
+        (DocumentSort::DueDate, SortDirection::Desc) => "d.due_date DESC, d.id DESC",
+        (DocumentSort::PartyName, SortDirection::Asc) => "lower(d.party_name) ASC, d.id ASC",
+        (DocumentSort::PartyName, SortDirection::Desc) => "lower(d.party_name) DESC, d.id DESC",
+        (DocumentSort::Total, SortDirection::Asc) => "d.functional_total ASC, d.id ASC",
+        (DocumentSort::Total, SortDirection::Desc) => "d.functional_total DESC, d.id DESC",
+        (DocumentSort::Status, SortDirection::Asc) => "d.status ASC, d.id ASC",
+        (DocumentSort::Status, SortDirection::Desc) => "d.status DESC, d.id DESC",
+    }
+}
+
+pub(crate) fn query_from_json(v: &serde_json::Value) -> Result<DocumentPageQuery> {
+    let opt = |field: &str| v[field].as_str().map(str::to_owned);
+    let as_of = match v.get("as_of").filter(|d| !d.is_null()) {
+        Some(value) => Some(
+            value
+                .as_str()
+                .ok_or_else(|| invalid("as_of", "is required"))?
+                .parse()
+                .map_err(|_| invalid("as_of", "has invalid format"))?,
+        ),
+        None => None,
+    };
+    let sort_by = match v.get("sort_by").filter(|s| !s.is_null()) {
+        Some(value) => value
+            .as_str()
+            .and_then(DocumentSort::parse)
+            .ok_or(PayablesError::InvalidOption)?,
+        None => DocumentSort::DocumentDate,
+    };
+    let sort_dir = match v.get("sort_dir").filter(|s| !s.is_null()) {
+        Some(value) => value
+            .as_str()
+            .and_then(SortDirection::parse)
+            .ok_or(PayablesError::InvalidOption)?,
+        None => SortDirection::Desc,
+    };
+    Ok(DocumentPageQuery {
+        source: opt("source"),
+        document_type: opt("document_type"),
+        status: opt("status"),
+        search: opt("search").unwrap_or_default(),
+        page: v["page"].as_i64().unwrap_or(1),
+        page_size: v["page_size"].as_i64().unwrap_or(25),
+        as_of,
+        sort_by,
+        sort_dir,
+    })
+}
+
+pub(crate) fn page_schema_props() -> serde_json::Value {
+    serde_json::json!({
+        "source":{"type":"string","enum":["ordinary","opening"]},
+        "status":{"type":"string","enum":["draft","approved","held","posted","unpaid","overdue","paid","voided"],"description":"unpaid: posted bills still owed, overdue ones included. overdue: unpaid and due before as_of. paid: posted bills with nothing owed."},
+        "as_of":{"type":"string","format":"date","description":"The day overdue is counted against: today where the company is. Defaults to today in UTC."},
+        "document_type":{"type":"string","enum":["bill","debit_note","opening_credit"]},
+        "search":{"type":"string","maxLength":255},
+        "page":{"type":"integer","minimum":1},
+        "page_size":{"type":"integer","enum":[25,50,100]},
+        "sort_by":{"type":"string","enum":["document_date","document_number","party_document_number","due_date","party_name","total","status"]},
+        "sort_dir":{"type":"string","enum":["asc","desc"]}
+    })
+}
+
 impl Payables {
     pub async fn page_documents(
         &self,
@@ -85,9 +165,10 @@ impl Payables {
             .get(0);
         let page = q.page.min(((total + q.page_size - 1) / q.page_size).max(1));
         let offset = (page - 1) * q.page_size;
+        let order = order_by(q.sort_by, q.sort_dir);
         let rows = c
             .query(
-                &format!("SELECT d.id,d.document_number,d.document_type,d.party_code,d.party_name,d.party_document_number,d.document_date::text,d.total,d.currency_code,d.status,{MATCH},EXISTS(SELECT 1 FROM finance_payables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id),d.due_date::text,{REPLACED},CASE WHEN d.document_type IN ('bill','opening_credit') AND d.status='posted' THEN CASE WHEN {REPLACED} THEN 0 ELSE {OWED} END END,d.book_currency_code,d.exchange_rate,d.functional_total,CASE WHEN d.document_type IN ('bill','opening_credit') AND d.status='posted' THEN CASE WHEN {REPLACED} THEN 0 ELSE {FUNC_OWED} END END{filter} ORDER BY d.document_date DESC,d.id DESC LIMIT $8 OFFSET $9"),
+                &format!("SELECT d.id,d.document_number,d.document_type,d.party_code,d.party_name,d.party_document_number,d.document_date::text,d.total,d.currency_code,d.status,{MATCH},EXISTS(SELECT 1 FROM finance_payables_opening_items i WHERE i.tenant_id=$1 AND i.company_id=$2 AND i.document_id=d.id),d.due_date::text,{REPLACED},CASE WHEN d.document_type IN ('bill','opening_credit') AND d.status='posted' THEN CASE WHEN {REPLACED} THEN 0 ELSE {OWED} END END,d.book_currency_code,d.exchange_rate,d.functional_total,CASE WHEN d.document_type IN ('bill','opening_credit') AND d.status='posted' THEN CASE WHEN {REPLACED} THEN 0 ELSE {FUNC_OWED} END END{filter} ORDER BY {order} LIMIT $8 OFFSET $9"),
                 &[&s.tenant(), &company, &q.document_type, &q.status, &search, &q.source, &day, &q.page_size, &offset],
             )
             .await?;

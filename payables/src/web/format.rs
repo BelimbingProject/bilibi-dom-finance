@@ -26,6 +26,18 @@ pub(super) fn opening_item_kind(kind: &str) -> &str {
 pub(super) fn number(number: Option<i64>) -> String {
     number.map_or_else(|| "—".into(), |n| format!("#{n}"))
 }
+/// Document number with a short kind prefix for non-bills (`#28`, `DN #3`,
+/// `Credit #1`) so interleaved sequences on the Bills list read clearly.
+pub(super) fn typed_number(document_type: &str, number: Option<i64>) -> String {
+    let Some(n) = number else {
+        return "—".into();
+    };
+    match document_type {
+        "debit_note" => format!("DN #{n}"),
+        "opening_credit" => format!("Credit #{n}"),
+        _ => format!("#{n}"),
+    }
+}
 pub(super) fn quantity(n: Decimal) -> String {
     let n = n.normalize();
     bilibi_locale::money(n, n.scale())

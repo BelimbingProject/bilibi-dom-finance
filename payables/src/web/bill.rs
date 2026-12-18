@@ -2,20 +2,24 @@
 //! not to a subsequent refreshed document or a value supplied by the browser.
 //! The page is drawn in `bill/view.rs`; an address with `?do=void` or
 //! `?do=approve_exception` (its local icon buttons) opens that dialog.
+mod dialogs;
 mod settlements;
 mod summary;
 mod view;
 
-use super::{company, format as f, render, Pages, Written};
-use crate::{Document, PayablesError, APPROVE_DOCUMENTS, APPROVE_MATCH, POST_DOCUMENTS};
-use askama::Template;
+use super::{bill_form::BillForm, company, format as f, render, Pages, Written};
+use crate::{
+    Document, PayablesError, APPROVE_DOCUMENTS, APPROVE_MATCH, CREATE_DOCUMENTS, POST_DOCUMENTS,
+};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{MinorUnits, RecordActions};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, PanelSpec},
-    params, BuiltinColumn, ButtonVariant, Field, FlashMap, FlexRow, FlexTable, Html, ListColumns,
-    StatusKind,
+    params, BuiltinColumn, FlexRow, FlexTable, Html, ListColumns, StatusKind,
+};
+use dialogs::{
+    approved, exception_flash, Attention, Corrects, DialogView, ExceptionView, MatchResult, Missing,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -35,6 +39,8 @@ pub(super) struct Bill {
     doc_units: Option<MinorUnits>,
     accounts: Vec<(i64, String, String)>,
     dialog: Option<Dialog>,
+    /// The Record debit note modal while it is open directly on this bill.
+    debit_note: Option<Box<BillForm>>,
     credit_actions: super::credits::Credits,
     reason: String,
     flash: Option<(StatusKind, String)>,
@@ -65,6 +71,7 @@ impl Bill {
             doc_units: None,
             accounts: vec![],
             dialog: None,
+            debit_note: None,
             credit_actions: super::credits::Credits::new()?,
             reason: String::new(),
             flash: None,
@@ -150,6 +157,7 @@ impl Bill {
             self.document = Some(serde_json::from_value(result).map_err(|_| Error::Internal)?);
             self.credit_actions = super::credits::Credits::new()?;
             self.dialog = None;
+            self.debit_note = None;
         } else {
             self.balance_pins = Value::Null;
             self.document = match company(scope) {
@@ -263,6 +271,36 @@ impl Bill {
         Ok(())
     }
 
+    /// Opens the Record debit note modal directly in place on this posted bill.
+    async fn open_debit_note(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        if !self.pages.allowed(db, scope, CREATE_DOCUMENTS).await? {
+            self.flash = Some((
+                StatusKind::Error,
+                "You do not have permission to record debit notes.".into(),
+            ));
+            return Ok(());
+        }
+        if !self
+            .document
+            .as_ref()
+            .is_some_and(|d| d.document_type == "bill" && d.status == "posted")
+        {
+            self.flash = Some((
+                StatusKind::Error,
+                "Only a posted bill can be corrected with a debit note.".into(),
+            ));
+            return Ok(());
+        }
+        self.dialog = None;
+        self.reason.clear();
+        self.flash = None;
+        let query = HashMap::from([("bill".into(), self.id.to_string())]);
+        let mut form = BillForm::new(self.pages.clone(), true, &query)?;
+        form.reload(db, scope).await?;
+        self.debit_note = Some(Box::new(form));
+        Ok(())
+    }
+
     /// Opens the dialog an address asked for, as its menu item's link does.
     pub(super) async fn open_requested(
         &mut self,
@@ -271,7 +309,11 @@ impl Bill {
         credential: &str,
     ) -> Result<()> {
         if let Some(action) = self.requested.take() {
-            if matches!(action.as_str(), "void" | "approve_exception") && self.document.is_some() {
+            if action == "debit_note" && self.document.is_some() {
+                self.open_debit_note(db, scope).await?;
+            } else if matches!(action.as_str(), "void" | "approve_exception")
+                && self.document.is_some()
+            {
                 self.event(
                     db,
                     scope,
@@ -385,6 +427,7 @@ impl Bill {
         }
         if event == "open_dialog" {
             self.flash = None;
+            self.debit_note = None;
             self.dialog = match action {
                 "void" => Some(Dialog::Void),
                 "approve_exception" => self
@@ -516,66 +559,49 @@ impl Bill {
     }
 }
 
-fn exception_flash(written: Written) -> (StatusKind, String) {
-    match written {
-        Written::Done(_) => (
-            StatusKind::Success,
-            "Match exceptions approved; the bill may now be posted.".into(),
-        ),
-        Written::Forbidden => (
-            StatusKind::Error,
-            f::refusal("approve_exception", PayablesError::Unauthorized),
-        ),
-        Written::Changed => (
-            StatusKind::Error,
-            "The exceptions could not be approved. Please try again.".into(),
-        ),
-        Written::Fields(fields) if fields.contains_key("reason") => (
-            StatusKind::Error,
-            f::refusal(
-                "approve_exception",
-                PayablesError::Invalid(vec![bilibi_finance_ledger::FieldError::new(
-                    "reason",
-                    "can't be blank",
-                )]),
-            ),
-        ),
-        Written::Fields(fields) => {
-            let base = fields
-                .get("base")
-                .and_then(|messages| messages.first())
-                .map(String::as_str)
-                .unwrap_or("");
-            let error = match base {
-                "The bill is not held" => PayablesError::NotHeld,
-                "The bill's match exceptions are already approved" => PayablesError::AlreadyApproved,
-                "The bill was held again since; review the new figures" => PayablesError::StaleHold,
-                "Someone else must approve this, because you prepared it or acted for the person who did." => {
-                    PayablesError::Ledger(bilibi_finance_ledger::LedgerError::SamePerson)
-                }
-                "This company is archived and read-only" => PayablesError::CompanyArchived,
-                "Invalid option" => PayablesError::InvalidOption,
-                "Not found" => PayablesError::DocumentNotFound,
-                "Access denied" => PayablesError::Unauthorized,
-                _ => {
-                    return (
-                        StatusKind::Error,
-                        if base.is_empty() {
-                            "The exceptions could not be approved. Please try again.".into()
-                        } else {
-                            format!("The exceptions could not be approved ({base}).")
-                        },
-                    );
-                }
-            };
-            (StatusKind::Error, f::refusal("approve_exception", error))
-        }
-    }
-}
-
 impl LiveState<Scope, Error> for Bill {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            if let LiveInput::Event(v) = r.input {
+                let kind = v["type"].as_str().unwrap_or("");
+                if !self.balance_pins.is_object() {
+                    if kind == "show_debit_note" {
+                        self.open_debit_note(r.db, r.scope).await?;
+                        return Ok(LiveBody {
+                            html: self.body(r.db, r.scope).await?,
+                            query: super::credits::balance_params(&self.balance_pins),
+                            ..LiveBody::default()
+                        });
+                    }
+                    if kind == "cancel_record" {
+                        self.debit_note = None;
+                        return Ok(LiveBody {
+                            html: self.body(r.db, r.scope).await?,
+                            query: super::credits::balance_params(&self.balance_pins),
+                            ..LiveBody::default()
+                        });
+                    }
+                    if matches!(kind, "edit" | "add_line" | "remove_line" | "save") {
+                        let Some(record) = self.debit_note.as_mut() else {
+                            return Err(Error::Invalid);
+                        };
+                        if let Some(to) = record.act(r.db, r.scope, r.credential, v).await? {
+                            let message = record.saved();
+                            self.debit_note = None;
+                            return Ok(LiveBody {
+                                redirect: Some(to),
+                                flash: Some((StatusKind::Success, message)),
+                                ..LiveBody::default()
+                            });
+                        }
+                        return Ok(LiveBody {
+                            html: self.body(r.db, r.scope).await?,
+                            query: super::credits::balance_params(&self.balance_pins),
+                            ..LiveBody::default()
+                        });
+                    }
+                }
+            }
             let reload = match r.input {
                 LiveInput::Refresh => true,
                 LiveInput::Params(query) => {
@@ -614,36 +640,6 @@ impl LiveState<Scope, Error> for Bill {
     }
 }
 
-/// What approving did: it posts in the same press, and says why when it
-/// could not (`NotPosted`, as the contract answers it).
-fn approved(d: Option<&Document>, not_posted: &Value) -> (StatusKind, String) {
-    let kind = d.map_or("Bill", |d| f::kind(&d.document_type));
-    match not_posted["reason"].as_str() {
-        None => match d.and_then(|d| d.document_number) {
-            Some(number) => (
-                StatusKind::Success,
-                format!("{kind} approved and posted as #{number}."),
-            ),
-            None => (StatusKind::Success, format!("{kind} approved.")),
-        },
-        Some("match") => (
-            StatusKind::Warning,
-            format!("{kind} approved. It differs from its purchase order, so it is not posted yet. Press Post to see the differences."),
-        ),
-        Some("permission") => (
-            StatusKind::Success,
-            format!("{kind} approved. Someone who may post bills can post it now."),
-        ),
-        Some(_) => (
-            StatusKind::Warning,
-            format!(
-                "{kind} approved, but not posted. {}",
-                not_posted["message"].as_str().unwrap_or_default()
-            ),
-        ),
-    }
-}
-
 fn columns(id: &str, cols: &[(&str, &str)], right: &[&str]) -> Result<ListColumns> {
     ListColumns::mount(
         id,
@@ -673,115 +669,4 @@ fn table(columns: &ListColumns, event: &str, caption: &str, rows: Vec<FlexRow>) 
 // 2 KiB. Pass the whole known field for facade validation, never truncate it.
 fn reason(v: &serde_json::Value) -> Option<&str> {
     v["dialog[reason]"].as_str()
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"{% import "components.html" as ui %}{% import "feedback.html" as feedback %}{% call feedback::flash_group(messages=flash) %}{% endcall %}{% call ui::page(id="payables-bill", variant=bilibi_ui::PageVariant::Detail) %}{{ missing|safe }}{% endcall %}"#,
-    ext = "html"
-)]
-struct Missing<'a> {
-    flash: FlashMap<'a>,
-    missing: Html,
-}
-#[derive(Template)]
-#[template(
-    source = r#"<a href="/finance/payables/bills/{{ record }}" class="text-action hover:underline">Bill #{{ record }}</a>"#,
-    ext = "html"
-)]
-struct Corrects {
-    record: i64,
-}
-#[derive(Template)]
-#[template(path = "bill_attention.html")]
-struct Attention {
-    review_needed: bool,
-    approved: bool,
-    has_match: bool,
-    exceptions: Vec<ExceptionView>,
-    reviews: Vec<String>,
-}
-struct ExceptionView {
-    line: i32,
-    code: String,
-    detail: String,
-}
-#[derive(Template)]
-#[template(
-    source = r#"{% for detail in details %}{% if !compact || loop.first %}<span class="block text-xs text-ink">{{ detail }}</span>{% endif %}{% endfor %}"#,
-    ext = "html"
-)]
-struct MatchResult<'a> {
-    details: Vec<&'a str>,
-    compact: bool,
-}
-#[derive(Template)]
-#[template(path = "bill_dialog.html")]
-struct DialogView {
-    modal_id: String,
-    form_id: String,
-    close_id: String,
-    confirm_id: String,
-    title: &'static str,
-    description: &'static str,
-    event: &'static str,
-    cancel: &'static str,
-    confirm: &'static str,
-    working: &'static str,
-    variant: ButtonVariant,
-    reason_field: Field,
-}
-impl DialogView {
-    fn new(kind: &str, reason: &str) -> Self {
-        let exception = kind == "approve-exception";
-        let base = format!("payables-bill-{kind}");
-        Self {
-            modal_id: format!("{base}-modal"),
-            form_id: format!("{base}-form"),
-            close_id: format!("{base}-close"),
-            confirm_id: format!("{base}-confirm"),
-            title: if exception {
-                "Approve the match exceptions"
-            } else {
-                "Void this document"
-            },
-            description: if exception {
-                "The bill may then be posted over the exceptions its last hold recorded. The approval is kept with your name and the reason."
-            } else {
-                "The document stays on record as voided and cannot be approved or posted; it cannot be undone."
-            },
-            event: if exception {
-                "approve_exception"
-            } else {
-                "void"
-            },
-            cancel: if exception {
-                "Keep held"
-            } else {
-                "Keep document"
-            },
-            confirm: if exception {
-                "Approve exceptions"
-            } else {
-                "Void document"
-            },
-            working: if exception {
-                "Approving…"
-            } else {
-                "Voiding…"
-            },
-            variant: if exception {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Danger
-            },
-            reason_field: Field::in_form("dialog", "reason")
-                .id(format!("{base}-reason"))
-                .kind(bilibi_ui::InputKind::Textarea)
-                .label("Reason (1 to 500 characters)")
-                .value(reason)
-                .attr("maxlength", "500")
-                .required(),
-        }
-    }
 }

@@ -1,10 +1,11 @@
 //! Shared multi-currency helpers for Payables web pages: currency options,
 //! spot-rate lookups, currency-aware amount formatting, and realized FX labels.
-use super::Pages;
-use bilibi_database::Db;
+use super::{render, Pages};
+use askama::Template;
+use bilibi_database::{Db, Result};
 use bilibi_finance_ledger::{dates, MinorUnits, Money};
 use bilibi_tenancy::Scope;
-use bilibi_ui::Choice;
+use bilibi_ui::{Choice, Html};
 use rust_decimal::Decimal;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -235,5 +236,96 @@ pub(super) fn format_fx_gain_loss(
         format!("{} {book_currency} gain", display_amount(fx, book_units))
     } else {
         format!("{} {book_currency} loss", display_amount(-fx, book_units))
+    }
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<span class="tabular-nums whitespace-nowrap{% if muted %} text-ink-muted{% endif %}">{{ text }}</span>"#,
+    ext = "html"
+)]
+struct TabularCell<'a> {
+    text: &'a str,
+    muted: bool,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="tabular-nums"><div class="whitespace-nowrap">{{ primary }}</div><div class="whitespace-nowrap text-xs text-ink-muted">{{ secondary }}</div></div>"#,
+    ext = "html"
+)]
+struct DualMoneyCell<'a> {
+    primary: &'a str,
+    secondary: &'a str,
+}
+
+/// A single nowrap tabular cell for numbers, dates and quiet zeroes/dashes.
+pub(super) fn tabular_cell(text: &str, muted: bool) -> Result<Html> {
+    render(TabularCell { text, muted })
+}
+
+/// Renders a table money cell with no mid-amount line breaks: one nowrap line
+/// in book currency (or in compact row mode), and at most two nowrap lines
+/// (transaction amount + subtle book-currency subline) in a foreign currency.
+pub(super) fn dual_money_cell(
+    amount: Decimal,
+    units: Option<MinorUnits>,
+    currency: &str,
+    func_amount: Option<Decimal>,
+    book_units: Option<MinorUnits>,
+    book_currency: &str,
+    compact: bool,
+) -> Result<Html> {
+    let txn = Money::display_decimal(amount, units);
+    let primary = if currency.is_empty() {
+        txn
+    } else {
+        format!("{txn} {currency}")
+    };
+    if currency == book_currency || book_currency.is_empty() || compact {
+        return tabular_cell(&primary, false);
+    }
+    match func_amount {
+        Some(func) => {
+            let secondary = format!(
+                "{} {book_currency}",
+                Money::display_decimal(func, book_units)
+            );
+            render(DualMoneyCell {
+                primary: &primary,
+                secondary: &secondary,
+            })
+        }
+        None => tabular_cell(&primary, false),
+    }
+}
+
+/// Renders an Owed column cell: quiet muted `—` when not applicable, quiet
+/// muted single-line `0.00` when paid/settled (avoiding noisy dual-currency
+/// zero stacks), and [`dual_money_cell`] while money is still owed.
+pub(super) fn owed_cell(
+    outstanding: Option<Decimal>,
+    units: Option<MinorUnits>,
+    currency: &str,
+    func_outstanding: Option<Decimal>,
+    book_units: Option<MinorUnits>,
+    book_currency: &str,
+    compact: bool,
+) -> Result<Html> {
+    match outstanding {
+        None => tabular_cell("—", true),
+        Some(owed) if owed <= Decimal::ZERO => {
+            let zero = Money::display_decimal(Decimal::ZERO, units);
+            tabular_cell(&zero, true)
+        }
+        Some(owed) => dual_money_cell(
+            owed,
+            units,
+            currency,
+            func_outstanding,
+            book_units,
+            book_currency,
+            compact,
+        ),
     }
 }
