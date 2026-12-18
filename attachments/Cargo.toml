@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 askama.workspace = true
+base64.workspace = true
 bilibi-agent-api.workspace = true
 bilibi-artifacts.workspace = true
 bilibi-authz.workspace = true
@@ -19,11 +20,13 @@ bilibi-finance-ledger = { path = "../ledger" }
 bilibi-module-registry.workspace = true
 bilibi-party-ids.workspace = true
 bilibi-queue.workspace = true
+bilibi-schedule.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 inventory.workspace = true
 jiff = "0.2.38"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio-postgres.workspace = true

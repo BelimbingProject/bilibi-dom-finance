@@ -17,9 +17,9 @@
 //! That owner is built only by the job, after the principal's own grant was
 //! proven.
 use crate::{CREATE, DELETE, MANAGE_RETENTION, VIEW};
-use bilibi_artifacts::{Operation, Owner, Reference};
+use bilibi_artifacts::{Metadata, Operation, Owner, Reference};
 use bilibi_company::Directory;
-use bilibi_database::Error;
+use bilibi_database::{Error, MutationTransaction};
 use bilibi_party_ids::OrganisationId;
 use bilibi_tenancy::{OrganisationDirectory, ProofClient, ProofFuture, Scope};
 
@@ -84,6 +84,18 @@ impl Owner for ArtifactOwner {
                 }
             }
             Err(Error::Forbidden)
+        })
+    }
+    fn expire<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        company: OrganisationId,
+        metadata: &'a Metadata,
+    ) -> ProofFuture<'a, ()> {
+        let artifact_id = metadata.id.clone();
+        let company_id = company.get();
+        Box::pin(async move {
+            crate::staged_store::expire_artifact_on(tx, company_id, &artifact_id).await
         })
     }
 }

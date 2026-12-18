@@ -8,6 +8,7 @@ mod agent_operations;
 mod bank_accounts;
 pub use bank_accounts::{PaymentBankAccount, PaymentBankAccountInput};
 mod batch_operations;
+mod bill_attachments;
 mod chart_defaults;
 mod contra;
 pub use contra::ContraSettlement;
@@ -128,6 +129,7 @@ inventory::submit! { Module {
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
+        attachments: s.get(bilibi_finance_attachments::SERVICE)?,
         currencies: s.get(bilibi_currency::SERVICE)?,
         artifacts: s.get("base/artifacts.store")?,
         parties: s.get("base/tenancy.parties")?,
@@ -671,6 +673,7 @@ pub struct DocumentPageRow {
 
 pub struct Payables {
     ledger: Arc<Ledger>,
+    attachments: Arc<bilibi_finance_attachments::Attachments>,
     currencies: Arc<bilibi_currency::Currencies>,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
     parties: Arc<bilibi_tenancy::PartyProofs>,

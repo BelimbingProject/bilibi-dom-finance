@@ -62,6 +62,7 @@
 //!
 //! Results are plain records; the schema, SQL and validation stay private.
 mod agent_operations;
+mod capture_preview;
 mod contributions;
 mod evidence;
 mod files;
@@ -71,9 +72,13 @@ mod refresh;
 mod retain;
 mod retention;
 mod source;
+mod staged;
+mod staged_store;
 mod store;
+mod sweep;
 mod web;
 
+pub use capture_preview::CapturePreview;
 pub use contributions::{CAPABILITIES, CREATE, DELETE, MANAGE_RETENTION, REFRESH_PRINCIPAL, VIEW};
 pub use evidence::EvidencePage;
 pub use files::{NewFile, MAX_FILE_BYTES};
@@ -82,6 +87,7 @@ pub use retention::DEFAULT_YEARS;
 pub use source::{
     Source, SourceClient, SourceDefinition, SourceDocument, SourceFuture, SourceRefusal, SOURCES,
 };
+pub use staged::{StageKey, StagedCapture};
 pub use web::EMBED as PANEL_EMBED;
 
 use bilibi_artifacts::{Artifacts, Error as StorageError};
@@ -91,7 +97,7 @@ use bilibi_queue::{HandlerService, Queue};
 use bilibi_tenancy::{Authentication, Scope};
 use bilibi_ui::{download::DownloadService, page::PageService};
 use jiff::{civil::Date, Timestamp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -105,9 +111,12 @@ inventory::submit! {
         id: MODULE, layer: Layer::Domains,
         dependencies: &[
             "base/agent_api", "base/artifacts", "base/authz", "base/database", "base/datetime", "base/locale",
-            "base/menu", "base/queue", "base/tenancy", "base/ui", "core/company", "finance/ledger",
+            "base/menu", "base/queue", "base/schedule", "base/tenancy", "base/ui", "core/company", "finance/ledger",
         ],
-        migrations: &[("finance-attachments-001-attachments", include_str!("../migrations/001-attachments.sql"))],
+        migrations: &[
+            ("finance-attachments-001-attachments", include_str!("../migrations/001-attachments.sql")),
+            ("finance-attachments-002-staged-uploads", include_str!("../migrations/002-staged-uploads.sql")),
+        ],
         services: &[
             Service { id: SERVICE, factory: |services| {
                 let catalog = Catalog::discover(&bilibi_module_registry::discover()?)?;
@@ -145,6 +154,12 @@ inventory::submit! {
             Service { id: refresh::REFRESH_SERVICE, factory: |services| {
                 Ok(Arc::new(HandlerService(Arc::new(refresh::RefreshJob {
                     attachments: services.get(SERVICE)?,
+                }))))
+            } },
+            Service { id: sweep::SERVICE, factory: |services| {
+                Ok(Arc::new(HandlerService(Arc::new(sweep::StagedSweep {
+                    schedule: services.get("base/schedule.store")?,
+                    artifacts: services.get("base/artifacts.store")?,
                 }))))
             } },
         ],
@@ -187,6 +202,18 @@ pub enum AttachmentError {
     /// A capture made for another source or another record date.
     #[error("The stored file does not match this record")]
     CaptureMismatch,
+    /// An identical file (same SHA-256) is already standing on this record.
+    #[error("This file is already attached to this record")]
+    DuplicateAttachment,
+    /// An explicit request_key was already used for a different pending staged upload.
+    #[error("This request key was already used for a different pending upload")]
+    RequestKeyConflict,
+    /// The uploader or tenant reached the concurrent pending staged upload cap.
+    #[error("Too many pending staged uploads")]
+    TooManyStagedUploads,
+    /// The uploader or tenant reached the pending staged byte quota.
+    #[error("Pending staged upload storage quota reached")]
+    StagedStorageQuotaExceeded,
     /// A final record keeps its attachments as they are.
     #[error("This record is final: its attachments are kept as they are")]
     DocumentFinal,
@@ -428,9 +455,10 @@ pub struct Retention {
 /// A file stored by [`Attachments::capture_file`], waiting for
 /// [`Attachments::attach_capture`]. A capture whose record is never created
 /// stays a retained, unlinked document, so check what can be checked first.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Capture {
     pub(crate) source: String,
+    #[serde(serialize_with = "as_text", deserialize_with = "from_text")]
     pub(crate) document_date: Date,
     pub(crate) artifact_id: String,
     pub(crate) file_name: String,
@@ -438,7 +466,34 @@ pub struct Capture {
     pub(crate) byte_size: i64,
     pub(crate) sha256: String,
     pub(crate) retention_years: i32,
+    #[serde(serialize_with = "as_text", deserialize_with = "from_text")]
     pub(crate) retain_until: Timestamp,
+}
+impl Capture {
+    /// The SHA-256 hex digest of the stored bytes.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+    /// The normalized file name.
+    pub fn file_name(&self) -> &str {
+        &self.file_name
+    }
+    /// The stored MIME content type.
+    pub fn content_type(&self) -> &str {
+        &self.content_type
+    }
+    /// The stored byte size.
+    pub fn byte_size(&self) -> i64 {
+        self.byte_size
+    }
+    /// The source id this capture was prepared for.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+    /// The document date this capture's retention was calculated from.
+    pub fn document_date(&self) -> Date {
+        self.document_date
+    }
 }
 
 /// An attachment's bytes, for a download. Intentionally has no `Debug`.
@@ -486,6 +541,15 @@ fn as_text<T: std::fmt::Display, S: serde::Serializer>(
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     serializer.collect_str(value)
+}
+fn from_text<'de, T, D>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+    D: serde::Deserializer<'de>,
+{
+    let text = String::deserialize(deserializer)?;
+    text.parse().map_err(serde::de::Error::custom)
 }
 fn as_text_option<T: std::fmt::Display, S: serde::Serializer>(
     value: &Option<T>,
@@ -566,5 +630,16 @@ impl Attachments {
         self.sources
             .get(source)
             .and_then(|r| r.source.href(document_id))
+    }
+
+    /// Purges one bounded batch of expired unbound staged attachment artifacts
+    /// across tenants (same path the hourly scheduled sweep runs). Returns the
+    /// number of purged artifacts.
+    pub async fn sweep_staged_expired(&self, db: &mut bilibi_database::Db) -> Result<usize> {
+        let report = self
+            .artifacts
+            .sweep_expired(db, &owner::ArtifactOwner::user())
+            .await?;
+        Ok(report.purged.len())
     }
 }

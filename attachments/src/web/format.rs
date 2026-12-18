@@ -41,6 +41,19 @@ pub(crate) fn refusal(error: AttachmentError) -> Result<String, Error> {
         E::Failed(error) => return Err(error),
         // One plain sentence per case, never the variant's code name.
         E::CaptureMismatch => "This file does not match the record. Upload it again.".into(),
+        E::DuplicateAttachment => "This file is already attached to this record.".into(),
+        E::RequestKeyConflict => {
+            "This request key was already used for a different pending upload; use a new request key or wait for it to expire."
+                .into()
+        }
+        E::TooManyStagedUploads => {
+            "Too many pending uploads; commit an existing upload or wait for older ones to expire."
+                .into()
+        }
+        E::StagedStorageQuotaExceeded => {
+            "Pending upload storage limit reached; commit an existing upload or wait for older ones to expire."
+                .into()
+        }
         E::DocumentNotFinal => "This record is not final yet.".into(),
         E::AlreadyOnHold => "This file is already on legal hold.".into(),
         E::NotOnHold => "This file is not on legal hold.".into(),

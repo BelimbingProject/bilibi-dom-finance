@@ -169,3 +169,7 @@ path = "src/bin/return-credit-notes.rs"
 [[bin]]
 name = "direct-expenses"
 path = "src/bin/direct-expenses.rs"
+
+[[bin]]
+name = "attachments-ai-attach"
+path = "src/bin/attachments-ai-attach.rs"

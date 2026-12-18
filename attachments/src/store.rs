@@ -142,6 +142,24 @@ pub(crate) async fn standing_for_record(
 
 const STANDING: &str = "NOT EXISTS (SELECT 1 FROM finance_attachment_events e WHERE e.attachment_id = a.id AND e.event IN ('replaced','removed'))";
 
+/// Whether a standing attachment with `sha256` already exists on this record.
+pub(crate) async fn has_standing_sha256(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    source: &str,
+    document_id: i64,
+    sha256: &str,
+) -> Result<bool> {
+    let row = client
+        .query_opt(
+            &format!("SELECT 1 FROM finance_attachments a WHERE tenant_id=$1 AND company_id=$2 AND source=$3 AND document_id=$4 AND sha256=$5 AND {STANDING} LIMIT 1"),
+            &[&tenant, &company_id, &source, &document_id, &sha256],
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 /// The filters of the company's attachment list, already validated.
 pub(crate) struct Filter<'a> {
     pub sources: &'a [String],
