@@ -251,7 +251,7 @@ impl Write {
                 "Set or clear the starter chart proposed for new books in this tenant. Existing books and accounts are unchanged; application always needs its own review."
             }
             Self::ApplyTemplate => {
-                "Create this starter chart's core groups and accounts, and those of the optional sections chosen, in an empty chart. Sections not chosen are not created. They become the company's own, with no link to the template. A chart that already has accounts is never changed."
+                "Create this starter chart's core groups and accounts, and those of the optional sections chosen, in an empty chart. Sections not chosen are not created. They become the company's own, with no link to the template. A chart that already has accounts is never changed. A mounted module with settings of its own is set up from the chart's named account roles (Receivables: receivable and income accounts with standard numbering series; Payables: payable account) only where it has none yet; the review lists what would be applied or skipped."
             }
             Self::Submit => "Submit a manual journal for approval; no entry posts yet.",
             Self::Approve => {
@@ -437,7 +437,10 @@ impl Write {
                 }
                 let groups = preview.template.rows.iter().filter(|r| r.is_group).count();
                 let offered: Vec<Value> = preview.template.sections.iter().map(|s| json!({"key":s.key,"name":s.name,"description":s.description,"chosen":preview.chosen_sections.contains(&s.key)})).collect();
-                json!({"template":{"key":preview.template.key,"name":preview.template.name,"review":preview.template.review,"notes":preview.template.notes},"sections":offered,"groups":groups,"accounts":preview.template.rows.len() - groups,"rows":preview.template.rows})
+                let defaults =
+                    crate::chart_defaults::describe(client, scope, company, &preview.template)
+                        .await?;
+                json!({"template":{"key":preview.template.key,"name":preview.template.name,"review":preview.template.review,"notes":preview.template.notes},"sections":offered,"groups":groups,"accounts":preview.template.rows.len() - groups,"rows":preview.template.rows,"defaults":defaults})
             }
             Self::Submit | Self::Approve | Self::Reject | Self::Withdraw | Self::Replace => {
                 let journal_policy = if matches!(self, Self::Submit | Self::Replace) {

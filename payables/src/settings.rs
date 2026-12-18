@@ -391,7 +391,7 @@ impl Payables {
 }
 
 /// Writes one settings row and its history in the caller's transaction.
-async fn write_settings(
+pub(crate) async fn write_settings(
     tx: &mut MutationTransaction<'_>,
     s: &Scope,
     company: i64,
@@ -427,55 +427,4 @@ async fn write_settings(
         Ok(((),changes))
     })).await?;
     Ok(input.settings.clone())
-}
-
-/// Wires Payables' first settings from a starter chart's payable account role,
-/// only where the company has no settings yet. The person must hold
-/// `finance.payables.settings.manage`; without it nothing is written and the
-/// chart application still succeeds.
-pub(crate) async fn wire_defaults_on(
-    tx: &mut MutationTransaction<'_>,
-    s: &Scope,
-    company: i64,
-    payable_account_id: i64,
-    accounts: &[Account],
-) -> Result<()> {
-    match join(tx, s, company, MANAGE_SETTINGS).await {
-        Ok(()) => {}
-        Err(PayablesError::Unauthorized) => return Ok(()),
-        Err(error) => return Err(error),
-    }
-    if store::settings(tx.sql(), s.tenant(), company)
-        .await?
-        .is_some()
-    {
-        return Ok(());
-    }
-    let input = SettingsInput {
-        settings: Settings {
-            payable_account_id,
-            quantity_tolerance: None,
-            price_tolerance: None,
-            realized_fx_gain_account_id: None,
-            realized_fx_loss_account_id: None,
-            supplier_advance_account_id: None,
-        },
-        reason: Some("Default payable account from the starter chart.".into()),
-    };
-    account(
-        accounts,
-        payable_account_id,
-        "payable_account_id",
-        &[AccountType::Liability],
-    )?;
-    write_settings(
-        tx,
-        s,
-        company,
-        &input,
-        None,
-        optional(&input.reason, "reason", 500)?,
-    )
-    .await?;
-    Ok(())
 }

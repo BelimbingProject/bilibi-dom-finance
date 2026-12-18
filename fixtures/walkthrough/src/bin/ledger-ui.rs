@@ -37,6 +37,8 @@ use std::collections::HashMap;
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_ledger_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_receivables_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_payables_roles!();
 
 const COMPANY: i64 = 100;
 

@@ -214,7 +214,9 @@ they govern this code and are not copied here.
   roles in its template data (`defaults`), wired by the module that owns the
   settings as a `CHART_DEFAULTS` reader (`ledger/src/chart_defaults.rs`), never a
   Cargo edge from the ledger to a module or an account code in Rust: a reader
-  writes only where its module has no settings and the person may manage them.
+  writes only where its module has no settings and the person may manage them,
+  and the same reader answers `describe` for the review so the page lists what
+  the commit would apply or skip (its lines carry the module's name).
 - Post an entry only through `Ledger::post_entry` and read it through
   `get_entry`/`list_entries`; never insert into or select from
   `finance_ledger_entries`/`_entry_lines` from a sibling. Pass `owner` for an

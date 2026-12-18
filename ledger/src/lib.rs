@@ -115,7 +115,8 @@ mod web;
 
 pub use bank_links::{money_first, BankLinks, BankLinksDefinition, BankLinksFuture, BANK_LINKS};
 pub use chart_defaults::{
-    AppliedChart, ChartDefaults, ChartDefaultsDefinition, ChartDefaultsFuture, CHART_DEFAULTS,
+    AppliedChart, ChartDefaults, ChartDefaultsDefinition, ChartDefaultsFuture, DefaultsReport,
+    PlannedChart, CHART_DEFAULTS,
 };
 pub use contra::{
     Contra, ContraContext, ContraFuture, ContraOpenItem, ContraParty, ContraPayablesDefinition,
@@ -622,6 +623,9 @@ pub struct ChartTemplateApplied {
     pub sections: Vec<String>,
     pub groups: usize,
     pub accounts: usize,
+    /// What each mounted module wired, or left alone, from the chart's roles.
+    #[serde(default)]
+    pub defaults: Vec<DefaultsReport>,
 }
 
 /// One row of the chart with its figure at a date. An account reports its own
@@ -2024,7 +2028,7 @@ impl Ledger {
         let chosen = preview.chosen_sections;
         let key = template.key.clone();
         let defaults = template.defaults.clone();
-        let (applied, accounts_made, ids) = tx
+        let (mut applied, accounts_made, ids) = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let mut ids: std::collections::BTreeMap<String, i64> = Default::default();
@@ -2062,6 +2066,7 @@ impl Ledger {
                                 sections: chosen,
                                 groups,
                                 accounts: accounts_count,
+                                defaults: Vec::new(),
                             },
                             accounts_made,
                             ids,
@@ -2077,7 +2082,8 @@ impl Ledger {
                 roles.insert(role.clone(), *id);
             }
         }
-        chart_defaults::wire(tx, scope, company_id, &key, &roles, &accounts_made).await?;
+        applied.defaults =
+            chart_defaults::wire(tx, scope, company_id, &key, &roles, &accounts_made).await?;
         Ok(applied)
     }
 
