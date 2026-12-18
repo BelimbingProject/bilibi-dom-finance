@@ -1402,8 +1402,24 @@ fn document_schema(note: bool) -> Value {
         "party_document_number": string(100),
         "document_date": day(),
         "due_date": day(),
-        "currency_code": string(3),
-        "exchange_rate": string(32),
+        "currency_code": {
+            "type": "string",
+            "maxLength": 3,
+            "description": if note {
+                "Optional 3-letter currency code. Omit to inherit the corrected bill's currency; if supplied, must match the corrected bill's currency."
+            } else {
+                "Optional 3-letter ISO currency code; defaults to the company's book currency."
+            },
+        },
+        "exchange_rate": {
+            "type": "string",
+            "maxLength": 32,
+            "description": if note {
+                "Optional positive decimal string. Omit to inherit the corrected bill's exchange rate; if supplied, must match the corrected bill's exchange rate."
+            } else {
+                "Optional positive decimal string (1 currency = rate book currency). Omit on foreign-currency bills to use the company's Ledger spot rate on or before document_date."
+            },
+        },
         "description": string(500),
         "lines": {"type":"array","items":line},
         "tax_lines": {"type":"array","items":tax},
@@ -1513,7 +1529,7 @@ inventory::submit! {Contribution::new(DEFINITIONS,"finance/payables.operations",
         Operation {key:"finance.payables.tax_code.update",title:"Change a payables tax code",summary:"Change name, rate, account or active flag; omissions preserve values and code is immutable.",keywords:&[],capability:MANAGE_SETTINGS,input:||tax_schema(true),output,handler:Handler::SafeWrite(&Write::TaxUpdate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.bill.create",title:"Record a bill",summary:"Freeze the party, positive net lines and tax snapshots in a draft without posting. If no active account fits a line, propose finance.ledger.account.create (code, name, type, group) in its own review, then use its returned ID (no $ref).",keywords:&[],capability:CREATE_DOCUMENTS,input:||document_schema(false),output,handler:Handler::SafeWrite(&Write::Bill),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.bill.replace_draft",title:"Replace a draft bill",summary:"Void a draft bill and record its corrected draft in one step: if the corrected draft is refused, the draft is left as it was, and its supplier invoice number may be reused.",keywords:&[],capability:CREATE_DOCUMENTS,input:replace_schema,output,handler:Handler::SafeWrite(&Write::Replace),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.payables.debit_note.create",title:"Record a debit note",summary:"Draft a reduction against a posted bill, retaining its party and respecting future outstanding balances.",keywords:&[],capability:CREATE_DOCUMENTS,input:||document_schema(true),output,handler:Handler::SafeWrite(&Write::Note),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.debit_note.create",title:"Record a debit note",summary:"Draft a reduction against a posted bill, retaining its party, currency and exchange rate (omit currency_code and exchange_rate to inherit from the bill; if supplied, both must match the corrected bill) and respecting future outstanding balances.",keywords:&["exchange rate","currency"],capability:CREATE_DOCUMENTS,input:||document_schema(true),output,handler:Handler::SafeWrite(&Write::Note),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.document.approve",title:"Approve a payable document",summary:"Approve a draft through separation of duties and post its owned entry in the same write. It stays approved, with not_posted saying why (match, permission or refused), when the three-way match would hold it, you may not post, or posting is refused; then use document.post.",keywords:&[],capability:APPROVE_DOCUMENTS,input:document_id,output,handler:Handler::SafeWrite(&Write::Approve),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.document.post",title:"Post a payable document",summary:"For a document that approval left approved, or a held bill: match it, then record a hold or post its owned entry atomically. Actual posting requires ledger capability and an open period.",keywords:&[],capability:POST_DOCUMENTS,input:document_id,output,handler:Handler::SafeWrite(&Write::Post),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.document.void",title:"Void a payable draft",summary:"Void an unposted draft, approved or held document permanently with a reason, retaining its evidence.",keywords:&[],capability:APPROVE_DOCUMENTS,input:||schema(&["document_id","void_reason"],json!({"document_id":identifier(),"void_reason":string(500)})),output,handler:Handler::SafeWrite(&Write::Void),channels:Channels::Every,step_up:&[]},

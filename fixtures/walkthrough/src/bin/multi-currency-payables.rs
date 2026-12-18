@@ -378,6 +378,47 @@ async fn main() -> Outcome<()> {
         .await;
     assert!(matches!(wrong_dn_cur, Err(PayablesError::Invalid(_))));
 
+    // Debit note with mismatched explicit exchange rate refused (names the bill's rate).
+    let wrong_dn_rate = payables
+        .create_debit_note(
+            db,
+            &manager,
+            COMPANY,
+            usd_bill1.id,
+            &NewDocument {
+                vendor_id: None,
+                party_document_number: Some("DN-WRONG-RATE".into()),
+                document_date: date(2026, 3, 5),
+                due_date: None,
+                currency_code: Some("USD".into()),
+                exchange_rate: Some(dec("4.60")),
+                description: None,
+                lines: vec![DocumentLineInput {
+                    tariff_code: None,
+                    description: "Rate mismatch".into(),
+                    account_id: expense,
+                    amount: usd("10.00"),
+                    tax_code_id: None,
+                    external_order_line_id: None,
+                    order_line_id: None,
+                    quantity: None,
+                    dimensions: Vec::new(),
+                }],
+                tax_lines: None,
+            },
+        )
+        .await;
+    match wrong_dn_rate {
+        Err(PayablesError::Invalid(errs)) => {
+            assert!(
+                errs.iter()
+                    .any(|e| e.field == "exchange_rate" && e.message.contains("4.5")),
+                "expected exchange_rate refusal naming 4.5, got {errs:?}"
+            );
+        }
+        other => panic!("expected exchange_rate mismatch refusal, got {other:?}"),
+    }
+
     // USD Debit Note against USD Bill #1: reduces by 60.00 USD -> inherits USD & 4.50 -> 270.00 MYR.
     let usd_dn = payables
         .create_debit_note(

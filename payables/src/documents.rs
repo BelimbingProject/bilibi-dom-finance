@@ -305,16 +305,22 @@ impl Payables {
                 if code != b.currency_code {
                     return Err(invalid(
                         "currency_code",
-                        "must match the corrected bill's currency",
+                        format!(
+                            "must match the corrected bill's currency ({}); omit currency_code to inherit it",
+                            b.currency_code
+                        ),
                     ));
                 }
             }
             if let Some(rate) = input.exchange_rate {
                 let valid = currency::validate_rate_value(rate, "exchange_rate")?;
-                if valid != b.exchange_rate.normalize() {
+                let bill_rate = b.exchange_rate.normalize();
+                if valid != bill_rate {
                     return Err(invalid(
                         "exchange_rate",
-                        "must match the corrected bill's exchange rate",
+                        format!(
+                            "must match the corrected bill's exchange rate ({bill_rate}); omit exchange_rate to inherit it"
+                        ),
                     ));
                 }
             }
