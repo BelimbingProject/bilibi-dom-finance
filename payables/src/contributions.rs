@@ -1,5 +1,6 @@
 //! Bilimbi.Finance.Payables.Contributions (routes and menu live in `web`).
 use crate::MODULE;
+use bilibi_audit::{Redaction, REDACTIONS};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{Contribution, Provenance};
 pub const VIEW: &str = "finance.payables.view";
@@ -26,3 +27,8 @@ inventory::submit! { Contribution::new(VOCABULARY,MODULE,Provenance {module:MODU
     roles:&[RoleDefinition::staff(&CAPABILITIES),RoleDefinition {code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&CAPABILITIES},
         RoleDefinition { code: "appointed_auditor", name: "Appointed auditor", description: "Read-only access to one company's ledger, reports and source evidence for a named audit engagement.", grant_all: false, capabilities: &[VIEW] }],system_principals:&[],
 }) }
+
+// A supplier's bank account number is sensitive: every captured vendor record
+// hides it, whoever made the change. The write itself is
+// `Payables::update_vendor_bank_details`.
+inventory::submit! { Contribution::new(REDACTIONS, "finance/payables.vendor-bank", Provenance { module: MODULE, source: file!(), line: line!() }, &Redaction { kind: "finance.payables.vendor", fields: &["bank_account_number"] }) }

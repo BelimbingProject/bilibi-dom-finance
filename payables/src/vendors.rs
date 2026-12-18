@@ -56,6 +56,17 @@ pub struct VendorInput {
     #[serde(default)]
     pub national_id: Option<String>,
 }
+/// The bank details an extension sets on a vendor inside its own transaction.
+/// A `None` field clears it; there is no "keep" form, so pass the current
+/// value to keep it. Bank numbers never travel back to the caller.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorBankDetails {
+    #[serde(default)]
+    pub bank_account_number: Option<String>,
+    #[serde(default)]
+    pub bank_code: Option<String>,
+}
 /// The vendor a settlement key belongs to, when it is the key of a vendor of
 /// this company.
 pub(crate) async fn of_key(
@@ -243,6 +254,55 @@ impl Payables {
     ) -> Result<Vendor> {
         self.save_vendor(db, s, company, Some(id), input).await
     }
+    /// Set a vendor's bank details inside the caller's own audited
+    /// transaction. An extension uses it from the `MutationTransaction` its
+    /// operation already owns; this never opens or commits a transaction.
+    /// `vendor.update` writes through the same function, so the permission,
+    /// validation and audit row cannot drift. `None` clears a field.
+    pub async fn update_vendor_bank_details(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        vendor_id: i64,
+        details: &VendorBankDetails,
+    ) -> Result<()> {
+        join(tx, s, company, MANAGE_SETTINGS).await?;
+        let bank_account_number =
+            crate::settings::optional(&details.bank_account_number, "bank_account_number", 64)?;
+        let bank_code = crate::settings::optional(&details.bank_code, "bank_code", 32)?;
+        let tenant = s.tenant();
+        let before = tx
+            .sql()
+            .query_opt(
+                "SELECT to_jsonb(v) FROM finance_payables_vendors v WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                &[&tenant, &company, &vendor_id],
+            )
+            .await?
+            .map(|row| row.get::<_, Value>(0))
+            .ok_or_else(|| invalid("vendor_id", "is not a vendor of this company"))?;
+        if before["bank_account_number"].as_str() == bank_account_number.as_deref()
+            && before["bank_code"].as_str() == bank_code.as_deref()
+        {
+            return Ok(());
+        }
+        tx.mutate(move |sql| {
+            Box::pin(async move {
+                sql.execute(
+                    "UPDATE finance_payables_vendors SET bank_account_number=$4, bank_code=$5, updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                    &[&tenant, &company, &vendor_id, &bank_account_number, &bank_code],
+                )
+                .await?;
+                let after = store::raw(sql, Table::Vendors, tenant, company, vendor_id).await?;
+                Ok((
+                    (),
+                    vec![store::update_change(Table::Vendors, vendor_id, before, after)],
+                ))
+            })
+        })
+        .await?;
+        Ok(())
+    }
     async fn save_vendor(
         &self,
         db: &mut Db,
@@ -309,10 +369,23 @@ impl Payables {
             None
         };
         let tenant = s.tenant();
+        if let Some(vendor_id) = id {
+            self.update_vendor_bank_details(
+                tx,
+                s,
+                company,
+                vendor_id,
+                &VendorBankDetails {
+                    bank_account_number: input.bank_account_number.clone(),
+                    bank_code: input.bank_code.clone(),
+                },
+            )
+            .await?;
+        }
         let id=tx.mutate(move |sql| Box::pin(async move {
             if let Some(id)=id {
                 let before=store::raw(sql,Table::Vendors,tenant,company,id).await?;
-                sql.execute("UPDATE finance_payables_vendors SET payment_terms_days=($4::jsonb->>'payment_terms_days')::int,payable_account_id=($4::jsonb->>'payable_account_id')::bigint,expense_account_id=($4::jsonb->>'expense_account_id')::bigint,tax_code_id=($4::jsonb->>'tax_code_id')::bigint,active=($4::jsonb->>'active')::boolean,bank_account_number=$4::jsonb->>'bank_account_number',bank_code=$4::jsonb->>'bank_code',payee_id=$4::jsonb->>'payee_id',national_id=$4::jsonb->>'national_id',updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&tenant,&company,&id,&value]).await?;
+                sql.execute("UPDATE finance_payables_vendors SET payment_terms_days=($4::jsonb->>'payment_terms_days')::int,payable_account_id=($4::jsonb->>'payable_account_id')::bigint,expense_account_id=($4::jsonb->>'expense_account_id')::bigint,tax_code_id=($4::jsonb->>'tax_code_id')::bigint,active=($4::jsonb->>'active')::boolean,payee_id=$4::jsonb->>'payee_id',national_id=$4::jsonb->>'national_id',updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&tenant,&company,&id,&value]).await?;
                 let after=store::raw(sql,Table::Vendors,tenant,company,id).await?;
                 Ok((id,vec![store::update_change(Table::Vendors,id,before,after)]))
             } else {

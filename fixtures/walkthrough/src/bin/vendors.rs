@@ -4,7 +4,7 @@ use bilibi_database::Error;
 use bilibi_finance_ledger::{Ledger, Money};
 use bilibi_finance_payables::{
     AgingQuery, AllocationInput, DocumentLineInput, NewDocument, NewPayment, Payables,
-    PayablesError, Settings, SettingsInput, VendorInput,
+    PayablesError, Settings, SettingsInput, VendorBankDetails, VendorInput,
 };
 use bilibi_finance_walkthrough_fixture::{install, sign_in, vendors::vendor};
 use bilibi_ui::page::PageService;
@@ -458,6 +458,134 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!(!records.is_empty());
         assert!(records.iter().all(|r| r["vendor_id"].as_i64() == Some(id)));
     }
+    // An extension writes a supplier's bank details inside its own audited
+    // transaction: the captured record is attributed to the person and the
+    // bank number is redacted, while the stored row keeps the real value.
+    let bank_number = "1234567890123";
+    let mut tx = ledger
+        .write(
+            db.get_mut().await?,
+            &manager,
+            1,
+            &[bilibi_finance_payables::MANAGE_SETTINGS],
+            "finance.payables.vendor.update",
+        )
+        .await?;
+    p.update_vendor_bank_details(
+        &mut tx,
+        &manager,
+        1,
+        id,
+        &VendorBankDetails {
+            bank_account_number: Some(bank_number.into()),
+            bank_code: Some("MBBEMYKL".into()),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    let audited = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT actor_type, actor_id, new_values->>'bank_account_number' FROM base_audit_mutations WHERE auditable_type='finance.payables.vendor' AND auditable_id=$1::text AND new_values->>'bank_code'='MBBEMYKL' ORDER BY id DESC LIMIT 1",
+            &[&id.to_string()],
+        )
+        .await?;
+    assert_eq!(audited.get::<_, String>(0), "user");
+    assert_eq!(audited.get::<_, i64>(1), 1);
+    assert_eq!(
+        audited.get::<_, Option<String>>(2).as_deref(),
+        Some("[redacted]"),
+        "the bank account number must not reach the audit"
+    );
+    let stored: Option<String> = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT bank_account_number FROM finance_payables_vendors WHERE id=$1",
+            &[&id],
+        )
+        .await?
+        .get(0);
+    assert_eq!(stored.as_deref(), Some(bank_number));
+    // The caller owns commit: an uncommitted write leaves nothing behind.
+    let mut tx = ledger
+        .write(
+            db.get_mut().await?,
+            &manager,
+            1,
+            &[bilibi_finance_payables::MANAGE_SETTINGS],
+            "finance.payables.vendor.update",
+        )
+        .await?;
+    p.update_vendor_bank_details(
+        &mut tx,
+        &manager,
+        1,
+        id,
+        &VendorBankDetails {
+            bank_account_number: Some("9999999999999".into()),
+            bank_code: None,
+        },
+    )
+    .await?;
+    tx.rollback().await?;
+    let stored: Option<String> = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT bank_account_number FROM finance_payables_vendors WHERE id=$1",
+            &[&id],
+        )
+        .await?
+        .get(0);
+    assert_eq!(stored.as_deref(), Some(bank_number));
+    // A refusal names the field and never echoes the number.
+    let too_long = "7".repeat(65);
+    let mut tx = ledger
+        .write(
+            db.get_mut().await?,
+            &manager,
+            1,
+            &[bilibi_finance_payables::MANAGE_SETTINGS],
+            "finance.payables.vendor.update",
+        )
+        .await?;
+    match p
+        .update_vendor_bank_details(
+            &mut tx,
+            &manager,
+            1,
+            id,
+            &VendorBankDetails {
+                bank_account_number: Some(too_long.clone()),
+                bank_code: None,
+            },
+        )
+        .await
+    {
+        Err(PayablesError::Invalid(errors)) => {
+            assert!(errors.iter().any(|e| e.field == "bank_account_number"));
+            assert!(!errors.iter().any(|e| e.message.contains(&too_long)));
+        }
+        other => panic!("unexpected answer: {other:?}"),
+    }
+    tx.rollback().await?;
+    // `vendor.update` writes those two fields through the same function.
+    let mut via_update = input.clone();
+    via_update.bank_account_number = Some("4444".into());
+    via_update.bank_code = Some("CITIUS33".into());
+    p.update_vendor(db, &manager, 1, id, &via_update).await?;
+    let stored: Option<String> = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT bank_account_number FROM finance_payables_vendors WHERE id=$1",
+            &[&id],
+        )
+        .await?
+        .get(0);
+    assert_eq!(stored.as_deref(), Some("4444"));
     let c = db.get().await?;
     assert!(c.execute("UPDATE finance_payables_vendors SET record_id='1' WHERE tenant_id=1 AND company_id=1 AND id=$1",&[&id]).await.is_err());
     for dataset in ["vendor"] {
