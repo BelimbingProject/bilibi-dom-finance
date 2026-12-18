@@ -27,7 +27,7 @@ impl ReadHandler for ListUnmatched {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let id = positive_id(input, "bank_account_id").map_err(failure)?;
             authorize_op(c, s, company_id, VIEW)
                 .await
@@ -92,7 +92,7 @@ impl ReadHandler for PreviewReconciliation {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let id = positive_id(input, "bank_account_id").map_err(failure)?;
             authorize_op(c, s, company_id, VIEW)
                 .await
@@ -150,7 +150,7 @@ impl ReadHandler for GetReconciliation {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             let id = positive_id(input, "reconciliation_id").map_err(failure)?;
             let sql = c.sql_client().await?;
             let record = owner()
@@ -273,7 +273,7 @@ impl WriteHandler for PostStatementLine {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             require_writable_op(c, s, company_id, false)
                 .await
                 .map_err(failure)?;
@@ -292,7 +292,7 @@ impl WriteHandler for PostStatementLine {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(s, input).map_err(failure)?;
             require_writable_op(tx.sql(), s, company_id, true)
                 .await
                 .map_err(failure)?;

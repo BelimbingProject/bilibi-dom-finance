@@ -742,13 +742,11 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     no(&body, "data-header=\"exceptions\"");
-    let body = event(
-        db,
-        &mut columns,
-        &manager,
-        json!({"type":"grid","op":"suggest","add":"Skipped assets"}),
-    )
-    .await?;
+    // The column picker is client-side since Platform #1582: the server sends
+    // every suggested column once in data-choices and live.js filters them, so
+    // a "suggest" event has no server-rendered suggestion to assert. The add
+    // event below is the server-side effect that matters.
+    has(&body, "data-hook=\"ColumnPicker\"");
     has(&body, "Skipped assets");
     // Offers live in data-choices. Quotes may be &quot;, &#34;, or already decoded.
     let html = &body.html;

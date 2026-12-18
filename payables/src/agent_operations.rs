@@ -619,7 +619,7 @@ impl Write {
     }
     async fn review(self, c: &dyn OperationClient, s: &Scope, v: &Value) -> Result<Value> {
         let p = owner()?;
-        let company = id(v, "company_id")?;
+        let company = company(s, v)?;
         preview_lock(c, s, company, self.capability()).await?;
         if matches!(self, Self::Replace) {
             authorize_on(c, s, company, APPROVE_DOCUMENTS).await?;
@@ -928,7 +928,7 @@ impl WriteHandler for Write {
         v: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(v, "company_id").map_err(|e| error(e, self.array()))?;
+            let company = company(s, v).map_err(|e| error(e, self.array()))?;
             // review locks NOWAIT before the concrete facade joins the write.
             let review = self
                 .review(tx.sql(), s, v)
@@ -1139,7 +1139,7 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let result:Result<Value>=async {
-                let company=id(v,"company_id")?;
+                let company=company(s, v)?;
                 let pinned_document = matches!(self, Self::Document)
                     && (!v["as_of"].is_null()
                         || ["through_entry_number", "through_opening_batch_id", "through_settlement_number"]
@@ -1245,12 +1245,14 @@ fn boolean() -> Value {
 fn object(required: &[&str], props: Value) -> Value {
     json!({"type":"object","required":required,"properties":props})
 }
+fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| PayablesError::InvalidOption)
+}
 fn schema(required: &[&str], props: Value) -> Value {
     let mut props = props.as_object().cloned().unwrap_or_default();
     props.insert("company_id".into(), identifier());
-    let required: Vec<_> = std::iter::once("company_id")
-        .chain(required.iter().copied())
-        .collect();
+    let required = required.to_vec();
     object(&required, json!(props))
 }
 fn complete_pins(value: Value) -> Value {
@@ -1320,7 +1322,7 @@ fn tax_schema(update: bool) -> Value {
 fn document_schema(note: bool) -> Value {
     let line = object(
         &["description", "account_id", "amount"],
-        json!({"description":string(500),"account_id":identifier(),"amount":string(25),"tax_code_id":identifier(),"external_order_line_id":string(100),"order_line_id":identifier(),"quantity":string(25),"tariff_code":string(32),"dimensions":{"type":"array","description":"Active analytical dimension values for this expense line. Checked against the account's requirement rules when the document posts.","items":{"type":"object","required":["dimension_id","value_id"],"properties":{"dimension_id":identifier(),"value_id":identifier()}}}}),
+        json!({"description":string(500),"account_id":{"type":"integer","minimum":1,"description":"An active postable account. If none fits this line, propose finance.ledger.account.create (code, name, type, group) in its own review, then use its returned ID (no $ref); if the person cannot manage accounts, say who must add it."},"amount":string(25),"tax_code_id":identifier(),"external_order_line_id":string(100),"order_line_id":identifier(),"quantity":string(25),"tariff_code":string(32),"dimensions":{"type":"array","description":"Active analytical dimension values for this expense line. Checked against the account's requirement rules when the document posts.","items":{"type":"object","required":["dimension_id","value_id"],"properties":{"dimension_id":identifier(),"value_id":identifier()}}}}),
     );
     let tax = object(
         &["tax_code_id", "tax_amount"],
@@ -1449,7 +1451,7 @@ inventory::submit! {Contribution::new(DEFINITIONS,"finance/payables.operations",
         Operation {key:"finance.payables.settings.put",title:"Configure payables",summary:"Set the active liability control account and tolerances. Omitted values preserve settings; explicit flags clear tolerances.",keywords:&[],capability:MANAGE_SETTINGS,input:settings_schema,output,handler:Handler::SafeWrite(&Write::Settings),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.tax_code.create",title:"Create a payables tax code",summary:"Create a company-defined code, rate and account; keep an audited change history.",keywords:&[],capability:MANAGE_SETTINGS,input:||tax_schema(false),output,handler:Handler::SafeWrite(&Write::TaxCreate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.tax_code.update",title:"Change a payables tax code",summary:"Change name, rate, account or active flag; omissions preserve values and code is immutable.",keywords:&[],capability:MANAGE_SETTINGS,input:||tax_schema(true),output,handler:Handler::SafeWrite(&Write::TaxUpdate),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.payables.bill.create",title:"Record a bill",summary:"Freeze the party, positive net lines and tax snapshots in a draft without posting.",keywords:&[],capability:CREATE_DOCUMENTS,input:||document_schema(false),output,handler:Handler::SafeWrite(&Write::Bill),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.bill.create",title:"Record a bill",summary:"Freeze the party, positive net lines and tax snapshots in a draft without posting. If no active account fits a line, propose finance.ledger.account.create (code, name, type, group) in its own review, then use its returned ID (no $ref).",keywords:&[],capability:CREATE_DOCUMENTS,input:||document_schema(false),output,handler:Handler::SafeWrite(&Write::Bill),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.bill.replace_draft",title:"Replace a draft bill",summary:"Void a draft bill and record its corrected draft in one step: if the corrected draft is refused, the draft is left as it was, and its supplier invoice number may be reused.",keywords:&[],capability:CREATE_DOCUMENTS,input:replace_schema,output,handler:Handler::SafeWrite(&Write::Replace),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.debit_note.create",title:"Record a debit note",summary:"Draft a reduction against a posted bill, retaining its party and respecting future outstanding balances.",keywords:&[],capability:CREATE_DOCUMENTS,input:||document_schema(true),output,handler:Handler::SafeWrite(&Write::Note),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.document.approve",title:"Approve a payable document",summary:"Approve a draft through separation of duties and post its owned entry in the same write. It stays approved, with not_posted saying why (match, permission or refused), when the three-way match would hold it, you may not post, or posting is refused; then use document.post.",keywords:&[],capability:APPROVE_DOCUMENTS,input:document_id,output,handler:Handler::SafeWrite(&Write::Approve),channels:Channels::Every,step_up:&[]},

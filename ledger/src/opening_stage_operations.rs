@@ -16,11 +16,8 @@ use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
-fn company(input: &Value) -> Result<i64> {
-    input["company_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or(LedgerError::InvalidOption)
+fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    crate::company_input::ledger_target(scope, input)
 }
 fn text<'a>(input: &'a Value, field: &'static str) -> Result<&'a str> {
     input[field]
@@ -85,7 +82,7 @@ impl Write {
         scope: &Scope,
         input: &Value,
     ) -> Result<Value> {
-        let company = company(input)?;
+        let company = company(scope, input)?;
         authorize_on(client, scope, company, SUBMIT_JOURNALS).await?;
         let changes = match self {
             Self::Stage => {
@@ -143,7 +140,7 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company(input).map_err(invalid)?;
+            let company = company(scope, input).map_err(invalid)?;
             join(tx, scope, company, SUBMIT_JOURNALS)
                 .await
                 .map_err(invalid)?;
@@ -199,7 +196,7 @@ impl ReadHandler for Stages {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = company(input).map_err(invalid)?;
+            let company = company(scope, input).map_err(invalid)?;
             authorize_on(client, scope, company, VIEW)
                 .await
                 .map_err(invalid)?;
@@ -217,9 +214,7 @@ impl ReadHandler for Stages {
 fn schema(required: &[&str], properties: Value) -> Value {
     let mut properties = properties.as_object().cloned().unwrap_or_default();
     properties.insert("company_id".into(), json!({"type":"integer","minimum":1}));
-    let required: Vec<_> = std::iter::once("company_id")
-        .chain(required.iter().copied())
-        .collect();
+    let required = required.to_vec();
     json!({"type":"object","required":required,"properties":properties})
 }
 fn reference() -> Value {

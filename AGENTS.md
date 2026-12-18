@@ -49,6 +49,14 @@ they govern this code and are not copied here.
 
 - One `Definitions` and one `PageWrites` contribution per module: add a new operation or write event to the existing `inventory::submit!` in `agent_operations.rs` / `web/mod.rs`, never a second contribution for the same module (the registry refuses a duplicate at boot).
 
+- A company-scoped agent operation's `company_id` is optional: resolve it with
+  `bilibi_finance_ledger::company_input::resolved(scope, input)` at the start of
+  the handler and call `company_input::optional(&mut schema)` in its input
+  schema, so an omitted id means the connection's active work company and an
+  explicit one still wins. Keep it required only where the operation genuinely
+  cannot use the work company, and say why in the refusal
+  (`ledger/src/company_input.rs`).
+
 - Authorize every facade call inside the facade with
   `bilibi_company::authorize_work_target` and the scope it was
   handed, and open every transaction it owns with `Ledger::write` (the capability, then the
@@ -363,7 +371,7 @@ they govern this code and are not copied here.
 - Put a view that spans Finance modules (the setup overview) in `reports`, the one module that depends on every sibling (`reports/src/setup.rs`), and read each area through its own facade; a module's own page names its own area and links, never reads a sibling. Show a status only where the owner can determine it (`not_tracked` otherwise), and a count only when every counted area was read.
 - Carry a product tariff code on the document line (`tariff_code`, Receivables/Payables migrations) and let the owner's tax totals group by it; never add a tariff table or company code list of your own. SST reads it through `tax_totals`, so its source rows and the tariff breakdown stay tied to the same figures.
 - Read a cash-discount SST reversal through `Receivables::cash_discount_tax_totals` (the payment posting reverses the tax, restores it on reversal); never recompute the SST share of a discount from allocations in SST, which would drift from the ledger. SST amounts are signed: keep a reversal negative instead of clamping it to zero or moving it to a refund row.
-- Invoice a Commerce sales order either directly once (`finance.receivables.sales_order.invoice`, only while it has zero recorded deliveries) or per delivery (`finance.receivables.sales_delivery.invoice`), never both: treat a delivery whose order has an active (`draft`/`issued`, not `discarded`) linked invoice as settled (excluded from handoff, sweep, and the waiting page and count via `orders::ORDER_NOT_INVOICED_SQL` / `orders::order_invoiced_actively`).
+- Invoice a Commerce sales order either directly once (`finance.receivables.sales_order.invoice`, while no delivery for it has an active invoice) or per delivery (`finance.receivables.sales_delivery.invoice`), never both: treat a delivery whose order has an active (`draft`/`issued`, not `discarded`) linked invoice as settled (excluded from handoff, sweep, and the waiting page and count via `orders::ORDER_NOT_INVOICED_SQL` / `orders::order_invoiced_actively`), and clear any uninvoiced waiting deliveries when `sales_order.invoice` runs.
 
 ## Maintaining this file
 

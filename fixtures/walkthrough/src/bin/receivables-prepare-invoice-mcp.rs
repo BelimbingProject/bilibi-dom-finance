@@ -798,8 +798,8 @@ async fn main() -> Outcome<()> {
     )
     .await?;
 
-    // Order 4002 has a delivery -> sales_order.invoice MUST refuse and direct to sales_delivery.invoice.
-    let order_with_del_preview = preview_one(
+    // Order 4002 has an uninvoiced delivery -> sales_order.invoice preview succeeds (not blocked by delivery-first).
+    let order_with_uninv_del_preview = preview_one(
         &plans,
         db,
         &mgr_auth,
@@ -808,14 +808,13 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     assert_eq!(
-        order_with_del_preview["valid"], false,
-        "sales_order.invoice must refuse order with deliveries: {order_with_del_preview}"
+        order_with_uninv_del_preview["valid"], true,
+        "sales_order.invoice must allow confirmed order with uninvoiced delivery: {order_with_uninv_del_preview}"
     );
-    assert!(
-        order_with_del_preview
-            .to_string()
-            .contains("finance.receivables.sales_delivery.invoice"),
-        "expected refusal pointing to sales_delivery.invoice, got {order_with_del_preview}"
+    assert_eq!(
+        count_documents(db, &ar, &manager).await?,
+        1,
+        "preview must NOT persist a draft"
     );
 
     // Prepare draft from delivery 5002 using Commerce `delivery_id`.
@@ -860,6 +859,163 @@ async fn main() -> Outcome<()> {
         del_doc_id
     );
     assert_eq!(count_documents(db, &ar, &manager).await?, 2);
+
+    // Once delivery 5002 has an active invoice, sales_order.invoice MUST refuse and direct to sales_delivery.invoice.
+    let order_with_del_preview = preview_one(
+        &plans,
+        db,
+        &mgr_auth,
+        "finance.receivables.sales_order.invoice",
+        json!({"company_id": COMPANY, "order_id": 4002}),
+    )
+    .await?;
+    assert_eq!(
+        order_with_del_preview["valid"], false,
+        "sales_order.invoice must refuse order with an invoiced delivery: {order_with_del_preview}"
+    );
+    assert!(
+        order_with_del_preview
+            .to_string()
+            .contains("finance.receivables.sales_delivery.invoice"),
+        "expected refusal pointing to sales_delivery.invoice, got {order_with_del_preview}"
+    );
+
+    // 3b. Order 4003 already has a recorded uninvoiced delivery -> sales_order.invoice succeeds and settles the delivery.
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        6,
+        "commerce/sales.order_confirmed",
+        "so:4003:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 4003,
+            "order_number": "SO-TOGETHER-003",
+            "revision": 1,
+            "order_status": "confirmed",
+            "quotation_id": 903,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "product_id": null,
+                "description": "Same-day bundle",
+                "quantity": "3",
+                "unit_price": "40.00",
+                "tax_code": "SST6",
+                "tax_rate": "6"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        7,
+        "commerce/sales.delivery_delivered",
+        "do:5003:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 5003,
+            "delivery_number": "DO-TOGETHER-003",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 4003,
+            "order_number": "SO-TOGETHER-003",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 1,
+                "product_id": null,
+                "ordered_quantity": "3",
+                "quantity": "3"
+            }]
+        }),
+    )
+    .await?;
+    let waiting_5003 = registry
+        .read(
+            db,
+            &manager,
+            "finance.receivables.sales_delivery.page",
+            &wait_query,
+        )
+        .await?;
+    assert_eq!(waiting_5003["result"]["total"], 1);
+    assert_eq!(waiting_5003["result"]["records"][0]["delivery_id"], 5003);
+
+    let order_4003_ops = [PlannedOperation {
+        key: "finance.receivables.sales_order.invoice".into(),
+        input: json!({"company_id": COMPANY, "order_id": 4003}),
+    }];
+    let order_4003_commit = plans
+        .commit(db, &manager, &mgr_auth, &order_4003_ops)
+        .await?;
+    let order_4003_doc = &order_4003_commit["results"][0]["result"]["result"]["record"];
+    assert_eq!(order_4003_doc["sales_order"]["order_id"], 4003);
+    assert_eq!(order_4003_doc["sales_order"]["quotation_id"], 903);
+    assert_eq!(decimal(&order_4003_doc["subtotal"]), Decimal::new(12000, 2));
+    assert_eq!(decimal(&order_4003_doc["tax_total"]), Decimal::new(720, 2));
+    assert_eq!(count_documents(db, &ar, &manager).await?, 3);
+
+    {
+        let c = db.get().await?;
+        let waiting_reason: String = c
+            .query_one(
+                "SELECT waiting_reason FROM finance_receivables_sales_deliveries \
+                 WHERE tenant_id=1 AND company_id=$1 AND delivery_id=5003",
+                &[&COMPANY],
+            )
+            .await?
+            .get(0);
+        assert_eq!(
+            waiting_reason, "",
+            "invoicing the order must clear waiting_reason on uninvoiced deliveries"
+        );
+    }
+    let waiting_after_4003 = registry
+        .read(
+            db,
+            &manager,
+            "finance.receivables.sales_delivery.page",
+            &wait_query,
+        )
+        .await?;
+    assert_eq!(waiting_after_4003["result"]["total"], 0);
+    run_order_sweep(&pool, db, services, &admin).await?;
+    {
+        let c = db.get().await?;
+        let jobs: i64 = c
+            .query_one(
+                "SELECT count(*) FROM base_queue_jobs \
+                 WHERE tenant_id=1 AND worker_id='finance/receivables-invoice-delivery'",
+                &[],
+            )
+            .await?
+            .get(0);
+        assert_eq!(
+            jobs, 0,
+            "sweep must not enqueue delivery 5003 after order invoice"
+        );
+    }
+    let dup_5003 = preview_one(
+        &plans,
+        db,
+        &mgr_auth,
+        "finance.receivables.sales_delivery.invoice",
+        json!({"company_id": COMPANY, "delivery_id": 5003}),
+    )
+    .await?;
+    assert_eq!(dup_5003["valid"], false);
 
     // 4. Unauthorized, cross-company, and cross-tenant refusals.
     let viewer_auth = authority(services, &viewer)?;
@@ -1076,6 +1232,21 @@ async fn main() -> Outcome<()> {
         unconfigured_ar_msg.contains("finance.receivables.invoicing.readiness")
             && unconfigured_ar_msg.contains("finance.receivables.setup.configure"),
         "Receivables NotConfigured must point to readiness + setup.configure, got {unconfigured_ar}"
+    );
+
+    // 7. Discarding the delivery draft on order 4002 makes order 4002 eligible for sales_order.invoice.
+    ar.discard_draft(db, &manager, COMPANY, del_doc_id).await?;
+    let after_del_discard = preview_one(
+        &plans,
+        db,
+        &mgr_auth,
+        "finance.receivables.sales_order.invoice",
+        json!({"company_id": COMPANY, "order_id": 4002}),
+    )
+    .await?;
+    assert_eq!(
+        after_del_discard["valid"], true,
+        "discarding delivery draft must allow sales_order.invoice on order 4002: {after_del_discard}"
     );
 
     println!("PASS MCP sales_order.invoice & sales_delivery.invoice preview/commit, creates() metadata, cross-ID hints, BookNotOpen/NotConfigured guidance, source links, mutual exclusion, settled sweep, discard fallback, replay, and authorization proved live");

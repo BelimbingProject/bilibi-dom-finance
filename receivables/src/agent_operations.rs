@@ -86,6 +86,10 @@ pub(super) fn failure(error: ReceivableError, children: &str) -> bilibi_agent_ap
     }
     E::InvalidInput(fields)
 }
+fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| ReceivableError::InvalidOption)
+}
 fn id(input: &Value, field: &str) -> Result<i64> {
     input[field]
         .as_i64()
@@ -197,7 +201,7 @@ impl Write {
         input: &Value,
     ) -> Result<(Value, Option<posting::PreparedIssue>)> {
         let service = OWNER.get().ok_or(Error::Internal)?;
-        let company = id(input, "company_id")?;
+        let company = company(scope, input)?;
         service
             .join(client, scope, company, self.capability())
             .await?;
@@ -457,7 +461,7 @@ impl WriteHandler for Write {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(|e| self.error(e))?;
+            let company = company(scope, input).map_err(|e| self.error(e))?;
             let (review, prepared_issue) = self
                 .review(tx.sql(), scope, input)
                 .await
@@ -620,7 +624,7 @@ impl ReadHandler for Read {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = id(input, "company_id").map_err(|e| failure(e, "lines"))?;
+            let company = company(scope, input).map_err(|e| failure(e, "lines"))?;
             let pinned_document = matches!(self, Self::Document)
                 && (!input["as_of"].is_null()
                     || [

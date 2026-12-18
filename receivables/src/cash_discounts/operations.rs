@@ -27,6 +27,9 @@ fn owner() -> bilibi_agent_api::Result<&'static Receivables> {
     OWNER.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
 
+fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input).map_err(|_| R::InvalidOption)
+}
 fn req_id(input: &Value, key: &str) -> Result<i64> {
     input[key]
         .as_i64()
@@ -51,7 +54,7 @@ impl ReadHandler for ReadTerms {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = req_id(input, "company_id").map_err(|e| failure(e, "lines"))?;
+            let company = company(scope, input).map_err(|e| failure(e, "lines"))?;
             service
                 .authorize_on(client, scope, company, VIEW)
                 .await
@@ -95,7 +98,7 @@ impl ReadHandler for ReadSettlements {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = req_id(input, "company_id").map_err(|e| failure(e, "lines"))?;
+            let company = company(scope, input).map_err(|e| failure(e, "lines"))?;
             service
                 .authorize_on(client, scope, company, VIEW)
                 .await
@@ -128,7 +131,7 @@ impl WriteTerm {
         input: &Value,
     ) -> Result<Value> {
         let service = owner().map_err(|_| Error::Internal)?;
-        let company = req_id(input, "company_id")?;
+        let company = company(scope, input)?;
         let term_id = self
             .0
             .then(|| req_id(input, "cash_discount_term_id"))
@@ -187,7 +190,7 @@ impl WriteHandler for WriteTerm {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner()?;
-            let company = req_id(input, "company_id").map_err(|e| failure(e, "lines"))?;
+            let company = company(scope, input).map_err(|e| failure(e, "lines"))?;
             let term_id = self
                 .0
                 .then(|| req_id(input, "cash_discount_term_id"))
@@ -215,7 +218,7 @@ impl WriteHandler for WriteTerm {
 fn list_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id"],
+        "required": [],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "after_code": {"type": "string", "maxLength": 50},
@@ -227,7 +230,7 @@ fn list_schema() -> Value {
 fn settlements_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id"],
+        "required": [],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "after_entry_number": {"type": "integer", "minimum": 0},
@@ -239,7 +242,7 @@ fn settlements_schema() -> Value {
 fn create_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "code", "name", "discount_days", "rate"],
+        "required": ["code", "name", "discount_days", "rate"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "code": {"type": "string", "maxLength": 50},
@@ -255,7 +258,7 @@ fn create_schema() -> Value {
 fn update_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "cash_discount_term_id"],
+        "required": ["cash_discount_term_id"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "cash_discount_term_id": {"type": "integer", "minimum": 1},

@@ -102,7 +102,7 @@ Every call authorizes the capability for the scope's actor and the target compan
 
 ## Agent operations
 
-H1 makes the facade-only writes reachable through the Platform's shared `/api/v1` and `/mcp` contracts. Discover and describe `finance.ledger.*` and read the `finance.ledger` guide before writing; analytical catalog work also reads the `finance.ledger.dimensions` guide, and Factory inventory accounting reads the `finance.ledger.inventory` guide. All inputs name `company_id`; tenant, actor and impersonator come from the sealed credential. Keys, titles and schemas use meta-terms; company-specific discovery wording belongs in `keywords` (none are hardcoded here).
+H1 makes the facade-only writes reachable through the Platform's shared `/api/v1` and `/mcp` contracts. Discover and describe `finance.ledger.*` and read the `finance.ledger` guide before writing; analytical catalog work also reads the `finance.ledger.dimensions` guide, and Factory inventory accounting reads the `finance.ledger.inventory` guide. Every input offers `company_id`; omitting it acts in the connection’s active work company, and an explicit id still wins. Tenant, actor and impersonator come from the sealed credential. Keys, titles and schemas use meta-terms; company-specific discovery wording belongs in `keywords` (none are hardcoded here).
 
 | Suffix under `finance.ledger.` | Contract |
 | --- | --- |

@@ -42,11 +42,9 @@ pub(super) fn owner() -> Result<&'static Reconciliation> {
         .ok_or_else(|| Error::Internal.into())
 }
 
-pub(super) fn company(input: &Value) -> Result<i64> {
-    input["company_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or(ReconciliationError::InvalidOption)
+pub(super) fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| ReconciliationError::InvalidOption)
 }
 
 pub(super) fn positive_id(input: &Value, field: &'static str) -> Result<i64> {
@@ -166,7 +164,7 @@ fn output() -> Value {
 fn company_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id"],
+        "required": [],
         "properties": { "company_id": { "type": "integer", "minimum": 1 } }
     })
 }
@@ -174,7 +172,7 @@ fn company_schema() -> Value {
 fn bank_account_get_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "bank_account_id"],
+        "required": ["bank_account_id"],
         "properties": {
             "company_id": { "type": "integer", "minimum": 1 },
             "bank_account_id": { "type": "integer", "minimum": 1 }
@@ -213,7 +211,7 @@ fn column_schema() -> Value {
 fn bank_account_create_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "name", "ledger_account_id"],
+        "required": ["name", "ledger_account_id"],
         "properties": {
             "company_id": { "type": "integer", "minimum": 1 },
             "name": { "type": "string", "maxLength": 200 },
@@ -232,7 +230,7 @@ fn bank_account_create_schema() -> Value {
 fn bank_account_update_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "bank_account_id"],
+        "required": ["bank_account_id"],
         "properties": {
             "company_id": { "type": "integer", "minimum": 1 },
             "bank_account_id": { "type": "integer", "minimum": 1 },
@@ -251,7 +249,7 @@ fn bank_account_update_schema() -> Value {
 fn unmatched_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "bank_account_id"],
+        "required": ["bank_account_id"],
         "properties": {
             "company_id": { "type": "integer", "minimum": 1 },
             "bank_account_id": { "type": "integer", "minimum": 1 },
@@ -263,7 +261,7 @@ fn unmatched_schema() -> Value {
 fn reconciliation_preview_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "bank_account_id", "end_date", "statement_balance"],
+        "required": ["bank_account_id", "end_date", "statement_balance"],
         "properties": {
             "company_id": { "type": "integer", "minimum": 1 },
             "bank_account_id": { "type": "integer", "minimum": 1 },
@@ -276,7 +274,7 @@ fn reconciliation_preview_schema() -> Value {
 fn reconciliation_get_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "reconciliation_id"],
+        "required": ["reconciliation_id"],
         "properties": {
             "company_id": { "type": "integer", "minimum": 1 },
             "reconciliation_id": { "type": "integer", "minimum": 1 }
@@ -287,7 +285,7 @@ fn reconciliation_get_schema() -> Value {
 fn statement_line_post_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "statement_line_id", "kind"],
+        "required": ["statement_line_id", "kind"],
         "properties": {
             "company_id": { "type": "integer", "minimum": 1 },
             "statement_line_id": { "type": "integer", "minimum": 1 },

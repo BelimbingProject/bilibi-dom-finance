@@ -20,9 +20,7 @@ fn boolean() -> Value {
 fn schema(required: &[&str], properties: Value) -> Value {
     let mut properties = properties.as_object().cloned().unwrap_or_default();
     properties.insert("company_id".into(), identifier());
-    let required: Vec<_> = std::iter::once("company_id")
-        .chain(required.iter().copied())
-        .collect();
+    let required = required.to_vec();
     json!({"type":"object","required":required,"properties":properties})
 }
 pub(crate) fn output() -> Value {
@@ -83,7 +81,7 @@ fn line_schema() -> Value {
             "type": "object",
             "required": ["account_id"],
             "properties": {
-                "account_id": identifier(),
+                "account_id": {"type":"integer","minimum":1,"description":"An active postable account. If none fits this line, propose finance.ledger.account.create (code, name, type, group) in its own review, then use its returned ID (no $ref); if the person cannot manage accounts, say who must add it."},
                 "debit": string(25),
                 "credit": string(25),
                 "transaction_currency_code": string(3),

@@ -43,14 +43,12 @@ pub(super) fn failure(e: FixedAssetsError) -> bilibi_agent_api::Error {
         )])),
     }
 }
-pub(super) fn company(input: &Value) -> Result<i64> {
-    input["company_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| invalid("company_id", "must identify the current company"))
+pub(super) fn company(scope: &Scope, input: &Value) -> Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+        .map_err(|_| invalid("company_id", "must identify the current company"))
 }
 fn target() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required":[],"properties":{"company_id":{"type":"integer","minimum":1}}})
 }
 fn context_schema() -> Value {
     let mut value = target();
@@ -62,7 +60,7 @@ fn context_schema() -> Value {
     value
 }
 fn base_schema() -> Value {
-    json!({"type":"object","required":["company_id","source_reference","currency_code","csv"],"properties":{"company_id":{"type":"integer","minimum":1},"source_reference":{"type":"string","maxLength":100},"currency_code":{"type":"string","maxLength":3},"csv":{"type":"string","maxLength":131072,"description":"UTF-8 CSV; obtain the base 9-column header from opening.context, followed by optional dimension:<code> columns (a cell holds a value code, or is blank). Import the complete opening register, at most 500 rows."},"override_reason":{"type":"string","maxLength":500}}})
+    json!({"type":"object","required":["source_reference","currency_code","csv"],"properties":{"company_id":{"type":"integer","minimum":1},"source_reference":{"type":"string","maxLength":100},"currency_code":{"type":"string","maxLength":3},"csv":{"type":"string","maxLength":131072,"description":"UTF-8 CSV; obtain the base 9-column header from opening.context, followed by optional dimension:<code> columns (a cell holds a value code, or is blank). Import the complete opening register, at most 500 rows."},"override_reason":{"type":"string","maxLength":500}}})
 }
 fn evidence_schema() -> Value {
     let history = json!({"type":"object","required":["kind","effective_date","reference","note"],"properties":{
@@ -168,7 +166,7 @@ impl ReadHandler for Context {
         Box::pin(async move {
             Ok(owner()
                 .map_err(failure)?
-                .opening_context(c, s, company(input).map_err(failure)?, input)
+                .opening_context(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?
                 .into())
@@ -189,12 +187,12 @@ impl WriteHandler for Import {
         Box::pin(async move {
             let resolved = owner()
                 .map_err(failure)?
-                .resolve_opening(c, s, company(input).map_err(failure)?, input)
+                .resolve_opening(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?;
             let prepared = owner()
                 .map_err(failure)?
-                .prepare_opening(c, s, company(input).map_err(failure)?, &resolved)
+                .prepare_opening(c, s, company(s, input).map_err(failure)?, &resolved)
                 .await
                 .map_err(failure)?;
             fence(c, &json!({"input":input,"review":prepared.review}), false).await?;
@@ -209,7 +207,7 @@ impl WriteHandler for Import {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let resolved = owner
                 .resolve_opening(tx.sql(), s, company, input)
                 .await
@@ -249,7 +247,7 @@ impl WriteHandler for Stage {
         Box::pin(async move {
             let prepared = owner()
                 .map_err(failure)?
-                .prepare_opening_stage(c, s, company(input).map_err(failure)?, input)
+                .prepare_opening_stage(c, s, company(s, input).map_err(failure)?, input)
                 .await
                 .map_err(failure)?;
             fence(c, &json!({"input":input,"review":prepared}), false).await?;
@@ -264,7 +262,7 @@ impl WriteHandler for Stage {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let owner = owner().map_err(failure)?;
-            let company = company(input).map_err(failure)?;
+            let company = company(s, input).map_err(failure)?;
             let prepared = owner
                 .prepare_opening_stage(tx.sql(), s, company, input)
                 .await

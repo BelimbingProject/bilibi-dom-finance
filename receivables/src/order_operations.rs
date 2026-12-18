@@ -28,6 +28,9 @@ fn id(input: &Value, key: &str) -> bilibi_agent_api::Result<i64> {
         .filter(|n| *n > 0)
         .ok_or(Error::Invalid.into())
 }
+fn company(scope: &Scope, input: &Value) -> bilibi_agent_api::Result<i64> {
+    bilibi_finance_ledger::company_input::target(scope, input)
+}
 fn opt_id(input: &Value, key: &str) -> bilibi_agent_api::Result<Option<i64>> {
     match input.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -39,15 +42,15 @@ fn opt_id(input: &Value, key: &str) -> bilibi_agent_api::Result<Option<i64>> {
     }
 }
 fn list_input() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1},"after":{"type":"integer","minimum":0},"page_size":{"type":"integer","minimum":1,"maximum":100}}})
+    json!({"type":"object","required": [],"properties":{"company_id":{"type":"integer","minimum":1},"after":{"type":"integer","minimum":0},"page_size":{"type":"integer","minimum":1,"maximum":100}}})
 }
 fn page_input() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1},"page":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required": [],"properties":{"company_id":{"type":"integer","minimum":1},"page":{"type":"integer","minimum":1}}})
 }
 fn order_invoice_input() -> Value {
     json!({
         "type":"object",
-        "required":["company_id"],
+        "required": [],
         "properties":{
             "company_id":{"type":"integer","minimum":1},
             "sales_order_id":{
@@ -69,7 +72,7 @@ fn order_invoice_input() -> Value {
 fn delivery_invoice_input() -> Value {
     json!({
         "type":"object",
-        "required":["company_id"],
+        "required": [],
         "properties":{
             "company_id":{"type":"integer","minimum":1},
             "sales_delivery_id":{
@@ -91,7 +94,7 @@ fn delivery_invoice_input() -> Value {
 fn return_credit_input() -> Value {
     json!({
         "type":"object",
-        "required":["company_id","sales_return_id"],
+        "required": ["sales_return_id"],
         "properties":{
             "company_id":{"type":"integer","minimum":1},
             "sales_return_id":{"type":"integer","minimum":1},
@@ -122,7 +125,7 @@ impl ReadHandler for Orders {
                 .sales_orders_on(
                     client,
                     scope,
-                    id(input, "company_id")?,
+                    company(scope, input)?,
                     input["after"].as_i64().unwrap_or(0),
                     input["page_size"].as_i64().unwrap_or(100),
                 )
@@ -149,7 +152,7 @@ impl ReadHandler for Deliveries {
                 .sales_deliveries_on(
                     client,
                     scope,
-                    id(input, "company_id")?,
+                    company(scope, input)?,
                     input["after"].as_i64().unwrap_or(0),
                     input["page_size"].as_i64().unwrap_or(100),
                 )
@@ -176,7 +179,7 @@ impl ReadHandler for DeliveryPage {
                 .sales_delivery_page(
                     client,
                     scope,
-                    id(input, "company_id")?,
+                    company(scope, input)?,
                     input["page"].as_i64().unwrap_or(1),
                 )
                 .await
@@ -211,7 +214,7 @@ impl WriteHandler for OrderInvoice {
                 .order_review(
                     client,
                     scope,
-                    id(input, "company_id")?,
+                    company(scope, input)?,
                     opt_id(input, "sales_order_id")?,
                     opt_id(input, "order_id")?,
                     input,
@@ -235,7 +238,7 @@ impl WriteHandler for OrderInvoice {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id")?;
+            let company = company(scope, input)?;
             let sales_order_id = opt_id(input, "sales_order_id")?;
             let order_id = opt_id(input, "order_id")?;
             let mut review = owner()?
@@ -289,7 +292,7 @@ impl WriteHandler for DeliveryInvoice {
                 .delivery_review(
                     client,
                     scope,
-                    id(input, "company_id")?,
+                    company(scope, input)?,
                     opt_id(input, "sales_delivery_id")?,
                     opt_id(input, "delivery_id")?,
                     input,
@@ -313,7 +316,7 @@ impl WriteHandler for DeliveryInvoice {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id")?;
+            let company = company(scope, input)?;
             let sales_delivery_id = opt_id(input, "sales_delivery_id")?;
             let delivery_id = opt_id(input, "delivery_id")?;
             let mut review = owner()?
@@ -365,7 +368,7 @@ impl ReadHandler for ReturnsList {
                 .sales_returns_on(
                     client,
                     scope,
-                    id(input, "company_id")?,
+                    company(scope, input)?,
                     input["after"].as_i64().unwrap_or(0),
                     input["page_size"].as_i64().unwrap_or(100),
                 )
@@ -392,7 +395,7 @@ impl ReadHandler for ReturnPage {
                 .sales_return_page(
                     client,
                     scope,
-                    id(input, "company_id")?,
+                    company(scope, input)?,
                     input["page"].as_i64().unwrap_or(1),
                 )
                 .await
@@ -427,7 +430,7 @@ impl WriteHandler for ReturnCredit {
                 .return_review(
                     client,
                     scope,
-                    id(input, "company_id")?,
+                    company(scope, input)?,
                     id(input, "sales_return_id")?,
                     input,
                 )
@@ -449,7 +452,7 @@ impl WriteHandler for ReturnCredit {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id")?;
+            let company = company(scope, input)?;
             let ret = id(input, "sales_return_id")?;
             let review = owner()?
                 .return_review(tx.sql(), scope, company, ret, input)
@@ -496,7 +499,7 @@ inventory::submit! {
                 Operation {
                     key: "finance.receivables.sales_order.invoice",
                     title: "Prepare an invoice from a sales order",
-                    summary: "Create a draft invoice from all lines of a confirmed sales order at the order price and currency, preserving the source order and quotation links. Refuses orders that already have deliveries (use finance.receivables.sales_delivery.invoice per delivery instead). Repeating returns the same invoice, even if discarded.",
+                    summary: "Create a draft invoice from all lines of a confirmed sales order at the order price and currency, preserving the source order and quotation links. Works before delivery, together with delivery in one plan, or when recorded deliveries have not been invoiced yet (settling those deliveries). Refuses only if a delivery already has an active invoice (use finance.receivables.sales_delivery.invoice per remaining delivery instead). Repeating returns the same invoice, even if discarded.",
                     keywords: &["prepare", "invoice", "draft", "sales", "order", "quote", "commerce"],
                     capability: MANAGE_DOCUMENTS,
                     input: order_invoice_input,

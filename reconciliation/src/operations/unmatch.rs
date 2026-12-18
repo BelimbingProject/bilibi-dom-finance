@@ -15,7 +15,7 @@ pub(super) struct ListStanding;
 pub(super) fn list_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "bank_account_id"],
+        "required": ["bank_account_id"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "bank_account_id": {"type": "integer", "minimum": 1},
@@ -37,7 +37,7 @@ impl ReadHandler for ListStanding {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(scope, input).map_err(failure)?;
             let bank_account_id = positive_id(input, "bank_account_id").map_err(failure)?;
             let page = PageOptions {
                 limit: input["limit"].as_i64(),
@@ -77,7 +77,7 @@ impl ReadHandler for ListStanding {
 pub(super) fn schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "match_id", "reason"],
+        "required": ["match_id", "reason"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
             "match_id": {"type": "integer", "minimum": 1},
@@ -143,7 +143,7 @@ impl WriteHandler for Unmatch {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let _owner = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(scope, input).map_err(failure)?;
             let match_id = positive_id(input, "match_id").map_err(failure)?;
             authorize_op(client, scope, company_id, MANAGE_MATCHES)
                 .await
@@ -170,7 +170,7 @@ impl WriteHandler for Unmatch {
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let service = owner().map_err(failure)?;
-            let company_id = company(input).map_err(failure)?;
+            let company_id = company(scope, input).map_err(failure)?;
             let match_id = positive_id(input, "match_id").map_err(failure)?;
             let reason = reason(input);
             authorize_op(tx.sql(), scope, company_id, MANAGE_MATCHES)

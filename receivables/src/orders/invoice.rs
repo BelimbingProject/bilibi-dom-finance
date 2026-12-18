@@ -207,30 +207,37 @@ impl Receivables {
             ));
         }
 
-        // Prevent double-invoicing: once deliveries are recorded for an order,
-        // invoice each delivery through finance.receivables.sales_delivery.invoice.
-        let deliveries = client
+        // Prevent double-invoicing: if any delivery for this order already has
+        // an active (non-discarded) invoice, invoice remaining deliveries per
+        // delivery through finance.receivables.sales_delivery.invoice.
+        let invoiced_deliveries = client
             .query(
-                "SELECT id, delivery_number FROM finance_receivables_sales_deliveries \
-                 WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 ORDER BY id",
+                "SELECT sd.id, sd.delivery_number, sd.document_id \
+                 FROM finance_receivables_sales_deliveries sd \
+                 JOIN finance_receivables_documents doc \
+                   ON doc.tenant_id=sd.tenant_id AND doc.company_id=sd.company_id AND doc.id=sd.document_id \
+                 WHERE sd.tenant_id=$1 AND sd.company_id=$2 AND sd.order_id=$3 \
+                   AND doc.status <> 'discarded' \
+                 ORDER BY sd.id",
                 &[&tenant, &company, &commerce_order_id],
             )
             .await?;
-        if !deliveries.is_empty() {
-            let refs: Vec<String> = deliveries
+        if !invoiced_deliveries.is_empty() {
+            let refs: Vec<String> = invoiced_deliveries
                 .iter()
                 .map(|r| {
                     format!(
-                        "{} (sales_delivery_id {})",
+                        "{} (sales_delivery_id {}, document {})",
                         r.get::<_, String>(1),
-                        r.get::<_, i64>(0)
+                        r.get::<_, i64>(0),
+                        r.get::<_, i64>(2),
                     )
                 })
                 .collect();
             return Err(invalid(
                 field,
                 format!(
-                    "sales order {order_number} already has recorded deliveries ({}); prepare invoices per delivery with finance.receivables.sales_delivery.invoice",
+                    "sales order {order_number} already has invoiced deliveries ({}); prepare invoices for remaining deliveries with finance.receivables.sales_delivery.invoice",
                     refs.join(", ")
                 ),
             ));
@@ -490,6 +497,7 @@ impl Receivables {
             .await?;
         let tenant = scope.tenant();
         let document_id = draft.id;
+        let commerce_order_id = old["order_id"].as_i64().ok_or(Error::Internal)?;
         tx.mutate(move |sql| {
             Box::pin(async move {
                 let mut after = old.clone();
@@ -497,6 +505,32 @@ impl Receivables {
                 after["waiting_reason"] = json!("");
                 let mut changes = Vec::new();
                 store::save(sql, ORDERS, tenant, company, Some(old), after, &mut changes).await?;
+                let waiting_deliveries = sql
+                    .query(
+                        "SELECT to_jsonb(d) FROM finance_receivables_sales_deliveries d \
+                         WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.order_id=$3 \
+                           AND d.document_id IS NULL \
+                           AND d.waiting_reason <> '' \
+                           AND d.waiting_reason <> 'Waiting for all delivery lines.' \
+                         ORDER BY d.id",
+                        &[&tenant, &company, &commerce_order_id],
+                    )
+                    .await?;
+                for r in waiting_deliveries {
+                    let d_old: Value = r.get(0);
+                    let mut d_after = d_old.clone();
+                    d_after["waiting_reason"] = json!("");
+                    store::save(
+                        sql,
+                        crate::deliveries::DELIVERIES,
+                        tenant,
+                        company,
+                        Some(d_old),
+                        d_after,
+                        &mut changes,
+                    )
+                    .await?;
+                }
                 Ok(((), changes))
             })
         })
@@ -505,8 +539,9 @@ impl Receivables {
     }
 
     /// Creates at most one draft invoice per confirmed Commerce sales order
-    /// when no deliveries have been recorded for it. Refusals roll back
-    /// customer creation, relationship, and draft together.
+    /// when no delivery for it already has an active invoice, settling any
+    /// uninvoiced deliveries for the order. Refusals roll back customer
+    /// creation, relationship, and draft together.
     pub async fn invoice_sales_order(
         &self,
         db: &mut Db,

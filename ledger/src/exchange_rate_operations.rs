@@ -154,7 +154,7 @@ impl Write {
         scope: &Scope,
         input: &Value,
     ) -> Result<Value> {
-        let company = id(input, "company_id")?;
+        let company = crate::company_input::ledger_target(scope, input)?;
         authorize_on(client, scope, company, MANAGE_EXCHANGE_RATES).await?;
         let row = client
             .query_opt(
@@ -313,7 +313,7 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id").map_err(invalid)?;
+            let company = crate::company_input::ledger_target(scope, input).map_err(invalid)?;
             join(tx, scope, company, MANAGE_EXCHANGE_RATES)
                 .await
                 .map_err(invalid)?;
@@ -392,7 +392,7 @@ impl ReadHandler for Read {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company = id(input, "company_id").map_err(invalid)?;
+            let company = crate::company_input::ledger_target(scope, input).map_err(invalid)?;
             authorize_on(client, scope, company, VIEW)
                 .await
                 .map_err(invalid)?;
@@ -500,9 +500,7 @@ fn boolean() -> Value {
 fn schema(required: &[&str], properties: Value) -> Value {
     let mut properties = properties.as_object().cloned().unwrap_or_default();
     properties.insert("company_id".into(), identifier());
-    let required: Vec<_> = std::iter::once("company_id")
-        .chain(required.iter().copied())
-        .collect();
+    let required = required.to_vec();
     json!({"type": "object", "required": required, "properties": properties})
 }
 fn output() -> Value {
@@ -706,6 +704,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/ledger.exchange_rat
         summary: "Configurable rate types, immutable dated rates, Core Currency checks and append-only superseding.",
         keywords: &["currency", "fx", "exchange rate"],
         capability: VIEW,
-        body: "Use an explicit company_id on every operation. Read finance.ledger.exchange_rate.type.list and finance.ledger.book.currencies first. Configure company rate types (such as spot or closing) with exchange_rate.type.create and update label, description or active state with exchange_rate.type.update; codes are permanent and never deleted. Record dated rates as positive exact decimal strings (up to 12 decimal places) with exchange_rate.record; both currencies are checked against Core Currency and marked used. Never overwrite a rate: correct a current rate with exchange_rate.supersede and a required audit reason so the prior row stays in history. Read exchange_rate.list (optionally include_superseded=true), exchange_rate.get for one slot's full revision chain, and exchange_rate.lookup for the effective rate on or before as_of_date (same currency returns exact 1; pass through_rate_id to reproduce an earlier lookup).",
+        body: "company_id is optional: omit it to act in your active work company, or pass one you can work in. Read finance.ledger.exchange_rate.type.list and finance.ledger.book.currencies first. Configure company rate types (such as spot or closing) with exchange_rate.type.create and update label, description or active state with exchange_rate.type.update; codes are permanent and never deleted. Record dated rates as positive exact decimal strings (up to 12 decimal places) with exchange_rate.record; both currencies are checked against Core Currency and marked used. Never overwrite a rate: correct a current rate with exchange_rate.supersede and a required audit reason so the prior row stays in history. Read exchange_rate.list (optionally include_superseded=true), exchange_rate.get for one slot's full revision chain, and exchange_rate.lookup for the effective rate on or before as_of_date (same currency returns exact 1; pass through_rate_id to reproduce an earlier lookup).",
     }],
 }) }

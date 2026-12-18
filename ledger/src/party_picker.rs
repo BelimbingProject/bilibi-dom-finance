@@ -9,8 +9,7 @@ use bilibi_database::{Error, Result};
 use bilibi_records::{Hit, Reference, Resolved};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    error_sentence, Button, ErrorSummary, Field, Html, InputKind, SearchMultiOption,
-    SearchMultiSelect, StatusKind,
+    error_sentence, Button, Choice, ErrorSummary, Field, Html, InputKind, MultiSelect, StatusKind,
 };
 use serde_json::{json, Value};
 use std::{
@@ -577,7 +576,7 @@ impl MultiPartyChooser {
         let selected = self
             .rows
             .iter()
-            .map(|r| SearchMultiOption::new(&r.id, &r.name).detail(&r.code))
+            .map(|r| Choice::new(&r.name, &r.id).detail(&r.code))
             .collect();
         let results = self
             .chooser
@@ -585,7 +584,7 @@ impl MultiPartyChooser {
             .iter()
             .map(|h| {
                 let id = format!("{}:{}", h.kind, h.id);
-                let option = SearchMultiOption::new(&id, &h.label).detail(format!(
+                let option = Choice::new(&h.label, &id).detail(format!(
                     "{} · {}",
                     if h.kind == "person" {
                         "Person"
@@ -605,14 +604,12 @@ impl MultiPartyChooser {
             })
             .collect();
         let mut body = render(
-            SearchMultiSelect::new(
+            MultiSelect::new(
                 format!("{}-company-search", self.chooser.prefix),
                 format!("{}[parties]", self.chooser.form),
-                "Companies and people",
-                "search_companies",
-                "pick_companies",
-                "remove_company",
             )
+            .label("Companies and people")
+            .server_search("search_companies", "pick_companies", "remove_company")
             .query(&self.chooser.query)
             .selected(selected)
             .results(results)
