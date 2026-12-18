@@ -268,6 +268,11 @@ impl Receivables {
             v::integer(&mut data, "credited_document_id", true)?;
         }
         if id.is_none() {
+            if data["kind"] != "invoice"
+                && (data["source_kind"].as_str().is_some() || !data["source_id"].is_null())
+            {
+                return Err(invalid("source_kind", "is invalid"));
+            }
             match data["source_kind"].as_str() {
                 None => {
                     if data["source_id"].as_i64().is_some() {
@@ -278,8 +283,11 @@ impl Receivables {
                 }
                 Some("commerce/quotation" | "commerce/sales_order") => {
                     v::integer(&mut data, "source_id", true)?;
-                    let source_kind = data["source_kind"].as_str().unwrap_or("").to_owned();
                     let source_id = data["source_id"].as_i64();
+                    if source_id.is_none_or(|id| id <= 0) {
+                        return Err(invalid("source_id", "is invalid"));
+                    }
+                    let source_kind = data["source_kind"].as_str().unwrap_or("").to_owned();
                     let existing = client
                         .query_opt(
                             "SELECT id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND source_kind=$3 AND source_id=$4 AND status <> 'discarded'",
@@ -706,6 +714,39 @@ impl Receivables {
         id: Option<i64>,
         attrs: &Value,
     ) -> Result<Document> {
+        let mut attrs = attrs.clone();
+        if id.is_none() && attrs.get("customer_id").and_then(Value::as_i64).is_none() {
+            if let (Some(kind), Some(record_id)) = (
+                attrs.get("customer_record_kind").and_then(Value::as_str),
+                attrs.get("customer_record_id").and_then(Value::as_i64),
+            ) {
+                if !matches!(kind, "company" | "person") {
+                    return Err(invalid("customer_record_kind", "is invalid"));
+                }
+                let existing = tx
+                    .sql()
+                    .query_opt(
+                        "SELECT id FROM finance_receivables_customers WHERE tenant_id=$1 AND company_id=$2 AND record_kind=$3 AND record_id=$4",
+                        &[&scope.tenant(), &company, &kind, &record_id.to_string()],
+                    )
+                    .await
+                    .map_err(Error::from)?;
+                let customer_id = if let Some(row) = existing {
+                    row.get(0)
+                } else {
+                    self.save_customer_on(
+                        tx,
+                        scope,
+                        company,
+                        None,
+                        &json!({"record_kind": kind, "record_id": record_id}),
+                    )
+                    .await?
+                    .id
+                };
+                attrs["customer_id"] = json!(customer_id);
+            }
+        }
         let Prepared {
             before: old,
             after: data,
@@ -713,7 +754,7 @@ impl Receivables {
             tax_updates,
             ..
         } = self
-            .prepare_draft(tx.sql(), scope, company, id, attrs)
+            .prepare_draft(tx.sql(), scope, company, id, &attrs)
             .await?;
         let currency_code = data["currency_code"].as_str().unwrap_or("").to_owned();
         let book_currency = data["functional_currency_code"]
@@ -797,7 +838,8 @@ fn map_tax(lines: &Value, codes: &[Value]) -> Result<Value> {
                 .map(str::trim)
                 .filter(|code| !code.is_empty());
             let wanted = match line.get("tax_rate") {
-                None => None,
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) if text.trim().is_empty() => None,
                 Some(value) => {
                     Some(stored_rate(value).ok_or_else(|| invalid("tax_rate", "is invalid"))?)
                 }

@@ -616,16 +616,6 @@ impl MultiPartyChooser {
             .create("Create company or person", "new_company")
             .wrap_chips(),
         )?;
-        if self.chooser.hits.is_empty() && !self.is_new() {
-            body.push(&render(bilibi_ui::Button {
-                id: &format!("{}-create-party", self.chooser.prefix),
-                button_type: "button",
-                event: "new_company",
-                class: "mt-2",
-                body: Html::text("Create company or person"),
-                ..bilibi_ui::Button::default()
-            })?);
-        }
         for row in &self.rows {
             if !row.errors.is_empty() {
                 body.push(&render(bilibi_ui::Alert {

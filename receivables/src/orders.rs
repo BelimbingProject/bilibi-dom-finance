@@ -72,27 +72,6 @@ const DELIVERY_INVOICED_SQL: &str = "SELECT EXISTS(\
       AND d.order_id = $3 AND doc.status <> 'discarded'\
 )";
 
-const ACTIVE_INVOICE_SQL: &str = "SELECT id FROM (\
-    SELECT doc.id FROM finance_receivables_documents doc \
-    WHERE doc.tenant_id = $1 AND doc.company_id = $2 \
-      AND doc.source_kind = 'commerce/sales_order' AND doc.source_id = $3 \
-      AND doc.status <> 'discarded' \
-    UNION \
-    SELECT doc.id FROM finance_receivables_sales_orders o \
-    JOIN finance_receivables_documents doc \
-      ON doc.tenant_id = o.tenant_id AND doc.company_id = o.company_id \
-     AND doc.id = o.document_id \
-    WHERE o.tenant_id = $1 AND o.company_id = $2 AND o.order_id = $3 \
-      AND doc.status <> 'discarded' \
-    UNION \
-    SELECT doc.id FROM finance_receivables_sales_deliveries d \
-    JOIN finance_receivables_documents doc \
-      ON doc.tenant_id = d.tenant_id AND doc.company_id = d.company_id \
-     AND doc.id = d.document_id \
-    WHERE d.tenant_id = $1 AND d.company_id = $2 AND d.order_id = $3 \
-      AND doc.status <> 'discarded'\
-) taken ORDER BY id LIMIT 1";
-
 /// True when `order_id` has a directly linked sales-order invoice whose
 /// document is not `discarded`.
 pub(crate) async fn order_invoiced_actively(
@@ -167,9 +146,9 @@ pub(crate) async fn order_delivery_invoiced_on(
     Ok(found)
 }
 
-/// The invoice a Commerce redelivery should announce: the active source draft,
-/// the order's direct invoice, or a delivery invoice. Discarded documents are
-/// not announced.
+/// The invoice a Commerce redelivery should announce: the active source draft
+/// or the order's direct invoice. A delivery invoice is not the order's
+/// invoice. Discarded documents are not announced.
 pub(crate) async fn active_order_invoice_id(
     client: &(impl tokio_postgres::GenericClient + Sync),
     tenant: i64,
@@ -177,7 +156,7 @@ pub(crate) async fn active_order_invoice_id(
     order_id: i64,
 ) -> bilibi_database::Result<Option<i64>> {
     Ok(client
-        .query_opt(ACTIVE_INVOICE_SQL, &[&tenant, &company, &order_id])
+        .query_opt(DIRECT_INVOICE_SQL, &[&tenant, &company, &order_id])
         .await?
         .map(|row| row.get(0)))
 }

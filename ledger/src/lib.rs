@@ -2619,8 +2619,9 @@ impl Ledger {
     // Separation of duties
 
     /// The company's separation of duties (`finance.ledger.view`): the
-    /// setting and its latest change. A company that never changed it lets
-    /// the preparer approve their own records.
+    /// setting and its latest change. No recorded change means someone else
+    /// must approve. Opening a book records that the preparer may approve
+    /// their own Finance records.
     pub async fn get_duty_separation(
         &self,
         db: &Db,

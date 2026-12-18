@@ -57,7 +57,6 @@ pub(super) struct Book {
     currency: String,
     units: String,
     approver: String,
-    approval_reason: String,
     refusal: Refusal,
     notice: String,
     options: Options,
@@ -96,7 +95,6 @@ impl Book {
             currency: String::new(),
             units: "2".into(),
             approver: "one_person".into(),
-            approval_reason: String::new(),
             refusal: Refusal::default(),
             notice: String::new(),
             options: Options::default(),
@@ -539,9 +537,6 @@ impl LiveState<Scope, Error> for Book {
                             .get("approver")
                             .cloned()
                             .unwrap_or_else(|| "one_person".into());
-                        if let Some(reason) = fields.get("approval_reason") {
-                            self.approval_reason = reason.clone();
-                        }
                         self.refusal = Refusal::default();
                         self.notice.clear();
                     }
@@ -557,7 +552,7 @@ impl LiveState<Scope, Error> for Book {
                                 r.credential,
                                 "review_open",
                                 "finance.ledger.book.open",
-                                json!({"currency_code": self.currency.trim().to_uppercase(), "minor_units": units,"separation_required":self.approver != "one_person","approval_reason": self.approval_reason}),
+                                json!({"currency_code": self.currency.trim().to_uppercase(), "minor_units": units,"separation_required":self.approver != "one_person"}),
                             )
                             .await?
                         {

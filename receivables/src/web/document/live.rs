@@ -1,5 +1,4 @@
 //! LiveState implementation for an invoice or credit note page.
-use super::super::issue::{Asked, Issue};
 use super::Document;
 use bilibi_database::Error;
 use bilibi_finance_ledger::RecordActions;
@@ -14,7 +13,6 @@ use std::collections::HashMap;
 impl LiveState<Scope, Error> for Document {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            let shown = matches!(r.input, LiveInput::Refresh | LiveInput::Params(_));
             match r.input {
                 LiveInput::Event(v) => {
                     self.event(r.db, r.scope, r.credential, v).await?;
@@ -27,27 +25,11 @@ impl LiveState<Scope, Error> for Document {
                 LiveInput::Refresh => {}
             }
             self.load(r.db, r.scope).await?;
-            let taxable = self.record.as_ref().is_some_and(|d| {
-                d.tax_total.is_positive()
-                    || d.tax_lines
-                        .iter()
-                        .any(|line| line.tax_rate.is_sign_positive() && !line.tax_rate.is_zero())
-            });
-            if shown && taxable && self.can_issue && self.draft() && self.issuing.is_none() {
-                match Issue::ask(
-                    r.db,
-                    &self.pages,
-                    r.scope,
-                    r.credential,
-                    "ask_issue",
-                    self.id,
-                )
-                .await
-                {
-                    Ok(Asked::Refused(message)) => self.issue_block = Some(message),
-                    Ok(Asked::Ready(_)) => self.issue_block = None,
-                    Err(_) => {}
-                }
+            // The issue review takes the company row. A page load does not run it.
+            // The alert is set when the person chooses Issue, and dropped once the
+            // draft is no longer one that can be issued.
+            if !(self.can_issue && self.draft()) {
+                self.issue_block = None;
             }
             if let Some(action) = self.requested.take() {
                 self.open(r.db, r.scope, &action).await?;

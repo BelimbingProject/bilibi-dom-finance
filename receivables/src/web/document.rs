@@ -653,7 +653,10 @@ impl Document {
                     match Issue::ask(db, &self.pages, scope, credential, "ask_issue", self.id)
                         .await?
                     {
-                        Asked::Ready(issuing) => self.issuing = Some(issuing),
+                        Asked::Ready(issuing) => {
+                            self.issue_block = None;
+                            self.issuing = Some(issuing);
+                        }
                         Asked::Refused(message) => self.issue_block = Some(message),
                     }
                 } else {
@@ -705,6 +708,7 @@ impl Document {
                             self.redirect = Some(format!("{INVOICES}/{}", self.id));
                             self.flash.set(StatusKind::Success, issue::issued(&record));
                         } else {
+                            self.issue_block = None;
                             self.flash.set(StatusKind::Success, "Draft discarded.");
                         }
                     }
@@ -778,6 +782,7 @@ impl Document {
                     {
                         Written::Done(_) => {
                             self.editing = None;
+                            self.issue_block = None;
                             self.flash.set(StatusKind::Success, "Lines saved.");
                         }
                         Written::Invalid(fields) => editing.errors = Errors(fields),

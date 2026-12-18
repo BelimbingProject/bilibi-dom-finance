@@ -479,6 +479,8 @@ impl Reports {
                     },
                     if ready {
                         String::new()
+                    } else if any {
+                        "Invoices, credit notes and receipts each need one.".to_owned()
                     } else {
                         "No numbering series yet. Invoices, credit notes and receipts each need one."
                             .to_owned()

@@ -5,8 +5,8 @@
 //! event a mounted publisher does not declare, and Commerce does not declare
 //! it until https://github.com/BelimbingProject/bilibi-dom-commerce/pull/28.
 use crate::{
-    documents, orders::PRINCIPAL, Document, ReceivableError as R, Receivables, Result,
-    MANAGE_DOCUMENTS, MODULE,
+    orders::PRINCIPAL, Document, ReceivableError as R, Receivables, Result, MANAGE_DOCUMENTS,
+    MODULE,
 };
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_events::{EventType, NewEvent, EVENTS};
@@ -187,7 +187,6 @@ impl CommerceInvoice {
         .await;
         match created {
             Ok(()) => Ok(()),
-            Err(R::CompanyArchived | R::CompanyNotFound) => Ok(()),
             Err(R::Invalid(fields))
                 if fields
                     .iter()
@@ -226,9 +225,8 @@ impl CommerceInvoice {
                         .map(|row| row.get(0))
                 }
                 .ok_or(R::InvalidOption)?;
-                let document = documents::read(tx.sql(), scope.tenant(), company, id).await?;
                 owner
-                    .publish_invoice_draft(&mut tx, company, &document)
+                    .publish_source_invoice(&mut tx, company, kind, source_id, id)
                     .await?;
                 tx.commit().await.map_err(R::from)
             }
@@ -303,14 +301,27 @@ impl Receivables {
         else {
             return Ok(());
         };
+        self.publish_source_invoice(tx, company, kind, source_id, document.id)
+            .await
+    }
+
+    /// Announces `document_id` for a Commerce source. The source identity comes
+    /// from the request when the invoice was recorded without `source_kind`,
+    /// as a direct order invoice is. The document id is part of the key.
+    /// Republishing this same draft repeats the key and the payload, so the
+    /// event store keeps the one event. A discarded source drafted again is a
+    /// new document and a new event.
+    pub(crate) async fn publish_source_invoice(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        company: i64,
+        kind: &str,
+        source_id: i64,
+        document_id: i64,
+    ) -> Result<()> {
         let subject = format!("source:{kind}:{source_id}");
-        // The document id is part of the key. Republishing this same draft
-        // repeats the key and the payload, so the event store keeps the one
-        // event. A discarded source drafted again is a new document and a new
-        // event; the discarded document's payload must not collide with it.
         let key = format!(
-            "company:{company}:source:{kind}:{source_id}:document:{}:invoice_draft",
-            document.id
+            "company:{company}:source:{kind}:{source_id}:document:{document_id}:invoice_draft"
         );
         self.events
             .record(
@@ -323,7 +334,7 @@ impl Receivables {
                         "company_id": company,
                         "source_kind": kind,
                         "source_id": source_id,
-                        "document_id": document.id,
+                        "document_id": document_id,
                     }),
                 },
             )
