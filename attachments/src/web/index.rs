@@ -631,6 +631,7 @@ impl Page<Scope, Error> for Pages {
 impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             let reload = match request.input {
                 LiveInput::Refresh => true,
                 LiveInput::Params(values) => {
@@ -640,8 +641,30 @@ impl LiveState<Scope, Error> for Index {
                     true
                 }
                 LiveInput::Event(value) => {
-                    self.event(request.db, request.scope, request.credential, value)
-                        .await?
+                    let event = value.get("type").and_then(serde_json::Value::as_str);
+                    if matches!(event, Some("clear-flash" | "open_retention")) {
+                        self.event(request.db, request.scope, request.credential, value)
+                            .await?
+                    } else {
+                        let shown = self.flash.take();
+                        let prev_alert = self.dialog_alert.take();
+                        let done = self
+                            .event(request.db, request.scope, request.credential, value)
+                            .await;
+                        notice = self.flash.clone().or_else(|| {
+                            self.dialog_alert
+                                .clone()
+                                .map(|text| (StatusKind::Error, text))
+                        });
+                        self.flash = self.flash.clone().or(shown);
+                        if event != Some("close_retention")
+                            && self.lengthening
+                            && self.dialog_alert.is_none()
+                        {
+                            self.dialog_alert = prev_alert;
+                        }
+                        done?
+                    }
                 }
             };
             if reload || self.shown.is_empty() {
@@ -651,6 +674,7 @@ impl LiveState<Scope, Error> for Index {
             Ok(LiveBody {
                 html,
                 query: self.list.to_params(),
+                notice,
                 ..LiveBody::default()
             })
         })

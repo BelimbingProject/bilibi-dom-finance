@@ -41,7 +41,7 @@ use bilibi_module_registry::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
+    page::{LiveBody, LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
     Alert, EmptyState, FlashGroup, FlashMap, Html, StatusKind, NO_FLASH,
 };
 use jiff::{civil::Date, Timestamp};
@@ -965,28 +965,47 @@ impl Failure {
 /// The page-wide message (one at a time) that every page here shows in the
 /// corner, dismissed by the shared `clear-flash` event.
 #[derive(Default)]
-pub(crate) struct Flash(Option<(StatusKind, String)>);
+pub(crate) struct Flash {
+    shown: Option<(StatusKind, String)>,
+    notice: Option<(StatusKind, String)>,
+}
 impl Flash {
     pub(crate) fn success(&mut self, text: impl Into<String>) {
-        self.0 = Some((StatusKind::Success, text.into()));
+        let text = text.into();
+        self.notice = Some((StatusKind::Success, text.clone()));
+        self.shown = Some((StatusKind::Success, text));
     }
     pub(crate) fn error(&mut self, text: impl Into<String>) {
-        self.0 = Some((StatusKind::Error, text.into()));
+        let text = text.into();
+        self.notice = Some((StatusKind::Error, text.clone()));
+        self.shown = Some((StatusKind::Error, text));
+    }
+    pub(crate) fn take_redirect(&mut self) -> Option<(StatusKind, String)> {
+        self.notice = None;
+        self.shown.take()
+    }
+    pub(crate) fn finish(&mut self, mut body: LiveBody) -> LiveBody {
+        if body.notice.is_none() && body.redirect.is_none() {
+            body.notice = self.notice.take();
+        } else {
+            self.notice = None;
+        }
+        body
     }
     /// The browser dismissed one kind; an older success must not clear a
     /// newer refusal.
     pub(crate) fn dismiss(&mut self, payload: &Value) {
         if self
-            .0
+            .shown
             .as_ref()
             .is_some_and(|(kind, _)| payload["key"].as_str() == Some(kind.name()))
         {
-            self.0 = None;
+            self.shown = None;
         }
     }
     pub(crate) fn map(&self) -> FlashMap<'_> {
         let mut flash = NO_FLASH;
-        if let Some((kind, text)) = &self.0 {
+        if let Some((kind, text)) = &self.shown {
             match kind {
                 StatusKind::Success => flash.success = text,
                 StatusKind::Error => flash.error = text,

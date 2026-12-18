@@ -923,6 +923,7 @@ impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             self.period(r.db, r.scope).await?;
+            let mut notice = None;
             match r.input {
                 LiveInput::Refresh => self.purchases = None,
                 LiveInput::Params(query) => {
@@ -959,6 +960,7 @@ impl LiveState<Scope, Error> for Index {
                             self.opening = None;
                             self.purchases = None;
                             self.flash = Some((StatusKind::Success, "The opening register was reconciled. Open an asset below to read its source evidence.".into()));
+                            notice = self.flash.clone();
                             self.list.search.clear();
                             self.list.apply_filters(&HashMap::from([
                                 ("source".into(), "opening".into()),
@@ -969,7 +971,14 @@ impl LiveState<Scope, Error> for Index {
                             self.period(r.db, r.scope).await?;
                         }
                     }
-                    _ => self.event(r.db, r.scope, r.credential, v).await?,
+                    "clear-flash" => self.event(r.db, r.scope, r.credential, v).await?,
+                    _ => {
+                        let shown = self.flash.take();
+                        let done = self.event(r.db, r.scope, r.credential, v).await;
+                        notice = self.flash.clone();
+                        self.flash = notice.clone().or(shown);
+                        done?;
+                    }
                 },
             }
             self.open_from_query(r.db, r.scope).await?;
@@ -977,6 +986,7 @@ impl LiveState<Scope, Error> for Index {
             Ok(LiveBody {
                 html,
                 query: self.canonical(),
+                notice,
                 ..Default::default()
             })
         })

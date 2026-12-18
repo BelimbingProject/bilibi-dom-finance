@@ -638,15 +638,26 @@ impl LiveState<Scope, Error> for Returns {
                         }
                     };
                     self.dialog_error = None;
-                    self.prepare(
-                        r.db,
-                        r.scope,
-                        r.credential,
-                        &tax_type,
-                        &period_start,
-                        from_dialog,
-                    )
-                    .await
+                    let shown = self.flash.take();
+                    let mut body = self
+                        .prepare(
+                            r.db,
+                            r.scope,
+                            r.credential,
+                            &tax_type,
+                            &period_start,
+                            from_dialog,
+                        )
+                        .await?;
+                    if body.redirect.is_none() {
+                        body.notice = self.flash.clone().or_else(|| {
+                            self.dialog_error
+                                .clone()
+                                .map(|text| (StatusKind::Error, text))
+                        });
+                    }
+                    self.flash = self.flash.clone().or(shown);
+                    Ok(body)
                 }
                 _ => Err(Error::Invalid),
             }

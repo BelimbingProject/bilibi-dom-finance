@@ -451,6 +451,7 @@ impl LiveState<Scope, Error> for Index {
         Box::pin(async move {
             let mut opened = None;
             let mut back = None;
+            let mut notice = None;
             let reload = match request.input {
                 LiveInput::Refresh => true,
                 LiveInput::Params(values) => {
@@ -530,6 +531,7 @@ impl LiveState<Scope, Error> for Index {
                                     ));
                                 }
                             }
+                            notice = self.flash.clone();
                             true
                         }
                         Some("new_einvoice") => {
@@ -557,7 +559,12 @@ impl LiveState<Scope, Error> for Index {
                                 )
                                 .await?
                             {
-                                Outcome::Stay => false,
+                                Outcome::Stay => {
+                                    if value["type"] == EVENT {
+                                        notice = dialog.error_notice();
+                                    }
+                                    false
+                                }
                                 Outcome::Close => {
                                     self.new = None;
                                     false
@@ -619,6 +626,7 @@ impl LiveState<Scope, Error> for Index {
             Ok(LiveBody {
                 html: self.body(request.db, request.scope).await?,
                 query: self.list.to_params(),
+                notice,
                 ..Default::default()
             })
         })

@@ -558,8 +558,19 @@ struct Recorded {
 impl LiveState<Scope, Error> for Detail {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             match r.input {
-                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => {
+                    if v["type"] == "clear-flash" {
+                        self.event(r.db, r.scope, r.credential, v).await?;
+                    } else {
+                        let shown = self.flash.take();
+                        let done = self.event(r.db, r.scope, r.credential, v).await;
+                        notice = self.flash.clone();
+                        self.flash = notice.clone().or(shown);
+                        done?;
+                    }
+                }
                 LiveInput::Params(p) => {
                     if let Some(id) = p.get("id") {
                         let id = params::positive_integer(Some(id))
@@ -585,6 +596,7 @@ impl LiveState<Scope, Error> for Detail {
             Ok(LiveBody {
                 html,
                 query,
+                notice,
                 ..Default::default()
             })
         })

@@ -1277,6 +1277,7 @@ impl LiveState<Scope, Error> for Return {
 
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             let reload = match r.input {
                 LiveInput::Params(_) => true,
                 // A posting notice, or the mount's first read. An open return
@@ -1291,7 +1292,29 @@ impl LiveState<Scope, Error> for Return {
                             .as_ref()
                             .is_some_and(|r| r.tax_return.status != ReturnStatus::Discarded)
                 }
-                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => {
+                    let event = v["type"].as_str();
+                    if matches!(event, Some("clear-flash" | "new_adjustment")) {
+                        self.event(r.db, r.scope, r.credential, v).await?
+                    } else {
+                        let shown = self.flash.take();
+                        let prev_alert = self.adjustment_alert.take();
+                        let done = self.event(r.db, r.scope, r.credential, v).await;
+                        notice = self.flash.clone().or_else(|| {
+                            self.adjustment_alert
+                                .clone()
+                                .map(|text| (StatusKind::Error, text))
+                        });
+                        self.flash = self.flash.clone().or(shown);
+                        if event != Some("close_adjustment")
+                            && self.adding
+                            && self.adjustment_alert.is_none()
+                        {
+                            self.adjustment_alert = prev_alert;
+                        }
+                        done?
+                    }
+                }
             };
             if let Some((path, message)) = self.redirect.take() {
                 return Ok(LiveBody {
@@ -1305,6 +1328,7 @@ impl LiveState<Scope, Error> for Return {
             }
             Ok(LiveBody {
                 html: self.body(r.db, r.scope).await?,
+                notice,
                 ..LiveBody::default()
             })
         })

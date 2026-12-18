@@ -775,6 +775,7 @@ impl LiveState<Scope, Error> for State {
                 self.reset_company(company);
                 return self.view(r.db, r.scope).await;
             }
+            let mut notice = None;
             if let LiveInput::Event(v) = r.input {
                 let event = v["type"].as_str().ok_or(Error::Invalid)?;
                 match event {
@@ -875,7 +876,10 @@ impl LiveState<Scope, Error> for State {
                                     self.path.clear();
                                     self.offset = 0;
                                 }
-                                Err(error) => self.message = error,
+                                Err(error) => {
+                                    self.message = error;
+                                    notice = Some((StatusKind::Error, self.message.clone()));
+                                }
                             }
                         } else {
                             let mut input = json!(self.values);
@@ -927,9 +931,13 @@ impl LiveState<Scope, Error> for State {
                                         self.errors = serde_json::from_value(fields.clone())
                                             .unwrap_or_default();
                                         self.message=self.errors.get("base").map(|v|v.join(" ")).unwrap_or_else(||"The report could not be reviewed. Check the highlighted fields and your permissions.".into());
+                                        notice = Some((StatusKind::Error, self.message.clone()));
                                     }
                                 }
-                                Err(e) => self.message = e.to_string(),
+                                Err(e) => {
+                                    self.message = e.to_string();
+                                    notice = Some((StatusKind::Error, self.message.clone()));
+                                }
                             }
                         }
                     }
@@ -957,7 +965,10 @@ impl LiveState<Scope, Error> for State {
                                     self.document = Value::Null;
                                     self.path.clear();
                                 }
-                                Err(e) => self.message = e.to_string(),
+                                Err(e) => {
+                                    self.message = e.to_string();
+                                    notice = Some((StatusKind::Error, self.message.clone()));
+                                }
                             }
                         }
                     }
@@ -965,7 +976,9 @@ impl LiveState<Scope, Error> for State {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.db, r.scope).await
+            let mut body = self.view(r.db, r.scope).await?;
+            body.notice = notice;
+            Ok(body)
         })
     }
 }

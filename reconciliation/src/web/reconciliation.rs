@@ -1024,6 +1024,7 @@ impl LiveState<Scope, Error> for Detail {
     }
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             let reload = match request.input {
                 // The mount's first read, or a posting notice: an open
                 // reconciliation follows the books; a finalised one cannot
@@ -1038,8 +1039,32 @@ impl LiveState<Scope, Error> for Detail {
                 }
                 LiveInput::Params(_) => true,
                 LiveInput::Event(v) => {
-                    self.event(request.db, request.scope, request.credential, v)
-                        .await?
+                    let event = v["type"].as_str();
+                    if matches!(event, Some("clear-flash" | "finalising")) {
+                        self.event(request.db, request.scope, request.credential, v)
+                            .await?
+                    } else {
+                        let shown = self.flash.take();
+                        let prev_refusal = self.finalise_refusal.take();
+                        let done = self
+                            .event(request.db, request.scope, request.credential, v)
+                            .await;
+                        notice = self.flash.clone().or_else(|| {
+                            self.finalise_refusal
+                                .clone()
+                                .map(|text| (StatusKind::Error, text))
+                        });
+                        if self.flash.is_none() && self.finalise_refusal.is_none() {
+                            self.flash = shown;
+                        }
+                        if event != Some("cancel_finalise")
+                            && self.finalising
+                            && self.finalise_refusal.is_none()
+                        {
+                            self.finalise_refusal = prev_refusal;
+                        }
+                        done?
+                    }
                 }
             };
             if reload {
@@ -1052,6 +1077,7 @@ impl LiveState<Scope, Error> for Detail {
             }
             Ok(LiveBody {
                 html: self.body(request.db, request.scope).await?,
+                notice,
                 ..Default::default()
             })
         })

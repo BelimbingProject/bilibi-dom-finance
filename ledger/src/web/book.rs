@@ -148,7 +148,7 @@ impl Book {
         })?);
         page.push(&body);
         let redirect = self.destination.take();
-        let flash = redirect.as_ref().and_then(|_| self.flash.0.take());
+        let flash = redirect.as_ref().and_then(|_| self.flash.take_redirect());
         let mut live = LiveBody {
             html: shell("ledger-book", PageVariant::Detail, &self.flash, page)?,
             redirect,
@@ -620,7 +620,8 @@ impl LiveState<Scope, Error> for Book {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.db, r.scope).await
+            let body = self.view(r.db, r.scope).await?;
+            Ok(self.flash.finish(body))
         })
     }
 }

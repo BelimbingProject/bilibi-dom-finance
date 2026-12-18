@@ -39,10 +39,14 @@ impl LiveState<Scope, Error> for Document {
                     .set(StatusKind::Error, "That document is no longer available.");
             }
             let redirect = self.redirect.take();
-            let flash = redirect.is_some().then(|| self.flash.0.take()).flatten();
+            let flash = redirect
+                .is_some()
+                .then(|| self.flash.take_redirect())
+                .flatten();
             Ok(LiveBody {
                 html: self.body(r.db, r.scope).await?,
                 query: super::super::credits::balance_params(&self.balance_pins),
+                notice: self.flash.take_notice(),
                 redirect,
                 flash,
                 ..LiveBody::default()

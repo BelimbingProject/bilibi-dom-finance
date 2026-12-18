@@ -712,7 +712,7 @@ impl LiveState<Scope, Error> for ContraPage {
                     _ => {}
                 },
             }
-            self.view(r.db, r.scope).await
+            self.view(r.db, r.scope).await.map(|b| self.flash.finish(b))
         })
     }
 }

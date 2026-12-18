@@ -560,7 +560,7 @@ impl LiveState<Scope, Error> for Account {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.db, r.scope).await
+            self.view(r.db, r.scope).await.map(|b| self.flash.finish(b))
         })
     }
 }

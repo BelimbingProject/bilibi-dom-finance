@@ -615,10 +615,10 @@ impl LiveState<Scope, Error> for Aging {
                     "clear-flash" => self.flash.dismiss(v),
                     "cancel_statement" => {
                         self.statement = None;
-                        self.flash.0 = None;
+                        self.flash.clear();
                     }
                     "ask_statement" => {
-                        self.flash.0 = None;
+                        self.flash.clear();
                         let customer_id =
                             params::positive_id(v["customer_id"].as_str()).ok_or(Error::Invalid)?;
                         if self.can_send
@@ -734,6 +734,7 @@ impl LiveState<Scope, Error> for Aging {
             Ok(LiveBody {
                 html: self.body()?,
                 query,
+                notice: self.flash.take_notice(),
                 ..LiveBody::default()
             })
         })

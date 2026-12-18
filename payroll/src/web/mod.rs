@@ -863,14 +863,38 @@ impl Page<Scope, Error> for Pages {
 impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             if let LiveInput::Event(value) = request.input {
-                self.event(request.db, request.scope, request.credential, value)
-                    .await?;
+                let event = value["type"].as_str();
+                if matches!(event, Some("clear-flash" | "new_mapping" | "reverse")) {
+                    self.event(request.db, request.scope, request.credential, value)
+                        .await?;
+                } else {
+                    let shown = self.flash.take();
+                    let prev_alert = self.dialog_alert.take();
+                    let done = self
+                        .event(request.db, request.scope, request.credential, value)
+                        .await;
+                    notice = self.flash.clone().or_else(|| {
+                        self.dialog_alert
+                            .clone()
+                            .map(|text| (StatusKind::Error, text))
+                    });
+                    self.flash = self.flash.clone().or(shown);
+                    if !matches!(event, Some("close_mapping" | "cancel_reversal"))
+                        && (self.adding || self.reversing.is_some())
+                        && self.dialog_alert.is_none()
+                    {
+                        self.dialog_alert = prev_alert;
+                    }
+                    done?;
+                }
             }
             // Bilimbi Payroll has no URL-driven controls; no inherited page or
             // page_size parameters are published from the shared ListState.
             Ok(LiveBody {
                 html: self.render(request.db, request.scope).await?,
+                notice,
                 ..LiveBody::default()
             })
         })

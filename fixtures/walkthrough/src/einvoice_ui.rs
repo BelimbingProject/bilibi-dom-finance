@@ -1097,6 +1097,68 @@ pub async fn run(
         })
         .await?;
     has(&usd_list_page, "1,060.00 USD (5,003.20 MYR)");
+    // Refused detail actions report an Error LiveBody.notice so the host
+    // records `page.refused` in Base Audit without the page calling record_action.
+    let mut refused_detail = mount(db, services, &manager, Some(usd_doc.document.id)).await?;
+    event(
+        db,
+        &mut refused_detail,
+        &manager,
+        json!({"type":"open_cancel"}),
+    )
+    .await?;
+    let token = format!("walkthrough-{}-{}", manager.tenant(), manager.user());
+    let review_payload = json!({"type":"review_cancel","cancel[reason]":""});
+    let (answer, contracts) =
+        bilibi_agent_api::page::watching(refused_detail.update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: &token,
+            input: LiveInput::Event(&review_payload),
+        }))
+        .await;
+    bilibi_agent_api::page::record(
+        db,
+        &manager,
+        "finance/einvoice.pages",
+        "review_cancel",
+        &answer,
+        contracts,
+    )
+    .await;
+    let refused_body = answer?;
+    let Some((bilibi_ui::StatusKind::Error, refused_reason)) = &refused_body.notice else {
+        return Err("expected Error LiveBody.notice on refused review_cancel".into());
+    };
+    assert!(
+        !refused_reason.is_empty(),
+        "expected non-empty refusal reason on LiveBody.notice"
+    );
+    let refused_count: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM base_audit_actions WHERE tenant_id = $1 AND event = 'page.refused' AND payload->>'page' = 'finance/einvoice.pages' AND payload->>'event' = 'review_cancel' AND payload->>'reason' = $2",
+            &[&manager.tenant(), refused_reason],
+        )
+        .await?
+        .get(0);
+    assert_eq!(
+        refused_count, 1,
+        "expected host to record one page.refused audit row for review_cancel"
+    );
+    let closed_body = event(
+        db,
+        &mut refused_detail,
+        &manager,
+        json!({"type":"close_cancel"}),
+    )
+    .await?;
+    assert!(
+        closed_body.notice.is_none(),
+        "unrelated close_cancel must not revive stale notice: {:?}",
+        closed_body.notice
+    );
     println!(
         "NE5 foreign-currency USD document {} (detail, list, Malay PDF + QR) passed",
         usd_doc.document.id

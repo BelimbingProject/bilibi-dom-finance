@@ -751,6 +751,7 @@ impl LiveState<Scope, Error> for Customer {
             }
             Ok(LiveBody {
                 html: self.body()?,
+                notice: self.flash.take_notice(),
                 ..LiveBody::default()
             })
         })

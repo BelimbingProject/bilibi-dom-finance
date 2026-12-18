@@ -561,9 +561,40 @@ impl BatchPage {
 impl LiveState<Scope, Error> for BatchPage {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             let reload = match r.input {
                 LiveInput::Refresh | LiveInput::Params(_) => true,
-                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => {
+                    let event = v["type"].as_str();
+                    if matches!(
+                        event,
+                        Some("clear-flash" | "open_export" | "open_confirm" | "open_cancel")
+                    ) {
+                        self.event(r.db, r.scope, r.credential, v).await?
+                    } else {
+                        let shown = self.flash.take();
+                        let prev_err = self.dialogs.error().map(str::to_owned);
+                        let done = self.event(r.db, r.scope, r.credential, v).await;
+                        notice = self.flash.clone().or_else(|| {
+                            let cur = self.dialogs.error();
+                            (cur.is_some()
+                                && (cur != prev_err.as_deref()
+                                    || matches!(
+                                        event,
+                                        Some(
+                                            "preview_export"
+                                                | "export_payment_batch"
+                                                | "preview_confirmation"
+                                                | "confirm_payment_batch"
+                                                | "cancel_payment_batch"
+                                        )
+                                    )))
+                            .then(|| (StatusKind::Error, cur.unwrap_or_default().to_owned()))
+                        });
+                        self.flash = self.flash.clone().or(shown);
+                        done?
+                    }
+                }
             };
             if reload {
                 self.reload(r.db, r.scope).await?;
@@ -571,6 +602,7 @@ impl LiveState<Scope, Error> for BatchPage {
             self.open_requested(r.db, r.scope).await?;
             Ok(LiveBody {
                 html: self.body(r.db, r.scope).await?,
+                notice,
                 ..LiveBody::default()
             })
         })

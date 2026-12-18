@@ -676,13 +676,24 @@ fn read_prefixed(v: &Value, prefix: &str) -> BTreeMap<String, String> {
 impl LiveState<Scope, Error> for AdvancePage {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             let reload = match r.input {
                 LiveInput::Refresh => true,
                 LiveInput::Params(values) => {
                     self.requested = RecordActions::requested(values);
                     true
                 }
-                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => {
+                    let reload = self.event(r.db, r.scope, r.credential, v).await?;
+                    notice = self.flash.clone().or_else(|| match self.dialog.as_ref()? {
+                        Dialog::Allocate { notice, .. }
+                        | Dialog::ReverseAdvance { notice, .. }
+                        | Dialog::ReverseAllocation { notice, .. } => {
+                            notice.clone().map(|text| (StatusKind::Error, text))
+                        }
+                    });
+                    reload
+                }
             };
             if reload {
                 self.reload(r.db, r.scope).await?;
@@ -690,6 +701,7 @@ impl LiveState<Scope, Error> for AdvancePage {
             self.open_requested(r.db, r.scope).await?;
             Ok(LiveBody {
                 html: self.body(r.db, r.scope).await?,
+                notice,
                 ..LiveBody::default()
             })
         })

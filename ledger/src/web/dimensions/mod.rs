@@ -604,7 +604,7 @@ impl LiveState<Scope, Error> for Dimensions {
                 },
             }
             let _ = ColumnsOutcome::Noop;
-            self.view(r.db, r.scope).await
+            self.view(r.db, r.scope).await.map(|b| self.flash.finish(b))
         })
     }
 }

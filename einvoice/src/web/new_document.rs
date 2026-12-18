@@ -616,6 +616,12 @@ impl NewDocument {
             .collect()
     }
 
+    pub(super) fn error_notice(&self) -> Option<(StatusKind, String)> {
+        (!self.refused)
+            .then(|| self.notice.clone().map(|text| (StatusKind::Error, text)))
+            .flatten()
+    }
+
     pub(super) fn dialog(&self) -> Result<Html> {
         let at = |key: &str| format!("einvoice-new-{key}");
         let mut body = Html::EMPTY;

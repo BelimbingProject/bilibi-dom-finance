@@ -784,9 +784,57 @@ pub async fn run() -> Outcome<()> {
         &event(db, &mut setup, &manager, choose("4000")).await?,
         "Nothing was changed: you do not have permission to manage e-invoice settings.",
     );
+    let test_payload = json!({"type":"test_connection"});
+    let token = crate::session_token(&manager);
+    let (test_answer, test_contracts) =
+        bilibi_agent_api::page::watching(setup.update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: &token,
+            input: LiveInput::Event(&test_payload),
+        }))
+        .await;
+    bilibi_agent_api::page::record(
+        db,
+        &manager,
+        "finance/einvoice.control_pages",
+        "test_connection",
+        &test_answer,
+        test_contracts,
+    )
+    .await;
+    let test_body = test_answer?;
     has(
-        &event(db, &mut setup, &manager, json!({"type":"test_connection"})).await?,
+        &test_body,
         "you do not have permission to manage e-invoice settings.",
+    );
+    let Some((bilibi_ui::StatusKind::Error, test_reason)) = &test_body.notice else {
+        return Err("expected Error LiveBody.notice on refused test_connection".into());
+    };
+    let control_refused: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM base_audit_actions WHERE tenant_id = $1 AND event = 'page.refused' AND payload->>'page' = 'finance/einvoice.control_pages' AND payload->>'event' = 'test_connection' AND payload->>'reason' = $2",
+            &[&manager.tenant(), test_reason],
+        )
+        .await?
+        .get(0);
+    assert_eq!(
+        control_refused, 1,
+        "expected host to record page.refused for finance/einvoice.control_pages test_connection"
+    );
+    let cleared = event(
+        db,
+        &mut setup,
+        &manager,
+        json!({"type":"clear-flash","key":"error"}),
+    )
+    .await?;
+    assert!(
+        cleared.notice.is_none(),
+        "clear-flash must not emit a notice: {:?}",
+        cleared.notice
     );
     grants.set_direct(db, &admin, 1, SETTINGS, None).await?;
     assert_eq!(
