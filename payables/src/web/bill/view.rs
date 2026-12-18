@@ -166,15 +166,19 @@ impl Bill {
         if let Some(status) = d.match_status.as_deref() {
             title_actions.push(&f::match_badge(status, "Match: ")?);
         }
-        let dialog = match self.dialog {
-            Some(Dialog::Void) => Some(DialogView::new("void", &self.reason)),
-            Some(Dialog::ApproveException { .. }) => {
-                Some(DialogView::new("approve-exception", &self.reason))
+        let dialog = if let Some(record) = &self.debit_note {
+            Some(record.dialog()?)
+        } else {
+            match self.dialog {
+                Some(Dialog::Void) => Some(DialogView::new("void", &self.reason)),
+                Some(Dialog::ApproveException { .. }) => {
+                    Some(DialogView::new("approve-exception", &self.reason))
+                }
+                None => None,
             }
-            None => None,
-        }
-        .map(render)
-        .transpose()?;
+            .map(render)
+            .transpose()?
+        };
         View {
             flash,
             record: d.id,
@@ -205,6 +209,7 @@ impl Bill {
         let here = format!("{INDEX}/{}", d.id);
         let bill = d.document_type == "bill";
         let mut items = Vec::new();
+        let mut secondary = None;
         let mut primary = None;
         let event = |id: &str, event: &str, label: &str| {
             render(Button {
@@ -253,10 +258,13 @@ impl Bill {
                     })?);
                 }
                 if can.create {
-                    items.push(RecordAction::link(
-                        "Record debit note",
-                        format!("{INDEX}?debit_note={}", d.id),
-                    ));
+                    secondary = Some(render(Button {
+                        id: "payables-bill-debit-note",
+                        button_type: "button",
+                        event: "show_debit_note",
+                        body: Html::text("Record debit note"),
+                        ..Button::default()
+                    })?);
                 }
                 if self.can_contra && d.outstanding.is_some_and(|m| m.is_positive()) {
                     if let Some(party_ref) = &self.contra_party {
@@ -276,13 +284,15 @@ impl Bill {
         if can.approve && matches!(d.status.as_str(), "draft" | "approved" | "held") {
             items.push(RecordAction::here("no-symbol", "Void", &here, "void"));
         }
-        RecordActions::render(
-            back,
-            "payables-bill-actions",
-            &self.heading(d),
-            items,
-            primary,
-        )
+        let mut html =
+            RecordActions::render(back, "payables-bill-actions", &self.heading(d), items, None)?;
+        if let Some(secondary) = secondary {
+            html.push(&secondary);
+        }
+        if let Some(primary) = primary {
+            html.push(&primary);
+        }
+        Ok(html)
     }
 
     /// The document as the supplier sent it.

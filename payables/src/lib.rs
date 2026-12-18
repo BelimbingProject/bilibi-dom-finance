@@ -119,7 +119,9 @@ inventory::submit! { Module {
             ("finance-payables-015-payment-bank-details", include_str!("../migrations/015-payment-bank-details.sql")),
             ("finance-payables-016-prepayments", include_str!("../migrations/016-prepayments.sql")),
             ("finance-payables-017-contra-settlements", include_str!("../migrations/017-contra-settlements.sql")),
-            ("finance-payables-018-order-line-received-quantity", include_str!("../migrations/018-order-line-received-quantity.sql")), ("finance-payables-019-tariff-code", include_str!("../migrations/019-tariff-code.sql")),
+            ("finance-payables-018-order-line-received-quantity", include_str!("../migrations/018-order-line-received-quantity.sql")),
+            ("finance-payables-019-tariff-code", include_str!("../migrations/019-tariff-code.sql")),
+            ("finance-payables-020-document-sort-indexes", include_str!("../migrations/020-document-sort-indexes.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
@@ -552,6 +554,46 @@ impl Default for DocumentQuery {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DocumentSort {
+    #[default]
+    DocumentDate,
+    DocumentNumber,
+    PartyDocumentNumber,
+    DueDate,
+    PartyName,
+    Total,
+    Status,
+}
+impl DocumentSort {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "document_date" => Some(Self::DocumentDate),
+            "document_number" => Some(Self::DocumentNumber),
+            "party_document_number" => Some(Self::PartyDocumentNumber),
+            "due_date" => Some(Self::DueDate),
+            "party_name" => Some(Self::PartyName),
+            "total" => Some(Self::Total),
+            "status" => Some(Self::Status),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortDirection {
+    Asc,
+    #[default]
+    Desc,
+}
+impl SortDirection {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "asc" => Some(Self::Asc),
+            "desc" => Some(Self::Desc),
+            _ => None,
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct DocumentPageQuery {
     pub source: Option<String>,
@@ -565,6 +607,8 @@ pub struct DocumentPageQuery {
     /// The day overdue is counted against: today where the company is.
     /// Absent means today in UTC.
     pub as_of: Option<Date>,
+    pub sort_by: DocumentSort,
+    pub sort_dir: SortDirection,
 }
 impl Default for DocumentPageQuery {
     fn default() -> Self {
@@ -576,6 +620,8 @@ impl Default for DocumentPageQuery {
             page: 1,
             page_size: 25,
             as_of: None,
+            sort_by: DocumentSort::DocumentDate,
+            sort_dir: SortDirection::Desc,
         }
     }
 }

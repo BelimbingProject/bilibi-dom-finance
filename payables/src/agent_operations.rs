@@ -1173,12 +1173,11 @@ impl ReadHandler for Read {
                     },
                     Self::Settings=>json!({"settings":store::settings(c,tenant,company).await?.map(|(_,s)|s)}),
                     Self::BankAccounts=>json!({"records":owner()?.list_payment_bank_accounts_on(c,s,company).await?}),
-                    Self::DocumentPage=>json!(owner()?.page_documents_on(c,s,company,&DocumentPageQuery {
-                        source:opt(v,"source"), document_type:opt(v,"document_type"), status:opt(v,"status"),
-                        search:opt(v,"search").unwrap_or_default(), page:v["page"].as_i64().unwrap_or(1),
-                        page_size:v["page_size"].as_i64().unwrap_or(25),
-                        as_of:v.get("as_of").filter(|d|!d.is_null()).map(|_|date(v,"as_of")).transpose()?,
-                    }).await?),
+                    Self::DocumentPage => json!(
+                        owner()?
+                            .page_documents_on(c, s, company, &crate::document_page::query_from_json(v)?)
+                            .await?
+                    ),
                     Self::DocumentSummary=>json!(owner()?.summarize_documents_on(c,s,company,v.get("as_of").filter(|d|!d.is_null()).map(|_|date(v,"as_of")).transpose()?).await?),
                     Self::Document=>{
                         if pinned_document {
@@ -1391,17 +1390,7 @@ fn payment_id() -> Value {
     schema(&["payment_id"], json!({"payment_id":identifier()}))
 }
 fn document_page_schema() -> Value {
-    schema(
-        &[],
-        json!({
-            "source":{"type":"string","enum":["ordinary","opening"]},
-            "status":{"type":"string","enum":["draft","approved","held","posted","unpaid","overdue","paid","voided"],"description":"unpaid: posted bills still owed, overdue ones included. overdue: unpaid and due before as_of. paid: posted bills with nothing owed."},
-            "as_of":{"type":"string","format":"date","description":"The day overdue is counted against: today where the company is. Defaults to today in UTC."},
-            "document_type":{"type":"string","enum":["bill","debit_note","opening_credit"]},
-            "search":string(255), "page":{"type":"integer","minimum":1},
-            "page_size":{"type":"integer","enum":[25,50,100]}
-        }),
-    )
+    schema(&[], crate::document_page::page_schema_props())
 }
 fn document_summary_schema() -> Value {
     schema(

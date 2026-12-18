@@ -10,19 +10,30 @@ use bilibi_finance_ledger::{
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BadgeKind, BuiltinColumn, Button, Cell, Choice, CreateButton, EmptyState, Filter,
-    FilterToolbar, FlashGroup, FlexRow, FlexTable, Html, ListColumns, ListSpec, ListState,
-    PageCounts, Pagination, RecordLink, StatusKind, TableEmpty, ToolbarControl,
+    params, BadgeKind, BuiltinColumn, Button, Cell, Choice, ColumnsOutcome, CreateButton,
+    EmptyState, Filter, FilterToolbar, FlashGroup, FlexRow, FlexTable, Html, ListColumns, ListSpec,
+    ListState, PageCounts, Pagination, RecordField, RecordFieldType, RecordLink, RowMode, SortDir,
+    StatusKind, TableEmpty, ToolbarControl,
 };
 use serde_json::json;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
 
 const SIZES: [u64; 3] = [25, 50, 100];
 static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
     ListSpec {
+        sortable: BTreeMap::from([
+            ("document_number".into(), SortDir::Desc),
+            ("party_name".into(), SortDir::Asc),
+            ("party_document_number".into(), SortDir::Asc),
+            ("document_date".into(), SortDir::Desc),
+            ("due_date".into(), SortDir::Asc),
+            ("total".into(), SortDir::Desc),
+            ("status".into(), SortDir::Asc),
+        ]),
+        default_sort: Some("document_date".into()),
         page_sizes: SIZES.to_vec(),
         filters: [
             (
@@ -45,6 +56,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
             ),
         ]
         .into(),
+        omit_defaults: true,
         ..ListSpec::default()
     }
     .shared()
@@ -83,33 +95,35 @@ pub(super) struct Bills {
 
 impl Bills {
     pub(super) fn new(pages: Pages, query: &HashMap<String, String>, framed: bool) -> Result<Self> {
-        let columns = [
-            ("number", "Number"),
-            ("document_type", "Type"),
-            ("party", "Supplier"),
-            ("party_document_number", "Supplier's invoice number"),
-            ("document_date", "Date"),
-            ("due_date", "Due"),
-            ("total", "Total"),
-            ("outstanding", "Owed"),
-            ("status", "Status"),
-            ("match_status", "Match"),
-        ]
-        .into_iter()
-        .map(|(id, label)| {
-            let c = BuiltinColumn::new(id, label);
-            if id == "total" || id == "outstanding" {
-                c.right()
-            } else {
-                c
-            }
-        })
-        .collect();
+        let mut party_doc =
+            BuiltinColumn::new("party_document_number", "Supplier's invoice number")
+                .sortable("party_document_number");
+        party_doc.short_label = "Invoice no.".into();
+        let columns = vec![
+            BuiltinColumn::new("number", "Number").sortable("document_number"),
+            BuiltinColumn::new("document_type", "Type"),
+            BuiltinColumn::new("party", "Supplier").sortable("party_name"),
+            party_doc,
+            BuiltinColumn::new("document_date", "Date").sortable("document_date"),
+            BuiltinColumn::new("due_date", "Due").sortable("due_date"),
+            BuiltinColumn::new("total", "Total")
+                .sortable("total")
+                .right(),
+            BuiltinColumn::new("outstanding", "Owed").right(),
+            BuiltinColumn::new("status", "Status").sortable("status"),
+        ];
         Ok(Self {
             pages,
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
+            // Three-way match waits in the column picker by default so bills
+            // without purchase orders do not carry an empty column of dashes.
             columns: ListColumns::mount("payables-bills-table", columns)
-                .map_err(|_| Error::Internal)?,
+                .map_err(|_| Error::Internal)?
+                .with_record_fields([RecordField::new(
+                    "match_status",
+                    "Match",
+                    RecordFieldType::String,
+                )]),
             documents: vec![],
             opening: None,
             record: None,
@@ -151,6 +165,12 @@ impl Bills {
         if let Some(company) = company(scope) {
             let today = self.pages.today(db, scope).await?.to_string();
             let mut input = json!({"company_id":company,"search":self.list.search,"page":self.list.page,"page_size":self.list.page_size,"as_of":today});
+            if let Some(sort_by) = self.list.sort_by.as_deref() {
+                input["sort_by"] = json!(sort_by);
+            }
+            if let Some(sort_dir) = self.list.sort_dir {
+                input["sort_dir"] = json!(sort_dir.key());
+            }
             for key in ["document_type", "status", "source"] {
                 if let Some(value) = self.list.filters.get(key).filter(|value| !value.is_empty()) {
                     input[key] = json!(value);
@@ -242,12 +262,12 @@ impl Bills {
                 ToolbarControl::select(
                     "payables-bills-source",
                     "source",
-                    "Filter by source",
+                    "Filter by origin",
                     &self.list.filters["source"],
                     [
-                        ("All sources", ""),
-                        ("Ordinary", "ordinary"),
-                        ("Opening", "opening"),
+                        ("All origins", ""),
+                        ("Regular", "ordinary"),
+                        ("Opening balances", "opening"),
                     ]
                     .map(|(label, value)| Choice::new(label, value))
                     .to_vec(),
@@ -300,6 +320,7 @@ impl Bills {
             empty.id = "payables-bills-unavailable".into();
             content.push(&render(empty)?);
         } else {
+            let compact = self.columns.mode() == RowMode::Compact;
             let mut rows = Vec::new();
             for d in &self.documents {
                 let mut row = FlexRow::new(d.id.to_string());
@@ -307,8 +328,16 @@ impl Bills {
                 // The supplier's own invoice number is what a person looks a
                 // bill up by, so it is the link; ours comes only on posting.
                 let kind = format::kind(&d.document_type);
+                let doc_units =
+                    super::fx::minor_units_for(&self.units_map, self.units, &d.currency_code);
                 row = row
-                    .cell("number", Cell::text(format::number(d.document_number)))
+                    .slot(
+                        "number",
+                        super::fx::tabular_cell(
+                            &format::typed_number(&d.document_type, d.document_number),
+                            d.document_number.is_none(),
+                        )?,
+                    )
                     .slot(
                         "document_type",
                         format::badge(
@@ -337,68 +366,47 @@ impl Bills {
                             ),
                         })?,
                     )
-                    .cell(
+                    .slot(
                         "document_date",
-                        Cell::text(bilibi_finance_ledger::dates::display_text(&d.document_date)),
+                        super::fx::tabular_cell(
+                            &bilibi_finance_ledger::dates::display_text(&d.document_date),
+                            false,
+                        )?,
                     )
-                    .cell(
+                    .slot(
                         "due_date",
-                        Cell::text(if d.document_type == "opening_credit" {
-                            "—".to_owned()
+                        if d.document_type == "opening_credit" {
+                            super::fx::tabular_cell("—", true)?
                         } else {
-                            bilibi_finance_ledger::dates::display_text(&d.due_date)
-                        }),
+                            super::fx::tabular_cell(
+                                &bilibi_finance_ledger::dates::display_text(&d.due_date),
+                                false,
+                            )?
+                        },
                     )
                     .slot(
                         "total",
-                        render(Tabular {
-                            text: {
-                                let doc_units = super::fx::minor_units_for(
-                                    &self.units_map,
-                                    self.units,
-                                    &d.currency_code,
-                                );
-                                let txn = Money::display_decimal(d.total, doc_units);
-                                if d.currency_code == d.book_currency_code {
-                                    format!("{txn} {}", d.currency_code)
-                                } else {
-                                    format!(
-                                        "{txn} {} ({} {})",
-                                        d.currency_code,
-                                        Money::display_decimal(d.functional_total, self.units),
-                                        d.book_currency_code
-                                    )
-                                }
-                            },
-                        })?,
+                        super::fx::dual_money_cell(
+                            d.total,
+                            doc_units,
+                            &d.currency_code,
+                            Some(d.functional_total),
+                            self.units,
+                            &d.book_currency_code,
+                            compact,
+                        )?,
                     )
                     .slot(
                         "outstanding",
-                        render(Tabular {
-                            text: d.outstanding.map_or_else(
-                                || "—".into(),
-                                |owed| {
-                                    let doc_units = super::fx::minor_units_for(
-                                        &self.units_map,
-                                        self.units,
-                                        &d.currency_code,
-                                    );
-                                    let txn = Money::display_decimal(owed, doc_units);
-                                    if d.currency_code == d.book_currency_code {
-                                        txn
-                                    } else if let Some(func_owed) = d.functional_outstanding {
-                                        format!(
-                                            "{txn} {} ({} {})",
-                                            d.currency_code,
-                                            Money::display_decimal(func_owed, self.units),
-                                            d.book_currency_code
-                                        )
-                                    } else {
-                                        format!("{txn} {}", d.currency_code)
-                                    }
-                                },
-                            ),
-                        })?,
+                        super::fx::owed_cell(
+                            d.outstanding,
+                            doc_units,
+                            &d.currency_code,
+                            d.functional_outstanding,
+                            self.units,
+                            &d.book_currency_code,
+                            compact,
+                        )?,
                     )
                     .slot(
                         "status",
@@ -420,10 +428,13 @@ impl Bills {
                 row.actions = self.row_actions(d)?;
                 rows.push(row);
             }
+            let counts = PageCounts::new(self.list.page, self.list.page_size, self.total);
             let mut table =
                 FlexTable::new("payables-bills-table", self.columns.flex_columns(), rows)
-                    .phone_columns(&["party", "outstanding", "status"]);
-            table.actions = self.can_create || self.can_approve || self.can_match || self.can_pay;
+                    .phone_columns(&["party", "outstanding", "status"])
+                    .counts(counts)
+                    .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+            table.actions = self.can_approve || self.can_match || self.can_pay;
             table.event = "bills_grid";
             table.caption = "Bills";
             table.framed = false;
@@ -435,11 +446,7 @@ impl Bills {
                 "No documents match the current filters."
             })));
             content.push(&render(table)?);
-            let mut pager = Pagination::new(
-                "payables-bills-pagination",
-                PageCounts::new(self.list.page, self.list.page_size, self.total),
-                &SIZES,
-            );
+            let mut pager = Pagination::new("payables-bills-pagination", counts, &SIZES);
             pager.filters_event = "filter";
             content.push(&render(pager)?);
         }
@@ -526,12 +533,6 @@ impl Bills {
             items.push(RecordAction::next(
                 "Request payment",
                 format!("{NEW_PAYMENT}?bill={}", d.id),
-            ));
-        }
-        if d.document_type == "bill" && d.status == "posted" && self.can_create {
-            items.push(RecordAction::link(
-                "Record debit note",
-                format!("{INDEX}?debit_note={}", d.id),
             ));
         }
         if self.can_match
@@ -697,13 +698,16 @@ impl LiveState<Scope, Error> for Bills {
                         self.list.put_page(v["page"].as_str());
                         true
                     }
-                    Some("bills_grid") => {
-                        self.columns.handle(
-                            &params::string_values_checked(v, params::FIELD_LIMIT)
-                                .map_err(bilibi_database::Error::refused)?,
-                        );
-                        false
-                    }
+                    Some("bills_grid") => match self.columns.handle(
+                        &params::string_values_checked(v, params::FIELD_LIMIT)
+                            .map_err(bilibi_database::Error::refused)?,
+                    ) {
+                        ColumnsOutcome::Sort(column) => {
+                            self.list.next_sort(&column);
+                            true
+                        }
+                        ColumnsOutcome::Update | ColumnsOutcome::Noop => false,
+                    },
                     Some(
                         "open_opening" | "close_opening" | "clear-flash" | "show_record"
                         | "cancel_record",
@@ -722,13 +726,4 @@ impl LiveState<Scope, Error> for Bills {
             })
         })
     }
-}
-
-#[derive(askama::Template)]
-#[template(
-    source = r#"<span class="tabular-nums">{{ text }}</span>"#,
-    ext = "html"
-)]
-struct Tabular {
-    text: String,
 }
