@@ -304,6 +304,7 @@ impl State {
 impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             match request.input {
                 LiveInput::Params(query) => {
                     self.tab = classifications::tab_from_query(query);
@@ -323,7 +324,8 @@ impl LiveState<Scope, Error> for State {
                         if event == "clear-flash" {
                             clear_flash(&mut self.flash, value);
                         } else {
-                            self.flash = self
+                            let shown = self.flash.take();
+                            let next = self
                                 .ratios
                                 .handle(
                                     request.db,
@@ -334,10 +336,13 @@ impl LiveState<Scope, Error> for State {
                                     value,
                                 )
                                 .await?;
+                            notice = next.clone();
+                            self.flash = next.or(shown);
                         }
                         return Ok(LiveBody {
                             html: self.render()?,
                             query: HashMap::from([("tab".into(), self.tab.into())]),
+                            notice,
                             ..LiveBody::default()
                         });
                     }
@@ -414,6 +419,7 @@ impl LiveState<Scope, Error> for State {
                                     ),
                                 },
                             );
+                            notice = self.flash.clone();
                         }
                         "save_classification" => {
                             if let Some(flash) = self
@@ -427,6 +433,7 @@ impl LiveState<Scope, Error> for State {
                                 )
                                 .await?
                             {
+                                notice = Some(flash.clone());
                                 self.flash = Some(flash);
                             }
                         }
@@ -442,6 +449,7 @@ impl LiveState<Scope, Error> for State {
             Ok(LiveBody {
                 html: self.render()?,
                 query: HashMap::from([("tab".into(), self.tab.into())]),
+                notice,
                 ..LiveBody::default()
             })
         })

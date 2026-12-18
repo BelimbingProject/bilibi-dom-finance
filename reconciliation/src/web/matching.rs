@@ -1007,6 +1007,7 @@ impl LiveState<Scope, Error> for Matching {
     }
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             match request.input {
                 // The mount's first read, or a posting on the account, which
                 // changes the ledger side.
@@ -1015,8 +1016,18 @@ impl LiveState<Scope, Error> for Matching {
                     self.load(request.db, request.scope).await?
                 }
                 LiveInput::Event(v) => {
-                    self.event(request.db, request.scope, request.credential, v)
-                        .await?
+                    if v["type"] == "clear-flash" {
+                        self.event(request.db, request.scope, request.credential, v)
+                            .await?;
+                    } else {
+                        let shown = self.flash.take();
+                        let done = self
+                            .event(request.db, request.scope, request.credential, v)
+                            .await;
+                        notice = self.flash.clone();
+                        self.flash = notice.clone().or(shown);
+                        done?;
+                    }
                 }
             }
             if let Some(redirect) = self.redirect.take() {
@@ -1028,6 +1039,7 @@ impl LiveState<Scope, Error> for Matching {
             }
             Ok(LiveBody {
                 html: self.body(request.db, request.scope).await?,
+                notice,
                 ..Default::default()
             })
         })

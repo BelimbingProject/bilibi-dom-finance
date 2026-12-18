@@ -541,8 +541,10 @@ impl LiveState<Scope, Error> for Screen {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope;
+            let mut acted = false;
             if let LiveInput::Event(payload) = request.input {
                 self.on_event(payload);
+                acted = true;
             }
             if let Err(error) = self.load(request.db, scope).await {
                 self.alert = match error {
@@ -552,6 +554,8 @@ impl LiveState<Scope, Error> for Screen {
                     _ => "Nothing was changed. Reload the page and try again.".into(),
                 };
             }
+            let notice = (acted && !self.alert.is_empty())
+                .then(|| (bilibi_ui::StatusKind::Error, self.alert.clone()));
             Ok(LiveBody {
                 html: render(bilibi_ui::Page {
                     id: "intercompany",
@@ -560,6 +564,7 @@ impl LiveState<Scope, Error> for Screen {
                     ..bilibi_ui::Page::default()
                 })?
                 .to_string(),
+                notice,
                 ..LiveBody::default()
             })
         })

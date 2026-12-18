@@ -775,7 +775,7 @@ impl Payments {
                 | "receipt_change"
                 | "apply_oldest"
         ) {
-            self.flash.0 = None;
+            self.flash.clear();
         }
         match event {
             "clear-flash" => self.flash.dismiss(v),
@@ -1041,10 +1041,14 @@ impl Payments {
             }
             _ => return Err(Error::Invalid),
         }
-        let flash = redirect.is_some().then(|| self.flash.0.take()).flatten();
+        let flash = redirect
+            .is_some()
+            .then(|| self.flash.take_redirect())
+            .flatten();
         Ok(LiveBody {
             html: self.body()?,
             query: self.list.to_params(),
+            notice: self.flash.take_notice(),
             redirect,
             flash,
             ..LiveBody::default()
@@ -1058,7 +1062,7 @@ impl LiveState<Scope, Error> for Payments {
             match r.input {
                 LiveInput::Refresh => self.load(r.db, r.scope).await?,
                 LiveInput::Params(values) => {
-                    self.flash.0 = None;
+                    self.flash.clear();
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
                 }
@@ -1067,6 +1071,7 @@ impl LiveState<Scope, Error> for Payments {
             Ok(LiveBody {
                 html: self.body()?,
                 query: self.list.to_params(),
+                notice: self.flash.take_notice(),
                 ..LiveBody::default()
             })
         })

@@ -650,14 +650,25 @@ impl Index {
 impl LiveState<Scope, Error> for Index {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(v) => {
                     self.list = ListState::parse(v, SPEC.clone()).map_err(|_| Error::Invalid)?
                 }
                 LiveInput::Event(v) => {
-                    self.event(request.db, request.scope, request.credential, v)
-                        .await?
+                    if v["type"] == "clear-flash" {
+                        self.event(request.db, request.scope, request.credential, v)
+                            .await?;
+                    } else {
+                        let shown = self.flash.take();
+                        let done = self
+                            .event(request.db, request.scope, request.credential, v)
+                            .await;
+                        notice = self.flash.clone();
+                        self.flash = notice.clone().or(shown);
+                        done?;
+                    }
                 }
             }
             if let Some(redirect) = self.redirect.take() {
@@ -670,6 +681,7 @@ impl LiveState<Scope, Error> for Index {
             Ok(LiveBody {
                 html: self.body(request.db, request.scope).await?,
                 query: self.list.to_params(),
+                notice,
                 ..Default::default()
             })
         })

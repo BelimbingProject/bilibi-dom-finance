@@ -577,9 +577,13 @@ impl LiveState<Scope, Error> for Screen {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let scope = request.scope;
+            let mut notice = None;
             if let LiveInput::Event(payload) = request.input {
                 self.on_event(request.db, scope, request.credential, payload)
                     .await?;
+                if !self.alert.is_empty() {
+                    notice = Some((StatusKind::Error, self.alert.clone()));
+                }
             }
             if let Err(error) = self.load(request.db, scope).await {
                 self.note_dialog(error);
@@ -604,6 +608,7 @@ impl LiveState<Scope, Error> for Screen {
             })?);
             Ok(LiveBody {
                 html: html.to_string(),
+                notice,
                 ..LiveBody::default()
             })
         })

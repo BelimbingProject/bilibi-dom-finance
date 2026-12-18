@@ -707,7 +707,7 @@ impl LiveState<Scope, Error> for Contras {
                     }
                 }
             }
-            self.view(r.db, r.scope).await
+            self.view(r.db, r.scope).await.map(|b| self.flash.finish(b))
         })
     }
 }

@@ -37,9 +37,11 @@ impl Vendors {
             self.reload(db, s).await?;
             return Ok(LiveBody {
                 html: self.body(db, s).await?,
+                notice: self.notice.clone(),
                 ..LiveBody::default()
             });
         }
+        let prev_notice = self.notice.take();
         match event {
             "filters" => self.list.apply_filters(
                 &params::form_values_checked(v, "filters", params::FIELD_LIMIT)
@@ -127,6 +129,7 @@ impl Vendors {
                             "payment_terms_days".into(),
                             vec!["must be between 0 and 3650".into()],
                         )]));
+                        self.notice = prev_notice;
                         return Ok(LiveBody {
                             html: self.body(db, s).await?,
                             ..LiveBody::default()
@@ -314,10 +317,13 @@ impl Vendors {
             }
             _ => return Err(Error::Invalid),
         }
+        let notice = self.notice.clone();
+        self.notice = notice.clone().or(prev_notice);
         self.reload(db, s).await?;
         Ok(LiveBody {
             html: self.body(db, s).await?,
             query: self.list.to_params(),
+            notice,
             ..LiveBody::default()
         })
     }

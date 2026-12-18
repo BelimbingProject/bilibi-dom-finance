@@ -1097,15 +1097,27 @@ impl LiveState<Scope, Error> for Setup {
 
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             let reload = match r.input {
                 LiveInput::Refresh | LiveInput::Params(_) => true,
-                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => {
+                    if v["type"] == "clear-flash" {
+                        self.event(r.db, r.scope, r.credential, v).await?
+                    } else {
+                        let shown = self.flash.take();
+                        let done = self.event(r.db, r.scope, r.credential, v).await;
+                        notice = self.flash.clone();
+                        self.flash = notice.clone().or(shown);
+                        done?
+                    }
+                }
             };
             if reload {
                 self.reload(r.db, r.scope).await?;
             }
             Ok(LiveBody {
                 html: self.body()?,
+                notice,
                 ..LiveBody::default()
             })
         })

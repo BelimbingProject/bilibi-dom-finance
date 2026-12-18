@@ -263,7 +263,7 @@ impl Deposit {
     ) -> Result<LiveBody> {
         let event = v["type"].as_str().ok_or(Error::Invalid)?;
         if !matches!(event, "clear-flash" | "allocations_grid") {
-            self.flash.0 = None;
+            self.flash.clear();
         }
         match event {
             "clear-flash" => self.flash.dismiss(v),
@@ -419,6 +419,7 @@ impl Deposit {
                     _ => {
                         return Ok(LiveBody {
                             html: self.body(db, scope).await?,
+                            notice: self.flash.take_notice(),
                             ..LiveBody::default()
                         })
                     }
@@ -473,6 +474,7 @@ impl Deposit {
         }
         Ok(LiveBody {
             html: self.body(db, scope).await?,
+            notice: self.flash.take_notice(),
             ..LiveBody::default()
         })
     }
@@ -484,11 +486,12 @@ impl LiveState<Scope, Error> for Deposit {
             match r.input {
                 LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await,
                 LiveInput::Params(query) => {
-                    self.flash.0 = None;
+                    self.flash.clear();
                     self.requested = RecordActions::requested(query);
                     self.mounted(r.db, r.scope).await?;
                     Ok(LiveBody {
                         html: self.body(r.db, r.scope).await?,
+                        notice: self.flash.take_notice(),
                         ..LiveBody::default()
                     })
                 }
@@ -496,6 +499,7 @@ impl LiveState<Scope, Error> for Deposit {
                     self.load(r.db, r.scope).await?;
                     Ok(LiveBody {
                         html: self.body(r.db, r.scope).await?,
+                        notice: self.flash.take_notice(),
                         ..LiveBody::default()
                     })
                 }

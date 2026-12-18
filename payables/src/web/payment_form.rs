@@ -882,6 +882,9 @@ impl PaymentForm {
             },
             None => LiveBody {
                 html: self.body()?,
+                notice: (kind == "save_payment")
+                    .then(|| self.notice.clone().map(|text| (StatusKind::Error, text)))
+                    .flatten(),
                 ..LiveBody::default()
             },
         })

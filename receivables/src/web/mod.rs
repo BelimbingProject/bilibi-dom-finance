@@ -632,15 +632,31 @@ pub(super) fn render(fragment: impl Template) -> Result<Html> {
 
 /// A page's one flash message, shown by kind.
 #[derive(Default)]
-pub(super) struct Flash(pub Option<(StatusKind, String)>);
+pub(super) struct Flash {
+    shown: Option<(StatusKind, String)>,
+    notice: Option<(StatusKind, String)>,
+}
 
 impl Flash {
     pub(super) fn set(&mut self, kind: StatusKind, message: impl Into<String>) {
-        self.0 = Some((kind, message.into()));
+        let message = message.into();
+        self.notice = Some((kind, message.clone()));
+        self.shown = Some((kind, message));
+    }
+    pub(super) fn clear(&mut self) {
+        self.shown = None;
+        self.notice = None;
+    }
+    pub(super) fn take_notice(&mut self) -> Option<(StatusKind, String)> {
+        self.notice.take()
+    }
+    pub(super) fn take_redirect(&mut self) -> Option<(StatusKind, String)> {
+        self.notice = None;
+        self.shown.take()
     }
     pub(super) fn map(&self) -> FlashMap<'_> {
         let mut flash = NO_FLASH;
-        if let Some((kind, message)) = &self.0 {
+        if let Some((kind, message)) = &self.shown {
             match kind {
                 StatusKind::Success => flash.success = message,
                 StatusKind::Warning => flash.warning = message,
@@ -653,11 +669,11 @@ impl Flash {
     /// The shared dismiss event; only the kind it names is cleared.
     pub(super) fn dismiss(&mut self, event: &Value) {
         if self
-            .0
+            .shown
             .as_ref()
             .is_some_and(|(kind, _)| event["key"].as_str() == Some(kind.name()))
         {
-            self.0 = None;
+            self.shown = None;
         }
     }
 }

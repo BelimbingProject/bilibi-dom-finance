@@ -800,6 +800,7 @@ impl Setup {
 impl LiveState<Scope, Error> for Setup {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             let reload = match r.input {
                 LiveInput::Refresh => {
                     let first = self.registration_form.values.is_empty();
@@ -820,13 +821,36 @@ impl LiveState<Scope, Error> for Setup {
                     self.open_requested();
                     false
                 }
-                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => {
+                    let event = v["type"].as_str();
+                    if matches!(event, Some("clear-flash" | "open_registration")) {
+                        self.event(r.db, r.scope, r.credential, v).await?
+                    } else {
+                        let shown = self.flash.take();
+                        let prev_alert = self.registration_alert.take();
+                        let done = self.event(r.db, r.scope, r.credential, v).await;
+                        notice = self.flash.clone().or_else(|| {
+                            self.registration_alert
+                                .clone()
+                                .map(|text| (StatusKind::Error, text))
+                        });
+                        self.flash = self.flash.clone().or(shown);
+                        if event != Some("close_registration")
+                            && self.registering
+                            && self.registration_alert.is_none()
+                        {
+                            self.registration_alert = prev_alert;
+                        }
+                        done?
+                    }
+                }
             };
             if reload {
                 self.reload(r.db, r.scope).await?;
             }
             Ok(LiveBody {
                 html: self.body(r.db, r.scope).await?,
+                notice,
                 ..LiveBody::default()
             })
         })

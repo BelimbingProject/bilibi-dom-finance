@@ -570,6 +570,7 @@ impl LiveState<Scope, Error> for Bill {
                         return Ok(LiveBody {
                             html: self.body(r.db, r.scope).await?,
                             query: super::credits::balance_params(&self.balance_pins),
+                            notice: self.flash.clone(),
                             ..LiveBody::default()
                         });
                     }
@@ -602,6 +603,7 @@ impl LiveState<Scope, Error> for Bill {
                     }
                 }
             }
+            let mut notice = None;
             let reload = match r.input {
                 LiveInput::Refresh => true,
                 LiveInput::Params(query) => {
@@ -609,7 +611,18 @@ impl LiveState<Scope, Error> for Bill {
                     self.balance_pins = Value::Null;
                     true
                 }
-                LiveInput::Event(v) => self.event(r.db, r.scope, r.credential, v).await?,
+                LiveInput::Event(v) => {
+                    let event = v["type"].as_str();
+                    if matches!(event, Some("clear-flash" | "open_dialog")) {
+                        self.event(r.db, r.scope, r.credential, v).await?
+                    } else {
+                        let shown = self.flash.take();
+                        let done = self.event(r.db, r.scope, r.credential, v).await;
+                        notice = self.flash.clone();
+                        self.flash = notice.clone().or(shown);
+                        done?
+                    }
+                }
             };
             if reload {
                 self.reload(r.db, r.scope).await?;
@@ -618,6 +631,7 @@ impl LiveState<Scope, Error> for Bill {
             Ok(LiveBody {
                 html: self.body(r.db, r.scope).await?,
                 query: super::credits::balance_params(&self.balance_pins),
+                notice,
                 ..LiveBody::default()
             })
         })

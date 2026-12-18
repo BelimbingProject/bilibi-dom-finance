@@ -1699,10 +1699,22 @@ impl Page<Scope, Error> for Pages {
 impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             match request.input {
                 LiveInput::Event(payload) => {
-                    self.event(request.db, request.scope, request.credential, payload)
-                        .await?
+                    let event = payload["type"].as_str();
+                    if matches!(event, Some("clear-flash" | "open_dialog")) {
+                        self.event(request.db, request.scope, request.credential, payload)
+                            .await?;
+                    } else {
+                        let shown = self.flash.take();
+                        let done = self
+                            .event(request.db, request.scope, request.credential, payload)
+                            .await;
+                        notice = self.flash.clone();
+                        self.flash = notice.clone().or(shown);
+                        done?;
+                    }
                 }
                 LiveInput::Params(query) => {
                     self.list = ListState::parse(
@@ -1722,6 +1734,7 @@ impl LiveState<Scope, Error> for State {
             Ok(LiveBody {
                 html: self.render(request.db, request.scope).await?,
                 query: self.query(),
+                notice,
                 ..LiveBody::default()
             })
         })

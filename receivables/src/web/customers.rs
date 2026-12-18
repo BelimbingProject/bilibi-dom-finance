@@ -778,10 +778,14 @@ impl Customers {
             }
             _ => return Err(Error::Invalid),
         }
-        let flash = redirect.is_some().then(|| self.flash.0.take()).flatten();
+        let flash = redirect
+            .is_some()
+            .then(|| self.flash.take_redirect())
+            .flatten();
         Ok(LiveBody {
             html: self.body()?,
             query: self.list.to_params(),
+            notice: self.flash.take_notice(),
             redirect,
             flash,
             ..LiveBody::default()
@@ -820,6 +824,7 @@ impl LiveState<Scope, Error> for Customers {
             Ok(LiveBody {
                 html: self.body()?,
                 query: self.list.to_params(),
+                notice: self.flash.take_notice(),
                 ..LiveBody::default()
             })
         })

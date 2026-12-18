@@ -700,6 +700,7 @@ impl LiveState<Scope, Error> for Payment {
             }
             Ok(LiveBody {
                 html: self.body(r.db, r.scope).await?,
+                notice: self.flash.take_notice(),
                 ..LiveBody::default()
             })
         })

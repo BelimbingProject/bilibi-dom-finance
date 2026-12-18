@@ -631,7 +631,7 @@ impl Documents {
                 | "readiness_grid"
                 | "draft_change"
         ) {
-            self.flash.0 = None;
+            self.flash.clear();
         }
         match kind {
             "invoice_delivery" => {
@@ -715,10 +715,14 @@ impl Documents {
                 None => return Err(Error::Invalid),
             },
         }
-        let flash = redirect.is_some().then(|| self.flash.0.take()).flatten();
+        let flash = redirect
+            .is_some()
+            .then(|| self.flash.take_redirect())
+            .flatten();
         Ok(LiveBody {
             html: self.body(db, scope).await?,
             query: self.query(),
+            notice: self.flash.take_notice(),
             redirect,
             flash,
             ..LiveBody::default()
@@ -782,6 +786,7 @@ impl LiveState<Scope, Error> for Documents {
             Ok(LiveBody {
                 html: self.body(r.db, r.scope).await?,
                 query: self.query(),
+                notice: self.flash.take_notice(),
                 ..LiveBody::default()
             })
         })

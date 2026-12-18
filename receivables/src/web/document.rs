@@ -565,7 +565,7 @@ impl Document {
                 | "credit_grid"
                 | "lines_change"
         ) {
-            self.flash.0 = None;
+            self.flash.clear();
         }
         match event {
             "ask_credit_apply" | "ask_credit_refund" | "ask_credit_reverse" | "cancel_credit"

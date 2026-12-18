@@ -563,10 +563,21 @@ impl Page<Scope, Error> for Pages {
 impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             match request.input {
                 LiveInput::Event(value) => {
-                    self.event(request.db, request.scope, request.credential, value)
-                        .await?
+                    if value["type"] == "clear-flash" {
+                        self.event(request.db, request.scope, request.credential, value)
+                            .await?;
+                    } else {
+                        let shown = self.flash.take();
+                        let done = self
+                            .event(request.db, request.scope, request.credential, value)
+                            .await;
+                        notice = self.flash.clone();
+                        self.flash = notice.clone().or(shown);
+                        done?;
+                    }
                 }
                 LiveInput::Params(query) => {
                     if let Surface::Consolidation(_) = self.surface {
@@ -591,6 +602,7 @@ impl LiveState<Scope, Error> for State {
             }
             let redirect = self.redirect.take();
             let flash = if redirect.is_some() {
+                notice = None;
                 self.flash.take()
             } else {
                 None
@@ -598,6 +610,7 @@ impl LiveState<Scope, Error> for State {
             Ok(LiveBody {
                 html: self.render(request.db, request.scope).await?,
                 query,
+                notice,
                 redirect,
                 flash,
                 ..LiveBody::default()

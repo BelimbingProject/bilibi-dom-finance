@@ -1264,6 +1264,7 @@ impl LiveState<Scope, Error> for Settings {
             self.load(r.db, r.scope).await?;
             Ok(LiveBody {
                 html: self.body(r.scope)?,
+                notice: self.flash.take_notice(),
                 ..LiveBody::default()
             })
         })

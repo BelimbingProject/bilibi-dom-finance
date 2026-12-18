@@ -443,6 +443,7 @@ impl State {
 impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, mut r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             if let LiveInput::Event(value) = r.input {
                 match value["type"].as_str().unwrap_or("") {
                     "schedule_change" => self.take_details(value)?,
@@ -461,7 +462,11 @@ impl LiveState<Scope, Error> for State {
                     }
                     "preview" => {
                         self.preview(&mut r, IMPORT, "preview", "do_confirm")
-                            .await?
+                            .await?;
+                        notice = self
+                            .dialog_message
+                            .clone()
+                            .map(|text| (StatusKind::Error, text));
                     }
                     "preview_correction" => {
                         self.preview(
@@ -470,14 +475,35 @@ impl LiveState<Scope, Error> for State {
                             "preview_correction",
                             "do_correct",
                         )
-                        .await?
+                        .await?;
+                        notice = self
+                            .dialog_message
+                            .clone()
+                            .map(|text| (StatusKind::Error, text));
                     }
-                    "preview_withdraw" => self.preview_withdraw(&mut r, value).await?,
+                    "preview_withdraw" => {
+                        self.preview_withdraw(&mut r, value).await?;
+                        notice = self
+                            .dialog_message
+                            .clone()
+                            .map(|text| (StatusKind::Error, text));
+                    }
                     "do_confirm" | "do_correct" | "do_withdraw" => {
                         let event = value["type"].as_str().unwrap_or("");
-                        self.commit(&mut r, event).await?
+                        self.commit(&mut r, event).await?;
+                        notice = self
+                            .dialog_message
+                            .clone()
+                            .map(|text| (StatusKind::Error, text));
                     }
-                    "correct_schedule" => self.open_correction()?,
+                    "correct_schedule" => {
+                        let prev = self.message.take();
+                        self.open_correction()?;
+                        notice = self.message.clone().map(|text| (StatusKind::Error, text));
+                        if self.message.is_none() {
+                            self.message = prev;
+                        }
+                    }
                     "withdraw_schedule" => {
                         self.withdrawing = true;
                         self.values.clear();
@@ -513,7 +539,9 @@ impl LiveState<Scope, Error> for State {
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.body(r.db, r.scope).await
+            let mut body = self.body(r.db, r.scope).await?;
+            body.notice = notice;
+            Ok(body)
         })
     }
     fn panels(&self) -> Vec<PanelSpec> {

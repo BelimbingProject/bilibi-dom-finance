@@ -646,7 +646,7 @@ impl LiveState<Scope, Error> for Opening {
                 }
                 LiveInput::Event(value) => self.event(r.db, r.scope, r.credential, value).await?,
             }
-            self.view(r.db, r.scope).await
+            self.view(r.db, r.scope).await.map(|b| self.flash.finish(b))
         })
     }
 }

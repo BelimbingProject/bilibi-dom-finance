@@ -479,16 +479,37 @@ fn render_html(state: EmptyState) -> Result<Html> {
 impl LiveState<Scope, Error> for Panel {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             match request.input {
                 LiveInput::Refresh => {}
                 LiveInput::Event(value) => {
+                    let acts = matches!(
+                        value.get("type").and_then(serde_json::Value::as_str),
+                        Some("attach" | "remove")
+                    );
+                    if acts {
+                        self.notice = None;
+                    }
                     self.event(request.db, request.scope, request.credential, value)
-                        .await?
+                        .await?;
+                    if acts {
+                        notice = self.notice.as_ref().map(|item| {
+                            (
+                                if item.error {
+                                    bilibi_ui::StatusKind::Error
+                                } else {
+                                    bilibi_ui::StatusKind::Success
+                                },
+                                item.message.clone(),
+                            )
+                        });
+                    }
                 }
                 LiveInput::Params(_) => return Err(Error::Invalid),
             }
             Ok(LiveBody {
                 html: self.body(request.db, request.scope).await?,
+                notice,
                 ..LiveBody::default()
             })
         })

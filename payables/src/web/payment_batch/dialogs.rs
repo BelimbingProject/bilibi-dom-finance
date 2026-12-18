@@ -73,6 +73,10 @@ impl BatchDialogs {
         &mut self.uploads
     }
 
+    pub(super) fn error(&self) -> Option<&str> {
+        self.dialog_error.as_deref()
+    }
+
     fn reset(&mut self) {
         self.dialog = None;
         self.export_preview = None;
