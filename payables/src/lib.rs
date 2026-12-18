@@ -8,6 +8,7 @@ mod agent_operations;
 mod bank_accounts;
 pub use bank_accounts::{PaymentBankAccount, PaymentBankAccountInput};
 mod batch_operations;
+mod chart_defaults;
 mod contra;
 pub use contra::ContraSettlement;
 mod contributions;

@@ -292,6 +292,30 @@ pub async fn run(db: &mut Db, services: &Services) -> Outcome<()> {
         chart.iter().filter(|a| a.is_group).count(),
         chart.iter().filter(|a| a.retained_earnings).count()
     );
+
+    // Applying the chart also wires the defaults of the modules that keep
+    // their own settings above the ledger, only where they have none yet.
+    let receivables = services
+        .get::<bilibi_finance_receivables::Receivables>(bilibi_finance_receivables::SERVICE)?;
+    let payables =
+        services.get::<bilibi_finance_payables::Payables>(bilibi_finance_payables::SERVICE)?;
+    let account = |code: &str| chart.iter().find(|a| a.code == code).map(|a| a.id).unwrap();
+    let setup = receivables.get_setup(db, &manager, COMPANY).await?;
+    assert_eq!(setup.receivable_account_id, account("1130"));
+    assert_eq!(setup.income_account_id, account("4200"));
+    let series = receivables.list_series(db, &manager, COMPANY).await?;
+    for kind in ["invoice", "credit_note", "payment"] {
+        assert!(
+            series.iter().any(|s| s.kind == kind && s.active),
+            "active {kind} series: {series:?}"
+        );
+    }
+    let settings = payables.get_settings(db, &manager, COMPANY).await?;
+    assert_eq!(settings.payable_account_id, account("2110"));
+    println!(
+        "starter chart wired the defaults: Receivables 1130/4200 with {} active series, Payables 2110",
+        series.iter().filter(|s| s.active).count()
+    );
     show(
         "manager applies the starter chart again",
         ledger

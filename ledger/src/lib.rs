@@ -69,6 +69,7 @@ pub use dimensions::with_dimensions as dimension_input_schema;
 mod bank_links;
 mod bookkeeping;
 mod books;
+mod chart_defaults;
 pub mod columns;
 pub mod company_input;
 mod configuration;
@@ -113,6 +114,9 @@ mod totals;
 mod web;
 
 pub use bank_links::{money_first, BankLinks, BankLinksDefinition, BankLinksFuture, BANK_LINKS};
+pub use chart_defaults::{
+    AppliedChart, ChartDefaults, ChartDefaultsDefinition, ChartDefaultsFuture, CHART_DEFAULTS,
+};
 pub use contra::{
     Contra, ContraContext, ContraFuture, ContraOpenItem, ContraParty, ContraPayablesDefinition,
     ContraPayablesSide, ContraQuery, ContraReceivablesDefinition, ContraReceivablesSide,
@@ -205,6 +209,7 @@ inventory::submit! {
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
             bank_links::bind()?;
+            chart_defaults::bind()?;
             fiscal::bind()?;
             contra::bind()?;
             saved_templates::bind(services.get("base/settings.store")?)?;
@@ -569,6 +574,11 @@ pub struct ChartTemplate {
     /// Optional parts of the chart a person ticks, such as the accounts only a
     /// business registered for a tax or with employees needs.
     pub sections: Vec<ChartTemplateSection>,
+    /// Account roles a module wires its defaults from after this chart is
+    /// applied, as the template data names them (`trade_receivables`). The
+    /// value is the row's code. A saved company snapshot has none.
+    #[serde(default)]
+    pub defaults: std::collections::BTreeMap<String, String>,
     /// Groups and accounts, each after the group it sits in. In a preview,
     /// exactly the rows the chosen sections create.
     pub rows: Vec<ChartTemplateRow>,
@@ -2012,12 +2022,15 @@ impl Ledger {
         let template = preview.template;
         let rows = template.rows.clone();
         let chosen = preview.chosen_sections;
-        let applied = tx
+        let key = template.key.clone();
+        let defaults = template.defaults.clone();
+        let (applied, accounts_made, ids) = tx
             .mutate(move |sql| {
                 Box::pin(async move {
-                    let mut ids: std::collections::BTreeMap<&str, i64> = Default::default();
+                    let mut ids: std::collections::BTreeMap<String, i64> = Default::default();
+                    let mut accounts_made = Vec::new();
                     let mut changes = Vec::new();
-                    let (mut groups, mut accounts_made) = (0, 0);
+                    let (mut groups, mut accounts_count) = (0, 0);
                     for row in &rows {
                         let valid = accounts::ValidAccount {
                             code: row.code.clone(),
@@ -2029,30 +2042,42 @@ impl Ledger {
                             retained_earnings: row.retained_earnings,
                         };
                         let account = accounts::insert(sql, tenant, company_id, &valid).await?;
-                        ids.insert(row.code.as_str(), account.id);
+                        ids.insert(row.code.clone(), account.id);
                         if row.is_group {
                             groups += 1;
                         } else {
-                            accounts_made += 1;
+                            accounts_count += 1;
                         }
                         changes.push(account_change(
                             account.id,
                             serde_json::Value::Null,
                             accounts::to_json(&account),
                         ));
+                        accounts_made.push(account);
                     }
                     Ok((
-                        ChartTemplateApplied {
-                            key: template.key.clone(),
-                            sections: chosen,
-                            groups,
-                            accounts: accounts_made,
-                        },
+                        (
+                            ChartTemplateApplied {
+                                key: template.key.clone(),
+                                sections: chosen,
+                                groups,
+                                accounts: accounts_count,
+                            },
+                            accounts_made,
+                            ids,
+                        ),
                         changes,
                     ))
                 })
             })
             .await?;
+        let mut roles = std::collections::BTreeMap::new();
+        for (role, code) in &defaults {
+            if let Some(id) = ids.get(code) {
+                roles.insert(role.clone(), *id);
+            }
+        }
+        chart_defaults::wire(tx, scope, company_id, &key, &roles, &accounts_made).await?;
         Ok(applied)
     }
 

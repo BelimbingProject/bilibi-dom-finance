@@ -9,6 +9,11 @@
     "Employee and employer shares of EPF, SOCSO and EIS have separate payable accounts, and employer contributions have separate expense accounts. Contribution rates and bases are not part of any account and change over time.",
     "Retained earnings is marked for the year-end close. Opening balances are not included; bring them in as part of converting an existing business."
   ],
+  "defaults": {
+    "trade_receivables": "1130",
+    "sales_income": "4200",
+    "trade_payables": "2110"
+  },
   "sections": [
     {"key": "sst", "name": "Registered for SST", "description": "Tick this if the business is registered for sales tax or service tax and its supplies are taxable. Adds sales and service tax payable, with the two kept apart."},
     {"key": "payroll", "name": "Has employees", "description": "Tick this if the business pays salaries. Adds net salaries payable, payroll deductions payable (EPF, SOCSO, EIS, PCB), employer contributions payable, and the employer EPF, SOCSO and EIS expenses."},
