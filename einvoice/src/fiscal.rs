@@ -6,15 +6,15 @@
 //! module that posted the record, and reads it only through that module's
 //! own reader, under the person's own scope.
 use crate::{
-    code_lists, documents, Authority, DraftAddress, DraftParty, Einvoice, EinvoiceError,
-    FieldError, PartySnapshot, Result, SourceLink, ISSUE, MODULE, SUBMIT, VIEW,
+    code_lists, documents, Authority, Einvoice, EinvoiceError, FieldError, Result, SourceLink,
+    ISSUE, MODULE, SUBMIT, VIEW,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Db;
 use bilibi_finance_ledger::{
     FiscalAdjustment, FiscalAdjustmentPreview, FiscalDocuments, FiscalDocumentsDefinition,
-    FiscalFuture, FiscalSource, FiscalSourceKind, FiscalStagingResult, FiscalStanding,
-    FiscalStandings, FiscalTone, FISCAL_DOCUMENTS,
+    FiscalFuture, FiscalSourceKind, FiscalStagingResult, FiscalStanding, FiscalStandings,
+    FiscalTone, FISCAL_DOCUMENTS,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
@@ -244,10 +244,6 @@ fn invalid(field: &str, message: &str) -> EinvoiceError {
     EinvoiceError::Invalid(vec![FieldError::new(field, message)])
 }
 
-fn blank(value: &Option<String>) -> bool {
-    value.as_deref().is_none_or(|text| text.trim().is_empty())
-}
-
 /// A record an e-invoice was made for, as a person reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceRecord {
@@ -398,9 +394,9 @@ impl Einvoice {
         module: &str,
         record: &str,
     ) -> Result<Value> {
-        bilibi_company::authorize_work_target(client, scope, company_id, VIEW)
-            .await
-            .map_err(crate::refusal)?;
+        let target = self
+            .operation_company(client, scope, company_id, VIEW)
+            .await?;
         let Some(source) = self
             .ledger
             .fiscal_source_on(client, scope, company_id, module, record)
@@ -433,7 +429,7 @@ impl Einvoice {
             None => None,
         };
         let buyer = self
-            .buyer(client, tenant, company_id, &source, &authority)
+            .buyer(client, scope, company_id, &source, &authority)
             .await?;
         let descriptions: Vec<String> = source
             .lines
@@ -548,6 +544,13 @@ impl Einvoice {
         if let Some((_, id, _, _)) = &original {
             draft["original_document_id"] = json!(id);
         }
+        let blocking = existing
+            .as_ref()
+            .filter(|doc| !doc.replaceable)
+            .map(|doc| doc.number.as_str());
+        let (ready, missing, readiness) = self
+            .evaluate_prefill_on(client, scope, company_id, target.name, &draft, blocking)
+            .await?;
         Ok(json!({
             "draft": draft,
             "source": {
@@ -562,78 +565,10 @@ impl Einvoice {
             "original": original.map(|(_, id, number, status)| json!({
                 "id": id, "code_number": number, "status": status,
             })),
+            "ready": ready,
+            "missing": missing,
+            "readiness": readiness,
         }))
-    }
-
-    /// The buyer as the record froze it, with the gaps filled from the last
-    /// e-invoice this company issued to the same tax ID (or, without one, the
-    /// same name).
-    async fn buyer(
-        &self,
-        client: &dyn OperationClient,
-        tenant: i64,
-        company_id: i64,
-        source: &FiscalSource,
-        authority: &impl Authority,
-    ) -> Result<DraftParty> {
-        let party = &source.party;
-        let self_billed: Vec<&str> = authority.self_billed_document_types();
-        let last = client
-            .query_opt(
-                "SELECT d.buyer FROM finance_einvoice_documents d \
-                 WHERE d.tenant_id = $1 AND d.company_id = $2 AND NOT (d.document_type = ANY($5)) \
-                   AND CASE WHEN $3::text IS NULL THEN d.buyer->>'name' = $4 \
-                            ELSE d.buyer->>'tax_id' = $3 END \
-                 ORDER BY d.id DESC LIMIT 1",
-                &[
-                    &tenant,
-                    &company_id,
-                    &party.tax_id,
-                    &party.name,
-                    &self_billed,
-                ],
-            )
-            .await?
-            .and_then(|row| serde_json::from_value::<PartySnapshot>(row.get(0)).ok())
-            .unwrap_or_default();
-        let or = |own: &Option<String>, last: Option<String>| {
-            if blank(own) {
-                last
-            } else {
-                own.clone()
-            }
-        };
-        let own_address = !party.address_lines.is_empty();
-        Ok(DraftParty {
-            name: party.name.clone(),
-            tax_id: or(&party.tax_id, last.tax_id),
-            registration_type: last.registration_type,
-            registration_number: or(&party.registration_number, last.registration_number),
-            sales_tax_registration: last.sales_tax_registration,
-            email: or(&party.email, last.email),
-            // A phone as people write it ("+60 3-5555 0102") is sent bare.
-            phone: or(&party.phone, last.phone).map(|phone| authority.dialable(&phone)),
-            industry_code: None,
-            business_activity: None,
-            address: Some(DraftAddress {
-                lines: if own_address {
-                    party.address_lines.clone()
-                } else {
-                    last.address.lines
-                },
-                city: or(&party.city, last.address.city),
-                postcode: or(&party.postcode, last.address.postcode),
-                // The record holds no authority state code; the last one
-                // sent for this buyer is the best guess.
-                state_code: last.address.state_code,
-                country_code: party
-                    .country
-                    .as_deref()
-                    .and_then(|iso| authority.country_code(iso))
-                    .map(str::to_owned)
-                    .or(last.address.country_code),
-            }),
-        })
     }
 
     /// The codes of the lists a person chooses from when starting an

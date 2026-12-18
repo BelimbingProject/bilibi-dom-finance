@@ -130,6 +130,21 @@ impl SupplierField {
             Self::CountryCode => "country_code",
         }
     }
+
+    /// Plain human label for this supplier setting.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TaxId => "Supplier TIN",
+            Self::RegistrationNumber => "Supplier registration number",
+            Self::IndustryCode => "Industry classification code",
+            Self::BusinessActivity => "Business activity",
+            Self::Phone => "Supplier phone",
+            Self::AddressLine1 => "Supplier address line 1",
+            Self::City => "Supplier city",
+            Self::StateCode => "Supplier state code",
+            Self::CountryCode => "Supplier country code",
+        }
+    }
 }
 
 /// The attributes of a signing certificate's subject that carry the
@@ -477,6 +492,10 @@ pub trait Authority {
     /// The authority's country code for an ISO 3166 country code, when it is
     /// sure of it; a person chooses otherwise.
     fn country_code(&self, iso: &str) -> Option<&'static str>;
+
+    /// The authority's state code for a GeoNames admin1 code (e.g. `MY.14`),
+    /// when it is sure of it.
+    fn state_code(&self, admin1: &str) -> Option<&'static str>;
 
     /// A phone number as the authority takes it, from the way people write
     /// one (spaces, dashes, brackets).
