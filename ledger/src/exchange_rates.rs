@@ -7,9 +7,19 @@
 //! correction appends a superseding row carrying a mandatory reason. Both
 //! tables are exported in [`crate::Ledger::evidence_page`] and currency codes
 //! are checked against Core Currency (`core/currency`).
+mod feed;
 mod store;
 mod validation;
 
+pub(crate) use feed::{
+    bind as feed_bind, schedule_service, sync_service, valid_currencies as valid_feed_currencies,
+    valid_rate_type as valid_feed_rate_type, valid_source as valid_feed_source, SCHEDULE_SERVICE,
+    SYNC_SERVICE,
+};
+pub use feed::{
+    parse_bnm_payload, parse_ecb_payload, BnmFeed, EcbFeed, FeedError, FeedFuture, RateFeed,
+    RateFeedEntry, RateQuote, FEED_PRINCIPAL, RATE_FEEDS, SCHEDULE_KEY as FEED_SCHEDULE_KEY,
+};
 pub(crate) use store::{
     find_rate, find_type_by_id, history_for_slot, list_rates, list_types, lookup_rate,
 };

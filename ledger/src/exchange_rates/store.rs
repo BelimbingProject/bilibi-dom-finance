@@ -165,6 +165,38 @@ pub(crate) async fn slot_exists(
         .is_some())
 }
 
+/// The latest non-superseded rate for a currency pair and rate type in the
+/// company, regardless of date, used by the exchange-rate feed deviation guard.
+pub(crate) async fn latest_rate_for_pair(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+    rate_type_id: i64,
+    from_currency: &str,
+    to_currency: &str,
+) -> Result<Option<Decimal>> {
+    let row = client
+        .query_opt(
+            "SELECT r.rate FROM finance_ledger_exchange_rates r \
+             LEFT JOIN finance_ledger_exchange_rates next_r \
+               ON next_r.company_id=r.company_id AND next_r.supersedes_rate_id=r.id \
+             WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.rate_type_id=$3 \
+               AND r.from_currency=$4 AND r.to_currency=$5 \
+               AND next_r.id IS NULL \
+             ORDER BY r.effective_date DESC, r.id DESC \
+             LIMIT 1",
+            &[
+                &tenant,
+                &company_id,
+                &rate_type_id,
+                &from_currency,
+                &to_currency,
+            ],
+        )
+        .await?;
+    Ok(row.map(|r| r.get::<_, Decimal>(0).normalize()))
+}
+
 pub(crate) async fn find_rate(
     client: &dyn OperationClient,
     tenant: i64,

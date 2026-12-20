@@ -48,6 +48,7 @@ WALKTHROUGHS=(
   'comparatives|comparatives|'
   'budgets|budgets|'
   'exchange-rates|exchange-rates||seed'
+  'exchange-rate-feed|exchange-rate-feed||seed'
   'fx-revaluation|fx-revaluation||seed'
   'dimensions|dimensions|'
   'dimension-reports|dimension-reports|'

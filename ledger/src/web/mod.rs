@@ -346,6 +346,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("toggle_type", "finance.ledger.exchange_rate.type.update"),
         ("record_rate", "finance.ledger.exchange_rate.record"),
         ("supersede_rate", "finance.ledger.exchange_rate.supersede"),
+        ("sync_rates", "finance.ledger.exchange_rate.feed.sync"),
         ("create_dimension", "finance.ledger.dimension.create"),
         ("save_dimension_field", "finance.ledger.dimension.update"),
         ("toggle_dimension", "finance.ledger.dimension.update"),
@@ -1182,8 +1183,7 @@ impl Pages {
     }
 }
 
-/// An explicit chart drill-through target, or the current company on a direct
-/// visit. This selects an address only; each contract still proves its target.
+/// An explicit chart drill-through target, or the current company on a direct visit.
 fn target_company(
     query: &std::collections::HashMap<String, String>,
     scope: Option<&Scope>,

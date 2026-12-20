@@ -291,4 +291,48 @@ impl ExchangeRates {
         }
         Ok(())
     }
+
+    pub(super) async fn submit_sync_rates(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
+        match self
+            .pages
+            .submit(
+                db,
+                scope,
+                credential,
+                "sync_rates",
+                "finance.ledger.exchange_rate.feed.sync",
+                json!({}),
+            )
+            .await?
+        {
+            Ok(value) => {
+                let result = &value["result"];
+                let provider = result["provider_label"]
+                    .as_str()
+                    .or_else(|| result["provider"].as_str())
+                    .unwrap_or("public");
+                let rate_type = result["rate_type"].as_str().unwrap_or("spot");
+                self.flash.success(format!(
+                    "Queued {provider} exchange-rate sync into {rate_type} rates."
+                ));
+            }
+            Err(Failure::Refused(refusal)) => {
+                let message = refusal
+                    .fields
+                    .values()
+                    .flatten()
+                    .next()
+                    .cloned()
+                    .unwrap_or_else(|| "Could not queue exchange-rate sync.".into());
+                self.flash.error(message);
+            }
+            Err(failure) => self.flash.error(failure.text("Exchange-rate sync")),
+        }
+        Ok(())
+    }
 }

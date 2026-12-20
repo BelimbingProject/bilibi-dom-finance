@@ -186,19 +186,30 @@ impl ExchangeRates {
                 .id("exchange-rates-empty-inactive-types")
                 .action(actions)
             } else {
-                let action = if can_manage {
-                    render(CreateButton {
+                let mut action = Html::EMPTY;
+                if can_manage {
+                    if self.feed_status.provider_label.is_some()
+                        && self.feed_status.rate_type_active
+                    {
+                        action.push(&render(Button {
+                            id: "exchange-rates-empty-sync-now",
+                            button_type: "button",
+                            event: "sync_rates",
+                            working: "Queueing…",
+                            body: Html::text("Sync rates now"),
+                            ..Button::default()
+                        })?);
+                    }
+                    action.push(&render(CreateButton {
                         id: "exchange-rates-empty-add-rate",
                         noun: "Rate",
                         event: "open_new_rate",
                         ..CreateButton::default()
-                    })?
-                } else {
-                    Html::EMPTY
-                };
+                    })?);
+                }
                 EmptyState::missing(
                     "No exchange rates yet",
-                    "Record dated rates for the currencies this company uses.",
+                    "Record dated rates manually or sync from the configured public feed.",
                 )
                 .id("exchange-rates-empty")
                 .action(action)
@@ -249,10 +260,15 @@ impl ExchangeRates {
                     sub: source_sub,
                 })?
             };
-            let who = people.who(
-                Some(rate.recorded_by_user_id),
-                rate.recorded_by_impersonator_id,
-            );
+            let who = if rate.recorded_by_user_id == 0 && rate.recorded_by_impersonator_id.is_none()
+            {
+                "System".to_owned()
+            } else {
+                people.who(
+                    Some(rate.recorded_by_user_id),
+                    rate.recorded_by_impersonator_id,
+                )
+            };
             let when = instant(&display, &rate.recorded_at, &format!("rate-at-{}", rate.id))?;
             let recorded_html = if compact {
                 when

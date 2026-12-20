@@ -99,15 +99,26 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
         description: "Read-only access to one company's ledger, reports and source evidence for a named audit engagement. Payroll person-level detail needs the separate payroll evidence role.",
         grant_all: false, capabilities: &[VIEW],
     }],
-    system_principals: &[SystemPrincipalDefinition {
-        name: crate::inventory_accounting::INVENTORY_PRINCIPAL,
-        capabilities: &[
-            bilibi_schedule::EXECUTE,
-            bilibi_schedule::TENANT_WORK,
-            VIEW,
-            POST_ENTRIES,
-        ],
-    }],
+    system_principals: &[
+        SystemPrincipalDefinition {
+            name: crate::inventory_accounting::INVENTORY_PRINCIPAL,
+            capabilities: &[
+                bilibi_schedule::EXECUTE,
+                bilibi_schedule::TENANT_WORK,
+                VIEW,
+                POST_ENTRIES,
+            ],
+        },
+        SystemPrincipalDefinition {
+            name: crate::exchange_rates::FEED_PRINCIPAL,
+            capabilities: &[
+                bilibi_schedule::EXECUTE,
+                bilibi_schedule::TENANT_WORK,
+                VIEW,
+                MANAGE_EXCHANGE_RATES,
+            ],
+        },
+    ],
 }) }
 
 // The shared projection still checks each owner's visibility; this permission

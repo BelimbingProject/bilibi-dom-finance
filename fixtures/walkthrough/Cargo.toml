@@ -58,6 +58,7 @@ bilibi-finance-reconciliation = { path = "../../reconciliation" }
 bilibi-finance-reports = { path = "../../reports" }
 bilibi-finance-revaluation = { path = "../../revaluation" }
 bilibi-module-registry.workspace = true
+bilibi-integration.workspace = true
 bilibi-party-ids.workspace = true
 bilibi-ports.workspace = true
 bilibi-queue.workspace = true
@@ -184,3 +185,8 @@ path = "src/bin/attachments-ai-attach.rs"
 [[bin]]
 name = "reconciliation-statement-import"
 path = "src/bin/reconciliation-statement-import.rs"
+
+# Scheduled and on-demand public exchange-rate feed into company spot rates.
+[[bin]]
+name = "exchange-rate-feed"
+path = "src/bin/exchange-rate-feed.rs"
