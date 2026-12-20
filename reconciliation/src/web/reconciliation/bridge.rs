@@ -10,7 +10,7 @@ use bilibi_ui::{Badge, BadgeKind, Html};
 
 #[derive(Template)]
 #[template(
-    source = r#"<dl id="reconciliation-facts" class="max-w-xl text-sm">{% for row in rows %}<div id="{{ row.id }}" class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-1{% if row.divider %} border-t border-line pt-2{% endif %}{% if row.strong %} font-semibold text-ink-strong{% endif %}"><dt class="flex flex-wrap items-baseline gap-2 {% if row.muted %}text-ink-muted{% else %}text-ink{% endif %}{% if row.indented %} pl-3{% endif %}"><span>{{ row.label }}</span>{% if let Some(badge) = row.badge %}{{ badge|safe }}{% endif %}</dt><dd class="ml-auto text-right tabular-nums">{{ row.amount }}</dd></div>{% endfor %}</dl>"#,
+    source = r#"<dl id="reconciliation-facts" class="max-w-lg text-sm">{% for row in rows %}<div id="{{ row.id }}" class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-1{% if row.divider %} border-t border-line pt-2{% endif %}{% if row.strong %} font-semibold text-ink-strong{% endif %}"><dt class="flex flex-wrap items-baseline gap-2 {% if row.muted %}text-ink-muted{% else %}text-ink{% endif %}{% if row.indented %} pl-3{% endif %}"><span>{{ row.label }}</span>{% if let Some(badge) = row.badge %}{{ badge|safe }}{% endif %}</dt><dd class="ml-auto text-right tabular-nums">{{ row.amount }}</dd></div>{% endfor %}</dl>"#,
     ext = "html"
 )]
 struct BridgeView {
