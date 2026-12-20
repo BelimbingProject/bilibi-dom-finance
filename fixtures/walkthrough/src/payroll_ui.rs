@@ -68,6 +68,16 @@ async fn refresh(
         .html)
 }
 
+/// Whether the column's switch in the table tab is on. A hidden column keeps
+/// its row there, so it can be shown again.
+fn shown(html: &str, table: &str, column: &str) -> bool {
+    html.split_once(&format!("id=\"{table}-show-{column}\""))
+        .and_then(|(_, switch)| switch.split_once('>'))
+        .expect("the column's switch")
+        .0
+        .contains("aria-checked=\"true\"")
+}
+
 fn assert_no_keys(value: &Value, forbidden: &[&str]) {
     match value {
         Value::Object(map) => {
@@ -234,10 +244,10 @@ pub async fn run(db: &mut Db, services: &Services, historical: i64) -> Outcome<(
             json!({"type":format!("grid_{index}"), "op":"remove", "spec":column}),
         )
         .await?;
-        assert!(!html.contains(&format!("id=\"{table}-chip-{column}\"")));
+        assert!(!shown(&html, table, column));
         // Removing a same-named column cannot alter another table.
         let other = if index == 0 { tables[2] } else { tables[0] };
-        assert!(html.contains(&format!("id=\"{other}-chip-liability\"")));
+        assert!(shown(&html, other, "liability"));
         event(
             db,
             setup.as_mut(),

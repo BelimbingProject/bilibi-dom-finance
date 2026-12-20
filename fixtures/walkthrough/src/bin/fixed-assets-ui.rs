@@ -742,26 +742,18 @@ async fn main() -> Outcome<()> {
     )
     .await?;
     no(&body, "data-header=\"exceptions\"");
-    // The column picker is client-side since Platform #1582: the server sends
-    // every suggested column once in data-choices and live.js filters them, so
-    // a "suggest" event has no server-rendered suggestion to assert. The add
-    // event below is the server-side effect that matters.
-    has(&body, "data-hook=\"ColumnPicker\"");
+    // Switched off, the column stays in the table tab to be shown again. The
+    // add event below is what its switch sends.
     has(&body, "Skipped assets");
-    // Offers live in data-choices. Quotes may be &quot;, &#34;, or already decoded.
-    let html = &body.html;
-    let offered = html.contains("&quot;exceptions&quot;")
-        || html.contains("&#34;exceptions&#34;")
-        || html.contains("\"exceptions\"");
-    let at = html.find("data-choices").unwrap_or(0);
-    let mut end = (at + 280).min(html.len());
-    while !html.is_char_boundary(end) {
-        end -= 1;
-    }
+    let switch = body
+        .html
+        .split_once("-show-exceptions\"")
+        .and_then(|(_, switch)| switch.split_once('>'))
+        .expect("missing the switch of the hidden exceptions column")
+        .0;
     assert!(
-        html.contains("data-choices=") && offered,
-        "missing exceptions offer: {}",
-        &html[at..end]
+        switch.contains("aria-checked=\"false\"") && switch.contains("data-op=\"add\""),
+        "the exceptions switch is not off: {switch}"
     );
     let body = event(
         db,
