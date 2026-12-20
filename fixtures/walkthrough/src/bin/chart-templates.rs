@@ -26,6 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         install(db, &app.services).await?;
         charts::run(db, &app.services).await?;
         chart_templates::run(&pool, db, &app.services).await?;
+        chart_templates::prove_grouped_setup(db, &app).await?;
     }
     if serve_existing || std::env::args().any(|arg| arg == "--serve") {
         let bind = std::env::var("BIND_ADDR").map_err(|_| Error::Invalid)?;
