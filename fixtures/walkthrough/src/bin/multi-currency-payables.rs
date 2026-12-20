@@ -28,9 +28,9 @@ use bilibi_finance_payables::{
 use bilibi_finance_walkthrough_fixture::{
     install,
     multi_currency_payables::{
-        approve_and_post, dec, jpy, myr, prove_fx_bill_refusals, prove_fx_opening_import,
-        prove_fx_payment_batches, prove_reports_and_pages, setup_desks_and_storage, usd,
-        write_contract, Outcome,
+        approve_and_post, dec, jpy, myr, prove_fx_bill_and_debit_note_forms,
+        prove_fx_bill_refusals, prove_fx_opening_import, prove_fx_payment_batches,
+        prove_reports_and_pages, setup_desks_and_storage, usd, write_contract, Outcome,
     },
     payment_batches::Browser,
     without_step_up, COMPANY, PASSWORD,
@@ -818,6 +818,20 @@ async fn main() -> Outcome<()> {
         COMPANY,
         usd_bill1.id,
         req1.id,
+    )
+    .await?;
+
+    // --- Scenario 8: Live foreign-currency debit note & bill form interactions ---
+    prove_fx_bill_and_debit_note_forms(
+        db,
+        services,
+        &payables,
+        &manager,
+        &manager_token,
+        COMPANY,
+        usd_vendor,
+        expense,
+        usd_bill1.id,
     )
     .await?;
 

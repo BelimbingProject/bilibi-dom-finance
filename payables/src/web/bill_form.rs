@@ -63,6 +63,8 @@ struct Draft {
     filled_due: String,
     currency: String,
     exchange_rate: String,
+    /// What the spot-rate lookup last put in `exchange_rate`.
+    filled_rate: String,
     rate_note: String,
     description: String,
     lines: Vec<Line>,
@@ -384,11 +386,16 @@ impl BillForm {
             if d.currency.is_empty() {
                 d.currency = self.currency.clone();
             }
+            let prev_rate = d.exchange_rate.clone();
+            take(&fields, "exchange_rate", &mut d.exchange_rate);
+            if d.exchange_rate != prev_rate && d.exchange_rate != d.filled_rate {
+                d.rate_note.clear();
+            }
         }
-        take(&fields, "exchange_rate", &mut d.exchange_rate);
         take(&fields, "description", &mut d.description);
         if d.currency == self.currency {
             d.exchange_rate.clear();
+            d.filled_rate.clear();
             d.rate_note.clear();
         }
         if any_line {
@@ -446,12 +453,18 @@ impl BillForm {
         scope: &Scope,
         force: bool,
     ) {
+        if self.note {
+            return;
+        }
         if !self.is_foreign() {
             self.draft.exchange_rate.clear();
+            self.draft.filled_rate.clear();
             self.draft.rate_note.clear();
             return;
         }
-        if !force && !self.draft.exchange_rate.trim().is_empty() {
+        let auto_filled = self.draft.exchange_rate.trim().is_empty()
+            || self.draft.exchange_rate == self.draft.filled_rate;
+        if !force && !auto_filled {
             return;
         }
         let code = self.doc_currency().to_owned();
@@ -467,11 +480,13 @@ impl BillForm {
             Some((rate, effective)) => {
                 self.draft.rate_note =
                     super::fx::spot_rate_hint(&rate, &effective, &code, &self.currency);
+                self.draft.filled_rate = rate.clone();
                 self.draft.exchange_rate = rate;
             }
             None => {
-                if force {
+                if force || auto_filled {
                     self.draft.exchange_rate.clear();
+                    self.draft.filled_rate.clear();
                 }
                 self.draft.rate_note = format!(
                     "No spot rate on or before {}. Enter an exchange rate (1 {code} = ? {}).",
@@ -500,7 +515,7 @@ impl BillForm {
         if !self.note && !d.currency.trim().is_empty() {
             put(&mut v, "currency_code", &d.currency);
         }
-        if self.is_foreign() {
+        if !self.note && self.is_foreign() {
             put(&mut v, "exchange_rate", &d.exchange_rate);
         }
         put(&mut v, "description", &d.description);
@@ -788,9 +803,8 @@ impl BillForm {
         };
         let party: Vec<Field> = vec![];
         let source_facts = match (&self.source, self.note) {
-            (Some(b), true) => Some(render(Facts {
-                id: "payables-record-bill-facts",
-                items: vec![
+            (Some(b), true) => {
+                let mut items = vec![
                     plain("Supplier", &format!("{} · {}", b.party.key, b.party.name)),
                     plain(
                         "Bill",
@@ -811,8 +825,23 @@ impl BillForm {
                             |m| format!("{} {}", m.display(units), b.currency_code),
                         ),
                     ),
-                ],
-            })?),
+                ];
+                if b.currency_code != b.book_currency_code {
+                    items.push(plain("Currency", &b.currency_code));
+                    items.push(plain(
+                        "Exchange rate",
+                        &super::fx::format_rate_pair(
+                            b.exchange_rate,
+                            &b.currency_code,
+                            &b.book_currency_code,
+                        ),
+                    ));
+                }
+                Some(render(Facts {
+                    id: "payables-record-bill-facts",
+                    items,
+                })?)
+            }
             _ => None,
         };
         let currency_picker = if self.note {
@@ -850,7 +879,7 @@ impl BillForm {
                 }),
             field("description", "description", "Description", &d.description),
         ];
-        if self.is_foreign() {
+        if !self.note && self.is_foreign() {
             let hint = if d.rate_note.is_empty() {
                 format!("1 {doc_currency} = ? {}", self.currency)
             } else {
@@ -1094,8 +1123,8 @@ impl BillForm {
         match kind {
             "edit" => {
                 let (currency_changed, date_changed) = self.read(v);
-                if currency_changed || date_changed {
-                    self.refresh_spot_rate(db, scope, true).await;
+                if !self.note && (currency_changed || date_changed) {
+                    self.refresh_spot_rate(db, scope, currency_changed).await;
                 }
                 self.errors.clear();
                 self.notice = None;
