@@ -258,6 +258,11 @@ impl State {
         let mut rows = Vec::new();
         for r in &data {
             let id = r["id"].as_i64().ok_or(Error::Internal)?;
+            let (status_text, status_tone) = if r["signed"] == true {
+                ("Signed", bilibi_ui::BadgeKind::Success)
+            } else {
+                ("Unsigned", bilibi_ui::BadgeKind::Warning)
+            };
             rows.push(
                 FlexRow::new(id.to_string())
                     .slot(
@@ -274,14 +279,8 @@ impl State {
                         )),
                     )
                     .cell("pin", Cell::text(format!("#{}", r["through_entry_number"])))
-                    .cell(
-                        "status",
-                        Cell::text(if r["signed"] == true {
-                            "Signed"
-                        } else {
-                            "Issued; unsigned"
-                        }),
-                    ),
+                    .cell("status", Cell::text(status_text))
+                    .slot("status", bilibi_ui::status_badge(status_tone, status_text)),
             );
         }
         let mut table = FlexTable::new("conversion-list", self.list_columns.flex_columns(), rows);

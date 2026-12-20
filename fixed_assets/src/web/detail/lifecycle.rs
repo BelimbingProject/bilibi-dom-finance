@@ -86,6 +86,18 @@ impl Standing {
             "In service"
         }
     }
+    pub(super) fn status_badge(&self) -> Html {
+        let tone = if self.voided {
+            bilibi_ui::BadgeKind::Danger
+        } else if self.disposed {
+            bilibi_ui::BadgeKind::Neutral
+        } else if self.source_reversed == Some(true) {
+            bilibi_ui::BadgeKind::Warning
+        } else {
+            bilibi_ui::BadgeKind::Success
+        };
+        bilibi_ui::status_badge(tone, self.status())
+    }
 }
 
 pub(super) fn event_name(action: EventAction) -> &'static str {
@@ -347,7 +359,7 @@ impl Detail {
                 .collect::<Vec<_>>()
         };
         let mut items = vec![
-            fact("Status", Html::text(standing.status())),
+            fact("Status", standing.status_badge()),
             fact("Category", Html::text(&d.revision.name)),
             fact("Cost", Html::text(&a.cost.display(units))),
             fact(

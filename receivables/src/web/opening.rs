@@ -234,20 +234,19 @@ impl Opening {
                         .into_iter()
                         .flatten()
                         .any(|d| d["review"]["source_reference"] == reference);
+                    let (state_text, state_tone) = if reconciled {
+                        ("Reconciled", bilibi_ui::BadgeKind::Success)
+                    } else {
+                        ("Staged", bilibi_ui::BadgeKind::Warning)
+                    };
                     FlexRow::new(stage["id"].to_string())
                         .cell("source", Cell::text(reference))
                         .cell(
                             "batch",
                             Cell::text(format!("{} / {}", stage["part"], stage["part_count"])),
                         )
-                        .cell(
-                            "state",
-                            Cell::text(if reconciled {
-                                "Reconciled"
-                            } else {
-                                "Committed source batch"
-                            }),
-                        )
+                        .cell("state", Cell::text(state_text))
+                        .slot("state", bilibi_ui::status_badge(state_tone, state_text))
                 })
                 .collect::<Vec<_>>();
             if !stage_rows.is_empty() {

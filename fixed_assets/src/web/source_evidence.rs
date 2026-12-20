@@ -128,7 +128,23 @@ impl EvidenceView {
                         &table_dom,
                         fields
                             .iter()
-                            .map(|(key, label)| BuiltinColumn::new(key, label))
+                            .map(|(key, label)| {
+                                let col = BuiltinColumn::new(key, label);
+                                if [
+                                    "amount",
+                                    "residual_value",
+                                    "qualifying_expenditure",
+                                    "allowances",
+                                    "remaining_life_months",
+                                    "annual_rate",
+                                ]
+                                .contains(key)
+                                {
+                                    col.right()
+                                } else {
+                                    col
+                                }
+                            })
                             .collect(),
                     )
                     .map_err(|_| Error::Internal)?,

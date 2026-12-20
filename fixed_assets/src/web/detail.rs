@@ -2,6 +2,7 @@
 //! The header offers the one next step the asset's state allows (sell or
 //! write off, reverse the disposal, or void a reversed acquisition); each
 //! opens its dialog, also from the register row's icon button (`?act=`).
+mod depreciation;
 mod lifecycle;
 use super::{categories, input::Draft, *};
 use crate::{AssetDetail, EventAction, DISPOSE, REVERSE, VOID};
@@ -11,11 +12,32 @@ use bilibi_ui::{
 };
 use lifecycle::{event_name, Act, Standing};
 
+struct HistoryRow {
+    at: jiff::Timestamp,
+    seq: i64,
+    id: String,
+    circle: Circle,
+    status: String,
+    person: String,
+    tags: Vec<String>,
+    comment: Option<String>,
+    href: Option<String>,
+    action_label: String,
+}
+
+fn event_date_tag(action: EventAction, date: jiff::civil::Date) -> String {
+    let label = match action {
+        EventAction::Disposed => "Disposal date",
+        EventAction::DisposalReversed | EventAction::RunReversed => "Reversal date",
+        EventAction::AcquisitionVoided => "Void date",
+    };
+    format!("{label}: {}", bilibi_finance_ledger::dates::display(date))
+}
+
 pub(super) struct Detail {
     pages: Pages,
     asset_id: i64,
-    schedule: ListColumns,
-    charges: ListColumns,
+    depreciation_view: Option<String>,
     evidence: super::source_evidence::EvidenceView,
     /// The open dialog and its draft.
     dialog: Option<(Act, Draft)>,
@@ -49,26 +71,7 @@ impl Detail {
             pages: pages.clone(),
             evidence: Default::default(),
             asset_id,
-            schedule: cols(
-                "asset-schedule",
-                &[
-                    ("month", "Month"),
-                    ("amount", "Depreciation"),
-                    ("accumulated", "Accumulated"),
-                    ("carrying", "Carrying value"),
-                ],
-            )?,
-            charges: cols(
-                "asset-charges",
-                &[
-                    ("month", "Month"),
-                    ("amount", "Depreciation"),
-                    ("entry", "Journal entry"),
-                    ("actor", "Posted by"),
-                    ("recorded", "Posted"),
-                    ("reversal", "Reversed"),
-                ],
-            )?,
+            depreciation_view: query.get("depreciation").filter(|v| !v.is_empty()).cloned(),
             dialog: query
                 .get("act")
                 .and_then(|a| Act::parse(a))
@@ -145,21 +148,21 @@ impl Detail {
                 true,
             )?);
         }
-        let people = self
-            .pages
-            .people(
-                db,
-                s,
-                std::iter::once(d.asset.recorded_by_user_id)
-                    .chain(d.asset.recorded_by_impersonator_id)
-                    .chain(d.charges.iter().flat_map(|c| {
-                        std::iter::once(c.recorded_by_user_id).chain(c.recorded_by_impersonator_id)
-                    }))
-                    .chain(d.events.iter().flat_map(|e| {
-                        std::iter::once(e.recorded_by_user_id).chain(e.recorded_by_impersonator_id)
-                    })),
-            )
-            .await?;
+        let mut actor_ids = vec![d.asset.recorded_by_user_id];
+        actor_ids.extend(d.asset.recorded_by_impersonator_id);
+        for c in &d.charges {
+            actor_ids.push(c.recorded_by_user_id);
+            actor_ids.extend(c.recorded_by_impersonator_id);
+            if let Some(rev) = &c.reversal {
+                actor_ids.push(rev.recorded_by_user_id);
+                actor_ids.extend(rev.recorded_by_impersonator_id);
+            }
+        }
+        for e in &d.events {
+            actor_ids.push(e.recorded_by_user_id);
+            actor_ids.extend(e.recorded_by_impersonator_id);
+        }
+        let people = self.pages.people(db, s, actor_ids).await?;
         let mut sections = vec![self.facts(db, s, &d, &standing, units, &people).await?];
         if standing.voided {
             sections.push(render(bilibi_ui::Alert {
@@ -222,115 +225,105 @@ impl Detail {
                 units.ok_or(Error::Internal)?,
             )?);
         }
-        let rows = d
-            .schedule
-            .iter()
-            .map(|r| {
-                FlexRow::new(r.period.to_string())
-                    .cell("month", Cell::text(month(r.period)))
-                    .cell("amount", Cell::text(r.amount.display(units)))
-                    .cell("accumulated", Cell::text(r.accumulated.display(units)))
-                    .cell("carrying", Cell::text(r.carrying_value.display(units)))
-            })
-            .collect();
-        let mut schedule = render(SectionHeading {
-            title: "Projected depreciation",
-            id: "asset-schedule-heading",
-            description: "What will be posted if the asset stays in use.",
-            ..Default::default()
-        })?;
-        schedule.push(&table(
-            "asset-schedule",
-            &self.schedule,
-            rows,
-            "Projected depreciation",
-            "schedule_grid",
-            "",
+        sections.push(depreciation::render_card(
+            &d,
+            units,
+            self.depreciation_view.as_deref(),
         )?);
-        sections.push(schedule);
-        let mut rows = Vec::new();
-        for r in &d.charges {
-            let reversal = match &r.reversal {
-                Some(e) => {
-                    let mut html = Html::text(&format!(
-                        "{} ",
-                        bilibi_finance_ledger::dates::display(e.effective_date)
-                    ));
-                    if e.entry_id.is_some() {
-                        html.push(&entry_link(e.entry_id, e.entry_number)?);
-                    }
-                    html.push(&Html::text(&format!(": {}", e.reason)));
-                    html
-                }
-                None => Html::text("—"),
-            };
-            rows.push(
-                FlexRow::new(r.run_id.to_string())
-                    .cell("month", Cell::text(month(r.period)))
-                    .cell("amount", Cell::text(r.amount.display(units)))
-                    .slot("entry", entry_link(r.entry_id, r.entry_number)?)
-                    .cell(
-                        "actor",
-                        Cell::text(
-                            people.name(r.recorded_by_user_id, r.recorded_by_impersonator_id),
-                        ),
-                    )
-                    .cell("recorded", time_cell(&display, &r.recorded_at)?)
-                    .slot("reversal", reversal),
-            );
-        }
-        let mut charges = render(SectionHeading {
-            title: "Posted depreciation",
-            id: "asset-charges-heading",
-            ..Default::default()
-        })?;
-        charges.push(&table(
-            "asset-charges",
-            &self.charges,
-            rows,
-            "Posted depreciation",
-            "charges_grid",
-            "No depreciation posted yet.",
-        )?);
-        sections.push(charges);
-        if !d.events.is_empty() {
-            let ordered: Vec<_> = d.events.iter().rev().collect();
-            let journal_hrefs: Vec<Option<String>> = ordered
-                .iter()
-                .map(|e| {
-                    e.entry_id
-                        .map(|id| format!("/finance/ledger/journals/entry-{id}"))
-                })
-                .collect();
-            let mut items = Vec::with_capacity(ordered.len());
-            for (e, href) in ordered.iter().zip(&journal_hrefs) {
-                let mut event = Event::new(
-                    format!("asset-event-{}", e.id),
-                    timestamp(&e.recorded_at)?,
-                    event_name(e.action),
-                );
-                event.circle = match e.action {
+        let mut timeline: Vec<HistoryRow> = Vec::new();
+        for e in &d.events {
+            let label = e
+                .entry_number
+                .map_or_else(|| "Open journal".to_owned(), |n| format!("Journal #{n}"));
+            timeline.push(HistoryRow {
+                at: timestamp(&e.recorded_at)?,
+                seq: e.event_number,
+                id: format!("asset-event-{}", e.id),
+                circle: match e.action {
                     EventAction::Disposed => Circle::Done,
                     EventAction::DisposalReversed | EventAction::RunReversed => Circle::Attention,
                     EventAction::AcquisitionVoided => Circle::Rejected,
-                };
-                event.person = Person::named(
-                    people.name(e.recorded_by_user_id, e.recorded_by_impersonator_id),
-                );
-                event.tags = vec![bilibi_finance_ledger::dates::display(e.effective_date)];
-                event.comment = (!e.reason.is_empty()).then(|| e.reason.clone());
-                event.action = href.as_deref().map(|href| {
-                    let label = e
-                        .entry_number
-                        .map_or_else(|| "Open journal".to_owned(), |n| format!("Journal #{n}"));
-                    Button {
-                        href,
-                        body: Html::text(&label),
-                        ..Button::default()
-                    }
+                },
+                status: event_name(e.action).to_owned(),
+                person: people.name(e.recorded_by_user_id, e.recorded_by_impersonator_id),
+                tags: vec![event_date_tag(e.action, e.effective_date)],
+                comment: (!e.reason.is_empty()).then(|| e.reason.clone()),
+                href: e
+                    .entry_id
+                    .map(|id| format!("/finance/ledger/journals/entry-{id}")),
+                action_label: label,
+            });
+        }
+        for c in &d.charges {
+            let label = c
+                .entry_number
+                .map_or_else(|| "Open journal".to_owned(), |n| format!("Journal #{n}"));
+            let mut tags = vec![month(c.period), c.amount.display(units)];
+            let circle = if c.reversal.is_some() {
+                tags.push("Reversed".into());
+                Circle::Neutral
+            } else {
+                Circle::Done
+            };
+            timeline.push(HistoryRow {
+                at: timestamp(&c.recorded_at)?,
+                seq: c.run_id,
+                id: format!("asset-charge-{}", c.run_id),
+                circle,
+                status: "Depreciation posted".into(),
+                person: people.name(c.recorded_by_user_id, c.recorded_by_impersonator_id),
+                tags,
+                comment: None,
+                href: c
+                    .entry_id
+                    .map(|id| format!("/finance/ledger/journals/entry-{id}")),
+                action_label: label,
+            });
+            if let Some(rev) = c
+                .reversal
+                .as_ref()
+                .filter(|rev| rev.action == EventAction::RunReversed)
+            {
+                let rev_label = rev
+                    .entry_number
+                    .map_or_else(|| "Open journal".to_owned(), |n| format!("Journal #{n}"));
+                timeline.push(HistoryRow {
+                    at: timestamp(&rev.recorded_at)?,
+                    seq: rev.event_number,
+                    id: format!("asset-charge-{}-reversal-{}", c.run_id, rev.id),
+                    circle: Circle::Attention,
+                    status: event_name(rev.action).to_owned(),
+                    person: people.name(rev.recorded_by_user_id, rev.recorded_by_impersonator_id),
+                    tags: vec![
+                        month(c.period),
+                        event_date_tag(rev.action, rev.effective_date),
+                    ],
+                    comment: (!rev.reason.is_empty()).then(|| rev.reason.clone()),
+                    href: rev
+                        .entry_id
+                        .map(|id| format!("/finance/ledger/journals/entry-{id}")),
+                    action_label: rev_label,
                 });
-                items.push(event);
             }
+        }
+        if !timeline.is_empty() {
+            timeline.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.seq.cmp(&a.seq)));
+            let items: Vec<Event<'_>> = timeline
+                .iter()
+                .map(|row| {
+                    let mut event = Event::new(row.id.clone(), row.at, row.status.clone());
+                    event.circle = row.circle;
+                    event.person = Person::named(row.person.clone());
+                    event.tags = row.tags.clone();
+                    event.comment = row.comment.clone();
+                    event.action = row.href.as_deref().map(|href| Button {
+                        href,
+                        body: Html::text(&row.action_label),
+                        ..Button::default()
+                    });
+                    event
+                })
+                .collect();
             let mut events = render(SectionHeading {
                 title: "History",
                 id: "asset-events-heading",
@@ -367,7 +360,10 @@ impl Detail {
         }
         View {
             title,
-            subtitle: format!("Fixed asset {} · {}", d.asset.asset_number, d.revision.name),
+            subtitle: format!(
+                "Fixed asset #{} · {}",
+                d.asset.asset_number, d.revision.name
+            ),
             actions,
             record: Some(d.asset.id),
             unavailable: Html::EMPTY,
@@ -443,20 +439,6 @@ impl Detail {
             }
             "clear-flash" => {
                 clear_flash(&mut self.flash, v);
-                return Ok(());
-            }
-            "schedule_grid" => {
-                self.schedule.handle(
-                    &params::string_values_checked(v, params::FIELD_LIMIT)
-                        .map_err(bilibi_database::Error::refused)?,
-                );
-                return Ok(());
-            }
-            "charges_grid" => {
-                self.charges.handle(
-                    &params::string_values_checked(v, params::FIELD_LIMIT)
-                        .map_err(bilibi_database::Error::refused)?,
-                );
                 return Ok(());
             }
             "close_dialog" => {
@@ -588,6 +570,8 @@ impl LiveState<Scope, Error> for Detail {
                             self.dialog = None;
                         }
                     }
+                    self.depreciation_view =
+                        p.get("depreciation").filter(|v| !v.is_empty()).cloned();
                     if let Some(act) = p.get("act").and_then(|a| Act::parse(a)) {
                         self.dialog = Some((act, Draft::default()));
                     }
@@ -596,6 +580,9 @@ impl LiveState<Scope, Error> for Detail {
             }
             let mut query = HashMap::new();
             let html = self.body(r.db, r.scope).await?;
+            if let Some(view) = &self.depreciation_view {
+                query.insert("depreciation".to_owned(), view.clone());
+            }
             if let Some((act, _)) = &self.dialog {
                 query.insert("act".to_owned(), act.key().to_owned());
             }

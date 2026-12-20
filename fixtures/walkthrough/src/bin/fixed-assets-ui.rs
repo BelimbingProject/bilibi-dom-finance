@@ -448,9 +448,12 @@ async fn main() -> Outcome<()> {
     let first = refresh(db, &mut detail, &manager).await?;
     has(&first, "data-workspace-record");
     has(&first, "asset-schedule");
+    has(&first, "data-hook=\"Worksheet\"");
+    has(&first, "Projected");
     has(&first, "No depreciation posted yet.");
     has(&first, "Sell or write off");
     has(&first, "Equipment &#60;one&#62;");
+    no(&first, "Entry #");
     println!("NX3: acquisition form and asset assumptions/schedule rendered");
     let boundary = refresh(db, &mut register, &manager).await?;
     has(&boundary, "assets-report-reproduce");
@@ -523,11 +526,13 @@ async fn main() -> Outcome<()> {
     let disposal=event(db, &mut detail, &manager, json!({"type":"dispose","asset[effective_date]":"2026-02-01","asset[proceeds]":"0","asset[reason]":"Write off"})).await?;
     has(&disposal, "Disposal posted.");
     has(&disposal, "Sold or written off");
+    has(&disposal, "Disposal date: 1 Feb 2026");
     // A disposed asset offers its reversal, and no longer a sale.
     has(&disposal, "Reverse disposal");
     no(&disposal, "asset-dispose\"");
     let restored = event(db, &mut detail, &manager, json!({"type":"reverse_disposal","asset[effective_date]":"2026-02-01","asset[reason]":"Restore"})).await?;
     has(&restored, "Disposal reversed");
+    has(&restored, "Reversal date: 1 Feb 2026");
     ledger
         .reverse_entry(
             db,
@@ -595,6 +600,10 @@ async fn main() -> Outcome<()> {
         .charges[0]
         .reversal
         .is_some());
+    let after_reversal = refresh(db, &mut detail, &manager).await?;
+    has(&after_reversal, "Reversed");
+    has(&after_reversal, "Depreciation reversed");
+    no(&after_reversal, "Entry #");
     println!("NX3: run skips, disposal/reversal, void confirmation and charge corrections passed");
     let pinned_report = assets
         .register_report(

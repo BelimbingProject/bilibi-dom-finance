@@ -22,9 +22,10 @@ use bilibi_ui::{
     history::{Circle, Event, History, Person},
     page::*,
     params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Cell,
-    EmptyState, Fact, Facts, Field, FlashMap, FlexRow, FlexTable, Header, Html, IconButton,
-    IconKind, ListColumns, RowMode, StatusKind, TableEmpty,
+    EmptyState, Field, FlashMap, FlexRow, FlexTable, Header, Html, IconButton, IconKind,
+    ListColumns, RowMode, StatusKind, TableEmpty,
 };
+mod bridge;
 mod elsewhere;
 mod post_dialog;
 use elsewhere::{PAYMENTS, RECEIPTS};
@@ -87,17 +88,7 @@ struct FinaliseView {
 
 #[derive(Template)]
 #[template(
-    source = r#"<span class="tabular-nums">{{ text }}</span>{% if let Some(badge) = badge %} {{ badge|safe }}{% endif %}"#,
-    ext = "html"
-)]
-struct Figure {
-    text: String,
-    badge: Option<Html>,
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"{% if !mismatch.is_empty() %}<div class="mt-4">{{ mismatch|safe }}</div>{% endif %}{% if let Some(forbidden) = forbidden %}<div class="mt-4">{{ forbidden|safe }}</div>{% endif %}"#,
+    source = r#"{% if !mismatch.is_empty() %}<div class="mt-2">{{ mismatch|safe }}</div>{% endif %}{% if let Some(forbidden) = forbidden %}<div class="mt-2">{{ forbidden|safe }}</div>{% endif %}"#,
     ext = "html"
 )]
 struct Controls {
@@ -107,21 +98,32 @@ struct Controls {
 
 #[derive(Template)]
 #[template(
-    source = r#"{{ text }}{% if let Some(reference) = reference %}<span class="block text-xs text-ink-muted">{{ reference }}</span>{% endif %}"#,
+    source = r#"{% if let Some(href) = href %}<a href="{{ href }}" class="text-link hover:underline">{{ text }}</a>{% else %}{{ text }}{% endif %}{% if let Some(reference) = reference %}<span class="block text-xs text-ink-muted">{{ reference }}</span>{% endif %}"#,
     ext = "html"
 )]
 struct Described<'a> {
     text: &'a str,
+    href: Option<String>,
     reference: Option<&'a str>,
 }
 
 fn kind_label(kind: ItemKind) -> &'static str {
     match kind {
-        ItemKind::StatementLine => "On the statement, not in the books",
-        ItemKind::Entry => "In the books, not on the statement",
-        ItemKind::Timing => "Matched, cleared after the statement date",
-        ItemKind::OpeningItem => "Opening item not yet cleared",
+        ItemKind::StatementLine => "Statement only",
+        ItemKind::Entry => "Books only",
+        ItemKind::Timing => "Cleared later",
+        ItemKind::OpeningItem => "Opening item",
     }
+}
+
+fn kind_badge(kind: ItemKind) -> Html {
+    let tone = match kind {
+        ItemKind::StatementLine => BadgeKind::Warning,
+        ItemKind::Entry => BadgeKind::Neutral,
+        ItemKind::Timing => BadgeKind::Success,
+        ItemKind::OpeningItem => BadgeKind::Neutral,
+    };
+    bilibi_ui::status_badge(tone, kind_label(kind))
 }
 
 /// A reconciliation's status as a page names it.
@@ -676,59 +678,7 @@ impl Detail {
             title_actions.push(&fx::currency_badge(currency, true)?);
         }
 
-        let mut facts = vec![Fact {
-            title: "Balance per statement",
-            id: "figure-statement-balance",
-            value: render(Figure {
-                text: fx::format_amount(report.statement_balance, Some(minor_units), currency),
-                badge: None,
-            })?,
-        }];
-        if let Some(f) = figures {
-            facts.push(Fact {
-                title: "Balance per books",
-                id: "figure-book-balance",
-                value: render(Figure {
-                    text: fx::format_amount(f.book_balance, Some(minor_units), currency),
-                    badge: None,
-                })?,
-            });
-            if foreign {
-                facts.push(Fact {
-                    title: "Book balance (functional)",
-                    id: "figure-functional-book-balance",
-                    value: render(Figure {
-                        text: fx::format_amount(
-                            f.functional_book_balance,
-                            Some(book_minor_units),
-                            book_currency,
-                        ),
-                        badge: None,
-                    })?,
-                });
-            }
-            // A zero difference is not the whole story: statement lines the
-            // books do not have explain it too, so their count is said here.
-            let waiting = f.lines_not_in_books();
-            facts.push(Fact {
-                title: "Difference",
-                id: "figure-difference",
-                value: render(Figure {
-                    text: fx::format_amount(f.difference, Some(minor_units), currency),
-                    badge: Some(if !f.difference.is_zero() {
-                        badge(BadgeKind::Warning, "Not explained yet")?
-                    } else if waiting > 0 {
-                        badge(BadgeKind::Warning, &not_in_books(waiting))?
-                    } else {
-                        badge(BadgeKind::Success, "Every statement line is in the books")?
-                    }),
-                })?,
-            });
-        }
-        let figures_html = render(Facts {
-            id: "reconciliation-facts",
-            items: facts,
-        })?;
+        let figures_html = bridge::render_figures(report, account, figures)?;
         let has_mismatches = figures.is_some_and(|f| !f.currency_mismatches.is_empty());
         let unexplained = figures.is_none_or(|f| !f.difference.is_zero());
         let waiting = figures.map_or(0, Figures::lines_not_in_books);
@@ -759,6 +709,7 @@ impl Detail {
                     let date = item.item_date.to_string();
                     let mut row = FlexRow::new((index + 1).to_string())
                         .cell("kind", Cell::text(kind_label(item.kind)))
+                        .slot("kind", kind_badge(item.kind))
                         .cell(
                             "date",
                             Cell::date(&date, &bilibi_finance_ledger::dates::display_text(&date)),
@@ -772,6 +723,9 @@ impl Detail {
                             "description",
                             render(Described {
                                 text: &item.description,
+                                href: item
+                                    .entry_id
+                                    .map(|id| format!("/finance/ledger/journals/entry-{id}")),
                                 reference: item
                                     .reference
                                     .as_deref()
@@ -821,7 +775,7 @@ impl Detail {
                             ),
                         ] {
                             if let Some(line) = line {
-                                let label = format!("{label}: {}", item.description);
+                                let tooltip = format!("{label}: {}", item.description);
                                 let kind = if event == "post_charge" {
                                     "charge"
                                 } else {
@@ -832,7 +786,9 @@ impl Detail {
                                     event,
                                     name: "line",
                                     value: &line.to_string(),
-                                    ..IconButton::new(icon, &label)
+                                    title: &tooltip,
+                                    class: "ui-named-action",
+                                    ..IconButton::new(icon, label)
                                 })?);
                             }
                         }
@@ -841,10 +797,12 @@ impl Detail {
                     }
                     rows.push(row);
                 }
-                let mut table = FlexTable::new(&self.items.id, self.items.flex_columns(), rows);
+                let has_actions = rows.iter().any(|r| !r.actions.is_empty());
+                let mut table = FlexTable::new(&self.items.id, self.items.flex_columns(), rows)
+                    .phone_columns(&["description", "kind", "amount", "date"]);
                 table.event = "items_grid";
                 table.framed = false;
-                table.actions = true;
+                table.actions = has_actions;
                 table.zoom = self.items.zoom;
                 table.suggestions = self.items.flex_suggestions();
                 table.empty = Some(TableEmpty::State(EmptyState::missing(
