@@ -82,6 +82,25 @@ impl Index {
                     } else {
                         "In service"
                     }),
+                )
+                .slot(
+                    "status",
+                    bilibi_ui::status_badge(
+                        if r.voided {
+                            bilibi_ui::BadgeKind::Danger
+                        } else if r.disposed {
+                            bilibi_ui::BadgeKind::Neutral
+                        } else {
+                            bilibi_ui::BadgeKind::Success
+                        },
+                        if r.voided {
+                            "Voided"
+                        } else if r.disposed {
+                            "Disposed"
+                        } else {
+                            "In service"
+                        },
+                    ),
                 );
             // Each row's next step, on the asset's own page.
             let page = format!("/finance/fixed-assets/register/{}", a.id);

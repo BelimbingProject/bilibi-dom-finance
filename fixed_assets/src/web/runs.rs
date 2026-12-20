@@ -168,18 +168,19 @@ pub(super) fn row(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let status = if r.reversed {
-        "Reversed"
+    let (status, status_tone) = if r.reversed {
+        ("Reversed", bilibi_ui::BadgeKind::Warning)
     } else if r.entry_id.is_none() {
-        "Nothing to post"
+        ("Nothing to post", bilibi_ui::BadgeKind::Neutral)
     } else {
-        "Posted"
+        ("Posted", bilibi_ui::BadgeKind::Success)
     };
     let mut row = FlexRow::new(r.id.to_string())
         .cell("period", Cell::text(month(r.period)))
         .cell("total", Cell::text(r.total.display(units)))
         .slot("entry", entry_link(r.entry_id, r.entry_number)?)
         .cell("status", Cell::text(status))
+        .slot("status", bilibi_ui::status_badge(status_tone, status))
         .cell("exceptions", Cell::text(skipped));
     if reversible {
         row.actions = row_icon(

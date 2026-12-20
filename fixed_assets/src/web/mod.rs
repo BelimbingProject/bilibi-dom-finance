@@ -108,7 +108,28 @@ fn cols(id: &str, labels: &[(&str, &str)]) -> Result<ListColumns> {
         id,
         labels
             .iter()
-            .map(|(key, label)| BuiltinColumn::new(key, label))
+            .map(|(key, label)| {
+                let col = BuiltinColumn::new(key, label);
+                if [
+                    "cost",
+                    "accumulated",
+                    "carrying",
+                    "total",
+                    "amount",
+                    "books",
+                    "ledger",
+                    "register",
+                    "difference",
+                    "life",
+                    "rate",
+                ]
+                .contains(key)
+                {
+                    col.right()
+                } else {
+                    col
+                }
+            })
             .collect(),
     )
     .map_err(|_| Error::Internal)
@@ -205,7 +226,7 @@ pub(super) fn entry_link(id: Option<i64>, number: Option<i64>) -> Result<Html> {
     match (id, number) {
         (Some(id), Some(number)) => render(EntryLink {
             id,
-            label: &format!("Entry #{number}"),
+            label: &format!("Journal #{number}"),
         }),
         _ => Ok(Html::text("—")),
     }

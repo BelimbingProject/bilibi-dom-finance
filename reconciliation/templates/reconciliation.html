@@ -12,23 +12,23 @@
 {% if let Some(r) = record %}
 {% call workspace::announce(kind="finance/reconciliation/reconciliation", record_id=r.id.to_string()) %}{% endcall %}
 {{ r.header|safe }}
-<div class="space-y-4">
-{% call ui::card(id="reconciliation-figures", inner_class="p-5 sm:p-6", role="region", labelledby="reconciliation-figures-heading") %}
+{% call ui::card(id="reconciliation-figures", role="region", labelledby="reconciliation-figures-heading") %}
 {% call ui::section_heading(id="reconciliation-figures-heading", title="Figures") %}{% endcall %}
 {{ r.figures|safe }}
 {{ r.controls|safe }}
 {% endcall %}
 {% if let Some((count, table)) = r.items %}
-{% call ui::card(id="reconciliation-items", inner_class="p-0", role="region", labelledby="reconciliation-items-heading") %}
-{% call ui::section_heading(id="reconciliation-items-heading", title="Not matched yet", count=count, class="p-5 pb-0") %}{% endcall %}
+<section id="reconciliation-items-section" aria-labelledby="reconciliation-items-heading">
+{% call ui::section_heading(id="reconciliation-items-heading", title="Not matched yet", count=count) %}{% endcall %}
+{% call ui::card(id="reconciliation-items", inner_class="p-0") %}
 {{ table|safe }}
 {% endcall %}
+</section>
 {% endif %}
 {% call ui::card(id="reconciliation-events", role="region", labelledby="reconciliation-events-heading") %}
 {% call ui::section_heading(id="reconciliation-events-heading", title="History") %}{% endcall %}
 {{ r.events|safe }}
 {% endcall %}
-</div>
 {% if let Some(reason) = r.abandon %}
 {% call dialog::modal(id="abandon-modal", title="Abandon this reconciliation", cancel_event="cancel_abandon", description="It stays on record as abandoned with this reason, and a new one can be opened.") %}
 <form id="abandon-form" data-event="abandon_change" data-change data-submit-event="abandon" class="mt-4">

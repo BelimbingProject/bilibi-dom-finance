@@ -75,16 +75,23 @@ impl Credits {
             columns: ListColumns::mount(
                 "credit-settlements",
                 [
-                    ("date", "Effective date"),
-                    ("kind", "Action"),
+                    ("date", "Date"),
+                    ("kind", "Kind"),
                     ("amount", "Amount"),
                     ("target", "Invoice or bill"),
                     ("reference", "Reference"),
-                    ("entry", "Ledger entry"),
+                    ("entry", "Journal"),
                     ("reverse", "Action"),
                 ]
                 .iter()
-                .map(|(id, label)| BuiltinColumn::new(id, label))
+                .map(|(id, label)| {
+                    let col = BuiltinColumn::new(id, label);
+                    if *id == "amount" {
+                        col.right()
+                    } else {
+                        col
+                    }
+                })
                 .collect(),
             )
             .map_err(|_| Error::Internal)?,
@@ -188,6 +195,13 @@ impl Credits {
                 } else {
                     Html::text(if reversed { "Reversed" } else { "" })
                 };
+                let raw_kind = text(&e["kind"]);
+                let (kind_text, kind_tone) = match raw_kind.as_str() {
+                    "apply" => ("Applied", bilibi_ui::BadgeKind::Success),
+                    "refund" => ("Refunded", bilibi_ui::BadgeKind::Neutral),
+                    "reverse" => ("Reversed", bilibi_ui::BadgeKind::Warning),
+                    other => (other, bilibi_ui::BadgeKind::Neutral),
+                };
                 Ok(FlexRow::new(text(&e["id"]))
                     .cell(
                         "date",
@@ -195,7 +209,8 @@ impl Credits {
                             &e["effective_date"],
                         ))),
                     )
-                    .cell("kind", Cell::text(text(&e["kind"])))
+                    .cell("kind", Cell::text(kind_text))
+                    .slot("kind", bilibi_ui::status_badge(kind_tone, kind_text))
                     .cell(
                         "amount",
                         Cell::text({

@@ -347,7 +347,7 @@ impl Acquire {
                                     .unwrap_or_default()
                             ),
                             (SourceKind::Entry, _, _) => {
-                                format!("{} · Journal entry #{}", s.description, s.entry_number)
+                                format!("{} · Journal #{}", s.description, s.entry_number)
                             }
                         };
                         Choice::new(label, key(s)).detail(format!(
