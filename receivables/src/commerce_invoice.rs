@@ -74,14 +74,6 @@ inventory::submit! {
         &EndingBinding { service: ENDING_SERVICE, principal: FAILURE_PRINCIPAL, capability: RECORD_FAILURE }
     )
 }
-inventory::submit! {
-    Contribution::new(
-        bilibi_authz::STANDING_GRANTS,
-        FAILURE_PRINCIPAL,
-        Provenance { module: MODULE, source: file!(), line: line!() },
-        &bilibi_authz::StandingGrant { principal: FAILURE_PRINCIPAL, capabilities: &[RECORD_FAILURE] }
-    )
-}
 
 pub(crate) struct CommerceInvoice {
     pub receivables: Arc<Receivables>,

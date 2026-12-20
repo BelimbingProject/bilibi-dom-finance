@@ -12,8 +12,8 @@
 //! lengthens), and records `retention_extended` as the principal. A failure
 //! retries under the queue's backoff; the job can be queued again.
 //!
-//! The principal must hold `finance.attachments.retention.manage` in the
-//! tenant (`Grants::set_system`); without it the job cancels as
+//! The principal holds `finance.attachments.retention.manage` as installed.
+//! If the tenant denies it (`Grants::set_system`), the job cancels as
 //! `actor_refused` and a later refresh queues it again.
 //!
 //! TODO(platform): Base Artifacts accepts only a user's sealed scope, so the

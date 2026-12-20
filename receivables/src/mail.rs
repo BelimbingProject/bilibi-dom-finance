@@ -47,7 +47,6 @@ fn args(value: Value) -> bilibi_database::Result<Value> {
 inventory::submit! { Contribution::new(WORKERS, WORKER, Provenance { module: MODULE, source: file!(), line: line!() }, &Worker { max_attempts: 5, validate: args }) }
 inventory::submit! { Contribution::new(HANDLERS, WORKER, Provenance { module: MODULE, source: file!(), line: line!() }, &HandlerBinding { service: SERVICE, capability: MANAGE_DOCUMENTS }) }
 inventory::submit! { Contribution::new(ENDINGS, WORKER, Provenance { module: MODULE, source: file!(), line: line!() }, &EndingBinding { service: ENDING_SERVICE, principal: MONITOR, capability: MONITOR_CAPABILITY }) }
-inventory::submit! { Contribution::new(bilibi_authz::STANDING_GRANTS, MONITOR, Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_authz::StandingGrant { principal: MONITOR, capabilities: &[MONITOR_CAPABILITY] }) }
 
 pub(crate) struct MailEnded {
     pub receivables: Arc<Receivables>,

@@ -135,9 +135,6 @@ async fn run_order_sweep(
     }
     {
         let client = db.get_mut().await?;
-        schedule
-            .review(client, admin, "finance/receivables-order-invoices", true)
-            .await?;
         let claimed = schedule
             .run_now(
                 client,

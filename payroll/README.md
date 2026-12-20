@@ -36,7 +36,7 @@ Finance keeps its own copy of three documented People events, all version 1:
 
 There is no People Cargo dependency, descriptor edge, port call or table read. `people_available()` checks the mounted event declarations. When any required publisher is absent, authorized source lists and posting calls return `PeopleUnavailable` (“The payroll and claims source is not installed.”), without attempts or entries. Local settings, mappings, logs, evidence and correction still work. Remounting restores the source lists from the retained copy.
 
-The tenant administrator must grant the `domain-events` principal `events.delivery.deliver`. For events recorded before this subscriber was mounted, use the Events page to replay `finance/payroll.people`; nothing replays on boot. See the Platform's `apps/base/events/README.md` for delivery, retry and replay rules. The People `payroll/README.md` and `claims/README.md` define the wire contracts.
+Delivery is on as installed; a tenant administrator can withdraw it. For events recorded before this subscriber was mounted, use the Events page to replay `finance/payroll.people`; nothing replays on boot. See the Platform's `apps/base/events/README.md` for delivery, retry and replay rules. The People `payroll/README.md` and `claims/README.md` define the wire contracts.
 
 ## Facade and authorization
 
