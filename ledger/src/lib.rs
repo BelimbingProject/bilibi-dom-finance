@@ -147,9 +147,11 @@ pub use dimensions::{
 };
 pub use evidence::EvidencePage;
 pub use exchange_rates::{
-    EffectiveExchangeRate, ExchangeRate, ExchangeRateQuery, ExchangeRateType,
-    ExchangeRateTypeChange, NewExchangeRate, NewExchangeRateType, SupersedeExchangeRate,
-    EXCHANGE_RATE_PLACES,
+    parse_bnm_payload, parse_ecb_payload, BnmFeed, EcbFeed, EffectiveExchangeRate, ExchangeRate,
+    ExchangeRateQuery, ExchangeRateType, ExchangeRateTypeChange, FeedError, FeedFuture,
+    NewExchangeRate, NewExchangeRateType, RateFeed, RateFeedEntry, RateQuote,
+    SupersedeExchangeRate, EXCHANGE_RATE_PLACES, FEED_PRINCIPAL as EXCHANGE_RATE_FEED_PRINCIPAL,
+    FEED_SCHEDULE_KEY as EXCHANGE_RATE_FEED_SCHEDULE_KEY, RATE_FEEDS,
 };
 pub use fiscal::{
     sst_numbers_on, FiscalAdjustment, FiscalAdjustmentKind, FiscalAdjustmentPreview,
@@ -184,7 +186,7 @@ pub const SERVICE: &str = "finance/ledger.ledger";
 inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
-        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/settings", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/person", "core/party", "core/currency"],
+        dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/integration", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/settings", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/person", "core/party", "core/currency"],
         migrations: &[
             ("finance-ledger-001-books-and-accounts", include_str!("../migrations/001-books-and-accounts.sql")),
             ("finance-ledger-002-entries", include_str!("../migrations/002-entries.sql")),
@@ -212,36 +214,24 @@ inventory::submit! {
         ],
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
-            bank_links::bind()?;
-            chart_defaults::bind()?;
-            fiscal::bind()?;
-            contra::bind()?;
+            bank_links::bind()?; chart_defaults::bind()?; fiscal::bind()?; contra::bind()?;
             saved_templates::bind(services.get("base/settings.store")?)?;
-            currency::bind(
-                services.get("core/currency.currencies")?,
-                services.get("base/settings.store")?,
-            )?;
-            let ledger = Arc::new(Ledger {
-                mutations: services.get("base/database.mutations")?,
-                postings: services.get(bilibi_database::NOTIFICATIONS)?,
-            });
+            currency::bind(services.get("core/currency.currencies")?, services.get("base/settings.store")?)?;
+            exchange_rates::feed_bind(services)?;
+            let ledger = Arc::new(Ledger { mutations: services.get("base/database.mutations")?, postings: services.get(bilibi_database::NOTIFICATIONS)? });
             contra::operations::bind(ledger.clone())?;
             Ok(ledger)
         } }, Service { id: inventory_accounting::SWEEP_SERVICE, factory: |services| {
-            Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(
-                inventory_accounting::InventoryPostingSweep {
-                    ledger: services.get(SERVICE)?,
-                    schedule: services.get("base/schedule.store")?,
-                },
-            ))))
-        } }, Service { id: web::PAGES, factory: |services| {
+            Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(inventory_accounting::InventoryPostingSweep {
+                ledger: services.get(SERVICE)?, schedule: services.get("base/schedule.store")?,
+            }))))
+        } }, Service { id: exchange_rates::SCHEDULE_SERVICE, factory: exchange_rates::schedule_service
+        }, Service { id: exchange_rates::SYNC_SERVICE, factory: exchange_rates::sync_service
+        }, Service { id: web::PAGES, factory: |services| {
             Ok(Arc::new(bilibi_ui::page::PageService::<Scope, Error>(Arc::new(web::Pages {
-                contracts: services.get(bilibi_agent_api::page::SERVICE)?,
-                display: services.get("base/datetime.display")?,
-                locales: services.get("base/locale.locales")?,
-                parties: services.get("base/tenancy.parties")?,
-                directory: services.get(people::DIRECTORY)?,
-                records: services.get(bilibi_records::SERVICE)?,
+                contracts: services.get(bilibi_agent_api::page::SERVICE)?, display: services.get("base/datetime.display")?,
+                locales: services.get("base/locale.locales")?, parties: services.get("base/tenancy.parties")?,
+                directory: services.get(people::DIRECTORY)?, records: services.get(bilibi_records::SERVICE)?,
             }))))
         } }],
     }

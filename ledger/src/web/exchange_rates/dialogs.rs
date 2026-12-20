@@ -502,10 +502,14 @@ pub(super) fn rate_history_modal(
                 "Superseded"
             },
         ))?;
-        let who = people.who(
-            Some(rev.recorded_by_user_id),
-            rev.recorded_by_impersonator_id,
-        );
+        let who = if rev.recorded_by_user_id == 0 && rev.recorded_by_impersonator_id.is_none() {
+            "System".to_owned()
+        } else {
+            people.who(
+                Some(rev.recorded_by_user_id),
+                rev.recorded_by_impersonator_id,
+            )
+        };
         let when = instant(
             display,
             &rev.recorded_at,

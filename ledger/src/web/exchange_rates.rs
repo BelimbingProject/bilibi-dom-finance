@@ -21,9 +21,10 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BuiltinColumn, ColumnsOutcome, CommitStates, CreateButton, Filter, Header, Html,
-    ListColumns, ListSpec, ListState, PageVariant, StatusKind, Tab, Tabs,
+    params, BuiltinColumn, Button, ColumnsOutcome, CommitStates, CreateButton, Filter, Header,
+    Html, ListColumns, ListSpec, ListState, PageVariant, StatusKind, Tab, Tabs,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -64,6 +65,13 @@ impl Showing {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(super) struct FeedStatusView {
+    pub provider_label: Option<String>,
+    pub rate_type_active: bool,
+    pub schedule_active: bool,
+}
+
 #[derive(Default)]
 pub(super) struct LookupDraft {
     pub from_currency: String,
@@ -83,6 +91,7 @@ pub(super) struct ExchangeRates {
     rates: Vec<RateRow>,
     currencies: CurrencyOptions,
     book_currency: Option<String>,
+    feed_status: FeedStatusView,
     rate_draft: Option<RateDraft>,
     supersede_draft: Option<SupersedeDraft>,
     type_draft: Option<TypeDraft>,
@@ -126,6 +135,7 @@ impl ExchangeRates {
             rates: Vec::new(),
             currencies: CurrencyOptions::default(),
             book_currency: None,
+            feed_status: FeedStatusView::default(),
             rate_draft: None,
             supersede_draft: None,
             type_draft: None,
@@ -177,6 +187,18 @@ impl ExchangeRates {
         }
         if let Ok(state) = self.pages.book(db, scope).await? {
             self.book_currency = state.book.map(|b| b.currency_code);
+        }
+        if let Read::Found(v) = self
+            .pages
+            .read(
+                db,
+                scope,
+                "finance.ledger.exchange_rate.feed.status",
+                json!({}),
+            )
+            .await?
+        {
+            self.feed_status = view::parse(v).unwrap_or_default();
         }
         let mut input = json!({"page_size": 100});
         if !self.filter("rate_type").is_empty() {
@@ -267,12 +289,28 @@ impl ExchangeRates {
             Html::EMPTY
         } else {
             match self.showing {
-                Showing::Rates if self.types.iter().any(|t| t.active) => render(CreateButton {
-                    id: "exchange-rates-add-rate",
-                    noun: "Rate",
-                    event: "open_new_rate",
-                    ..CreateButton::default()
-                })?,
+                Showing::Rates if self.types.iter().any(|t| t.active) => {
+                    let mut actions = Html::EMPTY;
+                    if self.feed_status.provider_label.is_some()
+                        && self.feed_status.rate_type_active
+                    {
+                        actions.push(&render(Button {
+                            id: "exchange-rates-sync-now",
+                            button_type: "button",
+                            event: "sync_rates",
+                            working: "Queueing…",
+                            body: Html::text("Sync rates now"),
+                            ..Button::default()
+                        })?);
+                    }
+                    actions.push(&render(CreateButton {
+                        id: "exchange-rates-add-rate",
+                        noun: "Rate",
+                        event: "open_new_rate",
+                        ..CreateButton::default()
+                    })?);
+                    actions
+                }
                 Showing::Types => render(CreateButton {
                     id: "exchange-rates-add-type",
                     noun: "Rate type",
@@ -282,9 +320,17 @@ impl ExchangeRates {
                 _ => Html::EMPTY,
             }
         };
-        let subtitle = match &self.book_currency {
-            Some(code) => format!("{company_name} · Book currency {code}"),
-            None => company_name.clone(),
+        let subtitle = match (&self.book_currency, &self.feed_status.provider_label) {
+            (Some(code), Some(label)) => {
+                let state = if self.feed_status.schedule_active {
+                    "on"
+                } else {
+                    "off"
+                };
+                format!("{company_name} · Book currency {code} · Daily {label} feed {state}")
+            }
+            (Some(code), None) => format!("{company_name} · Book currency {code}"),
+            (None, _) => company_name.clone(),
         };
         let mut page = render(Header {
             title: Html::text("Exchange rates"),
@@ -551,6 +597,7 @@ impl ExchangeRates {
                 self.submit_supersede_rate(db, scope, credential, value)
                     .await?
             }
+            "sync_rates" => self.submit_sync_rates(db, scope, credential).await?,
             "create_rate_type" => self.submit_rate_type(db, scope, credential, value).await?,
             "save_type_field" => self.submit_type_field(db, scope, credential, value).await?,
             "toggle_type" => {
