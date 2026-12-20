@@ -10,7 +10,10 @@
 //! - Currency allow-list filtering (`finance.ledger.exchange_rate_feed.currencies`)
 //! - Audit attribution (`MutationBoundary`, `source`, system principal & user)
 //! - Live `/finance/ledger/exchange-rates` UI "Sync rates now" button + `--serve`
-use bilibi_agent_api::page::{Call, PageContracts};
+use bilibi_agent_api::{
+    page::{Call, PageContracts},
+    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+};
 use bilibi_authz::grants::Grants;
 use bilibi_database::Error;
 use bilibi_finance_ledger::{
@@ -24,7 +27,7 @@ use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_party_ids::OrganisationId;
 use bilibi_queue::Executor;
 use bilibi_settings::{Settings, Target};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
 use rust_decimal::Decimal;
@@ -35,12 +38,31 @@ use std::{
     sync::atomic::{AtomicU8, AtomicUsize, Ordering},
     time::Duration,
 };
+use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
 bilibi_walkthrough_fixture::walkthrough_module_roles!();
 bilibi_finance_walkthrough_fixture::walkthrough_ledger_roles!();
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// A signed-in person's browser session, as the settings plan authority.
+struct Browser<'a> {
+    app: &'a bilibi_web::App,
+    token: &'a str,
+}
+
+impl PlanAuthority for Browser<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            let scope = self.app.security.sessions.hold(tx, self.token).await?;
+            Ok(PlanIdentity {
+                scope,
+                credential_binding: format!("browser:{}", self.token),
+            })
+        })
+    }
+}
 
 static PHASE: AtomicU8 = AtomicU8::new(1);
 static FETCHES: AtomicUsize = AtomicUsize::new(0);
@@ -542,30 +564,29 @@ async fn main() -> Outcome<()> {
         "== 5. Switched-off source (daily run never fetches, on-demand sync refuses, rates kept)"
     );
     // Switching the public feed off stops both doors: the daily run never fetches
-    // and the on-demand sync refuses, while recorded rates are left alone.
-    {
-        let client = db.get_mut().await?;
-        let mut tx = mutations
-            .begin(
-                &mut *client,
-                bilibi_database::Context::user(
-                    admin.tenant(),
-                    admin.user(),
-                    "walkthrough.feed_off",
-                ),
-            )
-            .await?;
-        settings
-            .put(
-                &mut tx,
-                &admin,
-                Target::Company(OrganisationId::new(COMPANY).unwrap()),
-                "finance.ledger.exchange_rate_feed.source",
-                json!("off"),
-            )
-            .await?;
-        tx.commit().await?;
-    }
+    // and the on-demand sync refuses, while recorded rates are left alone. The
+    // company setting is written through the real delegated settings editor, as a
+    // company manager holding MANAGE_EXCHANGE_RATES would write it.
+    let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let browser = Browser {
+        app: &app,
+        token: &login.token,
+    };
+    let off_ops = [PlannedOperation {
+        key: "base.settings_editor.company.set".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "key": "finance.ledger.exchange_rate_feed.source",
+            "value": "off",
+        }),
+    }];
+    let off_review = plans.preview(db, &browser, &off_ops).await?;
+    assert_eq!(
+        off_review["valid"],
+        json!(true),
+        "a company manager may switch the feed off: {off_review}"
+    );
+    plans.commit(db, &manager, &browser, &off_ops).await?;
     let status_off = contracts
         .read(
             db,
@@ -645,26 +666,21 @@ async fn main() -> Outcome<()> {
     assert!(off_body.html.contains("Rate feed off"));
     assert!(!off_body.html.contains("Sync rates now"));
 
-    // Turn the tenant feed back on for the live UI proof below.
-    {
-        let client = db.get_mut().await?;
-        let mut tx = mutations
-            .begin(
-                &mut *client,
-                bilibi_database::Context::user(admin.tenant(), admin.user(), "walkthrough.feed_on"),
-            )
-            .await?;
-        settings
-            .put(
-                &mut tx,
-                &admin,
-                Target::Company(OrganisationId::new(COMPANY).unwrap()),
-                "finance.ledger.exchange_rate_feed.source",
-                json!("walkthrough-bnm"),
-            )
-            .await?;
-        tx.commit().await?;
-    }
+    // Drop the company override so the tenant feed applies again for the live UI proof.
+    let restore_ops = [PlannedOperation {
+        key: "base.settings_editor.company.restore".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "key": "finance.ledger.exchange_rate_feed.source",
+        }),
+    }];
+    let restore_review = plans.preview(db, &browser, &restore_ops).await?;
+    assert_eq!(
+        restore_review["valid"],
+        json!(true),
+        "a company manager may drop the company override: {restore_review}"
+    );
+    plans.commit(db, &manager, &browser, &restore_ops).await?;
 
     // Stop executor cleanly before live UI check (so we can assert queued job directly).
     let _ = stop.send(true);

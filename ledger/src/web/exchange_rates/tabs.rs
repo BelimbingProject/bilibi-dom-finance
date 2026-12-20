@@ -186,11 +186,11 @@ impl ExchangeRates {
                 .id("exchange-rates-empty-inactive-types")
                 .action(actions)
             } else {
+                let can_sync =
+                    self.feed_status.provider_label.is_some() && self.feed_status.rate_type_active;
                 let mut action = Html::EMPTY;
                 if can_manage {
-                    if self.feed_status.provider_label.is_some()
-                        && self.feed_status.rate_type_active
-                    {
+                    if can_sync {
                         action.push(&render(Button {
                             id: "exchange-rates-empty-sync-now",
                             button_type: "button",
@@ -209,7 +209,11 @@ impl ExchangeRates {
                 }
                 EmptyState::missing(
                     "No exchange rates yet",
-                    "Record dated rates manually or sync from the configured public feed.",
+                    if can_sync {
+                        "Record dated rates manually or sync from the configured public feed."
+                    } else {
+                        "Record dated rates manually."
+                    },
                 )
                 .id("exchange-rates-empty")
                 .action(action)

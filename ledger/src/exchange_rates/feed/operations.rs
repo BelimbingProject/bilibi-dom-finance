@@ -56,7 +56,7 @@ async fn validate_sync_target(
     if switched_off(&settings.source) {
         return Err(LedgerError::Invalid(vec![FieldError::new(
             "source",
-            "the exchange-rate feed is switched off for this company; choose a source in Ledger settings",
+            "The exchange-rate feed is off for this company. Choose a source in Ledger settings.",
         )]));
     }
     let rt = er::store::find_type_by_code(client, scope.tenant(), company_id, &settings.rate_type)
