@@ -553,3 +553,87 @@ pub(crate) fn valid_period_str(raw: &str) -> Option<String> {
     }
     Some(trimmed.to_owned())
 }
+
+pub(crate) fn fold_closing_balances(
+    existing: Vec<crate::periods::ClosingBalance>,
+    accounts: &[crate::Account],
+    year: &crate::FiscalYear,
+    previews: &[InventoryPostPreview],
+) -> Vec<crate::periods::ClosingBalance> {
+    let by_id: std::collections::BTreeMap<i64, &crate::Account> =
+        accounts.iter().map(|a| (a.id, a)).collect();
+    let mut merged: std::collections::BTreeMap<(i64, Vec<(i64, i64)>), rust_decimal::Decimal> =
+        std::collections::BTreeMap::new();
+    for b in existing {
+        let key = b
+            .dimensions
+            .iter()
+            .map(|d| (d.dimension_id, d.value_id))
+            .collect();
+        *merged.entry((b.account_id, key)).or_default() += b.net;
+    }
+    for preview in previews {
+        for batch in &preview.batches {
+            if batch.entry_date < year.start_date || batch.entry_date > year.end_date {
+                continue;
+            }
+            for line in &batch.lines {
+                let Some(acc) = by_id.get(&line.account_id) else {
+                    continue;
+                };
+                if !matches!(
+                    acc.account_type,
+                    crate::AccountType::Income | crate::AccountType::Expense
+                ) {
+                    continue;
+                }
+                let net = line.debit.amount() - line.credit.amount();
+                if net.is_zero() {
+                    continue;
+                }
+                let dims = match (line.dimension_id, line.dimension_value_id) {
+                    (Some(dim_id), Some(val_id)) => vec![(dim_id, val_id)],
+                    _ => Vec::new(),
+                };
+                *merged.entry((line.account_id, dims)).or_default() += net;
+            }
+        }
+    }
+    struct SortableBalance {
+        code: String,
+        dims: Vec<(i64, i64)>,
+        balance: crate::periods::ClosingBalance,
+    }
+    let mut out: Vec<SortableBalance> = merged
+        .into_iter()
+        .filter(|(_, net)| !net.is_zero())
+        .map(|((account_id, dims), net)| {
+            let code = by_id
+                .get(&account_id)
+                .map_or_else(String::new, |a| a.code.clone());
+            let dimensions = dims
+                .iter()
+                .map(|&(dimension_id, value_id)| crate::LineDimensionTag {
+                    dimension_id,
+                    value_id,
+                })
+                .collect();
+            SortableBalance {
+                code,
+                dims,
+                balance: crate::periods::ClosingBalance {
+                    account_id,
+                    net,
+                    dimensions,
+                },
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.code
+            .cmp(&b.code)
+            .then_with(|| a.dims.len().cmp(&b.dims.len()))
+            .then_with(|| a.dims.cmp(&b.dims))
+    });
+    out.into_iter().map(|entry| entry.balance).collect()
+}

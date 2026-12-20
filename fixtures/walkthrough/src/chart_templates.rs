@@ -1,7 +1,10 @@
 //! Reusable chart publication, proposal and independent company copies.
 //! Uses the same reviewed handlers as the UI/MCP and the real facades.
-use crate::sign_in;
-use bilibi_agent_api::{Handler, Registry, WriteHandler};
+use crate::{payment_batches::Browser, session_token, sign_in};
+use bilibi_agent_api::{
+    plans::{PlannedOperation, Plans},
+    Handler, Registry, WriteHandler,
+};
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany};
 use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_finance_ledger::{AccountChange, Ledger, LedgerError, NewBook, NewChartTemplate};
@@ -455,5 +458,179 @@ pub async fn run(
         "Browser setup company: {}; source company: 100; sign in as manager@other.example.test",
         targets[2]
     );
+    Ok(())
+}
+
+/// Proves grouped initial ledger setup plans succeed atomically through real
+/// `Plans::preview` and `Plans::commit`, while real intra-plan drift still
+/// fences with `Conflict`.
+pub async fn prove_grouped_setup(db: &mut Db, app: &bilibi_web::App) -> Outcome<()> {
+    println!("\n== Grouped initial ledger setup commits");
+    let services = &app.services;
+    let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
+    let companies = services.get::<CompanyService>(bilibi_company::SERVICE)?;
+    let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let manager = sign_in(db, services, 2, 5).await?;
+    let token = session_token(&manager);
+    let live = app.security.guard(db, &token).await?;
+    let browser = Browser { app, token: &token };
+
+    let mut fresh = Vec::new();
+    for name in [
+        "Grouped setup three-step",
+        "Grouped setup book and chart",
+        "Grouped setup book and accounts",
+    ] {
+        let company = match companies
+            .create_company(
+                db,
+                &manager,
+                &NewCompany {
+                    name: name.into(),
+                    ..NewCompany::default()
+                },
+            )
+            .await?
+        {
+            CreateOutcome::Created(company) => company.id,
+            other => return Err(format!("company create refused: {other:?}").into()),
+        };
+        crate::give_desk(db, 2, 5, company).await?;
+        fresh.push(company);
+    }
+
+    // 1. Brand-new company: book.open + chart_template.apply + fiscal_year.open in one commit.
+    let three_step = vec![
+        PlannedOperation {
+            key: "finance.ledger.book.open".into(),
+            input: json!({"company_id": fresh[0], "currency_code": "MYR", "minor_units": 2}),
+        },
+        PlannedOperation {
+            key: "finance.ledger.chart_template.apply".into(),
+            input: json!({"company_id": fresh[0], "template": "my-small-business"}),
+        },
+        PlannedOperation {
+            key: "finance.ledger.fiscal_year.open".into(),
+            input: json!({"company_id": fresh[0], "start_date": "2026-01-01", "end_date": "2026-12-31"}),
+        },
+    ];
+    let review = plans.preview(db, &browser, &three_step).await?;
+    ensure(
+        review["valid"] == true,
+        "grouped book.open + chart_template.apply + fiscal_year.open previews valid",
+    )?;
+    let committed = plans.commit(db, &live, &browser, &three_step).await?;
+    ensure(
+        committed["results"].as_array().map_or(0, Vec::len) == 3,
+        "grouped book.open + chart_template.apply + fiscal_year.open commits atomically",
+    )?;
+    ensure(
+        ledger.get_book(db, &manager, fresh[0]).await?.currency_code == "MYR"
+            && !ledger
+                .list_accounts(db, &manager, fresh[0])
+                .await?
+                .is_empty()
+            && ledger
+                .list_fiscal_years(db, &manager, fresh[0])
+                .await?
+                .len()
+                == 1,
+        "three-step grouped setup created book, starter chart and fiscal year",
+    )?;
+
+    // 2. Book + chart_template.apply in one commit (passes plain preview without fiscal_year.open).
+    let book_and_chart = vec![
+        PlannedOperation {
+            key: "finance.ledger.book.open".into(),
+            input: json!({"company_id": fresh[1], "currency_code": "MYR", "minor_units": 2}),
+        },
+        PlannedOperation {
+            key: "finance.ledger.chart_template.apply".into(),
+            input: json!({"company_id": fresh[1], "template": "my-small-business"}),
+        },
+    ];
+    let review = plans.preview(db, &browser, &book_and_chart).await?;
+    ensure(
+        review["valid"] == true,
+        "grouped book.open + chart_template.apply previews valid",
+    )?;
+    let committed = plans.commit(db, &live, &browser, &book_and_chart).await?;
+    ensure(
+        committed["results"].as_array().map_or(0, Vec::len) == 2,
+        "grouped book.open + chart_template.apply commits atomically",
+    )?;
+
+    // 3. Consecutive explicit fiscal years commit together, while a defaulted second year still fences.
+    let two_years = vec![
+        PlannedOperation {
+            key: "finance.ledger.fiscal_year.open".into(),
+            input: json!({"company_id": fresh[1], "start_date": "2025-01-01", "end_date": "2025-12-31"}),
+        },
+        PlannedOperation {
+            key: "finance.ledger.fiscal_year.open".into(),
+            input: json!({"company_id": fresh[1], "start_date": "2026-01-01", "end_date": "2026-12-31"}),
+        },
+    ];
+    let review = plans.preview(db, &browser, &two_years).await?;
+    ensure(
+        review["valid"] == true,
+        "grouped consecutive explicit fiscal years preview valid",
+    )?;
+    let committed = plans.commit(db, &live, &browser, &two_years).await?;
+    ensure(
+        committed["results"].as_array().map_or(0, Vec::len) == 2
+            && ledger
+                .list_fiscal_years(db, &manager, fresh[1])
+                .await?
+                .len()
+                == 2,
+        "grouped consecutive explicit fiscal years commit atomically",
+    )?;
+    let drifting_years = vec![
+        PlannedOperation {
+            key: "finance.ledger.fiscal_year.open".into(),
+            input: json!({"company_id": fresh[1], "start_date": "2027-01-01", "end_date": "2027-12-31"}),
+        },
+        PlannedOperation {
+            key: "finance.ledger.fiscal_year.open".into(),
+            input: json!({"company_id": fresh[1]}),
+        },
+    ];
+    ensure(
+        matches!(
+            plans.commit(db, &live, &browser, &drifting_years).await,
+            Err(bilibi_agent_api::Error::Backend(Error::Conflict))
+        ) && ledger.list_fiscal_years(db, &manager, fresh[1]).await?.len() == 2,
+        "defaulted fiscal year whose resolved dates shift still fences with conflict and rolls back",
+    )?;
+
+    // 4. Book + account.create + account_group.create in one commit.
+    let book_and_accounts = vec![
+        PlannedOperation {
+            key: "finance.ledger.book.open".into(),
+            input: json!({"company_id": fresh[2], "currency_code": "MYR", "minor_units": 2}),
+        },
+        PlannedOperation {
+            key: "finance.ledger.account.create".into(),
+            input: json!({"company_id": fresh[2], "code": "1010", "name": "Cash", "account_type": "asset"}),
+        },
+        PlannedOperation {
+            key: "finance.ledger.account_group.create".into(),
+            input: json!({"company_id": fresh[2], "code": "1100", "name": "Receivables", "account_type": "asset"}),
+        },
+    ];
+    let review = plans.preview(db, &browser, &book_and_accounts).await?;
+    ensure(
+        review["valid"] == true,
+        "grouped book.open + account.create + account_group.create previews valid",
+    )?;
+    let committed = plans
+        .commit(db, &live, &browser, &book_and_accounts)
+        .await?;
+    ensure(
+        committed["results"].as_array().map_or(0, Vec::len) == 3
+            && ledger.list_accounts(db, &manager, fresh[2]).await?.len() == 2,
+        "grouped book.open + account.create + account_group.create commits atomically",
+    )?;
     Ok(())
 }

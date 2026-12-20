@@ -565,7 +565,15 @@ impl Write {
                         accounts::list(client, tenant, company).await?,
                         &account_ids,
                     );
-                    json!({"before":current,"entry":valid,"posts_when_approval_complete":matches!(self,Self::Approve),"withdraws":matches!(self,Self::Replace),"approval":approval,"journal_policy":journal_policy,"accounts":accounts,"periods":periods::state(client,tenant,company).await?.years})
+                    let periods: Vec<_> = periods::state(client, tenant, company)
+                        .await?
+                        .periods()
+                        .filter(|p| {
+                            p.start_date <= valid.entry_date && valid.entry_date <= p.end_date
+                        })
+                        .cloned()
+                        .collect();
+                    json!({"before":current,"entry":valid,"posts_when_approval_complete":matches!(self,Self::Approve),"withdraws":matches!(self,Self::Replace),"approval":approval,"journal_policy":journal_policy,"accounts":accounts,"periods":periods})
                 }
             }
             Self::ReviewLate => {
@@ -600,7 +608,7 @@ impl Write {
                 let state = periods::state(client, tenant, company).await?;
                 let (start, end) = periods::validate_year(state.years.last(), &new_year(input)?)
                     .map_err(LedgerError::Invalid)?;
-                json!({"previous":state.years.last(),"start_date":start.to_string(),"end_date":end.to_string(),"periods":"calendar months, all open"})
+                json!({"start_date":start.to_string(),"end_date":end.to_string(),"periods":"calendar months, all open"})
             }
             Self::ClosePeriod | Self::ReopenPeriod | Self::LockPeriod => {
                 let state = periods::state(client, tenant, company).await?;
@@ -683,7 +691,21 @@ impl Write {
                 self.review_year(client, scope, company, input).await?
             }
         };
-        Ok(json!({"company_id":company,"book":book,"summary":self.consequence(),"changes":changes}))
+        let mut review =
+            json!({"company_id":company,"summary":self.consequence(),"changes":changes});
+        if !matches!(
+            self,
+            Self::CreateAccount
+                | Self::UpdateAccount
+                | Self::CreateGroup
+                | Self::UpdateGroup
+                | Self::ApplyTemplate
+                | Self::SaveTemplate
+                | Self::ProposeTemplate
+        ) {
+            review["book"] = json!(book);
+        }
+        Ok(review)
     }
 
     async fn review_year(
@@ -766,7 +788,7 @@ impl Write {
                     inv_batches += preview.batches.len() as i64;
                     inv_previews.push(preview);
                 }
-                let balances = fold_inventory_closing_balances(
+                let balances = inventory_accounting::fold_closing_balances(
                     periods::closing_balances(client, tenant, company, year).await?,
                     &all,
                     year,
@@ -887,85 +909,6 @@ pub(crate) async fn fence(
         )
         .await?;
     Ok(())
-}
-
-fn fold_inventory_closing_balances(
-    existing: Vec<periods::ClosingBalance>,
-    accounts: &[Account],
-    year: &FiscalYear,
-    previews: &[inventory_accounting::InventoryPostPreview],
-) -> Vec<periods::ClosingBalance> {
-    let by_id: BTreeMap<i64, &Account> = accounts.iter().map(|a| (a.id, a)).collect();
-    let mut merged: BTreeMap<(i64, Vec<(i64, i64)>), rust_decimal::Decimal> = BTreeMap::new();
-    for b in existing {
-        let key = b
-            .dimensions
-            .iter()
-            .map(|d| (d.dimension_id, d.value_id))
-            .collect();
-        *merged.entry((b.account_id, key)).or_default() += b.net;
-    }
-    for preview in previews {
-        for batch in &preview.batches {
-            if batch.entry_date < year.start_date || batch.entry_date > year.end_date {
-                continue;
-            }
-            for line in &batch.lines {
-                let Some(acc) = by_id.get(&line.account_id) else {
-                    continue;
-                };
-                if !matches!(acc.account_type, AccountType::Income | AccountType::Expense) {
-                    continue;
-                }
-                let net = line.debit.amount() - line.credit.amount();
-                if net.is_zero() {
-                    continue;
-                }
-                let dims = match (line.dimension_id, line.dimension_value_id) {
-                    (Some(dim_id), Some(val_id)) => vec![(dim_id, val_id)],
-                    _ => Vec::new(),
-                };
-                *merged.entry((line.account_id, dims)).or_default() += net;
-            }
-        }
-    }
-    struct SortableBalance {
-        code: String,
-        dims: Vec<(i64, i64)>,
-        balance: periods::ClosingBalance,
-    }
-    let mut out: Vec<SortableBalance> = merged
-        .into_iter()
-        .filter(|(_, net)| !net.is_zero())
-        .map(|((account_id, dims), net)| {
-            let code = by_id
-                .get(&account_id)
-                .map_or_else(String::new, |a| a.code.clone());
-            let dimensions = dims
-                .iter()
-                .map(|&(dimension_id, value_id)| LineDimensionTag {
-                    dimension_id,
-                    value_id,
-                })
-                .collect();
-            SortableBalance {
-                code,
-                dims,
-                balance: periods::ClosingBalance {
-                    account_id,
-                    net,
-                    dimensions,
-                },
-            }
-        })
-        .collect();
-    out.sort_by(|a, b| {
-        a.code
-            .cmp(&b.code)
-            .then_with(|| a.dims.len().cmp(&b.dims.len()))
-            .then_with(|| a.dims.cmp(&b.dims))
-    });
-    out.into_iter().map(|entry| entry.balance).collect()
 }
 
 impl WriteHandler for Write {
