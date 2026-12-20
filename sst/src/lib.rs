@@ -61,7 +61,7 @@ pub const MODULE: &str = "finance/sst";
 pub const SERVICE: &str = "finance/sst.sst";
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "finance/ledger", "finance/payables", "finance/receivables"],
+    dependencies: &["base/agent_api", "base/audit", "base/authz", "base/database", "base/datetime", "base/locale", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "finance/ledger", "finance/payables", "finance/receivables"],
     migrations: &[("finance-sst-001-sst", include_str!("../migrations/001-sst.sql")), ("finance-sst-002-signed-adjustments", include_str!("../migrations/002-signed-adjustments.sql"))],
     services: &[Service { id: SERVICE, factory: |s| {
         let sst = Arc::new(Sst {

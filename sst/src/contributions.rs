@@ -1,5 +1,6 @@
 //! Bilimbi.Finance.Sst.Contributions (routes and menu live in `web`).
 use crate::MODULE;
+use bilibi_audit::{SensitiveFields, SENSITIVE_FIELDS};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{Contribution, Provenance};
 pub const VIEW: &str = "finance.sst.view";
@@ -22,3 +23,15 @@ inventory::submit! { Contribution::new(VOCABULARY,MODULE,Provenance {module:MODU
     roles:&[RoleDefinition::staff(&CAPABILITIES),RoleDefinition {code:"tenant_owner",name:"Tenant Owner",description:"Contributed system role; reconciled explicitly",grant_all:false,capabilities:&CAPABILITIES},
         RoleDefinition { code: "appointed_auditor", name: "Appointed auditor", description: "Read-only access to one company's ledger, reports and source evidence for a named audit engagement.", grant_all: false, capabilities: &[VIEW] }],system_principals:&[],
 }) }
+
+inventory::submit! {
+    Contribution::new(
+        SENSITIVE_FIELDS,
+        "finance/sst.registration",
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &SensitiveFields {
+            kind: "finance.sst.registration",
+            fields: &["sales_tax_number", "service_tax_number"],
+        },
+    )
+}
