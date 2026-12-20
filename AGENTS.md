@@ -307,8 +307,8 @@ they govern this code and are not copied here.
 - In an Askama template never name a variable `id` (or any macro parameter name) used inside a `{% call ui::... %}` body: it resolves to the macro's own, so `{{ id }}-form` renders as the card's id.
 - Name a system principal as one lowercase hyphenated segment
   (`finance-attachments-retention-refresh`): Bilibi's vocabulary refuses
-  Bilimbi's dotted names. Declaring one grants nothing; a tenant administrator
-  grants it (`Grants::set_system`) or its jobs cancel as `actor_refused`.
+  Bilimbi's dotted names. It holds its declared keys as installed; a tenant administrator can
+  deny one (`Grants::set_system`), and its jobs then cancel as `actor_refused`.
 - Read a company's e-invoice configuration only through `Einvoice::setup`, and
   its code lists only through `list_codes`/`override_code`; never select
   `base_settings` rows or `finance_einvoice_*` tables from a sibling. A secret

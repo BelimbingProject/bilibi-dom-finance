@@ -330,12 +330,6 @@ async fn main() -> Outcome<()> {
             .set_system(db, &admin, EXCHANGE_RATE_FEED_PRINCIPAL, cap, Some(true))
             .await?;
     }
-    {
-        let client = db.get_mut().await?;
-        sched
-            .review(client, &admin, EXCHANGE_RATE_FEED_SCHEDULE_KEY, true)
-            .await?;
-    }
     let status_before = contracts
         .read(
             db,

@@ -960,13 +960,10 @@ async fn main() -> Outcome<()> {
         ),
     )
     .await?;
-    // Review & run the schedule task once via Queue executor.
+    // Run the schedule task once via Queue executor.
     let sched = services.get::<bilibi_base::schedule::Schedule>("base/schedule.store")?;
     {
         let client = db.get_mut().await?;
-        sched
-            .review(client, &admin, "finance/ledger/inventory-posting", true)
-            .await?;
         sched
             .run_now(
                 client,
