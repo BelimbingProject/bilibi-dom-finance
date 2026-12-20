@@ -20,6 +20,7 @@ bilibi-queue.workspace = true
 bilibi-schedule.workspace = true
 bilibi-address.workspace = true
 bilibi-party.workspace = true
+bilibi-audit.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true
 bilibi-currency.workspace = true

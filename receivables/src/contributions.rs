@@ -1,5 +1,6 @@
 //! Bilimbi Receivables.Contributions, capability keys verbatim.
 use crate::MODULE;
+use bilibi_audit::{SensitiveFields, SENSITIVE_FIELDS};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{Contribution, Provenance};
 
@@ -41,3 +42,68 @@ inventory::submit! { Contribution::new(VOCABULARY, MODULE, Provenance { module: 
 // the other declared keys stay off until a tenant administrator allows them.
 // A denying grant still wins.
 inventory::submit! { Contribution::new(bilibi_authz::STANDING_GRANTS, crate::orders::PRINCIPAL, Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_authz::StandingGrant { principal: crate::orders::PRINCIPAL, capabilities: &[MANAGE_DOCUMENTS, MANAGE_CUSTOMERS, bilibi_company::VIEW, bilibi_company::UPDATE, "admin.person.view"] }) }
+
+// Customer audit rows from before the Core party link can still hold these fields.
+inventory::submit! {
+    Contribution::new(
+        SENSITIVE_FIELDS,
+        "finance/receivables.customer",
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &SensitiveFields {
+            kind: "finance.receivables.customer",
+            fields: &["tax_identifier", "registration_identifier"],
+        },
+    )
+}
+
+// The print snapshot also holds the seller's tax IDs and bank details.
+inventory::submit! {
+    Contribution::new(
+        SENSITIVE_FIELDS,
+        "finance/receivables.document",
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &SensitiveFields {
+            kind: "finance.receivables.document",
+            fields: &["party_tax_identifier", "party_registration_identifier", "print_facts"],
+        },
+    )
+}
+
+// The invoice layout can contain bank details and tax or registration numbers.
+inventory::submit! {
+    Contribution::new(
+        SENSITIVE_FIELDS,
+        "finance/receivables.setup",
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &SensitiveFields {
+            kind: "finance.receivables.setup",
+            fields: &["invoice_layout"],
+        },
+    )
+}
+
+// Older opening items can contain the customer record from before the Core party link.
+inventory::submit! {
+    Contribution::new(
+        SENSITIVE_FIELDS,
+        "finance/receivables.opening_item",
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &SensitiveFields {
+            kind: "finance.receivables.opening_item",
+            fields: &["source_facts"],
+        },
+    )
+}
+
+// The settlement review includes copies of the customer documents.
+inventory::submit! {
+    Contribution::new(
+        SENSITIVE_FIELDS,
+        "finance/receivables.settlement",
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &SensitiveFields {
+            kind: "finance.receivables.settlement",
+            fields: &["review"],
+        },
+    )
+}
