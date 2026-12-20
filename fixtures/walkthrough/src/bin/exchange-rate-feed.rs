@@ -591,7 +591,10 @@ async fn main() -> Outcome<()> {
             json!({"company_id": COMPANY}),
         )
         .await;
-    assert!(sync_off.is_err(), "on-demand sync is refused while the feed is off");
+    assert!(
+        sync_off.is_err(),
+        "on-demand sync is refused while the feed is off"
+    );
 
     let fetches_before = FETCHES.load(Ordering::SeqCst);
     {
@@ -623,11 +626,7 @@ async fn main() -> Outcome<()> {
         let mut tx = mutations
             .begin(
                 &mut *client,
-                bilibi_database::Context::user(
-                    admin.tenant(),
-                    admin.user(),
-                    "walkthrough.feed_on",
-                ),
+                bilibi_database::Context::user(admin.tenant(), admin.user(), "walkthrough.feed_on"),
             )
             .await?;
         settings
