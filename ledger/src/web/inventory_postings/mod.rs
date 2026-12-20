@@ -195,7 +195,6 @@ pub(super) struct InventoryPage {
     pub event_columns: ListColumns,
     pub batch_columns: ListColumns,
     pub mapping_columns: ListColumns,
-    pub history_columns: ListColumns,
     pub summary: SummaryView,
     pub events: Vec<EventRow>,
     pub events_pages: usize,
@@ -258,18 +257,6 @@ impl InventoryPage {
             ],
         )
         .map_err(|_| Error::Internal)?;
-        let history_columns = ListColumns::mount(
-            "ledger-inventory-mapping-history",
-            vec![
-                BuiltinColumn::new("action", "Change"),
-                BuiltinColumn::new("roles", "Role pair"),
-                BuiltinColumn::new("accounts", "Accounts"),
-                BuiltinColumn::new("reason", "Reason"),
-                BuiltinColumn::new("who", "Changed by"),
-                BuiltinColumn::new("when", "Changed at"),
-            ],
-        )
-        .map_err(|_| Error::Internal)?;
         Ok(Self {
             pages,
             showing,
@@ -277,7 +264,6 @@ impl InventoryPage {
             event_columns,
             batch_columns,
             mapping_columns,
-            history_columns,
             summary: SummaryView::default(),
             events: Vec::new(),
             events_pages: 1,
@@ -777,11 +763,6 @@ impl LiveState<Scope, Error> for InventoryPage {
                             Showing::Mappings => self.mapping_columns.handle(&values),
                         };
                         if let ColumnsOutcome::Sort(_) = outcome {}
-                    }
-                    "history_grid" => {
-                        let values = params::string_values_checked(value, params::FIELD_LIMIT)
-                            .map_err(Error::refused)?;
-                        if let ColumnsOutcome::Sort(_) = self.history_columns.handle(&values) {}
                     }
                     "open_post" => self.open_post(r.db, r.scope, r.credential).await?,
                     "close_post" => self.post_review = None,

@@ -44,8 +44,8 @@
     {{ sources }}
   {% endcall %}
   {% endif %}
-  {% call ui::card(id="einvoice-document-events", inner_class="p-0", role="region", labelledby="einvoice-document-events-heading") %}
-    {% call ui::section_heading(id="einvoice-document-events-heading", title="History", class="p-5 pb-0") %}{% endcall %}
+  {% call ui::card(id="einvoice-document-events", role="region", labelledby="einvoice-document-events-heading") %}
+    {% call ui::section_heading(id="einvoice-document-events-heading", title="History") %}{% endcall %}
     {{ events }}
   {% endcall %}
   {{ bottom_panels }}

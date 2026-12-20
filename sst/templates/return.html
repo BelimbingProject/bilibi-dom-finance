@@ -59,8 +59,8 @@
 {{ accounts|safe }}
 {% endcall %}
 {% endif %}
-{% call ui::card(id="sst-return-events", inner_class="p-0", role="region", labelledby="sst-return-events-heading") %}
-{% call ui::section_heading(id="sst-return-events-heading", title="History", class="p-5 pb-0") %}{% endcall %}
+{% call ui::card(id="sst-return-events", role="region", labelledby="sst-return-events-heading") %}
+{% call ui::section_heading(id="sst-return-events-heading", title="History") %}{% endcall %}
 {{ r.events|safe }}
 {% endcall %}
 </div>

@@ -114,13 +114,20 @@ pub(super) fn fact_html(title: &str, value: Html) -> Fact<'_> {
 
 /// A PostgreSQL timestamp from a contract has no offset and is UTC; it is
 /// shown in the reader's own clock and zone, never in the browser's.
+pub(super) fn timestamp(at: &str) -> Result<jiff::Timestamp> {
+    match at.parse::<jiff::Timestamp>() {
+        Ok(ts) => Ok(ts),
+        Err(_) => at
+            .parse::<jiff::civil::DateTime>()
+            .map_err(|_| Error::Internal)?
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .map_err(|_| Error::Internal)
+            .map(|z| z.timestamp()),
+    }
+}
+
 pub(super) fn time(display: &DisplayContext, id: &str, at: &str) -> Result<Html> {
-    let at = at
-        .parse::<jiff::civil::DateTime>()
-        .map_err(|_| Error::Internal)?
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .map_err(|_| Error::Internal)?
-        .timestamp();
+    let at = timestamp(at)?;
     let r = display.render(at, Format::DateTime, Precision::Second);
     render(Time {
         element_id: id,

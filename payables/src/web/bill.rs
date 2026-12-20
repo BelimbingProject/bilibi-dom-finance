@@ -48,7 +48,6 @@ pub(super) struct Bill {
     requested: Option<String>,
     lines: ListColumns,
     matches: ListColumns,
-    events: ListColumns,
     settlements_cols: ListColumns,
     payments: Vec<Value>,
     can_contra: bool,
@@ -101,17 +100,6 @@ impl Bill {
                     ("result", "Result"),
                 ],
                 &["billed", "ordered", "received", "billed_before"],
-            )?,
-            events: columns(
-                "payables-bill-match-events-table",
-                &[
-                    ("when", "When"),
-                    ("event", "Event"),
-                    ("exceptions", "Exceptions"),
-                    ("reason", "Reason"),
-                    ("by", "By"),
-                ],
-                &[],
             )?,
             settlements_cols: columns(
                 "payables-bill-settlements-table",
@@ -181,7 +169,6 @@ impl Bill {
                     .await?;
             }
             self.lines.load(&d.lines, |l| l.id.to_string());
-            self.events.load(&d.match_events, |e| e.id.to_string());
             if let Some(e) = f::last_match(d) {
                 self.matches.load(&e.lines, |l| l.line_number.to_string());
             }
@@ -355,7 +342,6 @@ impl Bill {
                 "clear-flash"
                     | "lines_grid"
                     | "matches_grid"
-                    | "events_grid"
                     | "credit_grid"
                     | "bill_settlements_grid"
             )
@@ -381,12 +367,11 @@ impl Bill {
                 }
                 return Ok(false);
             }
-            "lines_grid" | "matches_grid" | "events_grid" | "bill_settlements_grid" => {
+            "lines_grid" | "matches_grid" | "bill_settlements_grid" => {
                 let columns = match event {
                     "lines_grid" => &mut self.lines,
                     "matches_grid" => &mut self.matches,
-                    "bill_settlements_grid" => &mut self.settlements_cols,
-                    _ => &mut self.events,
+                    _ => &mut self.settlements_cols,
                 };
                 columns.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)

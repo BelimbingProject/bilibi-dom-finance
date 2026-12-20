@@ -1,12 +1,12 @@
-//! The two tables of the Source documents page (attachments, retention
-//! history), their column sets and the cells they draw.
+//! The attachments table and retention history of the Source documents page.
 use super::super::{format, time_cell};
-use super::{render, Index, ATTACHMENTS_EVENT, CHANGES_EVENT};
+use super::{render, Index, ATTACHMENTS_EVENT};
 use crate::{RetentionChange, Status};
 use askama::Template;
 use bilibi_database::Result;
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
+    history::{Circle, Event, History},
     Badge, BadgeKind, BuiltinColumn, Cell, ColumnType, EmptyState, FlexRow, FlexTable, Fold, Html,
     TableEmpty,
 };
@@ -26,21 +26,6 @@ pub(super) fn attachment_columns() -> Vec<BuiltinColumn> {
         BuiltinColumn::new("kept_until", "Kept until"),
         captured,
         BuiltinColumn::new("standing", "Current"),
-    ]
-}
-
-pub(super) fn change_columns() -> Vec<BuiltinColumn> {
-    let mut number = BuiltinColumn::new("number", "#");
-    number.kind = ColumnType::Integer;
-    let mut years = BuiltinColumn::new("years", "Years").right();
-    years.kind = ColumnType::Integer;
-    let mut changed = BuiltinColumn::new("changed", "Changed");
-    changed.kind = ColumnType::Datetime;
-    vec![
-        number,
-        years,
-        BuiltinColumn::new("reason", "Reason"),
-        changed,
     ]
 }
 
@@ -150,33 +135,39 @@ impl Index {
             1 => "1 change".to_owned(),
             n => format!("{n} changes"),
         };
-        let rows = changes
+        let events = changes
             .iter()
+            .rev()
             .map(|c| {
-                let mut row = FlexRow::new(c.id.to_string());
-                row.dom_id = Some(format!("retention-change-{}", c.id));
-                row.cell("number", Cell::text(c.change_number.to_string()))
-                    .cell("years", Cell::text(c.years.to_string()))
-                    .cell("reason", Cell::text(c.reason.clone()))
-                    .cell("changed", time_cell(display, c.changed_at))
+                let status = if c.years == 1 {
+                    "Retain for 1 year".to_owned()
+                } else {
+                    format!("Retain for {} years", c.years)
+                };
+                let mut event =
+                    Event::new(format!("retention-change-{}", c.id), c.changed_at, status);
+                event.circle = if c.change_number == 1 {
+                    Circle::Created
+                } else {
+                    Circle::Edit
+                };
+                event.comment = (!c.reason.is_empty()).then(|| c.reason.clone());
+                event
             })
             .collect();
-        let mut table = FlexTable::new(
+        let body = render(History::new(
             "attachments-retention-changes",
-            self.change_columns.flex_columns(),
-            rows,
-        );
-        table.event = CHANGES_EVENT;
-        table.zoom = self.change_columns.zoom;
-        table.suggestions = self.change_columns.flex_suggestions();
-        table.framed = false;
-        table.caption = "Retention changes";
+            "Retention changes",
+            events,
+            &display.timezone,
+            display.mode.as_str(),
+        ))?;
         render(Fold {
             id: "attachments-retention-history",
             title: "History",
             summary: &summary,
             open: false,
-            body: render(table)?,
+            body,
         })
     }
 }

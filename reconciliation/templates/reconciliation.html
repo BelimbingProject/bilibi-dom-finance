@@ -24,8 +24,8 @@
 {{ table|safe }}
 {% endcall %}
 {% endif %}
-{% call ui::card(id="reconciliation-events", inner_class="p-0", role="region", labelledby="reconciliation-events-heading") %}
-{% call ui::section_heading(id="reconciliation-events-heading", title="History", class="p-5 pb-0") %}{% endcall %}
+{% call ui::card(id="reconciliation-events", role="region", labelledby="reconciliation-events-heading") %}
+{% call ui::section_heading(id="reconciliation-events-heading", title="History") %}{% endcall %}
 {{ r.events|safe }}
 {% endcall %}
 </div>

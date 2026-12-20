@@ -116,17 +116,20 @@ pub(super) fn tolerance(t: &Option<Tolerance>) -> String {
 
 // Payables' PostgreSQL JSON timestamps have no offset; schema stamps UTC.
 // Never interpret them in the browser's zone or silently replace a bad value.
-pub(super) fn time(display: &DisplayContext, id: &str, at: &str) -> Result<Html> {
-    let at = match at.parse::<jiff::Timestamp>() {
-        Ok(ts) => ts,
+pub(super) fn timestamp(at: &str) -> Result<jiff::Timestamp> {
+    match at.parse::<jiff::Timestamp>() {
+        Ok(ts) => Ok(ts),
         Err(_) => at
             .parse::<jiff::civil::DateTime>()
             .map_err(|_| Error::Internal)?
             .to_zoned(jiff::tz::TimeZone::UTC)
-            .map_err(|_| Error::Internal)?
-            .timestamp(),
-    };
-    let r = display.render(at, Format::DateTime, Precision::Second);
+            .map_err(|_| Error::Internal)
+            .map(|z| z.timestamp()),
+    }
+}
+
+pub(super) fn time(display: &DisplayContext, id: &str, at: &str) -> Result<Html> {
+    let r = display.render(timestamp(at)?, Format::DateTime, Precision::Second);
     super::render(Time {
         element_id: id,
         iso: r.iso,

@@ -142,6 +142,17 @@ fn table(
 ) -> Result<Html> {
     render(flex_table(id, columns, rows, caption, event, empty))
 }
+fn timestamp(value: &str) -> Result<jiff::Timestamp> {
+    if let Ok(ts) = value.parse::<jiff::Timestamp>() {
+        return Ok(ts);
+    }
+    value
+        .parse::<jiff::civil::DateTime>()
+        .map_err(|_| Error::Invalid)?
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .map_err(|_| Error::Invalid)
+        .map(|z| z.timestamp())
+}
 fn time_cell(display: &DisplayContext, value: &str) -> Result<Cell> {
     let at = value
         .parse::<jiff::civil::DateTime>()

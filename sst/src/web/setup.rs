@@ -8,7 +8,7 @@
 use super::{
     clear_flash, columns, company, dialog_actions, flash, format as f,
     mapping::{self, ItemChoice},
-    nav_button, render, table, time, Pages, DENIED, INDEX,
+    nav_button, render, table, Pages, DENIED, INDEX,
 };
 use crate::{Mapping, Registration, TaxCodeMapping, MANAGE_SETTINGS};
 use askama::Template;
@@ -16,6 +16,7 @@ use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::FieldError;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    history::{Circle, Event, History, Person},
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, Button, ButtonVariant, Cell, Choice, CommitStates, EmptyState, Fact, Facts,
     Field, FlashMap, FlexRow, Fold, Html, InputKind, ListColumns, StatusKind,
@@ -62,9 +63,7 @@ pub(super) struct Setup {
     /// Each tax code row's in-place outcome, keyed `source-id`.
     statuses: CommitStates,
     flash: Option<(StatusKind, String)>,
-    history: ListColumns,
     codes: ListColumns,
-    mapping_history: ListColumns,
 }
 
 impl Setup {
@@ -81,19 +80,6 @@ impl Setup {
             requested: false,
             statuses: CommitStates::default(),
             flash: None,
-            history: columns(
-                "sst-registration-history",
-                &[
-                    ("version", "Version"),
-                    ("numbers", "Numbers"),
-                    ("cycle", "Cycle"),
-                    ("service_tax", "Service tax"),
-                    ("by", "By"),
-                    ("when", "When"),
-                    ("reason", "Reason"),
-                ],
-                &[],
-            )?,
             codes: columns(
                 "sst-tax-codes-table",
                 &[
@@ -104,18 +90,6 @@ impl Setup {
                     ("reports_in", "Reports in"),
                 ],
                 &["rate"],
-            )?,
-            mapping_history: columns(
-                "sst-mapping-history-table",
-                &[
-                    ("number", "No."),
-                    ("tax_code", "Tax code"),
-                    ("item", "Item"),
-                    ("by", "By"),
-                    ("when", "When"),
-                    ("reason", "Reason"),
-                ],
-                &[],
             )?,
         })
     }
@@ -144,15 +118,10 @@ impl Setup {
         };
         self.mappings.reverse();
         self.can_manage = self.pages.allowed(db, scope, MANAGE_SETTINGS).await?;
-        if let Some(registrations) = &self.registrations {
-            self.history.load(registrations, |r| r.version.to_string());
-        }
         if let Some(codes) = &self.tax_codes {
             self.codes
                 .load(codes, |c| format!("{}-{}", c.source.as_str(), c.id));
         }
-        self.mapping_history
-            .load(&self.mappings, |m| m.mapping_number.to_string());
         Ok(())
     }
 
@@ -233,53 +202,46 @@ impl Setup {
         let mapping_history = match &self.registrations {
             None => None,
             Some(_) => {
-                let mut rows = Vec::new();
+                let mut events = Vec::with_capacity(self.mappings.len());
                 for m in &self.mappings {
-                    let mut row = FlexRow::new(m.mapping_number.to_string());
-                    row.dom_id = Some(format!("mapping-{}", m.mapping_number));
-                    rows.push(
-                        row.cell("number", Cell::text(m.mapping_number.to_string()))
-                            .cell(
-                                "tax_code",
-                                Cell::text(format!("{} {}", f::source_name(m.source), m.tax_code)),
-                            )
-                            .cell("item", Cell::text(f::mapped_box_name(m.box_key.as_deref())))
-                            .cell(
-                                "by",
-                                Cell::text(people.who(
-                                    Some(m.recorded_by_user_id),
-                                    m.recorded_by_impersonator_id,
-                                )),
-                            )
-                            .slot(
-                                "when",
-                                time(
-                                    &display,
-                                    &format!("mapping-{}-at", m.mapping_number),
-                                    &m.recorded_at,
-                                )?,
-                            )
-                            .cell("reason", Cell::text(m.reason.clone().unwrap_or_default())),
+                    let ts: jiff::Timestamp = m.recorded_at.parse().map_err(|_| Error::Internal)?;
+                    let mut event = Event::new(
+                        format!("mapping-{}", m.mapping_number),
+                        ts,
+                        format!(
+                            "{} {} → {}",
+                            f::source_name(m.source),
+                            m.tax_code,
+                            f::mapped_box_name(m.box_key.as_deref())
+                        ),
                     );
+                    event.circle = Circle::Edit;
+                    event.person = Person::named(
+                        people.who(Some(m.recorded_by_user_id), m.recorded_by_impersonator_id),
+                    );
+                    event.comment = m.reason.clone().filter(|s| !s.is_empty());
+                    events.push(event);
                 }
                 let summary = changes(self.mappings.len());
-                let table = table(
-                    &self.mapping_history,
-                    "mapping_history_grid",
-                    "Mapping history",
-                    rows,
-                    Some((
+                let body = render(
+                    History::new(
+                        "sst-mapping-history",
+                        "Mapping history",
+                        events,
+                        &display.timezone,
+                        display.mode.as_str(),
+                    )
+                    .empty(EmptyState::missing(
                         "No items chosen yet",
                         "Each choice of a tax code's item is listed here.",
                     )),
-                    false,
                 )?;
                 Some(render(Fold {
                     id: "sst-mapping-history-fold",
                     title: "History",
                     summary: &summary,
                     open: false,
-                    body: table,
+                    body,
                 })?)
             }
         };
@@ -396,73 +358,64 @@ impl Setup {
                 })
             })
             .transpose()?;
-        let history =
-            if registrations.is_empty() {
-                None
-            } else {
-                let mut rows = Vec::new();
-                for r in registrations.iter().rev() {
-                    let mut row = FlexRow::new(r.version.to_string());
-                    row.dom_id = Some(format!("registration-{}", r.version));
-                    rows.push(
-                        row.cell("version", Cell::text(r.version.to_string()))
-                            .cell(
-                                "numbers",
-                                Cell::text(format!(
-                                    "{} / {}",
-                                    dash(&r.sales_tax_number),
-                                    dash(&r.service_tax_number)
-                                )),
-                            )
-                            .cell(
-                                "cycle",
-                                Cell::text(format!(
-                                    "{} months from {}",
-                                    r.period_months,
-                                    bilibi_finance_ledger::dates::display(r.period_start)
-                                )),
-                            )
-                            .cell(
-                                "service_tax",
-                                Cell::text(f::basis_name(Some(&r.service_tax_basis))),
-                            )
-                            .cell(
-                                "by",
-                                Cell::text(people.who(
-                                    Some(r.recorded_by_user_id),
-                                    r.recorded_by_impersonator_id,
-                                )),
-                            )
-                            .slot(
-                                "when",
-                                time(
-                                    display,
-                                    &format!("registration-{}-at", r.version),
-                                    &r.recorded_at,
-                                )?,
-                            )
-                            .cell("reason", Cell::text(r.reason.clone().unwrap_or_default())),
-                    );
-                }
-                let summary = match registrations.len() {
-                    1 => "1 version".to_owned(),
-                    n => format!("{n} versions"),
+        let history = if registrations.is_empty() {
+            None
+        } else {
+            let mut events = Vec::with_capacity(registrations.len());
+            for r in registrations.iter().rev() {
+                let ts: jiff::Timestamp = r.recorded_at.parse().map_err(|_| Error::Internal)?;
+                let mut event = Event::new(
+                    format!("registration-{}", r.version),
+                    ts,
+                    format!("Version {}", r.version),
+                );
+                event.circle = if r.version == 1 {
+                    Circle::Created
+                } else {
+                    Circle::Edit
                 };
-                Some(render(Fold {
-                    id: "sst-registration-history-fold",
-                    title: "History",
-                    summary: &summary,
-                    open: false,
-                    body: table(
-                        &self.history,
-                        "history_grid",
-                        "Registration versions",
-                        rows,
-                        None,
-                        false,
-                    )?,
-                })?)
+                event.person = Person::named(
+                    people.who(Some(r.recorded_by_user_id), r.recorded_by_impersonator_id),
+                );
+                event.tags = vec![
+                    format!(
+                        "{} / {}",
+                        dash(&r.sales_tax_number),
+                        dash(&r.service_tax_number)
+                    ),
+                    format!(
+                        "{} {} from {}",
+                        r.period_months,
+                        if r.period_months == 1 {
+                            "month"
+                        } else {
+                            "months"
+                        },
+                        bilibi_finance_ledger::dates::display(r.period_start)
+                    ),
+                    f::basis_name(Some(&r.service_tax_basis)).to_owned(),
+                ];
+                event.comment = r.reason.clone().filter(|s| !s.is_empty());
+                events.push(event);
+            }
+            let summary = match registrations.len() {
+                1 => "1 version".to_owned(),
+                n => format!("{n} versions"),
             };
+            Some(render(Fold {
+                id: "sst-registration-history-fold",
+                title: "History",
+                summary: &summary,
+                open: false,
+                body: render(History::new(
+                    "sst-registration-history",
+                    "Registration versions",
+                    events,
+                    &display.timezone,
+                    display.mode.as_str(),
+                ))?,
+            })?)
+        };
         Ok(RegistrationView {
             none,
             facts,
@@ -742,22 +695,8 @@ impl Setup {
                 clear_flash(&mut self.flash, v);
                 Ok(false)
             }
-            "history_grid" => {
-                self.history.handle(
-                    &params::string_values_checked(v, params::FIELD_LIMIT)
-                        .map_err(bilibi_database::Error::refused)?,
-                );
-                Ok(false)
-            }
             "codes_grid" => {
                 self.codes.handle(
-                    &params::string_values_checked(v, params::FIELD_LIMIT)
-                        .map_err(bilibi_database::Error::refused)?,
-                );
-                Ok(false)
-            }
-            "mapping_history_grid" => {
-                self.mapping_history.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );

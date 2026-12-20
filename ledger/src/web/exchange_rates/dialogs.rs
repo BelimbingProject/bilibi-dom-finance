@@ -1,11 +1,12 @@
 //! Modals, currency choices and view DTOs for `/finance/ledger/exchange-rates`.
-use super::super::{dialog_actions, error_text, instant, render, Refusal};
+use super::super::{dialog_actions, error_text, render, Refusal};
 use crate::{dates, People};
 use bilibi_database::{Error, Result};
 use bilibi_datetime::DisplayContext;
 use bilibi_ui::{
-    Alert, Attrs, Badge, BadgeKind, Button, ButtonVariant, Choice, Combobox, Field, Form, Html,
-    InputKind, Modal, StatusKind,
+    history::{Circle, Event, History, Person},
+    Alert, Attrs, Button, ButtonVariant, Choice, Combobox, Field, Form, Html, InputKind, Modal,
+    StatusKind,
 };
 use serde::Deserialize;
 
@@ -102,32 +103,6 @@ pub(super) struct HistoryDialog {
 )]
 struct PairRow {
     fields: Html,
-}
-
-#[derive(askama::Template)]
-#[template(
-    source = r#"<div class="space-y-4 mt-4">{{ items|safe }}</div>"#,
-    ext = "html"
-)]
-struct HistoryList {
-    items: Html,
-}
-
-#[derive(askama::Template)]
-#[template(
-    source = r#"<div class="text-sm text-ink"><div class="flex flex-wrap items-center gap-2"><strong class="font-semibold tabular-nums">1 {{ from }} = {{ rate }} {{ to }}</strong>{{ badge|safe }}</div><p class="mt-2 text-xs text-ink-muted">Recorded by {{ who }} · {{ when|safe }}</p>{% if !source.is_empty() %}<p class="mt-2 text-xs text-ink-muted">Source: {{ source }}</p>{% endif %}{% if !note.is_empty() %}<p class="mt-2 text-xs text-ink-muted">Note: {{ note }}</p>{% endif %}{% if !reason.is_empty() %}<p class="mt-2 text-xs text-ink-muted">Reason for change: {{ reason }}</p>{% endif %}</div>"#,
-    ext = "html"
-)]
-struct HistoryEntry<'a> {
-    from: &'a str,
-    to: &'a str,
-    rate: &'a str,
-    badge: Html,
-    who: &'a str,
-    when: Html,
-    source: &'a str,
-    note: &'a str,
-    reason: &'a str,
 }
 
 fn dialog_alert(id: &str, refusal: &Refusal, placed: &[&str], notice: &str) -> Result<Html> {
@@ -488,20 +463,8 @@ pub(super) fn rate_history_modal(
     people: &People,
     display: &DisplayContext,
 ) -> Result<Html> {
-    let mut items = Html::EMPTY;
+    let mut events = Vec::with_capacity(dialog.revisions.len());
     for rev in dialog.revisions.iter().rev() {
-        let badge = render(Badge::status(
-            if rev.is_current() {
-                BadgeKind::Success
-            } else {
-                BadgeKind::Neutral
-            },
-            if rev.is_current() {
-                "Current"
-            } else {
-                "Superseded"
-            },
-        ))?;
         let who = if rev.recorded_by_user_id == 0 && rev.recorded_by_impersonator_id.is_none() {
             "System".to_owned()
         } else {
@@ -510,24 +473,48 @@ pub(super) fn rate_history_modal(
                 rev.recorded_by_impersonator_id,
             )
         };
-        let when = instant(
-            display,
-            &rev.recorded_at,
-            &format!("rate-history-at-{}", rev.id),
-        )?;
-        items.push(&render(HistoryEntry {
-            from: &rev.from_currency,
-            to: &rev.to_currency,
-            rate: &rev.rate,
-            badge,
-            who: &who,
-            when,
-            source: rev.source.as_deref().unwrap_or(""),
-            note: rev.note.as_deref().unwrap_or(""),
-            reason: rev.supersede_reason.as_deref().unwrap_or(""),
-        })?);
+        let ts: jiff::Timestamp = rev.recorded_at.parse().map_err(|_| Error::Internal)?;
+        let mut event = Event::new(
+            format!("rate-history-{}", rev.id),
+            ts,
+            format!("1 {} = {} {}", rev.from_currency, rev.rate, rev.to_currency),
+        );
+        event.circle = if rev.is_current() {
+            Circle::Done
+        } else {
+            Circle::Neutral
+        };
+        event.person = Person::named(who);
+        event.tags.push(
+            if rev.is_current() {
+                "Current"
+            } else {
+                "Superseded"
+            }
+            .to_owned(),
+        );
+        if let Some(source) = rev.source.as_deref().filter(|s| !s.is_empty()) {
+            event.tags.push(source.to_owned());
+        }
+        let mut notes = Vec::new();
+        if let Some(note) = rev.note.as_deref().filter(|s| !s.is_empty()) {
+            notes.push(note.to_owned());
+        }
+        if let Some(reason) = rev.supersede_reason.as_deref().filter(|s| !s.is_empty()) {
+            notes.push(reason.to_owned());
+        }
+        if !notes.is_empty() {
+            event.comment = Some(notes.join("\n"));
+        }
+        events.push(event);
     }
-    let mut body = render(HistoryList { items })?;
+    let mut body = render(History::new(
+        "rate-history-list",
+        "Rate history",
+        events,
+        &display.timezone,
+        display.mode.as_str(),
+    ))?;
     let close = render(Button {
         id: "rate-history-close",
         button_type: "button",

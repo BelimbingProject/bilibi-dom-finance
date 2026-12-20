@@ -31,12 +31,11 @@ use std::{
     collections::HashMap,
     sync::{Arc, LazyLock},
 };
-use tables::{attachment_columns, change_columns};
+use tables::attachment_columns;
 
 /// Bilimbi's `@page`: rows per request; "Show more" asks for the next.
 const PAGE: i64 = 200;
 const ATTACHMENTS_EVENT: &str = "attachments_grid";
-const CHANGES_EVENT: &str = "retention_grid";
 
 /// Bilimbi's `filter` form has no search, sort or pager; the two selects keep
 /// to the URL so Back and reload restore them.
@@ -124,7 +123,6 @@ struct Index {
     pages: Pages,
     list: ListState,
     columns: ListColumns,
-    change_columns: ListColumns,
     /// The attachments shown: `pages` requests of [`PAGE`] rows.
     shown: Vec<crate::Attachment>,
     pages_loaded: usize,
@@ -151,8 +149,6 @@ impl Index {
                     "SHA-256",
                     bilibi_ui::RecordFieldType::String,
                 )]),
-            change_columns: ListColumns::mount("attachments-retention-changes", change_columns())
-                .map_err(|_| Error::Internal)?,
             shown: Vec::new(),
             pages_loaded: 1,
             more: false,
@@ -584,12 +580,6 @@ impl Index {
                 let posted = params::string_values_checked(value, params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?;
                 self.columns.handle(&posted);
-                Ok(false)
-            }
-            "retention_grid" => {
-                let posted = params::string_values_checked(value, params::FIELD_LIMIT)
-                    .map_err(bilibi_database::Error::refused)?;
-                self.change_columns.handle(&posted);
                 Ok(false)
             }
             _ => Err(Error::Invalid),

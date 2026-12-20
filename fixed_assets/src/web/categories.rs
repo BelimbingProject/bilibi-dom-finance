@@ -5,7 +5,9 @@
 use super::{input::Draft, *};
 use crate::{Category, Method, RevisionInput};
 use bilibi_ui::{
-    Choice, Combobox, CommitStates, CommitStatus, InlineChoice, InlineEdit, InlineField, InputKind,
+    history::{Circle, Event, History, Person},
+    Choice, Combobox, CommitStates, CommitStatus, EmptyState, InlineChoice, InlineEdit,
+    InlineField, InputKind,
 };
 use std::collections::HashSet;
 
@@ -449,32 +451,41 @@ pub(super) fn history(
     categories: &[Category],
     people: &People,
     display: &DisplayContext,
-    columns: &ListColumns,
 ) -> Result<Html> {
+    let first_ids: HashSet<i64> = categories
+        .iter()
+        .filter_map(|c| c.revisions.iter().map(|r| r.id).min())
+        .collect();
     let mut revisions: Vec<&crate::CategoryRevision> =
         categories.iter().flat_map(|c| &c.revisions).collect();
     revisions.sort_by_key(|r| std::cmp::Reverse(r.id));
     let count = revisions.len();
-    let mut rows = Vec::new();
+    let mut events = Vec::with_capacity(count);
     for r in revisions {
-        rows.push(
-            FlexRow::new(r.id.to_string())
-                .cell("category", Cell::text(r.name.clone()))
-                .cell("change", Cell::text(r.defaults.reason.clone()))
-                .cell(
-                    "by",
-                    Cell::text(people.name(r.recorded_by_user_id, r.recorded_by_impersonator_id)),
-                )
-                .cell("at", time_cell(display, &r.recorded_at)?),
+        let mut event = Event::new(
+            format!("category-revision-{}", r.id),
+            timestamp(&r.recorded_at)?,
+            r.name.clone(),
         );
+        event.circle = if first_ids.contains(&r.id) {
+            Circle::Created
+        } else {
+            Circle::Edit
+        };
+        event.person =
+            Person::named(people.name(r.recorded_by_user_id, r.recorded_by_impersonator_id));
+        event.comment = (!r.defaults.reason.is_empty()).then(|| r.defaults.reason.clone());
+        events.push(event);
     }
-    let table = table(
-        "assets-category-history",
-        columns,
-        rows,
-        "Category changes",
-        "history_grid",
-        "No changes yet.",
+    let body = render(
+        History::new(
+            "assets-category-history",
+            "Category changes",
+            events,
+            &display.timezone,
+            display.mode.as_str(),
+        )
+        .empty(EmptyState::missing("No changes yet", "")),
     )?;
     render(bilibi_ui::Fold {
         id: "assets-category-history-fold",
@@ -484,18 +495,6 @@ pub(super) fn history(
             n => format!("{n} changes"),
         },
         open: false,
-        body: table,
+        body,
     })
-}
-
-pub(super) fn history_columns() -> Result<ListColumns> {
-    cols(
-        "assets-category-history",
-        &[
-            ("category", "Category"),
-            ("change", "Change"),
-            ("by", "By"),
-            ("at", "When"),
-        ],
-    )
 }
