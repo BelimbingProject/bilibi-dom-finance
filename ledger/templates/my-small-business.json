@@ -99,6 +99,7 @@
     {"code": "6330", "name": "Telephone and internet", "account_type": "expense", "parent": "6300"},
     {"code": "6340", "name": "Insurance", "account_type": "expense", "parent": "6300"},
     {"code": "6350", "name": "Licences and subscriptions", "account_type": "expense", "parent": "6300"},
+    {"code": "6355", "name": "Software, cloud and AI usage", "account_type": "expense", "parent": "6300"},
     {"code": "6360", "name": "Bank charges", "account_type": "expense", "parent": "6300"},
     {"code": "6370", "name": "Travel and transport", "account_type": "expense", "parent": "6300"},
     {"code": "6380", "name": "Marketing", "account_type": "expense", "parent": "6300"},
