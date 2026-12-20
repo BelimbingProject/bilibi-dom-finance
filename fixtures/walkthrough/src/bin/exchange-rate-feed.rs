@@ -620,6 +620,31 @@ async fn main() -> Outcome<()> {
         .await?;
     assert_eq!(rates_after_off.len(), 6);
 
+    let off_pages = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
+    let mut off_state = off_pages
+        .0
+        .mount(PageRequest {
+            db,
+            scope: Some(&manager),
+            operation: "exchange_rates",
+            path: &HashMap::new(),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .expect("exchange_rates live state while the feed is off");
+    let off_body = off_state
+        .update(LiveRequest {
+            db,
+            scope: &manager,
+            credential: &login.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    assert!(off_body.html.contains("Rate feed off"));
+    assert!(!off_body.html.contains("Sync rates now"));
+
     // Turn the tenant feed back on for the live UI proof below.
     {
         let client = db.get_mut().await?;
