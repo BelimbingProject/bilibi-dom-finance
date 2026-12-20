@@ -538,6 +538,9 @@ async fn main() -> Outcome<()> {
         .get(0);
     assert_eq!(aud_audit_count, 1);
 
+    println!(
+        "== 5. Switched-off source (daily run never fetches, on-demand sync refuses, rates kept)"
+    );
     // Switching the public feed off stops both doors: the daily run never fetches
     // and the on-demand sync refuses, while recorded rates are left alone.
     {
