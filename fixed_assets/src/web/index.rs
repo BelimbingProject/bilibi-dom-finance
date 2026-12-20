@@ -138,7 +138,6 @@ pub(super) struct Index {
     category_list: Vec<Category>,
     run_list: Vec<Run>,
     purchases: Option<Html>,
-    history: ListColumns,
     check: ListColumns,
 }
 #[derive(Template)]
@@ -190,7 +189,6 @@ impl Index {
             category_list: Vec::new(),
             run_list: Vec::new(),
             purchases: None,
-            history: categories::history_columns()?,
             check: cols(
                 "assets-ledger-check",
                 &[
@@ -638,7 +636,7 @@ impl Index {
                     )
                     .await?;
                 let display = self.pages.display(db, s).await?;
-                categories::history(&self.category_list, &people, &display, &self.history)?
+                categories::history(&self.category_list, &people, &display)?
             }
             _ => Html::EMPTY,
         };
@@ -736,12 +734,6 @@ impl Index {
             }
             "grid" => {
                 self.columns.handle(
-                    &params::string_values_checked(v, params::FIELD_LIMIT)
-                        .map_err(bilibi_database::Error::refused)?,
-                );
-            }
-            "history_grid" => {
-                self.history.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );

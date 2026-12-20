@@ -2,14 +2,15 @@
 //! history for `/finance/ledger/inventory?tab=mappings`.
 use super::{load_more_bar, role_pair_label, InventoryPage, MappingDraft, RemoveConfirm};
 use crate::inventory_accounting::{InventoryAccountRole, InventoryCounterpartRole};
-use crate::web::{dialog_actions, error_text, instant, render, view, Failure, Refusal, DENIED};
+use crate::web::{dialog_actions, error_text, render, view, Failure, Refusal, DENIED};
 use crate::{AccountName, MANAGE_ACCOUNTS};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    params, Alert, Badge, BadgeKind, Button, ButtonVariant, Card, Cell, Choice, Combobox,
-    CommitStatus, Field, FlexRow, FlexTable, Fold, Form, Html, IconButton, IconKind, InlineChoice,
-    InlineField, InputKind, Modal, StatusKind, TableEmpty,
+    history::{Change, Circle, Event, History, Person},
+    params, Alert, Button, ButtonVariant, Card, Cell, Choice, Combobox, CommitStatus, EmptyState,
+    Field, FlexRow, FlexTable, Fold, Form, Html, IconButton, IconKind, InlineChoice, InlineField,
+    InputKind, Modal, StatusKind, TableEmpty,
 };
 use serde_json::{json, Value};
 
@@ -365,61 +366,53 @@ impl InventoryPage {
                 None => "—".into(),
             }
         };
-        self.history_columns
-            .load(&self.mapping_changes, |c| c.id.to_string());
-        let mut rows = Vec::new();
+        let mut events = Vec::with_capacity(self.mapping_changes.len());
         for c in &self.mapping_changes {
-            let badge = match c.action.as_str() {
-                "created" => Badge::status(BadgeKind::Success, "Created"),
-                "removed" => Badge::status(BadgeKind::Warning, "Removed"),
-                _ => Badge::status(BadgeKind::Neutral, "Updated"),
+            let ts: jiff::Timestamp = c.changed_at.parse().map_err(|_| Error::Internal)?;
+            let (status, circle) = match c.action.as_str() {
+                "created" => ("Mapping created", Circle::Created),
+                "removed" => ("Mapping removed", Circle::Rejected),
+                _ => ("Mapping updated", Circle::Edit),
             };
-            let accounts_summary = format!(
-                "Inv: {} | Counterpart: {}",
-                account_name(c.new_inventory_account_id.or(c.old_inventory_account_id)),
-                account_name(
-                    c.new_counterpart_account_id
-                        .or(c.old_counterpart_account_id)
-                ),
-            );
-            rows.push(
-                FlexRow::new(c.id.to_string())
-                    .slot("action", render(badge)?)
-                    .cell(
-                        "roles",
-                        Cell::text(role_pair_label(&c.account_role, &c.counterpart_role)),
-                    )
-                    .cell("accounts", Cell::text(accounts_summary))
-                    .cell("reason", Cell::text(c.reason.as_deref().unwrap_or("—")))
-                    .cell(
-                        "who",
-                        Cell::text(
-                            people.who(Some(c.changed_by_user_id), c.changed_by_impersonator_id),
-                        ),
-                    )
-                    .slot(
-                        "when",
-                        instant(&display, &c.changed_at, &format!("map-hist-{}", c.id))?,
-                    ),
-            );
+            let mut event = Event::new(format!("map-hist-{}", c.id), ts, status);
+            event.circle = circle;
+            event.person =
+                Person::named(people.who(Some(c.changed_by_user_id), c.changed_by_impersonator_id));
+            event
+                .tags
+                .push(role_pair_label(&c.account_role, &c.counterpart_role));
+            if c.old_inventory_account_id != c.new_inventory_account_id {
+                event.changes.push(Change {
+                    field: "Inventory account".into(),
+                    from: account_name(c.old_inventory_account_id),
+                    to: account_name(c.new_inventory_account_id),
+                });
+            }
+            if c.old_counterpart_account_id != c.new_counterpart_account_id {
+                event.changes.push(Change {
+                    field: "Counterpart account".into(),
+                    from: account_name(c.old_counterpart_account_id),
+                    to: account_name(c.new_counterpart_account_id),
+                });
+            }
+            event.comment = c.reason.clone().filter(|s| !s.is_empty());
+            events.push(event);
         }
         let summary = match self.mapping_changes.len() {
             0 => "No mapping changes yet".to_owned(),
             1 => "1 change".to_owned(),
             n => format!("{n} changes"),
         };
-        let mut table = FlexTable::new(
-            &self.history_columns.id,
-            self.history_columns.flex_columns(),
-            rows,
-        );
-        table.caption = "Inventory mapping change history";
-        table.event = "history_grid";
-        table.framed = true;
-        table.zoom = self.history_columns.zoom;
-        table.suggestions = self.history_columns.flex_suggestions();
-        table.empty = Some(TableEmpty::Content(Html::text("No mapping changes yet.")));
-        let mut fold_body = render(table)?;
+        let mut fold_body = render(
+            History::new(
+                "ledger-inventory-mapping-history",
+                "Inventory mapping change history",
+                events,
+                &display.timezone,
+                display.mode.as_str(),
+            )
+            .empty(EmptyState::missing("No mapping changes yet", "")),
+        )?;
         if self.history_next.is_some() {
             fold_body.push(&load_more_bar(
                 "ledger-inventory-history-more",

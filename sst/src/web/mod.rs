@@ -19,7 +19,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_database::{Db, Error, Result};
-use bilibi_datetime::{Clock, DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_datetime::{Clock, DisplayContext, DisplayPolicy};
 use bilibi_finance_ledger::{FieldError, Ledger};
 use bilibi_locale::Locales;
 use bilibi_module_registry::{
@@ -438,35 +438,6 @@ fn nav_button(id: &str, href: &str, text: &str) -> Result<Html> {
         body: Html::text(text),
         ..Button::default()
     })
-}
-
-/// Bilimbi `<.datetime precision={:second}>` of an SST stamp
-/// (`YYYY-MM-DDTHH:MM:SS.ffffffZ`).
-fn time(display: &DisplayContext, id: &str, at: &str) -> Result<Html> {
-    let at: jiff::Timestamp = at.parse().map_err(|_| Error::Internal)?;
-    let r = display.render(at, Format::DateTime, Precision::Second);
-    render(Time {
-        element_id: id,
-        iso: r.iso,
-        text: r.text,
-        company: r.company,
-        utc: r.utc,
-        mode: r.mode.as_str(),
-    })
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"<time id="{{ element_id }}" datetime="{{ iso }}" data-format="datetime" data-precision="second" data-mode="{{ mode }}" data-text-company="{{ company }}" data-text-utc="{{ utc }}" data-follow-shell="true" data-hook="DateTime" class="tabular-nums">{{ text }}</time>"#,
-    ext = "html"
-)]
-struct Time<'a> {
-    element_id: &'a str,
-    iso: String,
-    text: String,
-    company: String,
-    utc: String,
-    mode: &'static str,
 }
 
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, PAGES, bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {

@@ -229,33 +229,27 @@ pub async fn run(db: &mut Db, services: &Services, historical: i64) -> Outcome<(
             .liability_account_id,
         Some(settings.claims_payable_account_id)
     );
-    // Each of the three tables has independent arrangement state.
-    let tables = [
-        "payroll-mappings-table",
-        "payroll-settings-changes-table",
-        "payroll-mapping-changes-table",
-    ];
-    for (index, table) in tables.iter().enumerate() {
-        let column = if index == 1 { "claims" } else { "liability" };
-        let html = event(
-            db,
-            setup.as_mut(),
-            &manager,
-            json!({"type":format!("grid_{index}"), "op":"remove", "spec":column}),
-        )
-        .await?;
-        assert!(!shown(&html, table, column));
-        // Removing a same-named column cannot alter another table.
-        let other = if index == 0 { tables[2] } else { tables[0] };
-        assert!(shown(&html, other, "liability"));
-        event(
-            db,
-            setup.as_mut(),
-            &manager,
-            json!({"type":format!("grid_{index}"), "op":"reset"}),
-        )
-        .await?;
-    }
+    // Mappings table keeps column arrangement; setup changes render as History.
+    let html = event(
+        db,
+        setup.as_mut(),
+        &manager,
+        json!({"type": "grid_0", "op": "remove", "spec": "liability"}),
+    )
+    .await?;
+    assert!(!shown(&html, "payroll-mappings-table", "liability"));
+    assert!(html.contains("payroll-changes-fold"));
+    assert!(html.contains("payroll-changes-history"));
+    assert!(html.contains("payroll-settings-change-"));
+    assert!(html.contains("payroll-mapping-change-"));
+    let html = event(
+        db,
+        setup.as_mut(),
+        &manager,
+        json!({"type": "grid_0", "op": "reset"}),
+    )
+    .await?;
+    assert!(shown(&html, "payroll-mappings-table", "liability"));
     // A stale page rechecks a revoked capability and writes nothing.
     let mappings_before = payroll.list_mappings(db, &manager, 1).await?;
     let changes_before = payroll.list_mapping_changes(db, &manager, 1).await?;

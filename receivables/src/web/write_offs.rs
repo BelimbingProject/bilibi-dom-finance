@@ -4,6 +4,7 @@ use crate::{Document, APPROVE_WRITE_OFFS, SUBMIT_WRITE_OFFS};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    history::{Circle, Event, History, Person},
     params, Alert, Attrs, Button, ButtonVariant, Card, Cell, Combobox, Facts, Field, FlexRow, Fold,
     Form, Html, InputKind, ListColumns, ModalWidth, SectionHeading, StatusKind,
 };
@@ -133,36 +134,64 @@ impl Journals {
                     f::fact("Evidence reference", &w.evidence),
                 ],
             })?;
-            history.push(&Html::text(&format!(
-                "Submitted · {} · ",
-                people.who(Some(w.submitted_by_user_id), w.submitted_by_impersonator_id)
-            )));
-            history.push(&f::time(
-                display,
-                &format!("write-off-{}-submitted", w.id),
-                &w.submitted_at,
-            )?);
-            for e in &w.events {
-                history.push(&Html::text(&format!(
-                    "; {} {} · {} · {} · ",
-                    e.event,
-                    bilibi_finance_ledger::dates::display_text(&e.effective_date),
-                    people.who(Some(e.actor_user_id), e.actor_impersonator_id),
-                    e.reason
-                )));
-                history.push(&f::time(
-                    display,
-                    &format!("write-off-{}-{}", w.id, e.event),
-                    &e.occurred_at,
-                )?);
-                if e.ledger_entry_id.is_some() {
-                    history.push(&Html::text(" · "));
-                    history.push(&bilibi_finance_ledger::EntryLink::html(
-                        e.ledger_entry_id,
-                        e.ledger_entry_number,
-                    )?);
-                }
+            let ordered: Vec<&crate::WriteOffEvent> = w.events.iter().rev().collect();
+            let journal_hrefs: Vec<Option<String>> = ordered
+                .iter()
+                .map(|e| {
+                    e.ledger_entry_id
+                        .map(|id| format!("/finance/ledger/journals/entry-{id}"))
+                })
+                .collect();
+            let mut events = Vec::with_capacity(ordered.len() + 1);
+            for (e, href) in ordered.iter().zip(&journal_hrefs) {
+                let (status, circle) = match e.event.as_str() {
+                    "approved" => ("Approved", Circle::Done),
+                    "rejected" => ("Rejected", Circle::Rejected),
+                    "reversed" => ("Reversed", Circle::Attention),
+                    "withdrawn" => ("Withdrawn", Circle::Rejected),
+                    other => (other, Circle::Neutral),
+                };
+                let mut event = Event::new(
+                    format!("write-off-{}-{}", w.id, e.event),
+                    f::timestamp(&e.occurred_at)?,
+                    status,
+                );
+                event.circle = circle;
+                event.person =
+                    Person::named(people.who(Some(e.actor_user_id), e.actor_impersonator_id));
+                event.tags.push(bilibi_finance_ledger::dates::display_text(
+                    &e.effective_date,
+                ));
+                event.comment = (!e.reason.is_empty()).then(|| e.reason.clone());
+                event.action = href.as_deref().map(|href| {
+                    let label = e
+                        .ledger_entry_number
+                        .map_or_else(|| "Open journal".to_owned(), |n| format!("Journal #{n}"));
+                    Button {
+                        href,
+                        body: Html::text(&label),
+                        ..Button::default()
+                    }
+                });
+                events.push(event);
             }
+            let mut submitted = Event::new(
+                format!("write-off-{}-submitted", w.id),
+                f::timestamp(&w.submitted_at)?,
+                "Submitted",
+            );
+            submitted.circle = Circle::Created;
+            submitted.person = Person::named(
+                people.who(Some(w.submitted_by_user_id), w.submitted_by_impersonator_id),
+            );
+            events.push(submitted);
+            history.push(&render(History::new(
+                &format!("write-off-{}-events", w.id),
+                "History",
+                events,
+                &display.timezone,
+                display.mode.as_str(),
+            ))?);
             rows.push(
                 FlexRow::new(w.id.to_string())
                     .cell(

@@ -401,41 +401,52 @@ impl State {
                 settings_changes
                     .iter()
                     .chain(&mapping_changes)
-                    .map(|c| c["changed_by_user_id"].as_i64()),
+                    .flat_map(|c| {
+                        [
+                            c["changed_by_user_id"].as_i64(),
+                            c["changed_by_impersonator_id"].as_i64(),
+                        ]
+                    }),
             )
             .await?;
-        let mut history = Html::default();
-        for (index, changes, caption, empty, prefix) in [
-            (
-                1,
-                &settings_changes,
-                "Posting account changes",
-                "The posting accounts have not been set.",
+        let mut timeline = Vec::with_capacity(settings_changes.len() + mapping_changes.len());
+        for c in &settings_changes {
+            if let Some(entry) = history_event(
+                c,
                 "payroll-settings-change",
-            ),
-            (
-                2,
-                &mapping_changes,
-                "Mapping changes",
-                "No mapping has been changed.",
-                "payroll-mapping-change",
-            ),
-        ] {
-            let mut rows = Vec::new();
-            for c in changes {
-                rows.push(history_row(
-                    c,
-                    prefix,
-                    &accounts,
-                    &mappings,
-                    &people,
-                    &display,
-                    index == 1,
-                )?);
+                &accounts,
+                &mappings,
+                &people,
+                true,
+            ) {
+                timeline.push(entry);
             }
-            history.push(&self.table(index, rows, caption, empty, false)?);
         }
-        let count = settings_changes.len() + mapping_changes.len();
+        for c in &mapping_changes {
+            if let Some(entry) = history_event(
+                c,
+                "payroll-mapping-change",
+                &accounts,
+                &mappings,
+                &people,
+                false,
+            ) {
+                timeline.push(entry);
+            }
+        }
+        timeline.sort_by_key(|(ts, id, _)| (std::cmp::Reverse(*ts), std::cmp::Reverse(*id)));
+        let count = timeline.len();
+        let events = timeline.into_iter().map(|(_, _, event)| event).collect();
+        let history = render(
+            bilibi_ui::history::History::new(
+                "payroll-changes-history",
+                "History",
+                events,
+                &display.timezone,
+                display.mode.as_str(),
+            )
+            .empty(EmptyState::missing("No changes yet", "")),
+        )?;
         let summary = match count {
             0 => "No changes yet".to_owned(),
             1 => "1 change".to_owned(),
@@ -493,81 +504,106 @@ fn account_choices(accounts: &[Account], liability: bool) -> Vec<Choice> {
         .map(|a| Choice::new(&a.name, a.id.to_string()).detail(&a.code))
         .collect()
 }
-fn history_row(
+fn parse_timestamp(value: &Value) -> Option<Timestamp> {
+    let raw = value.as_str()?;
+    raw.parse::<Timestamp>().ok().or_else(|| {
+        raw.parse::<jiff::civil::DateTime>()
+            .ok()?
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .ok()
+            .map(|z| z.timestamp())
+    })
+}
+
+fn history_event(
     c: &Value,
     prefix: &str,
     accounts: &[Account],
     mappings: &[crate::Mapping],
     people: &People,
-    display: &DisplayContext,
     settings: bool,
-) -> Result<FlexRow> {
-    let pair = |old: &str, new: &str| {
-        format!(
-            "{} → {}",
-            account_label(accounts, c[old].as_i64()),
-            account_label(accounts, c[new].as_i64())
+) -> Option<(Timestamp, i64, bilibi_ui::history::Event<'static>)> {
+    use bilibi_ui::history::{Change, Circle, Event, Person};
+    let at = parse_timestamp(&c["changed_at"])?;
+    let id_num = c["id"].as_i64().unwrap_or(0);
+    let mut changes = Vec::new();
+    let mut push_change = |field: &str, old: &str, new: &str| {
+        let from_id = c[old].as_i64();
+        let to_id = c[new].as_i64();
+        if from_id != to_id {
+            changes.push(Change {
+                field: field.to_owned(),
+                from: account_label(accounts, from_id),
+                to: account_label(accounts, to_id),
+            });
+        }
+    };
+    let (status, is_initial) = if settings {
+        push_change(
+            "Net pay",
+            "old_net_pay_account_id",
+            "new_net_pay_account_id",
+        );
+        push_change(
+            "Claims payable",
+            "old_claims_payable_account_id",
+            "new_claims_payable_account_id",
+        );
+        let initial =
+            c["old_net_pay_account_id"].is_null() && c["old_claims_payable_account_id"].is_null();
+        (
+            if initial {
+                "Posting accounts set".to_owned()
+            } else {
+                "Posting accounts updated".to_owned()
+            },
+            initial,
+        )
+    } else {
+        push_change(
+            "Expense account",
+            "old_expense_account_id",
+            "new_expense_account_id",
+        );
+        push_change(
+            "Liability account",
+            "old_liability_account_id",
+            "new_liability_account_id",
+        );
+        let initial =
+            c["old_expense_account_id"].is_null() && c["old_liability_account_id"].is_null();
+        let mapping = mappings
+            .iter()
+            .find(|m| Some(m.id) == c["mapping_id"].as_i64())
+            .map_or_else(
+                || "Removed mapping".to_owned(),
+                |m| format!("{} ({})", m.code, direction_name(&m.direction)),
+            );
+        (
+            if initial {
+                format!("Mapping {mapping} added")
+            } else {
+                format!("Mapping {mapping} updated")
+            },
+            initial,
         )
     };
-    let mut cells = vec![
-        ("by", people.who(c["changed_by_user_id"].as_i64(), None)),
-        ("reason", c["reason"].as_str().unwrap_or("—").into()),
-    ];
-    if settings {
-        cells.extend([
-            (
-                "net",
-                pair("old_net_pay_account_id", "new_net_pay_account_id"),
-            ),
-            (
-                "claims",
-                pair(
-                    "old_claims_payable_account_id",
-                    "new_claims_payable_account_id",
-                ),
-            ),
-        ]);
+    let mut event = Event::new(format!("{prefix}-{id_num}"), at, status);
+    event.circle = if is_initial {
+        Circle::Created
     } else {
-        cells.extend([
-            (
-                "mapping",
-                mappings
-                    .iter()
-                    .find(|m| Some(m.id) == c["mapping_id"].as_i64())
-                    .map_or_else(
-                        || "A removed mapping".into(),
-                        |m| format!("{} ({})", m.code, direction_name(&m.direction)),
-                    ),
-            ),
-            (
-                "expense",
-                pair("old_expense_account_id", "new_expense_account_id"),
-            ),
-            (
-                "liability",
-                pair("old_liability_account_id", "new_liability_account_id"),
-            ),
-        ]);
-    }
-    let id = format!("{prefix}-{}", c["id"]);
-    let mut row = row(&id, &cells);
-    if let Some(at) = c["changed_at"]
+        Circle::Edit
+    };
+    event.person = Person::named(people.who(
+        c["changed_by_user_id"].as_i64(),
+        c["changed_by_impersonator_id"].as_i64(),
+    ));
+    event.changes = changes;
+    event.comment = c["reason"]
         .as_str()
-        .and_then(|s| s.parse::<Timestamp>().ok())
-    {
-        let r = display.render(at, Format::DateTime, Precision::Minute);
-        row = row.cell(
-            "when",
-            bilibi_ui::flex_table::Cell::instant(bilibi_ui::flex_table::Instant::new(
-                &r.iso,
-                &r.text,
-                &r.company,
-                &r.utc,
-                r.mode.as_str(),
-            )),
-        );
-    }
-    Ok(row)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some((at, id_num, event))
 }
 
 /// Whether an in-place value belongs to a mapping row (its id) rather than

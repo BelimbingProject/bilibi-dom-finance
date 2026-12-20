@@ -3,7 +3,8 @@ use super::*;
 use crate::{Attention, DocumentView, PartySnapshot, StatusEvent, CANCEL, SUBMIT, VIEW};
 use bilibi_finance_ledger::{bottom_panels, resolve_panels, Money, MountedPanel, RecordPanel};
 use bilibi_ui::{
-    params, BuiltinColumn, ConfirmDialog, EmptyState, Fact, Facts, Field, FlashMap, Fold,
+    history::{Circle, Details, Event, History, Person},
+    params, BuiltinColumn, Button, ConfirmDialog, EmptyState, Fact, Facts, Field, FlashMap,
     InputKind, Modal, RecordLink, StatusKind, NO_FLASH,
 };
 use std::collections::HashMap;
@@ -17,7 +18,6 @@ pub(super) struct Detail {
     source_records: Vec<Option<crate::SourceRecord>>,
     lines: ListColumns,
     sources: ListColumns,
-    events: ListColumns,
     available_panels: Vec<RecordPanel>,
     panels: Vec<MountedPanel>,
     framed: bool,
@@ -159,62 +159,63 @@ fn party_lines(p: &PartySnapshot) -> Vec<String> {
     .filter(|v| !v.is_empty())
     .collect()
 }
-/// What an event means to a person; the authority's identifiers and answer
-/// codes wait under a Details fold, and the ledger entry it names is a link
-/// to its journal.
-fn event_detail(e: &StatusEvent) -> Result<Html> {
-    // A transport code is for the fold, never the sentence.
+fn event_circle(event: &str) -> Circle {
+    match event {
+        "issued" | "released" => Circle::Created,
+        "valid" | "submitted" | "posted" | "reversed" | "posting_reversed" | "pdf_generated" => {
+            Circle::Done
+        }
+        "invalid"
+        | "rejected"
+        | "refused"
+        | "cancelled"
+        | "cancellation_refused"
+        | "posting_failed"
+        | "reversal_failed" => Circle::Rejected,
+        "duplicate" | "rate_limited" | "unavailable" | "overdue" | "status_unreadable"
+        | "search_deferred" => Circle::Attention,
+        _ => Circle::Neutral,
+    }
+}
+fn event_comment(e: &StatusEvent) -> Option<String> {
+    // A transport code belongs in Details, never the entry comment.
     let reason = e
         .reason
         .as_deref()
-        .filter(|reason| !reason.starts_with("HTTP "));
-    let text = match (e.event.as_str(), reason) {
-        (_, Some(reason)) => reason.to_owned(),
-        ("submitted", None) => format!("Sent to {}", Einvoice::authority().name()),
-        _ => String::new(),
-    };
-    let identifiers = [
-        e.authority_status
-            .as_ref()
-            .map(|v| format!("Status at the authority: {v}")),
-        e.submission_uid.as_ref().map(|v| format!("Submission {v}")),
-        e.document_uuid.as_ref().map(|v| format!("UUID {v}")),
-        e.http_status.map(|v| format!("Answer code {v}")),
-        e.reason
-            .as_ref()
-            .filter(|reason| reason.starts_with("HTTP "))
-            .cloned(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
-    let mut html = Html::text(&text);
-    if !identifiers.is_empty() {
-        html.push(&render(Fold {
-            id: &format!("einvoice-event-{}-details", e.sequence),
-            title: "Details",
-            summary: "",
-            open: false,
-            body: Html::text(&identifiers),
-        })?);
+        .filter(|reason| !reason.starts_with("HTTP ") && !reason.is_empty());
+    match (e.event.as_str(), reason) {
+        (_, Some(reason)) => Some(reason.to_owned()),
+        ("submitted", None) => Some(format!("Sent to {}", Einvoice::authority().name())),
+        _ => None,
     }
-    if let Some(id) = e.ledger_entry_id {
-        if !text.is_empty() {
-            html.push(&Html::text(" · "));
-        }
-        html.push(&render(EntryById {
-            id,
-            text: "Open journal",
-        })?);
-    }
-    Ok(html)
 }
-fn actor(e: &StatusEvent, people: &bilibi_finance_ledger::People) -> String {
+fn event_details(e: &StatusEvent) -> Option<Details> {
+    let mut facts = Vec::new();
+    if let Some(v) = &e.authority_status {
+        facts.push(("Status at the authority".into(), v.clone()));
+    }
+    if let Some(v) = &e.submission_uid {
+        facts.push(("Submission UID".into(), v.clone()));
+    }
+    if let Some(v) = &e.document_uuid {
+        facts.push(("Document UUID".into(), v.clone()));
+    }
+    if let Some(v) = e.http_status {
+        facts.push(("Answer code".into(), v.to_string()));
+    }
+    if let Some(reason) = e.reason.as_deref().filter(|r| r.starts_with("HTTP ")) {
+        facts.push(("Transport answer".into(), reason.to_owned()));
+    }
+    (!facts.is_empty()).then(|| Details {
+        id: format!("#{}", e.sequence),
+        facts,
+    })
+}
+fn actor(e: &StatusEvent, people: &bilibi_finance_ledger::People) -> Person {
     match (e.actor_type.as_str(), e.actor_user_id) {
-        ("user", Some(id)) => people.who(Some(id), e.actor_impersonator_id),
-        ("system", _) => format!("System · {}", text(&e.system_principal)),
-        _ => "—".into(),
+        ("user", Some(id)) => Person::named(people.who(Some(id), e.actor_impersonator_id)),
+        ("system", _) => Person::named(format!("System · {}", text(&e.system_principal))),
+        _ => Person::default(),
     }
 }
 /// A posting or reversal that needs attention is retried on the
@@ -350,16 +351,6 @@ impl Detail {
                     ("payable", "Total"),
                 ],
             )?,
-            events: columns(
-                "einvoice-events",
-                &[
-                    ("number", "#"),
-                    ("when", "When"),
-                    ("event", "Event"),
-                    ("detail", "Detail"),
-                    ("by", "By"),
-                ],
-            )?,
             cancelling: false,
             confirming: false,
             reason: String::new(),
@@ -392,7 +383,6 @@ impl Detail {
             self.lines
                 .load(&d.document.lines, |l| l.line_number.to_string());
             self.sources.load(&d.sources, |s| s.document.id.to_string());
-            self.events.load(&d.events, |e| e.sequence.to_string());
             self.panels =
                 resolve_panels(db, scope, &self.available_panels, &panels::panel_fields(d)).await?;
         }
@@ -423,11 +413,10 @@ impl Detail {
                 messages::clear_flash(&mut self.flash, value);
                 return Ok(false);
             }
-            "lines_grid" | "sources_grid" | "events_grid" => {
+            "lines_grid" | "sources_grid" => {
                 let c = match action {
                     "lines_grid" => &mut self.lines,
-                    "sources_grid" => &mut self.sources,
-                    _ => &mut self.events,
+                    _ => &mut self.sources,
                 };
                 c.handle(
                     &params::string_values_checked(value, params::FIELD_LIMIT)
@@ -904,36 +893,42 @@ impl Detail {
                         .flat_map(|e| [e.actor_user_id, e.actor_impersonator_id]),
                 )
                 .await?;
-            let mut rows = Vec::new();
-            for e in &d.events {
-                let mut row = FlexRow::new(e.sequence.to_string());
-                row.dom_id = Some(format!("einvoice-event-{}", e.sequence));
-                rows.push(
-                    row.cell("number", Cell::text(e.sequence.to_string()))
-                        .cell(
-                            "when",
-                            time_cell(&display, e.recorded_at, Precision::Second),
-                        )
-                        .slot(
-                            "event",
-                            render(Badge {
-                                kind: BadgeKind::Neutral,
-                                dot: false,
-                                class: "",
-                                body: Html::text(&sentence(&e.event)),
-                            })?,
-                        )
-                        .slot("detail", event_detail(e)?)
-                        .cell("by", Cell::text(actor(e, &people))),
-                );
-            }
-            view.events = table(
-                "einvoice-document-events-table",
-                "Status events",
-                "events_grid",
-                &self.events,
-                rows,
-            )?;
+            let ordered: Vec<&StatusEvent> = d.events.iter().rev().collect();
+            let journal_hrefs: Vec<Option<String>> = ordered
+                .iter()
+                .map(|e| {
+                    e.ledger_entry_id
+                        .map(|id| format!("/finance/ledger/journals/entry-{id}"))
+                })
+                .collect();
+            let events = ordered
+                .iter()
+                .zip(&journal_hrefs)
+                .map(|(e, href)| {
+                    let mut event = Event::new(
+                        format!("einvoice-event-{}", e.sequence),
+                        e.recorded_at,
+                        sentence(&e.event),
+                    );
+                    event.circle = event_circle(&e.event);
+                    event.person = actor(e, &people);
+                    event.comment = event_comment(e);
+                    event.details = event_details(e);
+                    event.action = href.as_deref().map(|href| Button {
+                        href,
+                        body: Html::text("Open journal"),
+                        ..Button::default()
+                    });
+                    event
+                })
+                .collect();
+            view.events = render(History::new(
+                "einvoice-document-events-list",
+                "History",
+                events,
+                &display.timezone,
+                display.mode.as_str(),
+            ))?;
         }
         view.dialog = if self.confirming {
             render(ConfirmDialog {
@@ -1043,7 +1038,7 @@ impl LiveState<Scope, Error> for Detail {
                     let action = value.get("type").and_then(serde_json::Value::as_str);
                     let acts = !matches!(
                         action,
-                        Some("lines_grid" | "sources_grid" | "events_grid")
+                        Some("lines_grid" | "sources_grid")
                             | Some(
                                 "link-copied" | "cancel_reason" | "close_cancel" | "clear-flash"
                             )

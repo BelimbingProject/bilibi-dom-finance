@@ -5,7 +5,10 @@
 mod lifecycle;
 use super::{categories, input::Draft, *};
 use crate::{AssetDetail, EventAction, DISPOSE, REVERSE, VOID};
-use bilibi_ui::{BackLink, Card, ConfirmDialog, Fact, Facts, FlashMap, InputKind, SectionHeading};
+use bilibi_ui::{
+    history::{Circle, Event, History, Person},
+    BackLink, Button, Card, ConfirmDialog, Fact, Facts, FlashMap, InputKind, SectionHeading,
+};
 use lifecycle::{event_name, Act, Standing};
 
 pub(super) struct Detail {
@@ -13,7 +16,6 @@ pub(super) struct Detail {
     asset_id: i64,
     schedule: ListColumns,
     charges: ListColumns,
-    events: ListColumns,
     evidence: super::source_evidence::EvidenceView,
     /// The open dialog and its draft.
     dialog: Option<(Act, Draft)>,
@@ -65,17 +67,6 @@ impl Detail {
                     ("actor", "Posted by"),
                     ("recorded", "Posted"),
                     ("reversal", "Reversed"),
-                ],
-            )?,
-            events: cols(
-                "asset-events",
-                &[
-                    ("action", "Change"),
-                    ("effective", "Date"),
-                    ("entry", "Journal entry"),
-                    ("reason", "Reason"),
-                    ("actor", "By"),
-                    ("recorded", "Recorded"),
                 ],
             )?,
             dialog: query
@@ -303,40 +294,62 @@ impl Detail {
         )?);
         sections.push(charges);
         if !d.events.is_empty() {
-            let mut rows = Vec::new();
-            for e in &d.events {
-                rows.push(
-                    FlexRow::new(e.id.to_string())
-                        .cell("action", Cell::text(event_name(e.action)))
-                        .cell(
-                            "effective",
-                            Cell::text(bilibi_finance_ledger::dates::display(e.effective_date)),
-                        )
-                        .slot("entry", entry_link(e.entry_id, e.entry_number)?)
-                        .cell("reason", Cell::text(e.reason.clone()))
-                        .cell(
-                            "actor",
-                            Cell::text(
-                                people.name(e.recorded_by_user_id, e.recorded_by_impersonator_id),
-                            ),
-                        )
-                        .cell("recorded", time_cell(&display, &e.recorded_at)?),
+            let ordered: Vec<_> = d.events.iter().rev().collect();
+            let journal_hrefs: Vec<Option<String>> = ordered
+                .iter()
+                .map(|e| {
+                    e.entry_id
+                        .map(|id| format!("/finance/ledger/journals/entry-{id}"))
+                })
+                .collect();
+            let mut items = Vec::with_capacity(ordered.len());
+            for (e, href) in ordered.iter().zip(&journal_hrefs) {
+                let mut event = Event::new(
+                    format!("asset-event-{}", e.id),
+                    timestamp(&e.recorded_at)?,
+                    event_name(e.action),
                 );
+                event.circle = match e.action {
+                    EventAction::Disposed => Circle::Done,
+                    EventAction::DisposalReversed | EventAction::RunReversed => Circle::Attention,
+                    EventAction::AcquisitionVoided => Circle::Rejected,
+                };
+                event.person = Person::named(
+                    people.name(e.recorded_by_user_id, e.recorded_by_impersonator_id),
+                );
+                event.tags = vec![bilibi_finance_ledger::dates::display(e.effective_date)];
+                event.comment = (!e.reason.is_empty()).then(|| e.reason.clone());
+                event.action = href.as_deref().map(|href| {
+                    let label = e
+                        .entry_number
+                        .map_or_else(|| "Open journal".to_owned(), |n| format!("Journal #{n}"));
+                    Button {
+                        href,
+                        body: Html::text(&label),
+                        ..Button::default()
+                    }
+                });
+                items.push(event);
             }
             let mut events = render(SectionHeading {
                 title: "History",
                 id: "asset-events-heading",
                 ..Default::default()
             })?;
-            events.push(&table(
+            events.push(&render(History::new(
                 "asset-events",
-                &self.events,
-                rows,
                 "History",
-                "events_grid",
-                "",
-            )?);
-            sections.push(events);
+                items,
+                &display.timezone,
+                display.mode.as_str(),
+            ))?);
+            sections.push(render(Card {
+                id: "asset-events-card",
+                role: "region",
+                labelledby: "asset-events-heading",
+                body: events,
+                ..Default::default()
+            })?);
         }
         let title = d.asset.description.clone();
         let mut dialogs = self.dialog(&accounts, &d.asset.description)?;
@@ -441,13 +454,6 @@ impl Detail {
             }
             "charges_grid" => {
                 self.charges.handle(
-                    &params::string_values_checked(v, params::FIELD_LIMIT)
-                        .map_err(bilibi_database::Error::refused)?,
-                );
-                return Ok(());
-            }
-            "events_grid" => {
-                self.events.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );

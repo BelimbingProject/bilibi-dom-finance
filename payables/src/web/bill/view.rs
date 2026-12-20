@@ -20,6 +20,7 @@ use bilibi_finance_ledger::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    history::{Circle, Event, History, Person},
     BackLink, BadgeKind, Button, ButtonVariant, Card, Cell, EmptyState, Fact, Facts, FlashMap,
     FlexRow, Html, SectionHeading, NO_FLASH,
 };
@@ -556,43 +557,48 @@ impl Bill {
         if d.match_events.is_empty() {
             return Ok(None);
         }
-        let mut rows = Vec::new();
-        for e in &d.match_events {
-            let mut row = FlexRow::new(e.id.to_string());
-            row.dom_id = Some(format!("payables-match-event-{}", e.id));
-            rows.push(
-                row.slot(
-                    "when",
-                    f::time(
-                        display,
-                        &format!("payables-match-event-at-{}", e.id),
-                        &e.occurred_at,
-                    )?,
-                )
-                .slot(
-                    "event",
-                    f::badge(&sentence(&e.event), BadgeKind::Neutral, false)?,
-                )
-                .cell("exceptions", Cell::text(f::exceptions(e).to_string()))
-                .cell("reason", Cell::text(f::optional(&e.reason)))
-                .cell(
-                    "by",
-                    Cell::text(people.who(Some(e.actor_user_id), e.actor_impersonator_id)),
-                ),
+        let mut events = Vec::with_capacity(d.match_events.len());
+        for e in d.match_events.iter().rev() {
+            let mut event = Event::new(
+                format!("payables-match-event-{}", e.id),
+                f::timestamp(&e.occurred_at)?,
+                sentence(&e.event),
             );
+            event.circle = match e.event.as_str() {
+                "posted" | "matched" | "exception_approved" => Circle::Done,
+                "held" => Circle::Attention,
+                "rejected" => Circle::Rejected,
+                _ => Circle::Neutral,
+            };
+            event.person =
+                Person::named(people.who(Some(e.actor_user_id), e.actor_impersonator_id));
+            let count = f::exceptions(e);
+            if count > 0 {
+                event.tags.push(if count == 1 {
+                    "1 exception".to_owned()
+                } else {
+                    format!("{count} exceptions")
+                });
+            }
+            event.comment = e.reason.clone().filter(|s| !s.is_empty());
+            events.push(event);
         }
         let mut b = render(SectionHeading {
             id: "payables-bill-match-events-heading",
             title: "Match history",
-            class: "p-5 pb-0",
             ..SectionHeading::default()
         })?;
-        b.push(&table(&self.events, "events_grid", "Match events", rows)?);
+        b.push(&render(History::new(
+            "payables-bill-match-events-list",
+            "Match history",
+            events,
+            &display.timezone,
+            display.mode.as_str(),
+        ))?);
         Ok(Some(render(Card {
             id: "payables-bill-match-events",
             role: "region",
             labelledby: "payables-bill-match-events-heading",
-            inner_class: "p-0",
             body: b,
             ..Card::default()
         })?))

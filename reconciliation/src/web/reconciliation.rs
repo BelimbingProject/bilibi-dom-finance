@@ -16,13 +16,14 @@ use crate::{
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_datetime::{Format, Precision};
 use bilibi_finance_ledger::{MinorUnits, POST_ENTRIES};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    page::*, params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Cell,
+    history::{Circle, Event, History, Person},
+    page::*,
+    params, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Cell,
     EmptyState, Fact, Facts, Field, FlashMap, FlexRow, FlexTable, Header, Html, IconButton,
-    IconKind, Instant, ListColumns, RowMode, StatusKind, TableEmpty,
+    IconKind, ListColumns, RowMode, StatusKind, TableEmpty,
 };
 mod elsewhere;
 mod post_dialog;
@@ -52,7 +53,6 @@ pub(super) struct Detail {
     /// address the person came back to named them; matched once on arrival.
     returned: Option<(i64, i64)>,
     items: ListColumns,
-    events: ListColumns,
     flash: Option<(StatusKind, String)>,
     follow: Follow,
 }
@@ -207,15 +207,6 @@ impl Detail {
                     ("amount", "Amount"),
                 ],
             )?,
-            events: columns(
-                "reconciliation-events-table",
-                &[
-                    ("event", "Event"),
-                    ("by", "By"),
-                    ("when", "When"),
-                    ("reason", "Reason"),
-                ],
-            )?,
             flash: None,
             follow: Follow::default(),
         })
@@ -296,13 +287,8 @@ impl Detail {
                 clear_flash(&mut self.flash, v);
                 Ok(false)
             }
-            grid @ ("items_grid" | "events_grid") => {
-                let columns = if grid == "items_grid" {
-                    &mut self.items
-                } else {
-                    &mut self.events
-                };
-                columns.handle(
+            "items_grid" => {
+                self.items.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 );
@@ -882,32 +868,36 @@ impl Detail {
                     .flat_map(|e| [Some(e.recorded_by_user_id), e.recorded_by_impersonator_id]),
             )
             .await?;
-        let mut rows = vec![];
-        for e in &report.events {
-            let time = display.render(e.recorded_at, Format::DateTime, Precision::Second);
-            let mut instant = Instant::new(
-                &time.iso,
-                &time.text,
-                &time.company,
-                &time.utc,
-                time.mode.as_str(),
-            );
-            instant.precision = "second";
-            let by = people.who(Some(e.recorded_by_user_id), e.recorded_by_impersonator_id);
-            let mut row = FlexRow::new(e.event_number.to_string())
-                .cell("event", Cell::text(event_label(&e.action)))
-                .cell("by", Cell::text(by))
-                .cell("when", Cell::instant(instant))
-                .cell("reason", Cell::text(e.reason.clone().unwrap_or_default()));
-            row.dom_id = Some(format!("event-{}", e.event_number));
-            rows.push(row);
-        }
-        let mut table = FlexTable::new(&self.events.id, self.events.flex_columns(), rows);
-        table.event = "events_grid";
-        table.framed = false;
-        table.zoom = self.events.zoom;
-        table.suggestions = self.events.flex_suggestions();
-        let events = render(table)?;
+        let events = report
+            .events
+            .iter()
+            .rev()
+            .map(|e| {
+                let mut event = Event::new(
+                    format!("event-{}", e.event_number),
+                    e.recorded_at,
+                    event_label(&e.action),
+                );
+                event.circle = match e.action.as_str() {
+                    "opened" => Circle::Created,
+                    "finalised" => Circle::Done,
+                    "abandoned" => Circle::Rejected,
+                    _ => Circle::Neutral,
+                };
+                event.person = Person::named(
+                    people.who(Some(e.recorded_by_user_id), e.recorded_by_impersonator_id),
+                );
+                event.comment = e.reason.clone().filter(|s| !s.is_empty());
+                event
+            })
+            .collect();
+        let events = render(History::new(
+            "reconciliation-events-list",
+            "History",
+            events,
+            &display.timezone,
+            display.mode.as_str(),
+        ))?;
 
         let title = format!(
             "Reconciliation {} as of {}",

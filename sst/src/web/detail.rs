@@ -10,7 +10,7 @@
 //! dialog holds the adjustment it withdraws, never a value the browser sends.
 use super::{
     blockers, clear_flash, columns, company, dialog_actions, flash, format as f, mapping, render,
-    table, time, written_message, Pages, Written, DENIED, INDEX,
+    table, written_message, Pages, Written, DENIED, INDEX,
 };
 use crate::{
     BoxKind, ReturnReport, ReturnStatus, Sst, SstError, TaxType, AMEND_RETURNS, FINALISE_RETURNS,
@@ -23,6 +23,7 @@ use bilibi_finance_ledger::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    history::{Circle, Event, History, Person},
     page::{self, LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, Subscription},
     params, Alert, BackLink, Cell, Choice, Combobox, CommitStates, CreateButton, EmptyState, Fact,
     Facts, Field, FlashMap, FlexRow, Html, IconButton, ListColumns, RowMode, StatusKind,
@@ -111,7 +112,6 @@ pub(super) struct Return {
     sources: ListColumns,
     tariffs: ListColumns,
     accounts: ListColumns,
-    events: ListColumns,
     posting: Option<PostingSubscription>,
     bridge: Option<JoinHandle<()>>,
     dirty: Arc<AtomicBool>,
@@ -222,16 +222,6 @@ impl Return {
                     "difference",
                 ],
             )?,
-            events: columns(
-                "sst-return-events-table",
-                &[
-                    ("event", "Event"),
-                    ("by", "By"),
-                    ("when", "When"),
-                    ("reason", "Reason"),
-                ],
-                &[],
-            )?,
             posting: None,
             bridge: None,
             dirty: Arc::new(AtomicBool::new(false)),
@@ -284,8 +274,6 @@ impl Return {
                 }
                 self.adjustments
                     .load(&report.adjustments, |a| a.id.to_string());
-                self.events
-                    .load(&report.tax_return.events, |e| e.event_number.to_string());
                 self.report = Some(report);
                 self.refusal = None;
             }
@@ -762,10 +750,8 @@ impl Return {
         };
 
         // History.
-        let mut rows = Vec::new();
-        for e in &r.events {
-            let mut row = FlexRow::new(e.event_number.to_string());
-            row.dom_id = Some(format!("event-{}", e.event_number));
+        let mut history_events = Vec::with_capacity(r.events.len());
+        for e in r.events.iter().rev() {
             let mut label = match e.action.as_str() {
                 "opened" => "Opened".to_owned(),
                 "finalised" => "Finalised".to_owned(),
@@ -775,26 +761,27 @@ impl Return {
             if let Some(v) = e.version {
                 label.push_str(&format!(" as version {v}"));
             }
-            rows.push(
-                row.cell("event", Cell::text(label))
-                    .cell(
-                        "by",
-                        Cell::text(
-                            people.who(Some(e.recorded_by_user_id), e.recorded_by_impersonator_id),
-                        ),
-                    )
-                    .slot(
-                        "when",
-                        time(
-                            &display,
-                            &format!("event-{}-at", e.event_number),
-                            &e.recorded_at,
-                        )?,
-                    )
-                    .cell("reason", Cell::text(e.reason.clone().unwrap_or_default())),
+            let ts: jiff::Timestamp = e.recorded_at.parse().map_err(|_| Error::Internal)?;
+            let mut event = Event::new(format!("event-{}", e.event_number), ts, label);
+            event.circle = match e.action.as_str() {
+                "opened" => Circle::Created,
+                "finalised" => Circle::Done,
+                "discarded" => Circle::Rejected,
+                _ => Circle::Neutral,
+            };
+            event.person = Person::named(
+                people.who(Some(e.recorded_by_user_id), e.recorded_by_impersonator_id),
             );
+            event.comment = e.reason.clone().filter(|s| !s.is_empty());
+            history_events.push(event);
         }
-        let events = table(&self.events, "events_grid", "History", rows, None, false)?;
+        let events = render(History::new(
+            "sst-return-events-list",
+            "History",
+            history_events,
+            &display.timezone,
+            display.mode.as_str(),
+        ))?;
 
         let modal = self.modal.map(|m| ModalView {
             title: match m {
@@ -1119,14 +1106,13 @@ impl Return {
                 Ok(false)
             }
             grid @ ("posted_since_grid" | "items_grid" | "adjustments_grid" | "sources_grid"
-            | "accounts_grid" | "events_grid") => {
+            | "accounts_grid") => {
                 let columns = match grid {
                     "posted_since_grid" => &mut self.posted_since,
                     "items_grid" => &mut self.items,
                     "adjustments_grid" => &mut self.adjustments,
                     "sources_grid" => &mut self.sources,
-                    "accounts_grid" => &mut self.accounts,
-                    _ => &mut self.events,
+                    _ => &mut self.accounts,
                 };
                 columns.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)

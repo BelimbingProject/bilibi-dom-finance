@@ -7,7 +7,7 @@ use bilibi_agent_api::{
     Error as ContractError,
 };
 use bilibi_database::{Db, Error, Result};
-use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
+use bilibi_datetime::DisplayPolicy;
 use bilibi_finance_ledger::{
     Account, AccountName, AccountType, EntryLink, FieldError, LedgerError, MinorUnits, Money,
     People,
@@ -174,39 +174,16 @@ impl State {
             _ => return Err(Error::NotFound),
         };
         let tables: &[(&str, &[(&str, &str)])] = if setup {
-            &[
-                (
-                    "payroll-mappings-table",
-                    &[
-                        ("kind", "Kind"),
-                        ("code", "Code"),
-                        ("direction", "Direction"),
-                        ("expense", "Expense account"),
-                        ("liability", "Liability account"),
-                    ],
-                ),
-                (
-                    "payroll-settings-changes-table",
-                    &[
-                        ("when", "When"),
-                        ("by", "By"),
-                        ("net", "Net pay"),
-                        ("claims", "Claims payable"),
-                        ("reason", "Reason"),
-                    ],
-                ),
-                (
-                    "payroll-mapping-changes-table",
-                    &[
-                        ("when", "When"),
-                        ("by", "By"),
-                        ("mapping", "Mapping"),
-                        ("expense", "Expense account"),
-                        ("liability", "Liability account"),
-                        ("reason", "Reason"),
-                    ],
-                ),
-            ]
+            &[(
+                "payroll-mappings-table",
+                &[
+                    ("kind", "Kind"),
+                    ("code", "Code"),
+                    ("direction", "Direction"),
+                    ("expense", "Expense account"),
+                    ("liability", "Liability account"),
+                ],
+            )]
         } else {
             &[
                 (
