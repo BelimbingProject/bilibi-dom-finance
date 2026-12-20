@@ -71,10 +71,10 @@ define_feed!(
     || json!("auto"),
     false,
     "Exchange-rate feed source",
-    "Public rate feed used for automatic exchange-rate sync: auto (Bank Negara Malaysia for MYR books, European Central Bank via Frankfurter for other book currencies), bnm, or ecb.",
+    "Public rate feed used for automatic exchange-rate sync: auto (Bank Negara Malaysia for MYR books, European Central Bank via Frankfurter for other book currencies), bnm, ecb, or off to stop importing public rates.",
     Validator {
         accepts: |value| value.as_str().is_some_and(exchange_rates::valid_feed_source),
-        message: "Choose auto, bnm, or ecb",
+        message: "Choose auto, bnm, ecb, off, or a registered feed",
     }
 );
 

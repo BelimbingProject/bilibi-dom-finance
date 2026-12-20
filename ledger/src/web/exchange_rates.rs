@@ -70,6 +70,8 @@ pub(super) struct FeedStatusView {
     pub provider_label: Option<String>,
     pub rate_type_active: bool,
     pub schedule_active: bool,
+    #[serde(default)]
+    pub switched_off: bool,
 }
 
 #[derive(Default)]
@@ -328,6 +330,9 @@ impl ExchangeRates {
                     "off"
                 };
                 format!("{company_name} · Book currency {code} · Daily {label} feed {state}")
+            }
+            (Some(code), None) if self.feed_status.switched_off => {
+                format!("{company_name} · Book currency {code} · Rate feed off")
             }
             (Some(code), None) => format!("{company_name} · Book currency {code}"),
             (None, _) => company_name.clone(),

@@ -32,7 +32,7 @@ use serde_json::json;
 use std::{
     collections::HashMap,
     str::FromStr,
-    sync::atomic::{AtomicU8, Ordering},
+    sync::atomic::{AtomicU8, AtomicUsize, Ordering},
     time::Duration,
 };
 
@@ -43,6 +43,7 @@ bilibi_finance_walkthrough_fixture::walkthrough_ledger_roles!();
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 static PHASE: AtomicU8 = AtomicU8::new(1);
+static FETCHES: AtomicUsize = AtomicUsize::new(0);
 
 struct WalkthroughBnmFeed;
 
@@ -79,6 +80,7 @@ impl RateFeed for WalkthroughBnmFeed {
         today_utc: Date,
     ) -> FeedFuture<'a> {
         Box::pin(async move {
+            FETCHES.fetch_add(1, Ordering::SeqCst);
             let phase = PHASE.load(Ordering::SeqCst);
             let today_s = today_utc.to_string();
             let future_s = today_utc
@@ -536,11 +538,112 @@ async fn main() -> Outcome<()> {
         .get(0);
     assert_eq!(aud_audit_count, 1);
 
+    // Switching the public feed off stops both doors: the daily run never fetches
+    // and the on-demand sync refuses, while recorded rates are left alone.
+    {
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(
+                &mut *client,
+                bilibi_database::Context::user(
+                    admin.tenant(),
+                    admin.user(),
+                    "walkthrough.feed_off",
+                ),
+            )
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                &admin,
+                Target::Company(OrganisationId::new(COMPANY).unwrap()),
+                "finance.ledger.exchange_rate_feed.source",
+                json!("off"),
+            )
+            .await?;
+        tx.commit().await?;
+    }
+    let status_off = contracts
+        .read(
+            db,
+            &viewer,
+            "finance.ledger.exchange_rate.feed.status",
+            &json!({"company_id": COMPANY}),
+        )
+        .await?;
+    assert_eq!(status_off["result"]["source_setting"], json!("off"));
+    assert_eq!(status_off["result"]["switched_off"], json!(true));
+    assert_eq!(status_off["result"]["provider"], json!(null));
+
+    let sync_off = contracts
+        .submit(
+            db,
+            &Call {
+                scope: &manager,
+                credential: &login.token,
+                service: "finance/ledger.pages",
+                event: "sync_rates",
+                contract: "finance.ledger.exchange_rate.feed.sync",
+            },
+            json!({"company_id": COMPANY}),
+        )
+        .await;
+    assert!(sync_off.is_err(), "on-demand sync is refused while the feed is off");
+
+    let fetches_before = FETCHES.load(Ordering::SeqCst);
+    {
+        let client = db.get_mut().await?;
+        sched
+            .run_now(
+                client,
+                &admin,
+                EXCHANGE_RATE_FEED_SCHEDULE_KEY,
+                Timestamp::now(),
+            )
+            .await?
+            .expect("scheduled run queued");
+    }
+    wait_for_queue_idle(db).await?;
+    assert_eq!(
+        FETCHES.load(Ordering::SeqCst),
+        fetches_before,
+        "a switched-off feed is never fetched"
+    );
+    let rates_after_off = ledger
+        .list_exchange_rates(db, &viewer, COMPANY, &ExchangeRateQuery::default())
+        .await?;
+    assert_eq!(rates_after_off.len(), 6);
+
+    // Turn the tenant feed back on for the live UI proof below.
+    {
+        let client = db.get_mut().await?;
+        let mut tx = mutations
+            .begin(
+                &mut *client,
+                bilibi_database::Context::user(
+                    admin.tenant(),
+                    admin.user(),
+                    "walkthrough.feed_on",
+                ),
+            )
+            .await?;
+        settings
+            .put(
+                &mut tx,
+                &admin,
+                Target::Company(OrganisationId::new(COMPANY).unwrap()),
+                "finance.ledger.exchange_rate_feed.source",
+                json!("walkthrough-bnm"),
+            )
+            .await?;
+        tx.commit().await?;
+    }
+
     // Stop executor cleanly before live UI check (so we can assert queued job directly).
     let _ = stop.send(true);
     worker.await??;
 
-    println!("== 5. Live /finance/ledger/exchange-rates UI proof (Sync rates now + viewer gate)");
+    println!("== 6. Live /finance/ledger/exchange-rates UI proof (Sync rates now + viewer gate)");
     let pages = services.get::<PageService<Scope, Error>>("finance/ledger.pages")?;
     let mut manager_state = pages
         .0
