@@ -44,6 +44,8 @@ pub(crate) const SYNC_WORKER_ID: &str = "finance/ledger/exchange-rate-feed-sync"
 pub const RATE_FEEDS: &str = "finance/ledger.rate_feeds";
 
 const DEFAULT_SOURCE: &str = "auto";
+/// Source value that switches the public feed off for a tenant or company.
+const SOURCE_OFF: &str = "off";
 const DEFAULT_RATE_TYPE: &str = "spot";
 const CURRENCIES_SETTING_MAX: usize = 200;
 
@@ -110,7 +112,11 @@ fn validate_feeds(entries: &[Entry]) -> bilibi_module_registry::Result<()> {
     for entry in entries {
         let def = entry.get::<RateFeedEntry>()?;
         let code = def.feed.code();
-        if code == DEFAULT_SOURCE || !valid_code(code) || def.feed.label().trim().is_empty() {
+        if code == DEFAULT_SOURCE
+            || code == SOURCE_OFF
+            || !valid_code(code)
+            || def.feed.label().trim().is_empty()
+        {
             return Err(RegistryError::Contribution(format!(
                 "invalid exchange-rate feed {} at {}:{}",
                 entry.id, entry.provenance.source, entry.provenance.line
@@ -162,10 +168,15 @@ pub(crate) fn today_utc() -> Date {
     Timestamp::now().to_zoned(TimeZone::UTC).date()
 }
 
+/// Whether the configured source switches the public feed off.
+fn switched_off(raw: &str) -> bool {
+    raw.trim().eq_ignore_ascii_case(SOURCE_OFF)
+}
+
 /// Validates `finance.ledger.exchange_rate_feed.source`.
 pub(crate) fn valid_source(raw: &str) -> bool {
     let code = raw.trim().to_ascii_lowercase();
-    if matches!(code.as_str(), "auto" | "bnm" | "ecb") {
+    if matches!(code.as_str(), "auto" | "bnm" | "ecb") || code == SOURCE_OFF {
         return true;
     }
     BOUND
@@ -263,6 +274,9 @@ pub(crate) fn resolve_feed(
     source_setting: &str,
     book_currency: &str,
 ) -> Option<&'static dyn RateFeed> {
+    if switched_off(source_setting) {
+        return None;
+    }
     let feeds = &BOUND.get()?.feeds;
     let code = if source_setting.eq_ignore_ascii_case(DEFAULT_SOURCE) {
         if book_currency.eq_ignore_ascii_case("MYR") {

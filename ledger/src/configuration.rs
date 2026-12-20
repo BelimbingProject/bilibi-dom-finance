@@ -43,7 +43,7 @@ macro_rules! define_feed {
     ($key:expr, $default:expr, $nullable:expr, $label:expr, $help:expr, $validator:expr) => {
         inventory::submit! { Contribution::new(DEFINITIONS, $key,
         Provenance { module: MODULE, source: file!(), line: line!() },
-        &Setting::Definition(Definition {
+        &Definition {
             value_type: ValueType::String,
             scopes: FEED_SCOPES,
             default: $default,
@@ -59,7 +59,7 @@ macro_rules! define_feed {
                 capability: Some(MANAGE_EXCHANGE_RATES),
                 reveal_duration_ms: 5_000,
             }),
-        })) }
+        }.manage_capability(MANAGE_EXCHANGE_RATES)) }
         inventory::submit! { Contribution::new(TENANT_ADMIN, $key,
         Provenance { module: MODULE, source: file!(), line: line!() },
         &TenantAdmin) }
@@ -71,10 +71,12 @@ define_feed!(
     || json!("auto"),
     false,
     "Exchange-rate feed source",
-    "Public rate feed used for automatic exchange-rate sync: auto (Bank Negara Malaysia for MYR books, European Central Bank via Frankfurter for other book currencies), bnm, or ecb.",
+    "Public rate feed for automatic sync: auto (BNM for MYR, ECB otherwise), bnm, ecb, or off.",
     Validator {
-        accepts: |value| value.as_str().is_some_and(exchange_rates::valid_feed_source),
-        message: "Choose auto, bnm, or ecb",
+        accepts: |value| value
+            .as_str()
+            .is_some_and(exchange_rates::valid_feed_source),
+        message: "Choose auto, bnm, ecb, off, or a registered feed",
     }
 );
 

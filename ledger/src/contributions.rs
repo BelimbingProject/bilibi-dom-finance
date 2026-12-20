@@ -16,7 +16,9 @@ pub const VIEW: &str = "finance.ledger.view";
 pub const MANAGE_TEMPLATES: &str = "finance.ledger.templates.manage";
 /// Opens a book and maintains the chart of accounts.
 pub const MANAGE_ACCOUNTS: &str = "finance.ledger.accounts.manage";
-/// Maintains company exchange rate types and dated exchange rates.
+/// Maintains company exchange rate types and dated exchange rates, and the
+/// public rate feed settings. That opens System settings, so Staff does not
+/// hold it.
 pub const MANAGE_EXCHANGE_RATES: &str = "finance.ledger.exchange-rates.manage";
 /// Maintains company analytical dimensions, dimension values, and account rules.
 pub const MANAGE_DIMENSIONS: &str = "finance.ledger.dimensions.manage";
@@ -64,6 +66,24 @@ pub const CAPABILITIES: [&str; 15] = [
     REVIEW_EXCEPTIONS,
 ];
 
+/// Staff reads, posts and approves. It does not manage exchange rates.
+const STAFF: [&str; 14] = [
+    VIEW,
+    MANAGE_ACCOUNTS,
+    MANAGE_DIMENSIONS,
+    MANAGE_TEMPLATES,
+    POST_ENTRIES,
+    MANAGE_PERIODS,
+    REOPEN_PERIODS,
+    LOCK_PERIODS,
+    MANAGE_DUTY_SEPARATION,
+    MANAGE_CONTROLLED_BOOKKEEPING,
+    REVIEW_LATE_RECORDINGS,
+    SUBMIT_JOURNALS,
+    APPROVE_JOURNALS,
+    REVIEW_EXCEPTIONS,
+];
+
 macro_rules! provenance {
     () => {
         Provenance {
@@ -87,7 +107,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
         C::tenant(MANAGE_CONTROLLED_BOOKKEEPING), C::tenant(REVIEW_LATE_RECORDINGS), C::company(SUBMIT_JOURNALS),
         C::tenant(APPROVE_JOURNALS), C::tenant(REVIEW_EXCEPTIONS),
     ],
-    roles: &[RoleDefinition::staff(&CAPABILITIES), RoleDefinition {
+    roles: &[RoleDefinition::staff(&STAFF), RoleDefinition {
         code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly",
         grant_all: false, capabilities: &CAPABILITIES,
     }, RoleDefinition {
