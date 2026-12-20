@@ -14,7 +14,7 @@ use bilibi_finance_payables::{
 };
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Scope;
-use bilibi_ui::page::{PageRequest, PageService};
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use jiff::civil::date;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
@@ -486,6 +486,379 @@ pub async fn prove_reports_and_pages(
     assert!(aged_html.contains("3,370.00 MYR"));
     assert!(aged_html.contains("600.00 USD (2,700.00 MYR)"));
     println!("PASS: aging, tie-out, auditor evidence, and Payables FX pages verified");
+    Ok(())
+}
+
+/// Proves the live BillForm behavior for foreign-currency debit notes (read-only
+/// inherited bill rate, no editable rate field, date changes across different or
+/// missing spot rates preserve the bill rate and save cleanly) and for ordinary
+/// foreign-currency bills (user-typed rates survive date changes, while untouched
+/// auto-filled spot rates refresh on date changes and currency switches).
+#[allow(clippy::too_many_arguments)]
+pub async fn prove_fx_bill_and_debit_note_forms(
+    db: &mut Db,
+    services: &Services,
+    payables: &Payables,
+    manager: &Scope,
+    manager_token: &str,
+    company: i64,
+    usd_vendor: i64,
+    expense: i64,
+    usd_bill1_id: i64,
+) -> Outcome<()> {
+    let pages = services.get::<PageService<Scope, Error>>("finance/payables.pages")?;
+
+    // 1. Open Record debit note dialog on posted USD Bill #1 (1 USD = 4.5 MYR).
+    let mut bill_page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            scope: Some(manager),
+            operation: "bill",
+            path: &HashMap::from([("id".into(), usd_bill1_id.to_string())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .expect("bill detail live page");
+    let _ = bill_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let opened_dn = bill_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({"type": "show_debit_note"})),
+        })
+        .await?;
+    assert!(opened_dn.html.contains("payables-record-bill-facts"));
+    assert!(
+        opened_dn.html.contains("1 USD = 4.5 MYR"),
+        "expected read-only bill exchange rate fact in debit note form"
+    );
+    assert!(
+        !opened_dn.html.contains("payables-record-exchange-rate"),
+        "debit note form must not render an editable exchange rate input"
+    );
+    assert!(
+        !opened_dn.html.contains("bill[exchange_rate]"),
+        "debit note form must not post bill[exchange_rate]"
+    );
+    assert!(
+        !opened_dn.html.contains("payables-record-currency"),
+        "debit note form must not render a currency picker"
+    );
+
+    // Change date to 2026-03-10 (where USD spot rate is 4.4000, not 4.5000).
+    let dn_other_spot = bill_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "edit",
+                "bill[number]": "USD-DN-UI-1",
+                "bill[date]": "2026-03-10",
+                "bill[description]": "Date changed to different spot rate",
+                "bill[line_1_description]": "Allowance",
+                "bill[line_1_account]": expense.to_string(),
+                "bill[line_1_amount]": "20.00"
+            })),
+        })
+        .await?;
+    assert!(dn_other_spot.html.contains("1 USD = 4.5 MYR"));
+    assert!(
+        dn_other_spot.html.contains("90.00 MYR"),
+        "expected book equivalent 90.00 MYR at inherited 4.5 rate"
+    );
+    assert!(!dn_other_spot.html.contains("payables-record-exchange-rate"));
+
+    // Change date to 2026-02-15 (before any USD spot rate exists) — must keep 4.5 rate.
+    let dn_no_spot = bill_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "edit",
+                "bill[number]": "USD-DN-UI-1",
+                "bill[date]": "2026-02-15",
+                "bill[description]": "Date with no spot rate",
+                "bill[line_1_description]": "Allowance",
+                "bill[line_1_account]": expense.to_string(),
+                "bill[line_1_amount]": "20.00"
+            })),
+        })
+        .await?;
+    assert!(dn_no_spot.html.contains("90.00 MYR"));
+    assert!(!dn_no_spot.html.contains("No spot rate"));
+
+    // Change to 2026-03-22 (after the 2026-03-21 reversal, where USD spot is 4.6500 != 4.5000)
+    // and save -> succeeds inheriting the bill's 4.5000 rate.
+    let saved_dn = bill_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "save",
+                "bill[number]": "USD-DN-UI-1",
+                "bill[date]": "2026-03-22",
+                "bill[description]": "Saved after date change",
+                "bill[line_1_description]": "Allowance",
+                "bill[line_1_account]": expense.to_string(),
+                "bill[line_1_amount]": "20.00"
+            })),
+        })
+        .await?;
+    let dn_redirect = saved_dn.redirect.as_deref().unwrap_or_else(|| {
+        panic!(
+            "saving debit note after date change must succeed and redirect; html={}",
+            saved_dn.html
+        )
+    });
+    let ui_dn_id: i64 = dn_redirect
+        .rsplit('/')
+        .next()
+        .expect("debit note id in redirect")
+        .parse()?;
+    let ui_dn = payables
+        .get_document(db, manager, company, ui_dn_id)
+        .await?;
+    assert_eq!(ui_dn.document_type, "debit_note");
+    assert_eq!(ui_dn.status, "draft");
+    assert_eq!(ui_dn.document_date, date(2026, 3, 22));
+    assert_eq!(ui_dn.currency_code, "USD");
+    assert_eq!(ui_dn.exchange_rate, dec("4.5000"));
+    assert_eq!(ui_dn.total, usd("20.00"));
+    assert_eq!(ui_dn.functional_total, myr("90.00"));
+
+    // Also confirm /finance/payables/bills?debit_note=<id> opens the same read-only rate fact.
+    let bills_dn_html = render_page(
+        db,
+        services,
+        manager,
+        "bills",
+        HashMap::new(),
+        HashMap::from([("debit_note".into(), usd_bill1_id.to_string())]),
+    )
+    .await?;
+    assert!(bills_dn_html.contains("payables-record-bill-facts"));
+    assert!(bills_dn_html.contains("1 USD = 4.5 MYR"));
+    assert!(!bills_dn_html.contains("payables-record-exchange-rate"));
+
+    // 2. Ordinary foreign bill form: untouched spot rate updates on date change,
+    //    manually typed rate survives date changes, currency switch forces refresh.
+    let mut bills_page = pages
+        .0
+        .mount(PageRequest {
+            db,
+            scope: Some(manager),
+            operation: "bills",
+            path: &HashMap::new(),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .expect("bills live page");
+    let _ = bills_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    let _ = bills_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({"type": "show_record"})),
+        })
+        .await?;
+    let usd_mar2 = bills_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "edit",
+                "bill[vendor]": usd_vendor.to_string(),
+                "bill[currency]": "USD",
+                "bill[date]": "2026-03-02"
+            })),
+        })
+        .await?;
+    assert!(
+        usd_mar2.html.contains("value=\"4.5\""),
+        "expected spot rate 4.5 for USD on 2026-03-02"
+    );
+    let usd_mar10 = bills_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "edit",
+                "bill[vendor]": usd_vendor.to_string(),
+                "bill[currency]": "USD",
+                "bill[date]": "2026-03-10",
+                "bill[exchange_rate]": "4.5"
+            })),
+        })
+        .await?;
+    assert!(
+        usd_mar10.html.contains("value=\"4.4\""),
+        "untouched auto-filled spot rate must refresh when bill date changes"
+    );
+    let typed_rate = bills_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "edit",
+                "bill[vendor]": usd_vendor.to_string(),
+                "bill[currency]": "USD",
+                "bill[date]": "2026-03-10",
+                "bill[exchange_rate]": "4.5555"
+            })),
+        })
+        .await?;
+    assert!(typed_rate.html.contains("value=\"4.5555\""));
+    assert!(!typed_rate.html.contains("Spot rate from"));
+    let date_after_typed = bills_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "edit",
+                "bill[vendor]": usd_vendor.to_string(),
+                "bill[currency]": "USD",
+                "bill[date]": "2026-03-20",
+                "bill[exchange_rate]": "4.5555"
+            })),
+        })
+        .await?;
+    assert!(
+        date_after_typed.html.contains("value=\"4.5555\""),
+        "user-typed exchange rate must survive a bill date change"
+    );
+    let jpy_switch = bills_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "edit",
+                "bill[vendor]": usd_vendor.to_string(),
+                "bill[currency]": "JPY",
+                "bill[date]": "2026-03-20",
+                "bill[exchange_rate]": "4.5555"
+            })),
+        })
+        .await?;
+    assert!(
+        jpy_switch.html.contains("value=\"0.029\""),
+        "switching bill currency must refresh the spot rate"
+    );
+    let _ = bills_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "edit",
+                "bill[vendor]": usd_vendor.to_string(),
+                "bill[currency]": "USD",
+                "bill[date]": "2026-03-10"
+            })),
+        })
+        .await?;
+    let _ = bills_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "edit",
+                "bill[vendor]": usd_vendor.to_string(),
+                "bill[number]": "USD-UI-MANUAL-RATE",
+                "bill[currency]": "USD",
+                "bill[date]": "2026-03-10",
+                "bill[exchange_rate]": "4.5555",
+                "bill[line_1_description]": "Custom rate item",
+                "bill[line_1_account]": expense.to_string(),
+                "bill[line_1_amount]": "10.00"
+            })),
+        })
+        .await?;
+    let _ = bills_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "edit",
+                "bill[vendor]": usd_vendor.to_string(),
+                "bill[number]": "USD-UI-MANUAL-RATE",
+                "bill[currency]": "USD",
+                "bill[date]": "2026-03-20",
+                "bill[due]": "2026-04-19",
+                "bill[exchange_rate]": "4.5555",
+                "bill[line_1_description]": "Custom rate item",
+                "bill[line_1_account]": expense.to_string(),
+                "bill[line_1_amount]": "10.00"
+            })),
+        })
+        .await?;
+    let saved_bill = bills_page
+        .update(LiveRequest {
+            db,
+            scope: manager,
+            credential: manager_token,
+            input: LiveInput::Event(&json!({
+                "type": "save",
+                "bill[vendor]": usd_vendor.to_string(),
+                "bill[number]": "USD-UI-MANUAL-RATE",
+                "bill[currency]": "USD",
+                "bill[date]": "2026-03-20",
+                "bill[due]": "2026-04-19",
+                "bill[exchange_rate]": "4.5555",
+                "bill[line_1_description]": "Custom rate item",
+                "bill[line_1_account]": expense.to_string(),
+                "bill[line_1_amount]": "10.00"
+            })),
+        })
+        .await?;
+    let bill_redirect = saved_bill.redirect.as_deref().unwrap_or_else(|| {
+        panic!(
+            "saving bill with preserved manual rate must succeed; html={}",
+            saved_bill.html
+        )
+    });
+    let ui_bill_id: i64 = bill_redirect
+        .rsplit('/')
+        .next()
+        .expect("bill id in redirect")
+        .parse()?;
+    let ui_bill = payables
+        .get_document(db, manager, company, ui_bill_id)
+        .await?;
+    assert_eq!(ui_bill.currency_code, "USD");
+    assert_eq!(ui_bill.exchange_rate, dec("4.5555"));
+    assert_eq!(ui_bill.document_date, date(2026, 3, 20));
+    println!("PASS: foreign-currency debit note form (read-only bill rate, date-change save) and bill manual-rate preservation verified");
     Ok(())
 }
 
