@@ -43,6 +43,15 @@ fn right_col(key: impl Into<String>, label: impl Into<String>) -> WorksheetColum
     col
 }
 
+fn fnv_update(hash: &mut u64, text: &str) {
+    for &b in text.as_bytes() {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(0x1000_0000_01b3);
+    }
+    *hash ^= 0xff;
+    *hash = hash.wrapping_mul(0x1000_0000_01b3);
+}
+
 struct PeriodSummary {
     period: Date,
     has_live: bool,
@@ -107,8 +116,6 @@ pub(super) fn render_card(
     view: Option<&str>,
 ) -> Result<Html> {
     let periods = summarize_periods(d);
-    let total_posted: Money = periods.iter().filter_map(|p| p.posted).sum();
-    let total_projected: Money = periods.iter().filter_map(|p| p.projected).sum();
     let fmt = |v: Option<Money>| v.map_or_else(|| "—".to_owned(), |m| m.display(units));
 
     let years: Vec<i16> = periods
@@ -125,6 +132,28 @@ pub(super) fn render_card(
         None
     };
 
+    let visible: Vec<&PeriodSummary> = periods
+        .iter()
+        .filter(|p| selected_year.is_none_or(|y| p.period.year() == y))
+        .collect();
+    let total_posted: Money = visible.iter().filter_map(|p| p.posted).sum();
+    let total_projected: Money = visible.iter().filter_map(|p| p.projected).sum();
+
+    let view_key = if multi_year && selected_year.is_none() {
+        "by-year".to_owned()
+    } else if let Some(y) = selected_year {
+        y.to_string()
+    } else {
+        "months".to_owned()
+    };
+
+    // Worksheet's tbody is data-live-ignore, so key the container id by view
+    // and rendered contents; tab switches and live post/reversal patches then
+    // replace the whole table instead of updating only thead.
+    let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv_update(&mut fp, &d.asset.id.to_string());
+    fnv_update(&mut fp, &view_key);
+
     let mut columns = vec![WorksheetColumn::text("line", "Line").width("w-36")];
     let mut status_row = WorksheetRow::new().cell("line", "Status");
     let mut posted_row = WorksheetRow::new().cell("line", "Posted");
@@ -135,7 +164,8 @@ pub(super) fn render_card(
     if multi_year && selected_year.is_none() {
         for &year in &years {
             let key = format!("y{year}");
-            columns.push(right_col(&key, year.to_string()));
+            let label = year.to_string();
+            columns.push(right_col(&key, &label));
             let in_year: Vec<&PeriodSummary> =
                 periods.iter().filter(|p| p.period.year() == year).collect();
             let live_count = in_year.iter().filter(|p| p.has_live).count();
@@ -152,30 +182,40 @@ pub(super) fn render_card(
             } else {
                 "Projected"
             };
-            let year_posted = in_year
+            let year_posted = fmt(in_year
                 .iter()
                 .any(|p| p.posted.is_some())
-                .then(|| in_year.iter().filter_map(|p| p.posted).sum::<Money>());
-            let year_projected = in_year
+                .then(|| in_year.iter().filter_map(|p| p.posted).sum::<Money>()));
+            let year_projected = fmt(in_year
                 .iter()
                 .any(|p| p.projected.is_some())
-                .then(|| in_year.iter().filter_map(|p| p.projected).sum::<Money>());
-            let end_accumulated = in_year.iter().rev().find_map(|p| p.accumulated);
-            let end_carrying = in_year.iter().rev().find_map(|p| p.carrying);
+                .then(|| in_year.iter().filter_map(|p| p.projected).sum::<Money>()));
+            let end_accumulated = fmt(in_year.iter().rev().find_map(|p| p.accumulated));
+            let end_carrying = fmt(in_year.iter().rev().find_map(|p| p.carrying));
+
+            for part in [
+                key.as_str(),
+                label.as_str(),
+                status,
+                year_posted.as_str(),
+                year_projected.as_str(),
+                end_accumulated.as_str(),
+                end_carrying.as_str(),
+            ] {
+                fnv_update(&mut fp, part);
+            }
 
             status_row = status_row.cell(&key, status);
-            posted_row = posted_row.cell(&key, fmt(year_posted));
-            projected_row = projected_row.cell(&key, fmt(year_projected));
-            accumulated_row = accumulated_row.cell(&key, fmt(end_accumulated));
-            carrying_row = carrying_row.cell(&key, fmt(end_carrying));
+            posted_row = posted_row.cell(&key, year_posted);
+            projected_row = projected_row.cell(&key, year_projected);
+            accumulated_row = accumulated_row.cell(&key, end_accumulated);
+            carrying_row = carrying_row.cell(&key, end_carrying);
         }
     } else {
-        for p in periods
-            .iter()
-            .filter(|p| selected_year.is_none_or(|y| p.period.year() == y))
-        {
+        for p in &visible {
             let key = format!("p_{}_{:02}", p.period.year(), p.period.month());
-            columns.push(right_col(&key, short_month(p.period)));
+            let label = short_month(p.period);
+            columns.push(right_col(&key, &label));
             let status = if p.has_live {
                 "Posted"
             } else if p.has_reversed {
@@ -183,18 +223,40 @@ pub(super) fn render_card(
             } else {
                 "Projected"
             };
+            let posted = fmt(p.posted);
+            let projected = fmt(p.projected);
+            let accumulated = fmt(p.accumulated);
+            let carrying = fmt(p.carrying);
+
+            for part in [
+                key.as_str(),
+                label.as_str(),
+                status,
+                posted.as_str(),
+                projected.as_str(),
+                accumulated.as_str(),
+                carrying.as_str(),
+            ] {
+                fnv_update(&mut fp, part);
+            }
+
             status_row = status_row.cell(&key, status);
-            posted_row = posted_row.cell(&key, fmt(p.posted));
-            projected_row = projected_row.cell(&key, fmt(p.projected));
-            accumulated_row = accumulated_row.cell(&key, fmt(p.accumulated));
-            carrying_row = carrying_row.cell(&key, fmt(p.carrying));
+            posted_row = posted_row.cell(&key, posted);
+            projected_row = projected_row.cell(&key, projected);
+            accumulated_row = accumulated_row.cell(&key, accumulated);
+            carrying_row = carrying_row.cell(&key, carrying);
         }
     }
 
+    let total_posted_str = total_posted.display(units);
+    let total_projected_str = total_projected.display(units);
+    fnv_update(&mut fp, &total_posted_str);
+    fnv_update(&mut fp, &total_projected_str);
+
     columns.push(right_col("total", "Total"));
     status_row = status_row.cell("total", "—");
-    posted_row = posted_row.cell("total", total_posted.display(units));
-    projected_row = projected_row.cell("total", total_projected.display(units));
+    posted_row = posted_row.cell("total", total_posted_str);
+    projected_row = projected_row.cell("total", total_projected_str);
     accumulated_row = accumulated_row.cell("total", "—");
     carrying_row = carrying_row.cell("total", "—");
 
@@ -242,8 +304,9 @@ pub(super) fn render_card(
         })?);
     }
 
+    let worksheet_id = format!("asset-schedule-{view_key}-{fp:016x}");
     let worksheet = Worksheet::new(
-        "asset-schedule",
+        worksheet_id,
         "",
         columns,
         vec![

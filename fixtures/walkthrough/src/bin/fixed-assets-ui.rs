@@ -89,6 +89,52 @@ async fn refresh(db: &mut bilibi_database::Db, state: &mut State, s: &Scope) -> 
         })
         .await?)
 }
+async fn patch_params(
+    db: &mut bilibi_database::Db,
+    state: &mut State,
+    s: &Scope,
+    query: &HashMap<String, String>,
+) -> Outcome<LiveBody> {
+    Ok(state
+        .update(LiveRequest {
+            db,
+            scope: s,
+            credential: CREDENTIALS
+                .get()
+                .and_then(|tokens| tokens.get(&s.user()))
+                .map(String::as_str)
+                .unwrap_or(""),
+            input: LiveInput::Params(query),
+        })
+        .await?)
+}
+fn worksheet_id(body: &LiveBody) -> String {
+    let marker = "\" data-hook=\"Worksheet\"";
+    let end = body
+        .html
+        .find(marker)
+        .unwrap_or_else(|| panic!("missing worksheet hook in {}", body.html));
+    let prefix = &body.html[..end];
+    let start = prefix
+        .rfind("id=\"")
+        .expect("missing worksheet id before data-hook");
+    prefix[start + 4..].to_owned()
+}
+fn total_cells(body: &LiveBody) -> Vec<String> {
+    body.html
+        .split("data-grid-computed=\"total\"")
+        .skip(1)
+        .map(|chunk| {
+            let after_gt = chunk.split_once('>').expect("unclosed total span").1;
+            after_gt
+                .split_once("</span>")
+                .expect("unclosed total text")
+                .0
+                .trim()
+                .to_owned()
+        })
+        .collect()
+}
 fn has(body: &LiveBody, text: &str) {
     assert!(body.html.contains(text), "missing {text}");
 }
@@ -447,13 +493,14 @@ async fn main() -> Outcome<()> {
     let mut detail = mount(db, services, &manager, "asset", Some(ids[0]), &empty).await?;
     let first = refresh(db, &mut detail, &manager).await?;
     has(&first, "data-workspace-record");
-    has(&first, "asset-schedule");
+    has(&first, "asset-schedule-months-");
     has(&first, "data-hook=\"Worksheet\"");
     has(&first, "Projected");
     has(&first, "No depreciation posted yet.");
     has(&first, "Sell or write off");
     has(&first, "Equipment &#60;one&#62;");
     no(&first, "Entry #");
+    let first_ws_id = worksheet_id(&first);
     println!("NX3: acquisition form and asset assumptions/schedule rendered");
     let boundary = refresh(db, &mut register, &manager).await?;
     has(&boundary, "assets-report-reproduce");
@@ -518,7 +565,10 @@ async fn main() -> Outcome<()> {
     let next_run = event(db, &mut runs, &manager, json!({"type":"new"})).await?;
     has(&next_run, "value=\"2026-02\"");
     event(db, &mut runs, &manager, json!({"type":"close_run"})).await?;
-    has(&refresh(db, &mut detail, &manager).await?, "40");
+    let after_post = refresh(db, &mut detail, &manager).await?;
+    has(&after_post, "40");
+    let posted_ws_id = worksheet_id(&after_post);
+    assert_ne!(first_ws_id, posted_ws_id);
     has(
         &event(db, &mut detail, &manager, json!({"type":"open_dispose"})).await?,
         "asset-dispose-modal",
@@ -601,6 +651,7 @@ async fn main() -> Outcome<()> {
         .reversal
         .is_some());
     let after_reversal = refresh(db, &mut detail, &manager).await?;
+    assert_ne!(posted_ws_id, worksheet_id(&after_reversal));
     has(&after_reversal, "Reversed");
     has(&after_reversal, "Depreciation reversed");
     no(&after_reversal, "Entry #");
@@ -777,6 +828,99 @@ async fn main() -> Outcome<()> {
         &refresh(db, &mut missing, &manager).await?,
         "Asset unavailable",
     );
+    // Multi-year asset (>12 periods across 2026-2028) proves worksheet tab
+    // switching keys the container id (so live patching replaces tbody) and
+    // sums only the displayed slice in Total.
+    let multi_entry = ledger
+        .post_entry(
+            db,
+            &manager,
+            COMPANY,
+            &NewEntry {
+                entry_date: date(2026, 2, 1),
+                description: "Multi-year press".into(),
+                reference: None,
+                lines: vec![
+                    NewLine::debit(cost.id, money("3600")),
+                    NewLine::credit(find("3000"), money("3600")),
+                ],
+            },
+            &PostOptions::default(),
+        )
+        .await?;
+    let multi_asset = assets
+        .acquire_from_entry(
+            db,
+            &manager,
+            COMPANY,
+            multi_entry.id,
+            1,
+            &AcquisitionInput {
+                category_revision_id: original.revision.id,
+                description: "Multi-year press".into(),
+                in_service_date: date(2026, 2, 1),
+                residual_value: None,
+                method: None,
+                life_months: Some(36),
+                annual_rate: None,
+                dimensions: Vec::new(),
+            },
+        )
+        .await?;
+    assets
+        .depreciate(db, &manager, COMPANY, date(2026, 2, 1))
+        .await?;
+    let mut multi = mount(
+        db,
+        services,
+        &manager,
+        "asset",
+        Some(multi_asset.id),
+        &empty,
+    )
+    .await?;
+    let by_year = refresh(db, &mut multi, &manager).await?;
+    let by_year_id = worksheet_id(&by_year);
+    has(&by_year, "asset-schedule-by-year-");
+    has(&by_year, "Partial");
+    assert_eq!(
+        total_cells(&by_year),
+        vec!["—", "100.00", "3,500.00", "—", "—"]
+    );
+    let tab_2026 = patch_params(
+        db,
+        &mut multi,
+        &manager,
+        &HashMap::from([("depreciation".into(), "2026".into())]),
+    )
+    .await?;
+    let tab_2026_id = worksheet_id(&tab_2026);
+    assert_ne!(by_year_id, tab_2026_id);
+    has(&tab_2026, "asset-schedule-2026-");
+    has(&tab_2026, "Feb 2026");
+    has(&tab_2026, "Dec 2026");
+    assert_eq!(
+        total_cells(&tab_2026),
+        vec!["—", "100.00", "1,000.00", "—", "—"]
+    );
+    let tab_2027 = patch_params(
+        db,
+        &mut multi,
+        &manager,
+        &HashMap::from([("depreciation".into(), "2027".into())]),
+    )
+    .await?;
+    assert_ne!(tab_2026_id, worksheet_id(&tab_2027));
+    has(&tab_2027, "asset-schedule-2027-");
+    has(&tab_2027, "Jan 2027");
+    assert_eq!(
+        total_cells(&tab_2027),
+        vec!["—", "0.00", "1,200.00", "—", "—"]
+    );
+    assert_eq!(
+        worksheet_id(&patch_params(db, &mut multi, &manager, &empty).await?),
+        by_year_id
+    );
     println!("NX3: page writes, lists, pagination, escaping, charges, corrections, confirmation, permissions and column controls passed");
     if std::env::args().any(|a| a == "serve") {
         ledger
@@ -797,7 +941,10 @@ async fn main() -> Outcome<()> {
             )
             .await?;
         let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:4333".into());
-        println!("NX3 browser fixture ready at {origin}; asset {}", ids[0]);
+        println!(
+            "NX3 browser fixture ready at {origin}; asset {} multi {}",
+            ids[0], multi_asset.id
+        );
         axum::serve(
             tokio::net::TcpListener::bind(bind).await?,
             bilibi_web::staff_router(app),
