@@ -286,7 +286,7 @@ impl Opening {
         let mut body = render(SectionHeading {
             id: "opening-staged-heading",
             title: "Long trial balance",
-            description: "For more than 500 rows, such as one row for each account and dimension value. Paste up to 500 rows at a time. Nothing is submitted until you review every batch together.",
+            description: "Paste up to 500 rows per batch before reviewing all batches together.",
             ..SectionHeading::default()
         })?;
         if editable {
@@ -370,7 +370,7 @@ impl Opening {
                 .kind(InputKind::Date)
                 .value(&date)
                 .required()
-                .hint("The first day you record in Bilibi. The same for every batch.")
+                .hint("First day recorded in Bilibi (same for every batch).")
                 .errors(errors("conversion_date"))
                 .wrapper_class("mb-0"),
         )?);
@@ -388,7 +388,7 @@ impl Opening {
                         .kind(InputKind::Textarea)
                         .value(&b.csv)
                         .required()
-                        .hint("Start with a heading row: source_id, account_code, debit, credit, then one dimension:<dimension code> column for each dimension that splits a balance. Paste comma separated rows.")
+                        .hint("Heading row: source_id, account_code, debit, credit, plus dimension:<dimension code> columns.")
                         .attr("rows", "5")
                         .attr("data-debounce", "500")
                         .errors(errors("csv"))

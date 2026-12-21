@@ -94,7 +94,7 @@ impl Draft {
                 Field::in_form("journal", "reason")
                     .id("ledger-journal-reason")
                     .label("Reason for the correction")
-                    .hint("Optional. Kept with the withdrawn journal. Up to 500 characters.")
+                    .hint("Optional, up to 500 characters, kept with the withdrawn journal.")
                     .value(&self.reason)
                     .errors(errors("reason"))
                     .attr("data-debounce", "300"),
@@ -188,7 +188,7 @@ impl Draft {
                         .attr("inputmode", "decimal")
                         .attr("data-debounce", "300");
                     if !foreign && self.suggested(i, side) {
-                        field = field.hint("Filled to balance the journal. Change it if needed.");
+                        field = field.hint("Filled to balance the journal (edit if needed).");
                     }
                     field
                 };

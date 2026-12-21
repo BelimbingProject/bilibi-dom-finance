@@ -240,7 +240,6 @@ impl Aging {
         let mut body = render(Header {
             title: Html::text("Receivables aging"),
             title_actions: bilibi_ui::Html::EMPTY,
-            subtitle: "Who owes you money, and how late it is.",
             ..Header::default()
         })?;
         body.push(&render(FilterToolbar {

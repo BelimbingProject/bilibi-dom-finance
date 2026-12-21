@@ -174,9 +174,7 @@ pub(super) fn new_dialog(
     render(Modal {
         id: "bank-account-new-modal",
         title: "New bank account",
-        description: &format!(
-            "For {company_name}: name it and choose its ledger account and currency; its bank's columns are matched when you import its first statement."
-        ),
+        description: &format!("For {company_name}."),
         cancel_event: "close_dialog",
         body: form,
         ..Modal::default()

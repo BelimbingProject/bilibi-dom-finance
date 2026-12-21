@@ -497,10 +497,8 @@ impl PaymentForm {
                 Ok(None)
             }
             Written::Changed => {
-                self.notice = Some(
-                    "Nothing was saved because something changed. Check the form and try again."
-                        .into(),
-                );
+                self.notice =
+                    Some("Not saved because details changed, so check and save again.".into());
                 Ok(None)
             }
             Written::Fields(fields) => {

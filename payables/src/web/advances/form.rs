@@ -318,7 +318,7 @@ impl AdvancesTab {
         render(Modal {
             id: "advance-modal",
             title: "Record supplier advance",
-            description: "Post a prepayment to a supplier before bills arrive. Allocate it to posted bills later.",
+            description: "Post a prepayment before bills arrive and allocate it later.",
             cancel_event: "close_advance_form",
             width: ModalWidth::Wide,
             body: Form {

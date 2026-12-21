@@ -440,7 +440,7 @@ impl Groups {
         for f in [
             field("code", "Code", &draft.code)
                 .required()
-                .hint("Up to 50 characters. The code cannot be changed later."),
+                .hint("Up to 50 characters (cannot be changed later)."),
             field("name", "Name", &draft.name).required(),
             field("account_type", "Type", &draft.account_type)
                 .kind(InputKind::Select)
@@ -450,7 +450,7 @@ impl Groups {
                         .map(|t| Choice::new(view::type_label(t.as_str()), t.as_str()))
                         .collect(),
                 )
-                .hint("The type cannot be changed later. A group takes no postings."),
+                .hint("Cannot be changed later, and groups take no postings."),
         ] {
             body.push(&render(f)?);
         }

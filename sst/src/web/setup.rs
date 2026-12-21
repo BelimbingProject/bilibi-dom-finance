@@ -455,7 +455,7 @@ impl Setup {
             .kind(InputKind::Number)
             .attr("min", "1")
             .attr("max", "12")
-            .hint("Usually 2. Use another number only if Customs approved it."),
+            .hint("Usually 2 (change only if Customs approved another number)."),
             d.field(
                 "registration",
                 "period_start",
@@ -463,7 +463,7 @@ impl Setup {
                 "First taxable period starts",
             )
             .kind(InputKind::Date)
-            .hint("The first period ends on the last day of its final month."),
+            .hint("The first period ends on the last day of the final month."),
             d.field(
                 "registration",
                 "service_tax_basis",

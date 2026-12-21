@@ -49,7 +49,7 @@ struct ReasonDialog {
 const REJECT: ReasonDialog = ReasonDialog {
     form: "reject",
     required: true,
-    hint: "Up to 500 characters. The submitter sees it and can submit a corrected journal.",
+    hint: "Up to 500 characters, shown to the submitter.",
     cancel: "close_reject",
     confirm: "reject",
     validate: "validate",
@@ -61,7 +61,7 @@ const REJECT: ReasonDialog = ReasonDialog {
 const WITHDRAW: ReasonDialog = ReasonDialog {
     form: "withdraw",
     required: false,
-    hint: "Optional. Up to 500 characters. Kept with the withdrawn journal.",
+    hint: "Optional, up to 500 characters, kept with the withdrawn journal.",
     cancel: "close_withdraw",
     confirm: "withdraw",
     validate: "validate_withdraw",
@@ -510,7 +510,7 @@ impl Journal {
                 id: "ledger-journal-reject-modal",
                 title: "Reject journal",
                 cancel_event: "close_reject",
-                description: "Nothing posts. The journal stays on record with your reason.",
+                description: "Nothing posts, and the journal stays on record with your reason.",
                 body: self.reason_form(&REJECT, rejecting)?,
                 ..Modal::default()
             })?);
@@ -520,7 +520,7 @@ impl Journal {
                 id: "ledger-journal-withdraw-modal",
                 title: "Withdraw journal",
                 cancel_event: "close_withdraw",
-                description: "Nothing posts and the journal can no longer be approved. It stays on record with your name and the time. To change it, correct it instead.",
+                description: "Nothing posts and approval is blocked permanently (submit a correction instead).",
                 body: self.reason_form(&WITHDRAW, withdrawing)?,
                 ..Modal::default()
             })?);

@@ -6,7 +6,7 @@
   <div class="flex items-center gap-2">
     <span data-copy-text="{{ link }}">{% call ui::button(id="einvoice-document-copy-link", button_type="button") %}Copy share link{% endcall %}</span>
     {% if copied == Some(true) %}<span id="einvoice-document-copied" class="text-xs text-ink-muted">Copied</span>{% endif %}
-    {% if copied == Some(false) %}<span id="einvoice-document-copy-failed" class="text-xs text-danger">The browser refused the copy; select the link instead.</span>{% endif %}
+    {% if copied == Some(false) %}<span id="einvoice-document-copy-failed" class="text-xs text-danger">Copy failed, so select the link instead.</span>{% endif %}
   </div>
 </div>
-{% else %}<p id="einvoice-document-no-link" class="mt-4 text-sm text-ink-muted">The validation link and its QR code appear once the authority validates the document.</p>{% endif %}
+{% else %}<p id="einvoice-document-no-link" class="mt-4 text-sm text-ink-muted">The validation link and QR code appear once the authority validates the document.</p>{% endif %}

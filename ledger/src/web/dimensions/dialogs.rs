@@ -263,7 +263,7 @@ pub(super) fn dimension_modal(company_name: &str, draft: &DimensionDraft) -> Res
             .value(&draft.code)
             .required()
             .placeholder("Example: cost_center")
-            .hint("Lowercase letters, digits, underscores or hyphens; permanent once created.")
+            .hint("Lowercase letters, digits, underscores or hyphens (permanent).")
             .errors(field_errors(&draft.refusal, "code")),
     )?);
     body.push(&render(
@@ -324,7 +324,7 @@ pub(super) fn value_modal(
             .value(&draft.code)
             .required()
             .placeholder("Example: CC-100")
-            .hint("Letters, digits, periods, hyphens or underscores; permanent once created.")
+            .hint("Letters, digits, periods, hyphens or underscores (permanent).")
             .errors(field_errors(&draft.refusal, "code")),
     )?);
     body.push(&render(
@@ -460,7 +460,7 @@ pub(super) fn rule_modal(
             .required()
             .value(&draft.priority)
             .placeholder("100")
-            .hint("1 to 10000; higher priority wins when two rules match.")
+            .hint("1 to 10000 (higher priority wins when rules match).")
             .errors(field_errors(&draft.refusal, "priority")),
     )?);
     body.push(&render(PairRow { fields: bottom })?);

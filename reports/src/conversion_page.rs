@@ -535,7 +535,23 @@ impl State {
                     } else {
                         &self.document
                     };
-                    body.push(&render(Alert {id:"conversion-summary",kind:StatusKind::Info,body:Html::text(&format!("Conversion {} · reporting date {} · {} unresolved items. Review every difference, source and schedule limit.",bilibi_finance_ledger::dates::display_text(content["conversion_date"].as_str().unwrap_or("")),bilibi_finance_ledger::dates::display_text(content["as_of"].as_str().unwrap_or("")),content["unresolved_differences"].as_array().map_or(0,Vec::len))),..Alert::default()})?);
+                    body.push(&render(Alert {
+                        id: "conversion-summary",
+                        kind: StatusKind::Info,
+                        body: Html::text(&format!(
+                            "Conversion {} · reporting date {} · {} unresolved items to review.",
+                            bilibi_finance_ledger::dates::display_text(
+                                content["conversion_date"].as_str().unwrap_or("")
+                            ),
+                            bilibi_finance_ledger::dates::display_text(
+                                content["as_of"].as_str().unwrap_or("")
+                            ),
+                            content["unresolved_differences"]
+                                .as_array()
+                                .map_or(0, Vec::len)
+                        )),
+                        ..Alert::default()
+                    })?);
                     let stale_bridges = content["bank_bridges"].as_array().map_or(0, |rows| {
                         rows.iter()
                             .filter(|row| row["source_activity_after_finalisation"] == true)
@@ -929,7 +945,7 @@ impl LiveState<Scope, Error> for State {
                                         let fields = &review["results"][0]["error"]["fields"];
                                         self.errors = serde_json::from_value(fields.clone())
                                             .unwrap_or_default();
-                                        self.message=self.errors.get("base").map(|v|v.join(" ")).unwrap_or_else(||"The report could not be reviewed. Check the highlighted fields and your permissions.".into());
+                                        self.message=self.errors.get("base").map(|v|v.join(" ")).unwrap_or_else(||"Review failed, so check highlighted fields and permissions.".into());
                                         notice = Some((StatusKind::Error, self.message.clone()));
                                     }
                                 }

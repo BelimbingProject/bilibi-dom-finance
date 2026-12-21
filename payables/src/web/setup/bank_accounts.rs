@@ -363,10 +363,8 @@ impl Setup {
                 d.notice = Some("You do not have permission to change the payables setup.".into());
             }
             Written::Changed => {
-                d.notice = Some(
-                    "Nothing was saved because something changed. Check the form and try again."
-                        .into(),
-                );
+                d.notice =
+                    Some("Not saved because details changed, so check and save again.".into());
             }
             Written::Fields(fields) => {
                 let mut loose = Vec::new();

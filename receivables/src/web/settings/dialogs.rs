@@ -221,7 +221,7 @@ impl Settings {
                     .kind(InputKind::Number)
                     .attr("min", "1")
                     .attr("max", "12")
-                    .hint("Numbers are padded to this many digits: prefix INV- with 5 digits gives INV-00001, then INV-00002. Empty means no padding: INV-1."),
+                    .hint("Pads numbers with zeroes (example: INV- with 5 gives INV-00001, blank gives INV-1)."),
             )?);
         } else {
             body.push(&render(
@@ -248,8 +248,11 @@ impl Settings {
                     .placeholder("Search liability accounts")
                     .options(self.account_choices("liability"))
                     .errors(account.errors.clone())
-                    .attrs(Attrs { required: true, ..Attrs::default() })
-                    .hint("Records tax payable to the tax authority. Tax timing depends on the tax type and applicable basis. Choosing an account does not determine your tax treatment."),
+                    .attrs(Attrs {
+                        required: true,
+                        ..Attrs::default()
+                    })
+                    .hint("Account for tax payable (does not determine tax treatment)."),
             )?);
         }
         let labels: Vec<_> = specs

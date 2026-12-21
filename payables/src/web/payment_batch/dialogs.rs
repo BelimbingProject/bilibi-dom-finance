@@ -266,7 +266,7 @@ impl BatchDialogs {
                     .input(CONFIRM_UPLOAD, "batch-confirm-file")
                     .label("Bank confirmation file")
                     .hint(format!(
-                        "Upload the {} return file for the {} unconfirmed payment(s). Unlisted lines stay pending.",
+                        "Upload the {} return file for {} unconfirmed payment(s) (unlisted lines stay pending).",
                         b.format_display_name, pending_in_batch
                     ))
                     .wrapper_class("mb-0"),
@@ -295,7 +295,8 @@ impl BatchDialogs {
         render(Modal {
             id: "batch-confirm-modal",
             title: "Import bank confirmation",
-            description: "Records the bank's accepted and rejected outcomes. Rejected payments are released so they can be reversed or re-batched.",
+            description:
+                "Records bank outcomes and releases rejected payments to reverse or re-batch.",
             cancel_event: "close_dialog",
             width: ModalWidth::Wide,
             body,
@@ -332,7 +333,7 @@ impl BatchDialogs {
         render(Modal {
             id: "batch-cancel-modal",
             title: "Cancel this payment batch",
-            description: "Marks the batch cancelled and releases its supplier payments so they can be reversed or placed in another batch. It cannot be undone.",
+            description: "Cancels this batch and releases payments to reverse or re-batch (cannot be undone).",
             cancel_event: "close_dialog",
             width: ModalWidth::Narrow,
             body: render(CancelForm {

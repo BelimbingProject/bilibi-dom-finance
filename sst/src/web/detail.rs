@@ -519,7 +519,7 @@ impl Return {
                 }
                 Some(ItemsView {
                     description: format!(
-                        "In {}. Items 15 and 16 (penalty), Part B1's item lines, and Part F's declaration are completed when filing.",
+                        "In {} (penalty items 15 and 16, Part B1 and Part F are completed when filing).",
                         figures.currency_code
                     ),
                     table: table(&self.items, "items_grid", "SST-02 items", rows, None, false)?,

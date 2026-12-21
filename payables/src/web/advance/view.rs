@@ -232,7 +232,7 @@ impl AdvancePage {
         table.zoom = self.allocations_cols.zoom;
         table.suggestions = self.allocations_cols.flex_suggestions();
         table.empty = Some(TableEmpty::Content(Html::text(
-            "No allocations yet. Allocate this advance to posted bills of the same supplier and currency.",
+            "Allocate this advance to posted bills of the same supplier and currency.",
         )));
         render(table)
     }

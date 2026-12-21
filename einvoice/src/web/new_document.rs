@@ -288,7 +288,7 @@ impl NewDocument {
             .collect();
         if self.source["kind"] == "credit_note" && self.draft["original_document_id"].is_null() {
             self.notice = Some(
-                "Send the e-invoice of the invoice this credit note corrects first, and wait until it is valid. A credit note's e-invoice refers to it."
+                "Wait until the original invoice e-invoice is valid before sending this credit note."
                     .into(),
             );
         }
@@ -508,7 +508,7 @@ impl NewDocument {
                 return Ok(());
             }
             ContractError::Backend(Error::Conflict) => {
-                self.notice = Some("The details changed. Check them and submit again.".into());
+                self.notice = Some("Details changed, so check them and submit again.".into());
                 return Ok(());
             }
             ContractError::Backend(
@@ -836,7 +836,7 @@ impl NewDocument {
             title: "New e-invoice",
             cancel_event: "cancel_einvoice",
             width: ModalWidth::Wide,
-            description: "The e-invoice is recorded and sent to the tax authority. It cannot be edited afterwards.",
+            description: "Records and sends the e-invoice to the tax authority (cannot be edited afterwards).",
             role: "",
             close_icon: false,
             flash: None,

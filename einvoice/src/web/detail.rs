@@ -260,7 +260,7 @@ fn attention(flag: Attention, d: &DocumentView) -> Result<(&'static str, Html)> 
         }
         Attention::ReversalFailed => {
             if let Some(reason) = why("reversal_failed") {
-                message = format!("Cancelled, but its journal entry is not reversed yet. {reason}");
+                message = format!("Cancelled, journal entry not reversed yet: {reason}");
             }
         }
         _ => {}
@@ -946,7 +946,7 @@ impl Detail {
                 id: "einvoice-document-cancel-modal",
                 title: "Cancel this document",
                 cancel_event: "close_cancel",
-                description: "This requests cancellation from the authority. If accepted, the ledger reversal is attempted; check its result on this document.",
+                description: "Requests cancellation from the tax authority and reverses the ledger entry if accepted.",
                 body: render(CancelForm {
                     reason: Field::in_form("cancel", "reason")
                         .id("einvoice-document-cancel-reason")

@@ -42,7 +42,7 @@ impl State {
                 &Dialog {
                     id: "run-modal",
                     title: "Run depreciation",
-                    description: "Posts depreciation for every asset up to the end of this month. Missed months are included.",
+                    description: "Posts depreciation through month end, including missed months.",
                     change: "",
                     submit: "run_depreciation",
                     cancel: "close_run",
@@ -66,7 +66,7 @@ impl State {
                 &Dialog {
                     id: "run-reverse-modal",
                     title: &title,
-                    description: "Posts a reversal of this run's journal entry. The month stays used; the next run catches its depreciation up.",
+                    description: "Reverses this journal entry while keeping the month used (the next run catches up).",
                     change: "",
                     submit: "reverse_run",
                     cancel: "close_reverse",

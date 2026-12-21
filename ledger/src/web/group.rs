@@ -252,7 +252,7 @@ impl Group {
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
         table.empty = Some(TableEmpty::Content(Html::text(
-            "This group holds nothing yet. Add an account to it from the chart of accounts.",
+            "Add an account from the chart of accounts.",
         )));
         let mut members_card = render(SectionHeading {
             id: "ledger-group-members-heading",

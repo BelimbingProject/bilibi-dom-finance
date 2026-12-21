@@ -49,7 +49,7 @@ impl State {
         let mut body = render(SectionHeading {
             id: "source-period-bridge-heading",
             title: "Bridge to the opening balances",
-            description: "Check that each income and expense account's monthly movements this fiscal year add up to its opening balance.",
+            description: "Compare monthly income and expense movements with opening balances.",
             class: "p-5 pb-0",
             ..SectionHeading::default()
         })?;

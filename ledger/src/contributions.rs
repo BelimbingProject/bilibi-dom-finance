@@ -116,7 +116,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/ledger", provenance!
         grant_all: false, capabilities: &[VIEW, SUBMIT_JOURNALS],
     }, RoleDefinition {
         code: APPOINTED_AUDITOR, name: "Appointed auditor",
-        description: "Read-only access to one company's ledger, reports and source evidence for a named audit engagement. Payroll person-level detail needs the separate payroll evidence role.",
+        description: "Read-only access to ledger, reports and evidence for an audit engagement (payroll details need the payroll role).",
         grant_all: false, capabilities: &[VIEW],
     }],
     system_principals: &[

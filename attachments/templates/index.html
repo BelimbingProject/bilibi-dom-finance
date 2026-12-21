@@ -12,10 +12,10 @@
 {% call ui::header(title_actions=title_actions) %}Source documents{% endcall %}
 
 {% call ui::card(id="attachments-retention", inner_class="p-5 sm:p-6", role="region", labelledby="attachments-retention-heading") %}
-{% call ui::section_heading(title="Retention", id="attachments-retention-heading", description="Documents are retained for this many years after the end of the record's financial year. Retention can only be extended.") %}{% endcall %}
+{% call ui::section_heading(title="Retention", id="attachments-retention-heading", description="Years kept after the end of the financial year (can only be lengthened).") %}{% endcall %}
 {% if let Some(retention) = retention %}
 <p id="attachments-retention-years" class="mt-3 text-sm"><span class="font-medium">{{ retention.years }} years</span>
-{% if let Some(since) = retention.since %}<span class="text-ink-muted"> since {{ since|safe }}: {{ retention.reason }}</span>{% else %}<span class="text-ink-muted"> (the default; the company has not set its own)</span>{% endif %}</p>
+{% if let Some(since) = retention.since %}<span class="text-ink-muted"> since {{ since|safe }}: {{ retention.reason }}</span>{% else %}<span class="text-ink-muted"> (default, not set for this company)</span>{% endif %}</p>
 {% endif %}
 {% if !lengthen.is_empty() %}<div class="mt-4">{{ lengthen|safe }}</div>{% endif %}
 {% if !changes.is_empty() %}<div id="attachments-retention-changes-table" class="mt-4">{{ changes|safe }}</div>{% endif %}
@@ -28,7 +28,7 @@
 {% if more %}<div class="p-4">{% call ui::button(id="attachments-more", button_type="button", event="more") %}Show more{% endcall %}</div>{% endif %}
 {% endcall %}
 {% if let Some(f) = retention_form %}
-{% call dialog::modal(id="attachments-retention-modal", title="Lengthen retention", cancel_event="close_retention", description="Source documents are kept this many years after the end of their record's financial year. Retention can only be lengthened.") %}
+{% call dialog::modal(id="attachments-retention-modal", title="Lengthen retention", cancel_event="close_retention") %}
 {% if let Some(alert) = f.alert %}{{ alert|safe }}{% endif %}
 <form id="attachments-retention-form" data-event="retention_change" data-change data-submit-event="set_retention" class="mt-4 space-y-3">
 {% call form::input(field=f.years) %}{% endcall %}

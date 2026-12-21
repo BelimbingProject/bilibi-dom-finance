@@ -785,7 +785,7 @@ macro_rules! define {
                 scopes: &[bilibi_settings::ScopeKind::Company], default: || Value::Null,
                 nullable: true, encrypted: false, minimum: Some(1.0), maximum: None,
                 validator: Some(bilibi_settings::Validator { accepts: |v| v.is_null() || v.as_i64().is_some_and(|id| id > 0), message: "must name a stored invoice logo" }),
-                editor: Some(bilibi_settings::Editor { group: "Receivables", label: $label, help: "Printed on invoices and credit notes for this company. PNG, JPEG or WebP.", capability: Some(MANAGE_SETUP), reveal_duration_ms: 5_000 }),
+                editor: Some(bilibi_settings::Editor { group: "Receivables", label: $label, help: "Printed on invoices and credit notes (PNG, JPEG or WebP).", capability: Some(MANAGE_SETUP), reveal_duration_ms: 5_000 }),
             })
         ) }
     };

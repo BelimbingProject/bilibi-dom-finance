@@ -224,10 +224,8 @@ impl State {
         if text.len() > bilibi_finance_ledger::columns::MAX_BYTES {
             self.paste_text.clear();
             self.paste = None;
-            self.dialog_message = Some(
-                "The pasted text is larger than 128 KiB. Split the source report into smaller schedules."
-                    .into(),
-            );
+            self.dialog_message =
+                Some("Pasted text exceeds 128 KiB, so split it into smaller schedules.".into());
         } else if text.trim().is_empty() {
             self.paste_text.clear();
             self.paste = None;
@@ -374,7 +372,7 @@ impl State {
                     .label("Why it is corrected")
                     .kind(InputKind::Textarea)
                     .value(self.values.get("reason").cloned().unwrap_or_default())
-                    .hint("For example, a wrong amount or account in the source export. The auditor reads this.")
+                    .hint("Example: wrong amount or account (shown to the auditor).")
                     .errors(self.errors.get("reason").cloned().unwrap_or_default())
                     .attr("rows", "2")
                     .attr("data-debounce", "400")

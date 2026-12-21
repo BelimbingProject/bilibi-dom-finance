@@ -200,7 +200,7 @@ impl State {
             }
             Err(_) => {
                 self.dialog_message = Some(
-                    "The schedule could not be reviewed. Check your access and try again.".into(),
+                    "Could not review the schedule, so check your access and try again.".into(),
                 )
             }
         }
@@ -242,7 +242,7 @@ impl State {
                 self.replacing = None;
                 self.withdrawing = false;
             }
-            Err(_) => self.dialog_message = Some("The schedule changed. Preview it again.".into()),
+            Err(_) => self.dialog_message = Some("Schedule changed, so preview it again.".into()),
         }
         Ok(())
     }
@@ -260,9 +260,7 @@ impl State {
                 .label("Why it is withdrawn")
                 .kind(InputKind::Textarea)
                 .value(self.values.get("reason").cloned().unwrap_or_default())
-                .hint(
-                    "For example, retained twice or for the wrong period. The auditor reads this.",
-                )
+                .hint("Example: retained twice or wrong period (shown to the auditor).")
                 .errors(self.errors.get("reason").cloned().unwrap_or_default())
                 .attr("rows", "3")
                 .required(),

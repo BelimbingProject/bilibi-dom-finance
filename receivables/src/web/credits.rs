@@ -167,7 +167,13 @@ impl Credits {
         if events.is_empty() && actions.is_empty() {
             return Ok(Html::EMPTY);
         }
-        let mut body=render(SectionHeading{title:"Credit settlements",description:"Applications and refunds retain their original controls and dates. A same-control application changes no ledger entry.",actions,..SectionHeading::default()})?;
+        let mut body = render(SectionHeading {
+            title: "Credit settlements",
+            description:
+                "Same-control applications keep the original controls and dates without posting.",
+            actions,
+            ..SectionHeading::default()
+        })?;
         if let Some((kind, message)) = &self.message {
             body.push(&render(Alert {
                 id: "credit-message",
@@ -369,7 +375,7 @@ impl Credits {
                             ))
                             .id("credit-exchange_rate")
                             .attr("inputmode", "decimal")
-                            .hint("Optional override; leave empty to use the recorded spot rate for the refund date.")
+                            .hint("Leave empty to use the spot rate on the refund date.")
                             .value(d.values.get("exchange_rate").cloned().unwrap_or_default())
                             .errors(d.fields.get("exchange_rate").cloned().unwrap_or_default()),
                     )?);
@@ -491,7 +497,14 @@ impl Credits {
                 body: form_body,
                 actions: super::format::actions(buttons)?,
             })?;
-            body.push(&render(Modal{id:"credit-settlement-modal",title:verb(&d.action),description:"Settle this credit for the current company. Review the dated balances and posting before confirming.",cancel_event:"cancel_credit",width:ModalWidth::Wide,body:form,..Modal::default()})?);
+            body.push(&render(Modal {
+                id: "credit-settlement-modal",
+                title: verb(&d.action),
+                cancel_event: "cancel_credit",
+                width: ModalWidth::Wide,
+                body: form,
+                ..Modal::default()
+            })?);
         }
         let _ = (pages, record);
         render(Card {
