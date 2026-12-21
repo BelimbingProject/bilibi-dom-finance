@@ -218,15 +218,15 @@ fn suggested_entries(loaded: &Loaded, line: i64) -> Result<Vec<SuggestedEntry>> 
             Ok(SuggestedEntry {
                 journal: EntryLink::named(entry.entry_id, &entry.description)?,
                 date: bilibi_finance_ledger::dates::display(entry.entry_date),
-                amount: show_amount
-                    .then(|| {
-                        fx::format_amount(
-                            entry.amount,
-                            Some(loaded.account_units),
-                            &loaded.account.currency_code,
-                        )
-                    })
-                    .unwrap_or_default(),
+                amount: if show_amount {
+                    fx::format_amount(
+                        entry.amount,
+                        Some(loaded.account_units),
+                        &loaded.account.currency_code,
+                    )
+                } else {
+                    String::new()
+                },
             })
         })
         .collect()
