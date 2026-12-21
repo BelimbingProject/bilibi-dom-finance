@@ -170,7 +170,13 @@ impl Credits {
         if events.is_empty() && actions.is_empty() {
             return Ok(Html::EMPTY);
         }
-        let mut body=render(SectionHeading{title:"Credit settlements",description:"Applications and refunds retain their original controls and dates. A same-control application changes no ledger entry.",actions,..SectionHeading::default()})?;
+        let mut body = render(SectionHeading {
+            title: "Credit settlements",
+            description:
+                "Same-control applications keep the original controls and dates without posting.",
+            actions,
+            ..SectionHeading::default()
+        })?;
         if let Some((kind, message)) = &self.message {
             body.push(&render(Alert {
                 id: "credit-message",
@@ -435,7 +441,14 @@ impl Credits {
                 body: form_body,
                 actions: super::format::actions(buttons)?,
             })?;
-            body.push(&render(Modal{id:"credit-settlement-modal",title:verb(&d.action),description:"Settle this credit for the current company. Review the dated balances and posting before confirming.",cancel_event:"cancel_credit",width:ModalWidth::Wide,body:form,..Modal::default()})?);
+            body.push(&render(Modal {
+                id: "credit-settlement-modal",
+                title: verb(&d.action),
+                cancel_event: "cancel_credit",
+                width: ModalWidth::Wide,
+                body: form,
+                ..Modal::default()
+            })?);
         }
         let _ = (pages, record);
         render(Card {

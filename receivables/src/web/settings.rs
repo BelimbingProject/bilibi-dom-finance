@@ -731,7 +731,7 @@ impl Settings {
             id: "receivables-tax-heading",
             class: "mt-6",
             title_actions: render(Badge::status(BadgeKind::Neutral, "Optional"))?,
-            description: "Applied to taxable invoice lines. Rates are fixed once saved.",
+            description: "Applied to taxable invoice lines (rates are fixed once saved).",
             actions: if self.can_manage {
                 render(Button {
                     id: "receivables-tax-add",

@@ -35,7 +35,7 @@
 {{ matches|safe }}
 {% endcall %}
 {% if let Some(u) = unmatching %}
-{% call dialog::modal(id="unmatch-modal", title=u.title, cancel_event="cancel_unmatch", description="Its statement lines and ledger entries become unmatched again; the match and this reason stay on record.") %}
+{% call dialog::modal(id="unmatch-modal", title=u.title, cancel_event="cancel_unmatch", description="Unmatches the statement lines and ledger entries, and the match and this reason stay on record.") %}
 <form id="unmatch-form" data-event="unmatch_change" data-change data-submit-event="unmatch" class="mt-4">
 {% call form::input(field=u.reason) %}{% endcall %}
 <div class="mt-4 flex flex-wrap justify-end gap-2">

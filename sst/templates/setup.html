@@ -5,7 +5,7 @@
 {% import "dialog.html" as dialog %}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="sst-setup") %}
-{% call ui::header(subtitle="Sales and Service Tax registration and SST-02 tax code mapping.", title_actions=title_actions, actions=actions) %}SST settings{% endcall %}
+{% call ui::header(title_actions=title_actions, actions=actions) %}SST settings{% endcall %}
 {% if let Some(forbidden) = forbidden %}{{ forbidden|safe }}{% endif %}
 {% if let Some(r) = registration %}
 {% call ui::card(id="sst-registration", inner_class="p-5 sm:p-6", role="region", labelledby="sst-registration-heading") %}

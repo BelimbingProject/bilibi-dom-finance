@@ -429,7 +429,8 @@ impl Entry {
                 id: "ledger-entry-reverse-modal",
                 title: "Reverse entry",
                 cancel_event: "close_reverse",
-                description: "The ledger posts a new entry with the debits and credits swapped. The original entry stays.",
+                description:
+                    "Posts a new entry with debits and credits swapped while keeping the original.",
                 body: self.reverse_form(reverse)?,
                 ..Modal::default()
             })?);
@@ -478,7 +479,22 @@ impl Entry {
                 working: "Recording…",
                 ..Button::default()
             })?);
-            page.push(&render(Modal { id: "ledger-entry-review-modal", title: "Review late entry", description: "Your reason, name and review time are permanent. Someone who recorded the entry, or acted as that person, cannot review it.", cancel_event: "close_late_review", body: render(Form { id: "ledger-entry-review-form", event: "record_late_review", class: "mt-4", body, actions: dialog_actions(actions)?, ..Form::default() })?, ..Modal::default() })?);
+            page.push(&render(Modal {
+                id: "ledger-entry-review-modal",
+                title: "Review late entry",
+                description:
+                    "Permanent review (cannot be submitted by the person who recorded this entry).",
+                cancel_event: "close_late_review",
+                body: render(Form {
+                    id: "ledger-entry-review-form",
+                    event: "record_late_review",
+                    class: "mt-4",
+                    body,
+                    actions: dialog_actions(actions)?,
+                    ..Form::default()
+                })?,
+                ..Modal::default()
+            })?);
         }
         Ok(LiveBody {
             html: shell("ledger-entry-page", PageVariant::Detail, &self.flash, page)?,
@@ -537,7 +553,22 @@ impl Entry {
                 working: "Recording…",
                 ..Button::default()
             })?);
-            page.push(&render(Modal { id: "ledger-entry-review-modal", title: "Review late entry", description: "Your reason, name and review time are permanent. Someone who recorded the entry, or acted as that person, cannot review it.", cancel_event: "close_late_review", body: render(Form { id: "ledger-entry-review-form", event: "record_late_review", class: "mt-4", body, actions: dialog_actions(actions)?, ..Form::default() })?, ..Modal::default() })?);
+            page.push(&render(Modal {
+                id: "ledger-entry-review-modal",
+                title: "Review late entry",
+                description:
+                    "Permanent review (cannot be submitted by the person who recorded this entry).",
+                cancel_event: "close_late_review",
+                body: render(Form {
+                    id: "ledger-entry-review-form",
+                    event: "record_late_review",
+                    class: "mt-4",
+                    body,
+                    actions: dialog_actions(actions)?,
+                    ..Form::default()
+                })?,
+                ..Modal::default()
+            })?);
         }
         Ok(LiveBody {
             html: shell("ledger-entry-page", PageVariant::Detail, &self.flash, page)?,

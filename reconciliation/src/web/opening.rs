@@ -78,12 +78,11 @@ impl Opening {
                 )
             }
             ContractError::Backend(Error::Conflict) => {
-                self.message = Some("The figures changed. Preview the source again.".into())
+                self.message = Some("Figures changed, so preview the source again.".into())
             }
             _ => {
                 self.message = Some(
-                    "The opening items could not be recorded. Check the source and try again."
-                        .into(),
+                    "Could not record opening items, so check the source and try again.".into(),
                 )
             }
         }
@@ -221,7 +220,7 @@ impl Opening {
             } else {
                 format!("Conversion-date rate (1 {acct_ccy} = ? {book_ccy}).")
             };
-            let csv_hint = "Header: source_id,item_date,description,amount. At most 500 rows.";
+            let csv_hint = "Header: source_id,item_date,description,amount (max 500 rows).";
             let mut specs: Vec<(&str, String, InputKind, bool, String)> = vec![
                 (
                     "source_reference",

@@ -609,7 +609,7 @@ impl Screen {
         let units = self.units();
         let mut body = render(Header {
             title: Html::text("Budgets"),
-            subtitle: "Plan this company's year, then read it as a report column",
+            subtitle: "Annual plan shown as a report column.",
             actions: if self.can_manage {
                 let mut actions = render(Button {
                     id: "budget-new-line",
@@ -888,9 +888,7 @@ impl Screen {
                 .attr("inputmode", "decimal")
                 .label("Annual amount *")
                 .value(&self.draft.annual)
-                .hint(
-                    "Split evenly over the year's months; change one month afterwards with Months.",
-                )
+                .hint("Split evenly by month (edit single months afterwards with Months).")
                 .errors(
                     self.field_errors
                         .get("annual")
@@ -907,7 +905,6 @@ impl Screen {
         render(Modal {
             id: "budget-line-modal",
             title: "Add a budget line",
-            description: "One account's plan for this fiscal year.",
             cancel_event: "cancel_dialog",
             body: render(Form {
                 id: "budget-line-form",
@@ -988,7 +985,7 @@ impl Screen {
                 .kind(InputKind::Textarea)
                 .label("Budget CSV *")
                 .value(&self.draft.csv)
-                .hint("Use the template's headings: account, then one column per month. A blank month is zero.")
+                .hint("Use template headings (account, then months, blank means zero).")
                 .attr("rows", "10"),
         )?;
         fields.push(&render(Button {

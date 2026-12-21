@@ -324,7 +324,7 @@ impl Screen {
                 } else {
                     "false"
                 })
-                .hint("The adjustment stays through this period. The opposite entry posts when the next period opens.")
+                .hint("Stays through this period and reverses when the next period opens.")
                 .errors(
                     self.field_errors
                         .get("auto_reverse")
@@ -388,7 +388,7 @@ impl Screen {
         render(Modal {
             id: "revaluation-modal",
             title: "Revalue foreign balances",
-            description: "Posts the functional gain or loss. Foreign amounts stay as they are.",
+            description: "Posts the functional gain or loss without altering foreign amounts.",
             cancel_event: "cancel_run",
             body: form,
             ..Modal::default()

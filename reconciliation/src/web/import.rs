@@ -396,7 +396,8 @@ impl Import {
         render(Modal {
             id: "statement-import-modal",
             title: &format!("Match the columns of {}", file.name),
-            description: "Check which column is which. Bilibi remembers this for the next file from this bank account.",
+            description:
+                "Bilibi remembers this column mapping for future imports on this bank account.",
             cancel_event: "close_import",
             width: ModalWidth::Wide,
             body,
@@ -531,7 +532,7 @@ impl Import {
         };
         render(ColumnsBody {
             alert,
-            rows_title: "The file's first rows",
+            rows_title: "First rows in the file",
             rows: first_rows,
             fields,
             lines_title,
@@ -639,7 +640,7 @@ impl Import {
                 .kind(InputKind::Number)
                 .attr("min", "0")
                 .attr("max", "20")
-                .hint("Count the heading row. Use 0 when the file has no heading.")
+                .hint("Count the heading row (0 when there is no heading).")
                 .value(get("header_rows")),
         ]);
         let mut html = Html::EMPTY;

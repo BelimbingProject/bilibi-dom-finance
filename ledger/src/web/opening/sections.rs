@@ -149,7 +149,7 @@ impl Opening {
                 .kind(InputKind::Date)
                 .value(&self.draft.date)
                 .required()
-                .hint("The first day you record in Bilibi. That month must be open.")
+                .hint("First day recorded in Bilibi (must be in an open month).")
                 .errors(errors("conversion_date"))
                 .wrapper_class("mb-0"),
         )?;
@@ -188,7 +188,9 @@ impl Opening {
                     .label("Paste from a spreadsheet")
                     .kind(InputKind::Textarea)
                     .value(&self.paste_text)
-                    .hint("Copy the rows of the old trial balance, with or without its heading row, and paste them here. You then check which column is which.")
+                    .hint(
+                        "Paste trial-balance rows, with or without headings, to map columns next.",
+                    )
                     .attr("rows", "3")
                     .attr("data-debounce", "500")
                     .wrapper_class("mb-0"),
@@ -224,7 +226,7 @@ impl Opening {
                     let mut b = render(SectionHeading {
                         id: "opening-paste-columns-heading",
                         title: "Check the pasted columns",
-                        description: "Say which column holds what. The grid is filled only when you choose Fill the grid.",
+                        description: "Map each column before choosing Fill the grid.",
                         ..SectionHeading::default()
                     })?;
                     b.push(&section);
@@ -407,7 +409,7 @@ impl Opening {
         render(Modal {
             id: "opening-review-modal",
             title: "Submit the opening balances?",
-            description: "Compare each balance with the old system's closing trial balance before you submit.",
+            description: "Compare each balance with the closing trial balance from the old system before submitting.",
             cancel_event: "cancel_opening",
             width: ModalWidth::Wide,
             body,

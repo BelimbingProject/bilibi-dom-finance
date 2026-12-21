@@ -411,7 +411,7 @@ impl Document {
                     ),
                 };
                 field = field.display_value(display_text).hint(format!(
-                    "1 {} in {}. Leave empty to use the recorded spot rate on issue.",
+                    "1 {} in {} (leave empty for the issue-date spot rate).",
                     d.currency_code, self.figures.currency
                 ));
                 items.push(f::fact_html("Exchange rate", render(InlineEdit { field })?));

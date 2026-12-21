@@ -158,8 +158,7 @@ impl CashDiscounts {
             id: "receivables-cash-discount-heading",
             class: "mt-6",
             title_actions: render(Badge::status(BadgeKind::Neutral, "Optional"))?,
-            description:
-                "Early-payment rebates on invoices. Code, window and rate are fixed once saved.",
+            description: "Early-payment rebates (code, window and rate are fixed once saved).",
             actions: if can_manage {
                 render(Button {
                     id: "receivables-cash-discount-add",
@@ -261,7 +260,7 @@ impl CashDiscounts {
                 .placeholder("Use company default")
                 .options(Self::discount_account_choices(accounts, true))
                 .errors(account.errors.clone())
-                .hint("Income or expense account for cash discounts allowed. Leave empty to use the company default."),
+                .hint("Leave empty to use the company default account."),
         )?);
         let mut actions = render(Button {
             id: "receivables-cash_discount-cancel",

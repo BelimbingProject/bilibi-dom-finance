@@ -829,7 +829,7 @@ impl Opening {
             page = render(Modal {
                 id: "conversion-modal",
                 title: TITLE,
-                description: "Reconcile the source register with the current company's approved opening balances.",
+                description: "Reconcile the source register with approved opening balances.",
                 cancel_event: "close_opening",
                 width: ModalWidth::Wide,
                 body: page,

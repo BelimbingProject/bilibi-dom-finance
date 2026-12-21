@@ -126,7 +126,7 @@ impl Opening {
             id: "opening-steps-heading",
             title: "Steps",
             description:
-                "Start with the account balances. After they are approved, add the unpaid invoices, unpaid bills and assets that make up those balances.",
+                "Approve account balances first, then add unpaid invoices, bills and assets.",
             class: "p-5 pb-0",
             ..SectionHeading::default()
         })?;

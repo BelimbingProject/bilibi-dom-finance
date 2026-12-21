@@ -324,7 +324,7 @@ pub(super) fn supersede_rate_modal(draft: &SupersedeDraft) -> Result<Html> {
             .value(&draft.rate)
             .required()
             .hint(format!(
-                "1 {} = ? {}. Up to 12 decimal places.",
+                "1 {} = ? {} (up to 12 decimal places).",
                 draft.current.from_currency, draft.current.to_currency
             ))
             .errors(field_errors(&draft.refusal, "rate")),
@@ -405,7 +405,7 @@ pub(super) fn rate_type_modal(company_name: &str, draft: &TypeDraft) -> Result<H
             .label("Code")
             .value(&draft.code)
             .required()
-            .hint("Lowercase letters, digits, hyphens and underscores; cannot be changed later. Example: spot")
+            .hint("Lowercase letters, digits, hyphens and underscores, permanent (example: spot).")
             .errors(field_errors(&draft.refusal, "code")),
     )?);
     body.push(&render(

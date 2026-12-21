@@ -54,7 +54,6 @@ impl Screen {
     pub(super) fn page(&self) -> Result<Html, Error> {
         let header = Header {
             title: Html::text("Consolidation"),
-            subtitle: "Groups of companies reported as one",
             actions: if self.can_manage {
                 render(Button {
                     id: "consolidation-new-group",
@@ -310,14 +309,14 @@ impl Screen {
             Field::in_form("group", "name")
                 .label("Group name")
                 .value(&self.draft.name)
-                .hint("For example, the group's short name.")
+                .hint("Example: short group name.")
                 .errors(self.field_errors.get("name").cloned().into_iter().collect()),
         )?;
         fields.push(&render(
             Field::in_form("group", "parent_label")
                 .label("Parent label")
                 .value(&self.draft.parent_label)
-                .hint("The top of the reporting tree, for example SBG CONSO.")
+                .hint("Top of the reporting tree, for example Group Consolidated.")
                 .errors(
                     self.field_errors
                         .get("parent_label")
@@ -379,14 +378,14 @@ impl Screen {
                         .into_iter()
                         .collect(),
                 )
-                .hint("Full consolidation adds all of the company's figures, so its share is 100; equity accounting brings an associate in through share of results."),
+                .hint("Full consolidation uses 100%, while equity accounting brings in associates by share of results."),
         )?);
         fields.push(&render(
             Field::in_form("member", "share")
                 .kind(InputKind::Number)
                 .label("Ownership share (%) *")
                 .value(&self.draft.share)
-                .hint("100 for full consolidation. For an associate, above 0 and at most 100, with up to 4 decimal places.")
+                .hint("100 for full consolidation, or above 0 to 100 (4 decimals) for associates.")
                 .errors(
                     self.field_errors
                         .get("share")
@@ -399,8 +398,12 @@ impl Screen {
             Field::in_form("member", "adjustment")
                 .kind(InputKind::Switch)
                 .label("Adjustment company")
-                .value(if self.draft.adjustment { "true" } else { "false" })
-                .hint("The fully consolidated member that holds eliminations and group adjustments. A group has at most one.")
+                .value(if self.draft.adjustment {
+                    "true"
+                } else {
+                    "false"
+                })
+                .hint("One fully consolidated member holding eliminations and group adjustments.")
                 .errors(
                     self.field_errors
                         .get("adjustment")
@@ -422,8 +425,6 @@ impl Screen {
         render(Modal {
             id: "consolidation-member-modal",
             title: "Add a group member",
-            description:
-                "The company keeps its own books; the group only records how it is consolidated.",
             cancel_event: "cancel_dialog",
             body: render(form)?,
             ..Modal::default()

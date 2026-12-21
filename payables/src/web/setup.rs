@@ -533,7 +533,7 @@ impl Setup {
             id: "payables-tax-codes-heading",
             title: "Tax codes",
             class: "mt-6",
-            description: "Applied to taxable bill lines. Posted bills keep their recorded rate.",
+            description: "Applied to taxable bill lines (posted bills keep recorded rates).",
             actions: if self.can_manage {
                 render(Button {
                     id: "payables-tax-add",
@@ -877,10 +877,8 @@ impl Setup {
                 t.notice = Some("You do not have permission to add tax codes.".into());
             }
             Written::Changed => {
-                t.notice = Some(
-                    "Nothing was saved because something changed. Check the form and try again."
-                        .into(),
-                );
+                t.notice =
+                    Some("Not saved because details changed, so check and save again.".into());
             }
             Written::Fields(fields) => {
                 let mut loose = Vec::new();

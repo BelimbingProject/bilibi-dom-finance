@@ -229,7 +229,7 @@ impl Book {
         let mut body = render(SectionHeading {
             id: "ledger-book-heading",
             title: "Currency",
-            description: "Chosen when the book was opened. It cannot be changed.",
+            description: "Fixed when the book opened.",
             ..SectionHeading::default()
         })?;
         body.push(&render(Facts {
@@ -401,7 +401,7 @@ impl Book {
                     .label("Currency code")
                     .value(&self.currency)
                     .required()
-                    .hint("The currency list is not installed, so Bilibi cannot check this code. Three letters, like MYR. You cannot change it later.")
+                    .hint("Unchecked without the currency list: enter three letters like MYR (cannot be changed later).")
                     .errors(errors("currency_code"))
                     .attr("maxlength", "3")
                     .attr("data-debounce", "300"),
@@ -459,7 +459,7 @@ impl Book {
                         Choice::new("Someone else must approve", "someone_else"),
                         Choice::new("The preparer may approve their own", "one_person"),
                     ])
-                    .hint("For bills, payments and other Finance records. Manual journals follow their own approval rules."),
+                    .hint("Applies to bills, payments and Finance records (manual journals use separate rules)."),
             )?);
         }
         let actions = render(Button {
@@ -591,7 +591,7 @@ impl LiveState<Scope, Error> for Book {
                             return self.view(r.db, r.scope).await;
                         };
                         if review.input["company_id"].as_i64() != Some(self.company) {
-                            self.notice = "The company changed. Review the book again.".into();
+                            self.notice = "The company changed, so review the book again.".into();
                             return self.view(r.db, r.scope).await;
                         }
                         match self

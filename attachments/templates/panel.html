@@ -7,7 +7,7 @@
 {%- import "forms.html" as form -%}
 <div id="{{ panel }}" data-target="{{ panel }}">
 {% call ui::card(id=card_id, inner_class="p-5 sm:p-6", role="region", labelledby=heading_id) %}
-{% call ui::section_heading(title="Source documents", id=heading_id, count=count, description="Files are kept at least until their listed date. A legal hold can keep them longer.") %}{% endcall %}
+{% call ui::section_heading(title="Source documents", id=heading_id, count=count) %}{% endcall %}
 {% if let Some(notice) = notice %}<p id="{{ panel }}-notice" role="status" class="mt-3 text-sm {% if notice.error %}text-danger{% else %}text-success{% endif %}">{{ notice.message }}</p>{% if notice.error && notice.message.contains("/system/settings") %}<p class="mt-2">{% call ui::button(id=settings_id, href="/system/settings") %}File storage settings{% endcall %}</p>{% endif %}{% endif %}
 {% if !items.is_empty() %}
 <ul id="{{ panel }}-list" class="mt-4 divide-y divide-line">
@@ -34,7 +34,7 @@
 {% if let Some(empty) = empty %}{{ empty|safe }}{% endif %}
 {% if let Some(input) = file_input %}
 <form id="{{ panel }}-form" data-event="attach" class="mt-4 space-y-3">
-{% if replacing %}<p id="{{ panel }}-replacing" class="text-sm">The file you choose replaces the one selected; the old one stays in the record's history. {% call ui::button(button_type="button", event="cancel_action") %}Keep it instead{% endcall %}</p>{% endif %}
+{% if replacing %}<p id="{{ panel }}-replacing" class="text-sm"><span>The new file replaces the selected one and keeps the old copy in history.</span> {% call ui::button(button_type="button", event="cancel_action") %}Keep it instead{% endcall %}</p>{% endif %}
 {{ input|safe }}
 </form>
 {% endif %}

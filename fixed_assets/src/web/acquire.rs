@@ -360,7 +360,7 @@ impl Acquire {
             )
             .placeholder("Search purchases by description, supplier or amount");
         if self.revision().is_none() {
-            category = category.hint("Its cost account lists the purchases to register.");
+            category = category.hint("The cost account lists purchases to register.");
             source = source.disabled().hint("Choose a category first.");
         } else if self.sources.is_empty() {
             let account = self
@@ -370,7 +370,7 @@ impl Acquire {
                 .map(|c| c.name.as_str())
                 .unwrap_or("this category");
             source = source.disabled().hint(format!(
-                "No unregistered purchases on {account}'s cost account. Post the bill or journal first."
+                "No unregistered purchases on {account}, so post the bill or journal first."
             ));
         } else if let Some(chosen) = self.source() {
             source = source.hint(format!(
@@ -397,7 +397,7 @@ impl Acquire {
                 false,
                 "asset",
             )
-            .hint("What it will be worth at the end of its life. Leave empty for none."),
+            .hint("Expected value at end of life (leave empty for none)."),
         ];
         let mut fields = fields;
         for (index, offer) in self.dimensions.iter().enumerate() {
@@ -431,9 +431,7 @@ impl Acquire {
                 .placeholder("None")
                 .errors(messages);
             if index == 0 {
-                field = field.hint(
-                    "Leave a dimension blank to keep that purchase-line value. Filling one replaces only that dimension. A reversal keeps the stored values.",
-                );
+                field = field.hint("Leave blank to keep the purchase-line dimension value.");
             }
             fields.push(field);
         }

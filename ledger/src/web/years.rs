@@ -887,7 +887,7 @@ impl Years {
                     .kind(InputKind::Textarea)
                     .value(&choice.reason)
                     .required()
-                    .hint("Up to 500 characters. A reviewer will read it.")
+                    .hint("Up to 500 characters, shown to reviewers.")
                     .errors(errors)
                     .attr("data-debounce", "300"),
             )?);
@@ -945,7 +945,7 @@ impl Years {
             Kind::LockPeriod => (
                 format!("Lock {} for good?", choice.label),
                 format!(
-                    "No one can ever reopen {} after this. Months lock in date order.",
+                    "Cannot reopen {} after locking (months lock in date order).",
                     choice.month
                 ),
                 format!("Lock {}", choice.month),

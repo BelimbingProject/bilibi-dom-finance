@@ -316,7 +316,7 @@ impl DimensionDetail {
             id: "ledger-dimension-values-heading",
             title: "Values",
             count: Some(data.values.len()),
-            description: "Codes are permanent and never deleted. Deactivating a value stops it being chosen on a new posting. A reversal keeps a value that was active when the original line posted.",
+            description: "Codes are permanent, and deactivating stops new postings while keeping past reversals valid.",
             actions: add_value_btn,
             ..SectionHeading::default()
         })?;
@@ -455,7 +455,7 @@ impl DimensionDetail {
             id: "ledger-dimension-rules-heading",
             title: "Account rules",
             count: Some(data.rules.len()),
-            description: "Say whether this dimension is required, optional or forbidden by account type or code range. Higher priority wins. The rule is checked when a line posts.",
+            description: "Set required, optional or forbidden by account type or code range (higher priority wins).",
             actions: add_rule_btn,
             ..SectionHeading::default()
         })?;

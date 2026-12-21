@@ -694,10 +694,8 @@ impl BillForm {
                 Ok(None)
             }
             Written::Changed => {
-                self.notice = Some(
-                    "Nothing was saved because something changed. Check the form and save again."
-                        .into(),
-                );
+                self.notice =
+                    Some("Not saved because details changed, so check and save again.".into());
                 Ok(None)
             }
             Written::Fields(fields) => {
@@ -714,8 +712,7 @@ impl BillForm {
                     self.notice = Some(loose.join(" "));
                 }
                 if self.notice.is_none() && self.errors.is_empty() {
-                    self.notice =
-                        Some("The document was not saved. Check the form and try again.".into());
+                    self.notice = Some("Not saved, so check and try again.".into());
                 }
                 Ok(None)
             }
@@ -1070,9 +1067,10 @@ impl BillForm {
             )),
             _ => None,
         };
-        let no_accounts = self.accounts.is_empty().then_some(
-            "No accounts to choose from. Accounts come from the company's chart, and need permission to read the ledger.",
-        );
+        let no_accounts = self
+            .accounts
+            .is_empty()
+            .then_some("Needs accounts in the chart and permission to read the ledger.");
         let mut save = render(Button {
             id: "payables-record-cancel",
             button_type: "button",

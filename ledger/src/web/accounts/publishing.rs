@@ -134,7 +134,7 @@ impl Publication {
                     .value(&self.key)
                     .options(self.options.clone())
                     .placeholder("No proposal")
-                    .hint("Clear to propose none. Existing books and accounts are unchanged.")
+                    .hint("Clear to propose none for new books.")
                     .errors(errors("template")),
             )?);
         } else {
@@ -158,7 +158,7 @@ impl Publication {
                     .label("Optional sections")
                     .placeholder("No optional sections")
                     .selection_label(":count group selected|:count groups selected")
-                    .hint("Pick the groups a company can leave out. Everything under a picked group becomes optional too.")
+                    .hint("Picked groups and child items become optional.")
                     .wrap_chips()
                     .options(
                         self.groups

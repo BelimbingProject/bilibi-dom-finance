@@ -416,7 +416,7 @@ impl Customer {
             body: {
                 let mut b = render(SectionHeading {
                     title: "Contact details",
-                    description: "From the company record. Invoices issued from now on carry these details; invoices already issued keep the details they were issued with.",
+                    description: "Synced from the company record for future invoices only.",
                     ..SectionHeading::default()
                 })?;
                 b.push(&render(Facts {
@@ -516,7 +516,7 @@ impl Customer {
                 let mut b = render(SectionHeading {
                     title: "In Finance",
                     description:
-                        "Inactive stops new invoices; receipts and credit notes stay possible.",
+                        "Stops new invoices while keeping receipts and credit notes available.",
                     ..SectionHeading::default()
                 })?;
                 b.push(&summary);
@@ -564,7 +564,7 @@ impl Customer {
         body.push(&render(Header {
             title: Html::text(&c.name),
             title_actions: bilibi_ui::Html::EMPTY,
-            subtitle: "Customer",
+            subtitle: "",
             actions: RecordActions::render(
                 back,
                 "receivables-customer-actions",

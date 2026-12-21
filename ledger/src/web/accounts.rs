@@ -709,7 +709,7 @@ impl Accounts {
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
         table.empty = Some(TableEmpty::Content(Html::text(
-            "Nothing matches. Change the filters, or add an account.",
+            "Change the filters, or add an account.",
         )));
         body.push(&render(Card {
             id: "ledger-accounts-card",
@@ -788,7 +788,7 @@ impl Accounts {
         for f in [
             field("code", "Code", &draft.code)
                 .required()
-                .hint("Up to 50 characters. The code cannot be changed later."),
+                .hint("Up to 50 characters (cannot be changed later)."),
             field("name", "Name", &draft.name).required(),
             field("account_type", "Type", &draft.account_type)
                 .kind(InputKind::Select)

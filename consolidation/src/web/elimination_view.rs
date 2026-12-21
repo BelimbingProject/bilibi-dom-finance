@@ -212,7 +212,7 @@ impl Screen {
         table.framed = false;
         table.actions = true;
         table.empty = Some(TableEmpty::Content(Html::text(
-            "No elimination entry yet. Prepare one from a template, or repeat last month.",
+            "Prepare an entry from a template, or repeat last month.",
         )));
         body.push(&render(table)?);
         render(Card {
@@ -427,7 +427,7 @@ impl Screen {
         render(Modal {
             id: "elimination-reject-modal",
             title: "Discard this prepared entry?",
-            description: "The entry is kept for the record. Its month is free for a corrected one.",
+            description: "Keeps this entry on record and frees the month for a corrected one.",
             cancel_event: "cancel_dialog",
             body: render(form)?,
             ..Modal::default()
@@ -440,7 +440,7 @@ impl Screen {
             Field::in_form("book", "name")
                 .label("Book name")
                 .value(&self.draft.book_name)
-                .hint("For example, the adjustment company's name.")
+                .hint("Example: adjustment company name.")
                 .errors(self.errors("name")),
         )?);
         body.push(&render(
@@ -457,7 +457,7 @@ impl Screen {
                     .kind(InputKind::Number)
                     .label("Decimal places")
                     .value(&self.draft.minor_units)
-                    .hint("The currency list is not installed, so give its decimal places, 0 to 4.")
+                    .hint("Currency list missing, so enter decimal places from 0 to 4.")
                     .errors(self.errors("minor_units")),
             )?);
         }
@@ -472,7 +472,7 @@ impl Screen {
         render(Modal {
             id: "elimination-book-modal",
             title: "Open the adjustment book",
-            description: "It belongs to the group's adjustment company and starts with nine templates from the SBG elimination categories.",
+            description: "Opens on the adjustment company with nine starter elimination templates.",
             cancel_event: "cancel_dialog",
             body: render(form)?,
             ..Modal::default()
@@ -528,7 +528,9 @@ impl Screen {
                         .map(|role| Choice::new(role.label(), role.as_str()))
                         .collect(),
                 )
-                .hint("What the check compares this line as: a company's income or expense, its receivable or payable, or no pair."),
+                .hint(
+                    "Compares this line as income or expense, receivable or payable, or no pair.",
+                ),
             )?);
             body.push(&render(Button {
                 id: &format!("elimination-template-{index}-remove"),
@@ -558,7 +560,7 @@ impl Screen {
         render(Modal {
             id: "elimination-template-modal",
             title: "Edit elimination template",
-            description: "The account codes are the group's own chart: every company shares one main account code.",
+            description: "Every company shares one main account code from the group chart.",
             cancel_event: "cancel_dialog",
             body: render(form)?,
             ..Modal::default()
@@ -621,7 +623,7 @@ impl Screen {
                     .kind(InputKind::Number)
                     .label("Amount")
                     .value(&line.amount)
-                    .hint("Above zero, in the book's currency. Thousands commas are accepted.")
+                    .hint("Above zero in the book currency (thousands commas accepted).")
                     .errors(self.errors("amount")),
             )?);
             body.push(&render(Button {
@@ -657,7 +659,7 @@ impl Screen {
         render(Modal {
             id: "elimination-entry-modal",
             title: "Prepare an elimination entry",
-            description: "Each line names the group member it eliminates against. A second person posts the entry.",
+            description: "Each line names a counterpart member, and a second person posts it.",
             cancel_event: "cancel_dialog",
             body: render(form)?,
             ..Modal::default()
@@ -671,7 +673,7 @@ impl Screen {
                 .kind(InputKind::Month)
                 .label("Month *")
                 .value(&self.draft.period)
-                .hint("Copies the latest earlier month's entries, skipping a template that already has one in this month.")
+                .hint("Copies entries from the latest earlier month, skipping templates already prepared.")
                 .errors(self.errors("period")),
         )?);
         let form = Form {
@@ -685,7 +687,7 @@ impl Screen {
         render(Modal {
             id: "elimination-repeat-modal",
             title: "Repeat a month",
-            description: "Creates this month's prepared entries from the latest earlier month.",
+            description: "Copies prepared entries from the latest earlier month.",
             cancel_event: "cancel_dialog",
             body: render(form)?,
             ..Modal::default()
