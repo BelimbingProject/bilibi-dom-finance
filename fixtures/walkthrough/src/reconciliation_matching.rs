@@ -472,7 +472,7 @@ pub async fn run(
         "same reference and amount suggests the receipt"
     );
     assert!(
-        unmatched.group_suggestions.get(&inv).is_none(),
+        !unmatched.group_suggestions.contains_key(&inv),
         "a paired line is not also a group"
     );
     let pay_pair = unmatched
@@ -493,13 +493,13 @@ pub async fn run(
         "the batch line sums the two counter receipts"
     );
     assert!(
-        unmatched.suggestions.get(&batch).is_none(),
+        !unmatched.suggestions.contains_key(&batch),
         "a grouped line is not also a pair"
     );
     for (name, id) in [("Account fee", fee), ("Interest", interest)] {
         assert!(
-            unmatched.suggestions.get(&id).is_none()
-                && unmatched.group_suggestions.get(&id).is_none(),
+            !unmatched.suggestions.contains_key(&id)
+                && !unmatched.group_suggestions.contains_key(&id),
             "{name} has no suggestion"
         );
     }
@@ -1749,7 +1749,7 @@ async fn obvious_matches(
     assert_eq!(suggested.entry_id, far_entry.id);
     assert_ne!(suggested.entry_id, nearer.id);
     assert_eq!(suggested.reference.as_deref(), Some("FAR-9"));
-    assert!(unmatched.group_suggestions.get(&far).is_none());
+    assert!(!unmatched.group_suggestions.contains_key(&far));
     println!(
         "same reference and amount, inside the match window: FAR-9 suggests entry {} rather than the nearer F-18",
         suggested.entry_number
@@ -1764,7 +1764,7 @@ async fn obvious_matches(
         .map(|entry| entry.entry_id)
         .collect();
     assert_eq!(summed, vec![part_a, part_b]);
-    assert!(unmatched.suggestions.get(&split).is_none());
+    assert!(!unmatched.suggestions.contains_key(&split));
     println!(
         "several entries inside the window: SPLIT sums entry {} and entry {}",
         unmatched.group_suggestions[&split][0].entry_number,
@@ -1783,10 +1783,10 @@ async fn obvious_matches(
         .map(|entry| entry.entry_id)
         .collect();
     assert_eq!(named, batch_ids);
-    assert!(unmatched.suggestions.get(&batch_nine).is_none());
+    assert!(!unmatched.suggestions.contains_key(&batch_nine));
     assert!(
-        unmatched.suggestions.get(&loose).is_none()
-            && unmatched.group_suggestions.get(&loose).is_none(),
+        !unmatched.suggestions.contains_key(&loose)
+            && !unmatched.group_suggestions.contains_key(&loose),
         "the earlier line does not take the entries the shared reference names"
     );
     println!(
@@ -1802,8 +1802,8 @@ async fn obvious_matches(
         ("CROWD", crowd),
     ] {
         assert!(
-            unmatched.suggestions.get(&id).is_none()
-                && unmatched.group_suggestions.get(&id).is_none(),
+            !unmatched.suggestions.contains_key(&id)
+                && !unmatched.group_suggestions.contains_key(&id),
             "{name} is not an obvious match"
         );
     }
