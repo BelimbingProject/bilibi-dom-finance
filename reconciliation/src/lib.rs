@@ -68,6 +68,7 @@ mod posting;
 mod reconciliations;
 mod source;
 mod statement_checks;
+mod suggestions;
 mod statement_import;
 mod statement_lines;
 mod statements;

@@ -420,7 +420,7 @@ inventory::submit! { Contribution::new(
             Operation {
                 key: "finance.reconciliation.unmatched.list",
                 title: "List unmatched bank items",
-                summary: "Read unmatched statement lines, matching-currency ledger entries, opening items, and suggested matches.",
+                summary: "Read unmatched statement lines, ledger entries and opening items. suggestions pairs a line with one entry of the same reference and amount. group_suggestions lists the entries that sum to one line. Record either with match.create.",
                 keywords: &["bank", "reconciliation", "matching"],
                 capability: VIEW,
                 input: unmatched_schema,

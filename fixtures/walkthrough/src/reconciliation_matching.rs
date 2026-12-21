@@ -401,10 +401,20 @@ pub async fn run(
             unmatched
                 .suggestions
                 .get(&item.line.id)
-                .map_or("nothing".into(), |e| format!(
-                    "entry {} {:?}",
-                    e.entry_number, e.description
-                ))
+                .map(|e| format!("entry {} {:?}", e.entry_number, e.description))
+                .or_else(|| {
+                    unmatched
+                        .group_suggestions
+                        .get(&item.line.id)
+                        .map(|entries| {
+                            entries
+                                .iter()
+                                .map(|e| format!("entry {} {:?}", e.entry_number, e.description))
+                                .collect::<Vec<_>>()
+                                .join(" + ")
+                        })
+                })
+                .unwrap_or_else(|| "nothing".into())
         );
     }
     for item in &unmatched.entries {
@@ -452,6 +462,50 @@ pub async fn run(
         line_id(&lines, "Unknown credit")?,
         line_id(&lines, "Deposit")?,
         line_id(&lines, "March fee")?,
+    );
+    let pair = unmatched
+        .suggestions
+        .get(&inv)
+        .ok_or("INV-201 has no one-entry suggestion")?;
+    assert_eq!(
+        pair.entry_id, receipt.id,
+        "same reference and amount suggests the receipt"
+    );
+    assert!(
+        unmatched.group_suggestions.get(&inv).is_none(),
+        "a paired line is not also a group"
+    );
+    let pay_pair = unmatched
+        .suggestions
+        .get(&pay)
+        .ok_or("PAY-7 has no one-entry suggestion")?;
+    assert_eq!(pay_pair.entry_id, payment.id, "PAY-7 suggests the payment");
+    let group = unmatched
+        .group_suggestions
+        .get(&batch)
+        .ok_or("BATCH-1 has no group suggestion")?;
+    let mut group_ids: Vec<i64> = group.iter().map(|entry| entry.entry_id).collect();
+    group_ids.sort_unstable();
+    let mut expected = vec![counter_a.id, counter_b.id];
+    expected.sort_unstable();
+    assert_eq!(
+        group_ids, expected,
+        "the batch line sums the two counter receipts"
+    );
+    assert!(
+        unmatched.suggestions.get(&batch).is_none(),
+        "a grouped line is not also a pair"
+    );
+    for (name, id) in [("Account fee", fee), ("Interest", interest)] {
+        assert!(
+            unmatched.suggestions.get(&id).is_none()
+                && unmatched.group_suggestions.get(&id).is_none(),
+            "{name} has no suggestion"
+        );
+    }
+    println!(
+        "same reference and amount: INV-201 suggests entry {} {:?}; several entries: BATCH-1 sums entry {} and entry {}",
+        pair.entry_number, pair.description, group[0].entry_number, group[1].entry_number
     );
 
     println!("\n== Matching: who may, and what is refused");
@@ -1528,6 +1582,180 @@ pub async fn run(
             .evidence_page(db, &viewer, COMPANY, "reconciliation_item", Some(1), None)
             .await
             .map(|page| (page.next, page.rows.first().cloned())),
+    );
+
+    obvious_matches(db, &reconciliation, &ledger, &manager, receivables).await?;
+    Ok(())
+}
+
+/// A second bank account, so the collections figures above stay as they were.
+/// One line matches an entry with the same reference and amount outside the
+/// match window, even though a nearer entry has the same amount and another
+/// reference. Another line equals the only pair of entries that sums to it.
+/// Two different pairs that both sum, and a line whose amount already equals
+/// one entry outside the window, are not suggestions. Nothing is matched.
+async fn obvious_matches(
+    db: &mut Db,
+    reconciliation: &Reconciliation,
+    ledger: &Ledger,
+    manager: &bilibi_tenancy::Scope,
+    receivables: i64,
+) -> Outcome<()> {
+    println!("\n== Obvious matches on a second bank account");
+    let accounts = ledger.list_accounts(db, manager, COMPANY).await?;
+    let clearing_bank = if let Some(found) = accounts.iter().find(|account| account.code == "1865")
+    {
+        found.id
+    } else {
+        ledger
+            .create_account(
+                db,
+                manager,
+                COMPANY,
+                &NewAccount::new("1865", "Clearing at bank", AccountType::Asset),
+            )
+            .await?
+            .id
+    };
+    let units = ledger.get_book(db, manager, COMPANY).await?.minor_units;
+    let money = |text: &str| Money::parse(text, units).expect("fixture amount");
+    let chart = ledger.list_accounts(db, manager, COMPANY).await?;
+    let account_id = |code: &str| {
+        chart
+            .iter()
+            .find(|account| account.code == code)
+            .map(|account| account.id)
+            .ok_or("fixture account")
+    };
+    let clearing = reconciliation
+        .create_bank_account(
+            db,
+            manager,
+            COMPANY,
+            &NewBankAccount {
+                name: "Clearing account".into(),
+                ledger_account_id: clearing_bank,
+                currency_code: None,
+                import_mapping: json!({
+                    "date": "Date", "description": "Details", "reference": "Ref", "amount": "Amount"
+                }),
+                charges_account_id: Some(account_id("6000")?),
+                interest_account_id: Some(account_id("7000")?),
+                match_window_days: None,
+                active: None,
+                reason: Some("Obvious matches".into()),
+            },
+        )
+        .await?;
+    let post = |day: Date, description: &str, reference: &str, amount: &str| NewEntry {
+        entry_date: day,
+        description: description.into(),
+        reference: Some(reference.into()),
+        lines: vec![
+            NewLine::debit(clearing_bank, money(amount)),
+            NewLine::credit(receivables, money(amount)),
+        ],
+    };
+    let mut posted = Vec::new();
+    for new in [
+        post(date(2026, 2, 1), "Far transfer", "FAR-9", "18.00"),
+        post(date(2026, 3, 18), "Nearer same amount", "F-18", "18.00"),
+        post(date(2026, 2, 4), "Part A", "PART-A", "4.00"),
+        post(date(2026, 2, 5), "Part B", "PART-B", "7.00"),
+        post(date(2026, 2, 6), "Ten", "TEN", "10.00"),
+        post(date(2026, 2, 7), "Twenty", "TWENTY", "20.00"),
+        post(date(2026, 2, 8), "Twelve", "TWELVE", "12.00"),
+        post(date(2026, 2, 9), "Eighteen", "EIGHTEEN", "18.00"),
+        post(date(2026, 2, 1), "Lone nine", "LONE-1", "9.00"),
+    ] {
+        posted.push(
+            ledger
+                .post_entry(db, manager, COMPANY, &new, &PostOptions::default())
+                .await?,
+        );
+    }
+    let csv = "Date,Details,Ref,Amount\n\
+               2026-03-20,Far transfer,FAR-9,18.00\n\
+               2026-03-15,Split deposit,SPLIT,11.00\n\
+               2026-03-16,Ambiguous deposit,AMBIG,30.00\n\
+               2026-03-22,Other credit,OTHER,9.00\n";
+    reconciliation
+        .import_statement(
+            db,
+            manager,
+            COMPANY,
+            clearing.id,
+            &NewFile {
+                file_name: "clearing-mar.csv".into(),
+                content: csv.as_bytes().to_vec(),
+                content_type: None,
+            },
+        )
+        .await?;
+    let unmatched = reconciliation
+        .unmatched_items(db, manager, COMPANY, clearing.id, None)
+        .await?;
+    let lines = reconciliation
+        .list_statement_lines(db, manager, COMPANY, clearing.id, None)
+        .await?;
+    let far = line_id(&lines, "Far transfer")?;
+    let split = line_id(&lines, "Split deposit")?;
+    let ambig = line_id(&lines, "Ambiguous deposit")?;
+    let other = line_id(&lines, "Other credit")?;
+    assert_eq!(unmatched.lines.len(), 4, "four unmatched statement lines");
+    let far_entry = posted
+        .iter()
+        .find(|entry| entry.reference.as_deref() == Some("FAR-9"))
+        .ok_or("FAR-9 entry")?;
+    let suggested = unmatched
+        .suggestions
+        .get(&far)
+        .ok_or("FAR-9 has no one-entry suggestion")?;
+    assert_eq!(suggested.entry_id, far_entry.id);
+    assert_eq!(suggested.reference.as_deref(), Some("FAR-9"));
+    assert!(unmatched.group_suggestions.get(&far).is_none());
+    println!(
+        "same reference and amount, outside the match window: FAR-9 suggests entry {} rather than the nearer F-18",
+        suggested.entry_number
+    );
+    let part_a = posted
+        .iter()
+        .find(|entry| entry.reference.as_deref() == Some("PART-A"))
+        .ok_or("PART-A entry")?
+        .id;
+    let part_b = posted
+        .iter()
+        .find(|entry| entry.reference.as_deref() == Some("PART-B"))
+        .ok_or("PART-B entry")?
+        .id;
+    let summed: Vec<i64> = unmatched
+        .group_suggestions
+        .get(&split)
+        .ok_or("SPLIT has no group suggestion")?
+        .iter()
+        .map(|entry| entry.entry_id)
+        .collect();
+    assert_eq!(summed, vec![part_a, part_b]);
+    assert!(unmatched.suggestions.get(&split).is_none());
+    println!(
+        "several entries: SPLIT sums entry {} and entry {}",
+        unmatched.group_suggestions[&split][0].entry_number,
+        unmatched.group_suggestions[&split][1].entry_number
+    );
+    for (name, id) in [("AMBIG", ambig), ("OTHER", other)] {
+        assert!(
+            unmatched.suggestions.get(&id).is_none()
+                && unmatched.group_suggestions.get(&id).is_none(),
+            "{name} is not an obvious match"
+        );
+    }
+    println!("two sums of 30, and a lone 9 outside the window, are not suggested");
+    let standing = reconciliation
+        .list_matches(db, manager, COMPANY, clearing.id, &PageOptions::default())
+        .await?;
+    assert!(
+        standing.is_empty(),
+        "suggestions are left unmatched until someone matches them"
     );
     Ok(())
 }

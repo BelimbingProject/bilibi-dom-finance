@@ -73,6 +73,7 @@ struct Loaded {
     opening_items: Vec<OpeningItem>,
     currency_mismatches: Vec<CurrencyMismatchItem>,
     suggestions: BTreeMap<i64, LedgerItem>,
+    group_suggestions: BTreeMap<i64, Vec<LedgerItem>>,
     /// Standing matches, newest first.
     matches: Vec<Match>,
     account_units: MinorUnits,
@@ -174,17 +175,20 @@ struct Described<'a> {
     reference: Option<&'a str>,
 }
 
-#[derive(Template)]
-#[template(
-    source = r#"{% import "components.html" as ui %}{% if let Some(entry) = entry %}<span id="line-{{ line }}-suggestion" class="mr-1.5">{{ journal|safe }} · <span class="whitespace-nowrap">{{ date }}</span></span>{% if accept %}{% call ui::button(id=accept_id, button_type="button", event="accept", name="line", value=line.to_string()) %}Accept{% endcall %}{% endif %}{% endif %}"#,
-    ext = "html"
-)]
-struct Suggested<'a> {
-    line: i64,
-    entry: Option<&'a LedgerItem>,
+struct SuggestedEntry {
     /// The entry in its own words, linked to its journal.
     journal: Html,
     date: String,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"{% import "components.html" as ui %}{% if !entries.is_empty() %}<span class="inline-flex items-center gap-2"><span id="line-{{ line }}-suggestion" class="flex flex-col">{% for entry in entries %}<span>{{ entry.journal|safe }} · <span class="whitespace-nowrap">{{ entry.date }}</span></span>{% endfor %}</span>{% if accept %}{% call ui::button(id=accept_id, button_type="button", event="accept", name="line", value=line.to_string()) %}Match{% endcall %}{% endif %}</span>{% endif %}"#,
+    ext = "html"
+)]
+struct Suggested {
+    line: i64,
+    entries: Vec<SuggestedEntry>,
     accept: bool,
     accept_id: String,
 }
@@ -193,6 +197,26 @@ struct Suggested<'a> {
 /// what was posted.
 fn journal(entry: Option<&LedgerItem>) -> Result<Html> {
     EntryLink::html(entry.map(|e| e.entry_id), entry.map(|e| e.entry_number))
+}
+
+/// The entries a line's Match button would record: the one-entry suggestion,
+/// or the several that sum to the line.
+fn suggested_entries(loaded: &Loaded, line: i64) -> Result<Vec<SuggestedEntry>> {
+    let entries = loaded
+        .suggestions
+        .get(&line)
+        .map(|entry| vec![entry.clone()])
+        .or_else(|| loaded.group_suggestions.get(&line).cloned())
+        .unwrap_or_default();
+    entries
+        .iter()
+        .map(|entry| {
+            Ok(SuggestedEntry {
+                journal: EntryLink::named(entry.entry_id, &entry.description)?,
+                date: bilibi_finance_ledger::dates::display(entry.entry_date),
+            })
+        })
+        .collect()
 }
 
 fn described(text: &str, reference: Option<&str>, mode: RowMode) -> Result<Html> {
@@ -370,6 +394,7 @@ impl Matching {
             opening_items: unmatched.opening_items,
             currency_mismatches: unmatched.currency_mismatches,
             suggestions: unmatched.suggestions,
+            group_suggestions: unmatched.group_suggestions,
             matches,
             account_units,
             book_units,
@@ -521,22 +546,28 @@ impl Matching {
             "accept" => {
                 if self.may_match(db, scope).await? {
                     let line = params::positive_id(v["line"].as_str()).unwrap_or(0);
-                    let entry = self
-                        .loaded
-                        .as_ref()
-                        .and_then(|l| l.suggestions.get(&line))
-                        .map(|e| e.entry_id);
-                    match entry {
+                    let entry_ids = self.loaded.as_ref().and_then(|l| {
+                        l.suggestions
+                            .get(&line)
+                            .map(|entry| vec![entry.entry_id])
+                            .or_else(|| {
+                                l.group_suggestions.get(&line).map(|entries| {
+                                    entries.iter().map(|entry| entry.entry_id).collect()
+                                })
+                            })
+                            .filter(|ids: &Vec<i64>| !ids.is_empty())
+                    });
+                    match entry_ids {
                         None => {
                             self.flash = Some((
                                 StatusKind::Error,
                                 "That suggestion is no longer available.".into(),
                             ))
                         }
-                        Some(entry) => {
+                        Some(entry_ids) => {
                             let new = NewMatch {
                                 statement_line_ids: vec![line],
-                                entry_ids: vec![entry],
+                                entry_ids,
                                 note: Some("Suggested match".into()),
                             };
                             self.record(db, scope, credential, "accept", new).await?;
@@ -651,6 +682,7 @@ impl Matching {
         rows: Vec<FlexRow>,
         actions: bool,
         empty: EmptyState,
+        phone: &[&str],
     ) -> Result<Html> {
         let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
         table.event = event;
@@ -659,6 +691,11 @@ impl Matching {
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
         table.empty = Some(TableEmpty::State(empty));
+        let table = if phone.is_empty() {
+            table
+        } else {
+            table.phone_columns(phone)
+        };
         render(table)
     }
 
@@ -719,16 +756,7 @@ impl Matching {
                     "suggested",
                     render(Suggested {
                         line: line.id,
-                        entry: l.suggestions.get(&line.id),
-                        journal: match l.suggestions.get(&line.id) {
-                            Some(e) => EntryLink::named(e.entry_id, &e.description)?,
-                            None => Html::EMPTY,
-                        },
-                        date: l
-                            .suggestions
-                            .get(&line.id)
-                            .map(|e| bilibi_finance_ledger::dates::display(e.entry_date))
-                            .unwrap_or_default(),
+                        entries: suggested_entries(l, line.id)?,
                         accept: l.can_match,
                         accept_id: format!("line-{}-accept", line.id),
                     })?,
@@ -767,6 +795,7 @@ impl Matching {
                     empty
                 }
             },
+            &["description", "date", "amount", "suggested", "select"],
         )?;
 
         let mode = self.entries_columns.mode();
@@ -825,6 +854,7 @@ impl Matching {
                 "Every entry on this account is matched",
                 "Entries posted to the bank account appear here until a statement line matches them.",
             ),
+            &["description", "entry", "date", "amount", "select"],
         )?;
 
         let mut rows = vec![];
@@ -907,6 +937,7 @@ impl Matching {
                 "No matches yet",
                 "Lines matched above are listed here and can be unmatched with a reason.",
             ),
+            &[],
         )?;
 
         let sum = |items: Vec<Decimal>| {
