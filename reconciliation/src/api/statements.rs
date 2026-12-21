@@ -325,14 +325,15 @@ impl Reconciliation {
             },
         )
         .await?;
-        let suggestions =
-            matching::suggestions(&sides.lines, &sides.entries, account.match_window_days);
+        let suggested =
+            crate::suggestions::suggest(&sides.lines, &sides.entries, account.match_window_days);
         Ok(Unmatched {
             lines: sides.lines,
             entries: sides.entries,
             opening_items: sides.opening_items,
             currency_mismatches: sides.currency_mismatches,
-            suggestions,
+            suggestions: suggested.pairs,
+            group_suggestions: suggested.groups,
         })
     }
 

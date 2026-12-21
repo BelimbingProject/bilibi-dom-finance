@@ -266,10 +266,15 @@ pub struct Unmatched {
     /// transaction currency (including mixed-currency entries), which cannot
     /// be matched and block reconciliation finalisation until reversed.
     pub currency_mismatches: Vec<CurrencyMismatchItem>,
-    /// A statement line's id to the entry suggested for it: the same amount
-    /// within the account's match window, by reference and then the nearest
-    /// date, each entry suggested once.
+    /// A statement line's id to the one entry suggested for it. The same
+    /// reference and amount inside the match window, when that entry is the
+    /// only one, then the same amount inside the window. Each entry is
+    /// suggested once.
     pub suggestions: BTreeMap<i64, LedgerItem>,
+    /// A statement line's id to the entries that sum to it. A line is in
+    /// `suggestions` or here, never both. Nothing is matched until
+    /// [`crate::Reconciliation::record_match`].
+    pub group_suggestions: BTreeMap<i64, Vec<LedgerItem>>,
 }
 
 /// What [`Reconciliation::record_match`] matches: statement lines of the

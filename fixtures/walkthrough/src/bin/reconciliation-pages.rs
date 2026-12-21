@@ -523,6 +523,19 @@ async fn main() -> Outcome<()> {
     )?;
     let receipt = line_id(db, &facade, &manager, account.id, "INV-301").await?;
     let batch = line_id(db, &facade, &manager, account.id, "BATCH-3").await?;
+    shows(
+        "suggestions offer one Match",
+        &body.html,
+        &[
+            &format!("id=\"line-{receipt}-suggestion\""),
+            &format!("id=\"line-{receipt}-accept\""),
+            &format!("id=\"line-{batch}-suggestion\""),
+            &format!("id=\"line-{batch}-accept\""),
+            ">Match</button>",
+            "whitespace-nowrap tabular-nums\">50.00 MYR",
+            "whitespace-nowrap tabular-nums\">25.00 MYR",
+        ],
+    )?;
     let html = event(
         db,
         &mut matching,
@@ -636,11 +649,23 @@ async fn main() -> Outcome<()> {
         &["Match 2 unmatched; its lines and entries are free again."],
     )?;
     lacks("after unmatching", &html, &["id=\"unmatch-modal\""])?;
-    let mut matched = selection;
-    matched["type"] = json!("match");
-    let html = event(db, &mut matching, &manager, matched).await?;
     shows(
-        "manager matches the batch again",
+        "the batch suggestion is back",
+        &html,
+        &[
+            &format!("id=\"line-{batch}-suggestion\""),
+            &format!("id=\"line-{batch}-accept\""),
+        ],
+    )?;
+    let html = event(
+        db,
+        &mut matching,
+        &manager,
+        json!({"type":"accept","line":batch.to_string()}),
+    )
+    .await?;
+    shows(
+        "manager matches the batch from its suggestion",
         &html,
         &["Match 3 made: 1 statement line with 2 entries."],
     )?;
