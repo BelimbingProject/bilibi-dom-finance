@@ -179,11 +179,14 @@ struct SuggestedEntry {
     /// The entry in its own words, linked to its journal.
     journal: Html,
     date: String,
+    /// Each entry's amount when the suggestion is several entries. A single
+    /// entry already shows that amount in the line's Amount column.
+    amount: String,
 }
 
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% if !entries.is_empty() %}<span class="inline-flex items-center gap-2"><span id="line-{{ line }}-suggestion" class="flex flex-col">{% for entry in entries %}<span>{{ entry.journal|safe }} · <span class="whitespace-nowrap">{{ entry.date }}</span></span>{% endfor %}</span>{% if accept %}{% call ui::button(id=accept_id, button_type="button", event="accept", name="line", value=line.to_string()) %}Match{% endcall %}{% endif %}</span>{% endif %}"#,
+    source = r#"{% import "components.html" as ui %}{% if !entries.is_empty() %}<span class="inline-flex items-center gap-2"><span id="line-{{ line }}-suggestion" class="flex flex-col">{% for entry in entries %}<span>{{ entry.journal|safe }} · <span class="whitespace-nowrap">{{ entry.date }}</span>{% if !entry.amount.is_empty() %} · <span class="whitespace-nowrap tabular-nums">{{ entry.amount }}</span>{% endif %}</span>{% endfor %}</span>{% if accept %}{% call ui::button(id=accept_id, button_type="button", event="accept", name="line", value=line.to_string()) %}Match{% endcall %}{% endif %}</span>{% endif %}"#,
     ext = "html"
 )]
 struct Suggested {
@@ -208,12 +211,22 @@ fn suggested_entries(loaded: &Loaded, line: i64) -> Result<Vec<SuggestedEntry>> 
         .map(|entry| vec![entry.clone()])
         .or_else(|| loaded.group_suggestions.get(&line).cloned())
         .unwrap_or_default();
+    let show_amount = entries.len() > 1;
     entries
         .iter()
         .map(|entry| {
             Ok(SuggestedEntry {
                 journal: EntryLink::named(entry.entry_id, &entry.description)?,
                 date: bilibi_finance_ledger::dates::display(entry.entry_date),
+                amount: show_amount
+                    .then(|| {
+                        fx::format_amount(
+                            entry.amount,
+                            Some(loaded.account_units),
+                            &loaded.account.currency_code,
+                        )
+                    })
+                    .unwrap_or_default(),
             })
         })
         .collect()

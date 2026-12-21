@@ -1589,11 +1589,15 @@ pub async fn run(
 }
 
 /// A second bank account, so the collections figures above stay as they were.
-/// One line matches an entry with the same reference and amount outside the
-/// match window, even though a nearer entry has the same amount and another
-/// reference. Another line equals the only pair of entries that sums to it.
-/// Two different pairs that both sum, and a line whose amount already equals
-/// one entry outside the window, are not suggestions. Nothing is matched.
+/// A line suggests the one entry inside the match window with its reference
+/// and amount, even when a nearer entry has the same amount. Another line
+/// suggests the only few entries inside the window that sum to it. A shared
+/// reference is suggested on the line that names it, not on an earlier line
+/// that the same entries would also sum to. These are not suggestions: parts
+/// dated outside the window, two different sums, two entries with the same
+/// reference and amount, more entries in the window than the search looks
+/// through, and a line whose amount already equals one entry outside the
+/// window. Nothing is matched.
 async fn obvious_matches(
     db: &mut Db,
     reconciliation: &Reconciliation,
@@ -1656,18 +1660,35 @@ async fn obvious_matches(
             NewLine::credit(receivables, money(amount)),
         ],
     };
-    let mut posted = Vec::new();
-    for new in [
-        post(date(2026, 2, 1), "Far transfer", "FAR-9", "18.00"),
-        post(date(2026, 3, 18), "Nearer same amount", "F-18", "18.00"),
-        post(date(2026, 2, 4), "Part A", "PART-A", "4.00"),
-        post(date(2026, 2, 5), "Part B", "PART-B", "7.00"),
-        post(date(2026, 2, 6), "Ten", "TEN", "10.00"),
-        post(date(2026, 2, 7), "Twenty", "TWENTY", "20.00"),
-        post(date(2026, 2, 8), "Twelve", "TWELVE", "12.00"),
-        post(date(2026, 2, 9), "Eighteen", "EIGHTEEN", "18.00"),
+    let mut news = vec![
+        post(date(2026, 2, 1), "Old part A", "OLD-A", "4.00"),
+        post(date(2026, 2, 1), "Old part B", "OLD-B", "7.00"),
         post(date(2026, 2, 1), "Lone nine", "LONE-1", "9.00"),
-    ] {
+        post(date(2026, 3, 2), "Batch part", "BATCH-9", "6.00"),
+        post(date(2026, 3, 3), "Batch rest", "BATCH-9", "8.00"),
+        post(date(2026, 3, 8), "Rent", "RENT", "40.00"),
+        post(date(2026, 3, 10), "Rent again", "RENT", "40.00"),
+        post(date(2026, 3, 12), "Ten", "TEN", "10.00"),
+        post(date(2026, 3, 13), "Part A", "PART-A", "4.00"),
+        post(date(2026, 3, 13), "Twenty", "TWENTY", "20.00"),
+        post(date(2026, 3, 14), "Part B", "PART-B", "7.00"),
+        post(date(2026, 3, 14), "Twelve", "TWELVE", "12.00"),
+        post(date(2026, 3, 15), "Eighteen", "EIGHTEEN", "18.00"),
+        post(date(2026, 3, 16), "Far transfer", "FAR-9", "18.00"),
+        post(date(2026, 3, 19), "Nearer same amount", "F-18", "18.00"),
+        post(date(2026, 3, 30), "One", "P1", "1.00"),
+        post(date(2026, 3, 30), "Ninety nine", "P2", "99.00"),
+    ];
+    for n in 3..=13 {
+        news.push(post(
+            date(2026, 3, 30),
+            &format!("Small {n}"),
+            &format!("P{n}"),
+            "0.50",
+        ));
+    }
+    let mut posted = Vec::new();
+    for new in news {
         posted.push(
             ledger
                 .post_entry(db, manager, COMPANY, &new, &PostOptions::default())
@@ -1675,10 +1696,15 @@ async fn obvious_matches(
         );
     }
     let csv = "Date,Details,Ref,Amount\n\
-               2026-03-20,Far transfer,FAR-9,18.00\n\
+               2026-03-01,Stale deposit,STALE,11.00\n\
+               2026-03-04,Loose,LOOSE,14.00\n\
+               2026-03-05,Batch nine,BATCH-9,14.00\n\
+               2026-03-12,Rent,RENT,40.00\n\
                2026-03-15,Split deposit,SPLIT,11.00\n\
                2026-03-16,Ambiguous deposit,AMBIG,30.00\n\
-               2026-03-22,Other credit,OTHER,9.00\n";
+               2026-03-20,Far transfer,FAR-9,18.00\n\
+               2026-03-22,Other credit,OTHER,9.00\n\
+               2026-03-31,Crowd,CROWD,100.00\n";
     reconciliation
         .import_statement(
             db,
@@ -1702,32 +1728,34 @@ async fn obvious_matches(
     let split = line_id(&lines, "Split deposit")?;
     let ambig = line_id(&lines, "Ambiguous deposit")?;
     let other = line_id(&lines, "Other credit")?;
-    assert_eq!(unmatched.lines.len(), 4, "four unmatched statement lines");
-    let far_entry = posted
-        .iter()
-        .find(|entry| entry.reference.as_deref() == Some("FAR-9"))
-        .ok_or("FAR-9 entry")?;
+    let stale = line_id(&lines, "Stale deposit")?;
+    let rent = line_id(&lines, "Rent")?;
+    let loose = line_id(&lines, "Loose")?;
+    let batch_nine = line_id(&lines, "Batch nine")?;
+    let crowd = line_id(&lines, "Crowd")?;
+    assert_eq!(unmatched.lines.len(), 9, "nine unmatched statement lines");
+    let by_ref = |reference: &str| {
+        posted
+            .iter()
+            .find(|entry| entry.reference.as_deref() == Some(reference))
+            .ok_or("fixture entry")
+    };
+    let far_entry = by_ref("FAR-9")?;
+    let nearer = by_ref("F-18")?;
     let suggested = unmatched
         .suggestions
         .get(&far)
         .ok_or("FAR-9 has no one-entry suggestion")?;
     assert_eq!(suggested.entry_id, far_entry.id);
+    assert_ne!(suggested.entry_id, nearer.id);
     assert_eq!(suggested.reference.as_deref(), Some("FAR-9"));
     assert!(unmatched.group_suggestions.get(&far).is_none());
     println!(
-        "same reference and amount, outside the match window: FAR-9 suggests entry {} rather than the nearer F-18",
+        "same reference and amount, inside the match window: FAR-9 suggests entry {} rather than the nearer F-18",
         suggested.entry_number
     );
-    let part_a = posted
-        .iter()
-        .find(|entry| entry.reference.as_deref() == Some("PART-A"))
-        .ok_or("PART-A entry")?
-        .id;
-    let part_b = posted
-        .iter()
-        .find(|entry| entry.reference.as_deref() == Some("PART-B"))
-        .ok_or("PART-B entry")?
-        .id;
+    let part_a = by_ref("PART-A")?.id;
+    let part_b = by_ref("PART-B")?.id;
     let summed: Vec<i64> = unmatched
         .group_suggestions
         .get(&split)
@@ -1738,18 +1766,50 @@ async fn obvious_matches(
     assert_eq!(summed, vec![part_a, part_b]);
     assert!(unmatched.suggestions.get(&split).is_none());
     println!(
-        "several entries: SPLIT sums entry {} and entry {}",
+        "several entries inside the window: SPLIT sums entry {} and entry {}",
         unmatched.group_suggestions[&split][0].entry_number,
         unmatched.group_suggestions[&split][1].entry_number
     );
-    for (name, id) in [("AMBIG", ambig), ("OTHER", other)] {
+    let batch_ids: Vec<i64> = posted
+        .iter()
+        .filter(|entry| entry.reference.as_deref() == Some("BATCH-9"))
+        .map(|entry| entry.id)
+        .collect();
+    let named: Vec<i64> = unmatched
+        .group_suggestions
+        .get(&batch_nine)
+        .ok_or("BATCH-9 has no group suggestion")?
+        .iter()
+        .map(|entry| entry.entry_id)
+        .collect();
+    assert_eq!(named, batch_ids);
+    assert!(unmatched.suggestions.get(&batch_nine).is_none());
+    assert!(
+        unmatched.suggestions.get(&loose).is_none()
+            && unmatched.group_suggestions.get(&loose).is_none(),
+        "the earlier line does not take the entries the shared reference names"
+    );
+    println!(
+        "shared reference: BATCH-9 sums entry {} and entry {}, and Loose is left unmatched",
+        unmatched.group_suggestions[&batch_nine][0].entry_number,
+        unmatched.group_suggestions[&batch_nine][1].entry_number
+    );
+    for (name, id) in [
+        ("STALE", stale),
+        ("RENT", rent),
+        ("AMBIG", ambig),
+        ("OTHER", other),
+        ("CROWD", crowd),
+    ] {
         assert!(
             unmatched.suggestions.get(&id).is_none()
                 && unmatched.group_suggestions.get(&id).is_none(),
             "{name} is not an obvious match"
         );
     }
-    println!("two sums of 30, and a lone 9 outside the window, are not suggested");
+    println!(
+        "not suggested: stale parts outside the window, two rent entries of the same reference and amount, two sums of 30, a lone 9 outside the window, and thirteen entries inside the window"
+    );
     let standing = reconciliation
         .list_matches(db, manager, COMPANY, clearing.id, &PageOptions::default())
         .await?;

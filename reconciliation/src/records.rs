@@ -266,9 +266,10 @@ pub struct Unmatched {
     /// transaction currency (including mixed-currency entries), which cannot
     /// be matched and block reconciliation finalisation until reversed.
     pub currency_mismatches: Vec<CurrencyMismatchItem>,
-    /// A statement line's id to the one entry suggested for it. Same reference
-    /// and amount first, then the same amount within the match window.
-    /// Each entry is suggested once.
+    /// A statement line's id to the one entry suggested for it. The same
+    /// reference and amount inside the match window, when that entry is the
+    /// only one, then the same amount inside the window. Each entry is
+    /// suggested once.
     pub suggestions: BTreeMap<i64, LedgerItem>,
     /// A statement line's id to the entries that sum to it. A line is in
     /// `suggestions` or here, never both. Nothing is matched until

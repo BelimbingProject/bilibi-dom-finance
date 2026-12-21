@@ -13,8 +13,8 @@ const GROUP_LIMIT: usize = 12;
 const GROUP_PARTS: usize = 4;
 
 pub(crate) struct Suggested {
-    /// One entry for a line: the same reference and amount, or the same
-    /// amount inside the match window.
+    /// One entry for a line, inside the match window: the same reference and
+    /// amount, when that entry is the only one, or else the same amount.
     pub pairs: BTreeMap<i64, LedgerItem>,
     /// Several entries that sum to one line. A line is in at most one map.
     pub groups: BTreeMap<i64, Vec<LedgerItem>>,
@@ -26,20 +26,28 @@ pub(crate) fn suggest(
     window_days: i32,
 ) -> Suggested {
     let mut used = HashSet::new();
+    // More than one entry inside the window shares the reference and the
+    // amount. Neither entry is the obvious one, so the line stays unmatched.
+    let mut ambiguous = HashSet::new();
     let mut pairs = BTreeMap::new();
     for item in lines {
-        let Some(entry) = reference_pair(&item.line, entries, &used) else {
-            continue;
-        };
-        used.insert(entry.entry_id);
-        pairs.insert(item.line.id, entry.clone());
+        match reference_candidates(&item.line, entries, &used, window_days).as_slice() {
+            [entry] => {
+                used.insert(entry.entry_id);
+                pairs.insert(item.line.id, (*entry).clone());
+            }
+            [] => {}
+            _ => {
+                ambiguous.insert(item.line.id);
+            }
+        }
     }
     let mut by_amount: HashMap<Decimal, Vec<&LedgerItem>> = HashMap::new();
     for entry in entries {
         by_amount.entry(key(entry.amount)).or_default().push(entry);
     }
     for item in lines {
-        if pairs.contains_key(&item.line.id) {
+        if pairs.contains_key(&item.line.id) || ambiguous.contains(&item.line.id) {
             continue;
         }
         let Some(entry) = window_pair(&item.line, &by_amount, &used, window_days) else {
@@ -48,12 +56,29 @@ pub(crate) fn suggest(
         used.insert(entry.entry_id);
         pairs.insert(item.line.id, entry.clone());
     }
+    // Shared references first, for every line, before any other sum. An
+    // earlier line must not take the entries a later line names.
     let mut groups = BTreeMap::new();
     for item in lines {
-        if pairs.contains_key(&item.line.id) {
+        if pairs.contains_key(&item.line.id) || ambiguous.contains(&item.line.id) {
             continue;
         }
-        let Some(group) = group_for(&item.line, entries, &used) else {
+        let Some(group) = shared_reference(&item.line, entries, &used, window_days) else {
+            continue;
+        };
+        for entry in &group {
+            used.insert(entry.entry_id);
+        }
+        groups.insert(item.line.id, group);
+    }
+    for item in lines {
+        if pairs.contains_key(&item.line.id)
+            || groups.contains_key(&item.line.id)
+            || ambiguous.contains(&item.line.id)
+        {
+            continue;
+        }
+        let Some(group) = subset_group(&item.line, entries, &used, window_days) else {
             continue;
         };
         for entry in &group {
@@ -64,25 +89,20 @@ pub(crate) fn suggest(
     Suggested { pairs, groups }
 }
 
-/// The same reference and the same amount. The match window does not apply:
-/// the reference is what makes the pair obvious. Nearest date, then the
-/// lowest entry number.
-fn reference_pair<'a>(
+/// Entries inside the match window with the line's reference and amount.
+fn reference_candidates<'a>(
     line: &StatementLine,
     entries: &'a [LedgerItem],
     used: &HashSet<i64>,
-) -> Option<&'a LedgerItem> {
+    window_days: i32,
+) -> Vec<&'a LedgerItem> {
     let amount = key(line.amount);
     entries
         .iter()
         .filter(|entry| !used.contains(&entry.entry_id))
         .filter(|entry| key(entry.amount) == amount && same_reference(line, entry))
-        .min_by_key(|entry| {
-            (
-                days_apart(entry.entry_date, line.line_date).unwrap_or(i64::MAX),
-                entry.entry_number,
-            )
-        })
+        .filter(|entry| in_window(entry, line, window_days))
+        .collect()
 }
 
 /// The same amount inside the match window, preferring a shared reference,
@@ -111,59 +131,22 @@ fn window_pair<'a>(
         .map(|(_, _, _, entry)| entry)
 }
 
-fn group_for(
+/// Every unused entry with the line's reference inside the match window,
+/// when there are 2 to [`GROUP_LIMIT`] of them and they sum to the line.
+fn shared_reference(
     line: &StatementLine,
     entries: &[LedgerItem],
     used: &HashSet<i64>,
+    window_days: i32,
 ) -> Option<Vec<LedgerItem>> {
     let target = key(line.amount);
-    if target.is_zero() {
-        return None;
-    }
-    let open: Vec<&LedgerItem> = entries
-        .iter()
-        .filter(|entry| !used.contains(&entry.entry_id))
-        .collect();
-    if let Some(group) = shared_reference(line, &open, target) {
-        return Some(group);
-    }
-    // A single open entry already equals the line, so a sum is not the
-    // obvious match.
-    if open.iter().any(|entry| key(entry.amount) == target) {
-        return None;
-    }
-    let mut pool: Vec<&LedgerItem> = open
-        .into_iter()
-        .filter(|entry| {
-            let amount = key(entry.amount);
-            same_way(target, amount) && amount.abs() < target.abs()
-        })
-        .collect();
-    pool.sort_by_key(|entry| {
-        (
-            !same_reference(line, entry),
-            days_apart(entry.entry_date, line.line_date).unwrap_or(i64::MAX),
-            entry.entry_number,
-        )
-    });
-    pool.truncate(GROUP_LIMIT);
-    one_subset(&pool, target)
-}
-
-/// Every open entry with the line's reference, when there are at most
-/// [`GROUP_LIMIT`] and they sum to the line.
-fn shared_reference(
-    line: &StatementLine,
-    open: &[&LedgerItem],
-    target: Decimal,
-) -> Option<Vec<LedgerItem>> {
     let needle = normalize(line.reference.as_deref());
-    if needle.is_empty() {
+    if needle.is_empty() || target.is_zero() {
         return None;
     }
-    let same: Vec<&LedgerItem> = open
+    let same: Vec<&LedgerItem> = entries
         .iter()
-        .copied()
+        .filter(|entry| !used.contains(&entry.entry_id) && in_window(entry, line, window_days))
         .filter(|entry| {
             let amount = key(entry.amount);
             normalize(entry.reference.as_deref()) == needle
@@ -176,6 +159,42 @@ fn shared_reference(
     }
     let sum: Decimal = same.iter().map(|entry| key(entry.amount)).sum();
     (sum.normalize() == target).then(|| owned(&same))
+}
+
+/// The only set of 2, 3 or 4 entries inside the match window that sums to
+/// the line. More than [`GROUP_LIMIT`] entries in the window is no
+/// suggestion: dropping the rest would hide another sum.
+fn subset_group(
+    line: &StatementLine,
+    entries: &[LedgerItem],
+    used: &HashSet<i64>,
+    window_days: i32,
+) -> Option<Vec<LedgerItem>> {
+    let target = key(line.amount);
+    if target.is_zero() {
+        return None;
+    }
+    let open: Vec<&LedgerItem> = entries
+        .iter()
+        .filter(|entry| !used.contains(&entry.entry_id))
+        .collect();
+    // A single open entry already equals the line, so a sum is not the
+    // obvious match.
+    if open.iter().any(|entry| key(entry.amount) == target) {
+        return None;
+    }
+    let pool: Vec<&LedgerItem> = open
+        .into_iter()
+        .filter(|entry| in_window(entry, line, window_days))
+        .filter(|entry| {
+            let amount = key(entry.amount);
+            same_way(target, amount) && amount.abs() < target.abs()
+        })
+        .collect();
+    if pool.len() > GROUP_LIMIT {
+        return None;
+    }
+    one_subset(&pool, target)
 }
 
 /// The only set of 2, 3 or 4 entries that sums to `target`. Two sets of the
@@ -264,6 +283,10 @@ fn key(money: Money) -> Decimal {
 
 fn same_way(target: Decimal, amount: Decimal) -> bool {
     !amount.is_zero() && target.is_sign_positive() == amount.is_sign_positive()
+}
+
+fn in_window(entry: &LedgerItem, line: &StatementLine, window_days: i32) -> bool {
+    days_apart(entry.entry_date, line.line_date).is_some_and(|days| days <= i64::from(window_days))
 }
 
 fn same_reference(line: &StatementLine, entry: &LedgerItem) -> bool {

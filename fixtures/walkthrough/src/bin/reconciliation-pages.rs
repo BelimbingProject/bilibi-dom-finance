@@ -532,6 +532,8 @@ async fn main() -> Outcome<()> {
             &format!("id=\"line-{batch}-suggestion\""),
             &format!("id=\"line-{batch}-accept\""),
             ">Match</button>",
+            "whitespace-nowrap tabular-nums\">50.00 MYR",
+            "whitespace-nowrap tabular-nums\">25.00 MYR",
         ],
     )?;
     let html = event(
