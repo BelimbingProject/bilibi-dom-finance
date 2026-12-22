@@ -1,15 +1,16 @@
 //! A Commerce invoice request becomes a draft invoice, and Finance answers
-//! with `invoice_draft_created` v1. No Commerce crate, descriptor edge or SQL.
-//! The subscriber is not registered until Commerce declares
-//! `commerce/sales.invoice_requested` v1. Boot refuses a subscriber to an
-//! event a mounted publisher does not declare, and Commerce does not declare
-//! it until https://github.com/BelimbingProject/bilibi-dom-commerce/pull/28.
+//! with `invoice_draft_created` v1 (or `invoice_draft_failed` v1 on refusal).
+//! No Commerce crate, descriptor edge or SQL.
 use crate::{
     orders::PRINCIPAL, Document, ReceivableError as R, Receivables, Result, MANAGE_DOCUMENTS,
     MODULE,
 };
-use bilibi_database::{Db, Error, MutationTransaction};
-use bilibi_events::{EventType, NewEvent, EVENTS};
+use bilibi_authz::SystemScope;
+use bilibi_database::{Change, Db, Error, MutationTransaction};
+use bilibi_events::{
+    Event, EventType, Handoff, NewEvent, On, Subscribe, Subscriber, SubscriberFuture, EVENTS,
+    SUBSCRIBERS,
+};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_queue::{
     Ended, Ending, EndingBinding, EndingFuture, Execution, Handler, HandlerBinding, HandlerFuture,
@@ -18,9 +19,12 @@ use bilibi_queue::{
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use tokio_postgres::Transaction;
 
+pub(crate) const INVOICE_REQUESTED: &str = "commerce/sales.invoice_requested";
 pub(crate) const INVOICE_DRAFT_CREATED: &str = "finance/receivables.invoice_draft_created";
 pub(crate) const INVOICE_DRAFT_FAILED: &str = "finance/receivables.invoice_draft_failed";
+pub(crate) const SUBSCRIBER: &str = "finance/receivables.invoice_requests";
 /// Records a failed Commerce invoice job after the worker principal was refused.
 /// Standing, so a revocation of the worker cannot hide the failure.
 pub(crate) const FAILURE_PRINCIPAL: &str = "finance-receivables-invoice-failures";
@@ -45,11 +49,45 @@ inventory::submit! {
         &EventType { version: 1 }
     )
 }
-// TODO(domain events): register the subscriber to commerce/sales.invoice_requested
-// v1 once Commerce declares it (BelimbingProject/bilibi-dom-commerce#28). The
-// handoff uses WORKER and PRINCIPAL. A payload the worker will refuse is still
-// accepted, so a bad delivery does not retry forever; the worker cancels and
-// its ending records invoice_draft_failed.
+inventory::submit! {
+    Contribution::new(
+        SUBSCRIBERS,
+        SUBSCRIBER,
+        Provenance { module: MODULE, source: file!(), line: line!() },
+        &Subscriber {
+            events: &[On { event: INVOICE_REQUESTED, versions: &[1] }],
+            handler: &InvoiceRequests,
+        },
+    )
+}
+
+struct InvoiceRequests;
+
+impl Subscribe for InvoiceRequests {
+    fn handle<'a>(
+        &'a self,
+        _tx: &'a Transaction<'_>,
+        scope: &'a SystemScope,
+        event: &'a Event,
+    ) -> SubscriberFuture<'a> {
+        Box::pin(async move {
+            if event.version != 1 || event.tenant != scope.tenant() {
+                return Err(Error::Invalid);
+            }
+            Ok(Vec::new())
+        })
+    }
+
+    fn handoff(&self, event: &Event, _changes: &[Change]) -> Option<Handoff> {
+        invoice_args(event.payload.clone())
+            .ok()
+            .map(|args| Handoff {
+                worker: WORKER,
+                principal: PRINCIPAL,
+                args,
+            })
+    }
+}
 inventory::submit! {
     Contribution::new(
         WORKERS,
@@ -317,17 +355,10 @@ fn source_kind(kind: &str) -> Option<&'static str> {
 }
 
 fn invoice_args(args: Value) -> bilibi_database::Result<Value> {
-    let kind = args["kind"].as_str();
-    let lines = args["lines"].as_array();
-    if args["company_id"].as_i64().is_some_and(|n| n > 0)
+    if args.is_object()
+        && args["company_id"].as_i64().is_some_and(|n| n > 0)
         && args["id"].as_i64().is_some_and(|n| n > 0)
-        && matches!(kind, Some("quotation" | "order"))
-        && matches!(args["customer_kind"].as_str(), Some("company" | "person"))
-        && args["customer_id"].as_i64().is_some_and(|n| n > 0)
-        && args["currency_code"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
-        && lines.is_some_and(|rows| !rows.is_empty())
+        && matches!(args["kind"].as_str(), Some("quotation" | "order"))
     {
         Ok(args)
     } else {
