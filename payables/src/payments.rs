@@ -741,8 +741,17 @@ impl Payables {
         let offset = (page - 1) * q.page_size;
         let rows = c
             .query(
-                &format!("SELECT r.id {MATCHING} ORDER BY r.request_number DESC LIMIT $5 OFFSET $6"),
-                &[&s.tenant(), &company, &q.status, &search, &q.page_size, &offset],
+                &format!(
+                    "SELECT r.id {MATCHING} ORDER BY r.request_number DESC LIMIT $5 OFFSET $6"
+                ),
+                &[
+                    &s.tenant(),
+                    &company,
+                    &q.status,
+                    &search,
+                    &q.page_size,
+                    &offset,
+                ],
             )
             .await?;
         let mut requests = Vec::new();

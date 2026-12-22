@@ -16,12 +16,12 @@ use bilibi_finance_reports::Reports;
 use bilibi_finance_walkthrough_fixture::{
     attachments::configure_storage,
     install,
-    payment_selection::{verify_select_all_matching, SelectionContext},
     payment_batches::{
         post_supplier_bill, raw_refusal, sha256_hex, submit_and_approve_payment,
         verify_extension_archive_evidence_and_pages, Browser, Outcome, PipeSummaryFormat,
         TailContext, PIPE_FORMAT_TAG_SETTING,
     },
+    payment_selection::{verify_select_all_matching, SelectionContext},
     sign_in, COMPANY, PASSWORD,
 };
 use bilibi_module_registry::{Contribution, Provenance};

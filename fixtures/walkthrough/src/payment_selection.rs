@@ -118,7 +118,9 @@ pub async fn verify_select_all_matching(db: &mut Db, ctx: SelectionContext<'_>) 
         "1 of 3 selected · Total 515.00 MYR",
         1,
     );
-    println!("PASS: select all matching takes only the searched supplier, with its count and total");
+    println!(
+        "PASS: select all matching takes only the searched supplier, with its count and total"
+    );
 
     // More eligible payments than the newest 500 the batch dialog lists, and
     // more than one batch holds: none of the selection is dropped.
@@ -168,7 +170,11 @@ pub async fn verify_select_all_matching(db: &mut Db, ctx: SelectionContext<'_>) 
         send(json!({"type":"select_requests","op":op,"key":key.map(|id: i64| id.to_string())}))
             .await?;
         let dialog = send(json!({"type":"batch_selected"})).await?;
-        let shown = text(between(&dialog, "id=\"new-batch-selection-summary\"", "</span>"));
+        let shown = text(between(
+            &dialog,
+            "id=\"new-batch-selection-summary\"",
+            "</span>",
+        ));
         let alert = dialog.contains("A batch holds at most 500 payments.");
         let disabled = between(&dialog, "id=\"new-batch-submit\"", ">")
             .split_whitespace()
@@ -200,7 +206,11 @@ fn check(
         "id=\"payables-payments-selected-total\"",
         "</span>",
     ));
-    let shown = text(between(dialog, "id=\"new-batch-selection-summary\"", "</span>"));
+    let shown = text(between(
+        dialog,
+        "id=\"new-batch-selection-summary\"",
+        "</span>",
+    ));
     let ticked: Vec<String> = dialog
         .split("id=\"new-batch-candidate-")
         .skip(1)
@@ -226,10 +236,15 @@ fn between<'a>(html: &'a str, start: &str, end: &str) -> &'a str {
         return "";
     };
     let rest = &html[from..];
-    let until = rest[start.len()..].find(end).map_or(rest.len(), |i| i + start.len());
+    let until = rest[start.len()..]
+        .find(end)
+        .map_or(rest.len(), |i| i + start.len());
     &rest[..until]
 }
 
 fn text(fragment: &str) -> String {
-    fragment.split_once('>').map_or(fragment, |(_, t)| t).to_owned()
+    fragment
+        .split_once('>')
+        .map_or(fragment, |(_, t)| t)
+        .to_owned()
 }
