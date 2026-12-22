@@ -186,13 +186,16 @@ impl Index {
                     ),
             );
         }
-        html.push(&table(
-            "assets-ledger-check",
-            &self.check,
-            rows,
-            "Ledger check",
-            "check_grid",
-            "No differences found.",
+        html.push(&render(
+            flex_table(
+                "assets-ledger-check",
+                &self.check,
+                rows,
+                "Ledger check",
+                "check_grid",
+                "No differences found.",
+            )
+            .phone_columns(&["account", "ledger", "register", "difference"]),
         )?);
         Ok(html)
     }

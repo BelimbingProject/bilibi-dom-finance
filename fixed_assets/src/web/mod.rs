@@ -153,16 +153,6 @@ fn flex_table<'a>(
     t.empty = Some(TableEmpty::Content(Html::text(empty)));
     t
 }
-fn table(
-    id: &str,
-    columns: &ListColumns,
-    rows: Vec<FlexRow>,
-    caption: &str,
-    event: &'static str,
-    empty: &str,
-) -> Result<Html> {
-    render(flex_table(id, columns, rows, caption, event, empty))
-}
 fn timestamp(value: &str) -> Result<jiff::Timestamp> {
     if let Ok(ts) = value.parse::<jiff::Timestamp>() {
         return Ok(ts);

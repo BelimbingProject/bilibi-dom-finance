@@ -13,7 +13,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, ActionLink, Alert, BackLink, Badge, BadgeKind, BuiltinColumn, Card, Cell, Choice,
     ColumnsOutcome, EmptyState, Fact, Facts, FilterToolbar, FlexRow, FlexTable, Header, Html,
-    ListColumns, PageVariant, SectionHeading, StatusKind, TableEmpty, ToolbarControl,
+    ListColumns, PageVariant, RecordLink, SectionHeading, StatusKind, TableEmpty, ToolbarControl,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -103,10 +103,13 @@ impl InventoryPage {
                 FlexRow::new(b.id.to_string())
                     .slot(
                         "date",
-                        render(ActionLink {
+                        render(RecordLink {
+                            workspace: false,
+                            kind: crate::MODULE,
+                            record_id: &b.id.to_string(),
                             href: &batch_href,
+                            class: "font-medium whitespace-nowrap text-ink-strong hover:underline",
                             body: Html::text(&dates::display_text(&b.entry_date)),
-                            ..ActionLink::default()
                         })?,
                     )
                     .cell("period", Cell::text(month_label_from_ym(&b.period)))
@@ -131,7 +134,8 @@ impl InventoryPage {
             &self.batch_columns.id,
             self.batch_columns.flex_columns(),
             rows,
-        );
+        )
+        .phone_columns(&["date", "journal", "debit", "credit"]);
         table.caption = "Summarised inventory posting batches";
         table.framed = false;
         table.zoom = self.batch_columns.zoom;
@@ -429,7 +433,8 @@ impl BatchDetail {
             &self.line_columns.id,
             self.line_columns.flex_columns(),
             line_rows,
-        );
+        )
+        .phone_columns(&["account", "debit", "credit", "events"]);
         line_table.caption = "Summarised journal lines";
         line_table.framed = false;
         line_table.zoom = self.line_columns.zoom;
@@ -514,7 +519,8 @@ impl BatchDetail {
             &self.event_columns.id,
             self.event_columns.flex_columns(),
             ev_rows,
-        );
+        )
+        .phone_columns(&["item", "quantity", "amount", "key"]);
         ev_table.caption = "Source inventory events";
         ev_table.event = "event_grid";
         ev_table.framed = false;

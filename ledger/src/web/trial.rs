@@ -416,7 +416,8 @@ impl Trial {
         }
         rows.push(total);
         let columns = self.columns.as_ref().ok_or(Error::Internal)?;
-        let mut table = FlexTable::new("ledger-trial-table", columns.flex_columns(), rows);
+        let mut table = FlexTable::new("ledger-trial-table", columns.flex_columns(), rows)
+            .phone_columns(&["code", "name", "debit_balance", "credit_balance"]);
         table.caption = "Trial balance";
         table.framed = false;
         table.zoom = columns.zoom;

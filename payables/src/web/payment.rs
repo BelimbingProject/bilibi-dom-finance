@@ -434,22 +434,21 @@ impl Request {
             } else {
                 a.amount.display(pay_units)
             };
+            let bill_text = match bill {
+                Some(d) => format!(
+                    "{} {}",
+                    f::kind(&d.document_type),
+                    f::number(d.document_number)
+                ),
+                None => format!("Bill record {}", a.document_id),
+            };
             rows.push(
                 row.cell("number", Cell::text(a.line_number.to_string()))
                     .slot(
                         "bill",
                         render(BillLink {
                             id: a.document_id,
-                            text: bill.map_or_else(
-                                || format!("Bill record {}", a.document_id),
-                                |d| {
-                                    format!(
-                                        "{} {}",
-                                        f::kind(&d.document_type),
-                                        f::number(d.document_number)
-                                    )
-                                },
-                            ),
+                            text: bill_text,
                         })?,
                     )
                     .cell(
@@ -459,7 +458,8 @@ impl Request {
                     .cell("amount", Cell::text(paid_text)),
             );
         }
-        let mut table = FlexTable::new(&self.allocations.id, self.allocations.flex_columns(), rows);
+        let mut table = FlexTable::new(&self.allocations.id, self.allocations.flex_columns(), rows)
+            .phone_columns(&["bill", "amount", "party_number"]);
         table.event = "allocations_grid";
         table.caption = "Bills paid";
         table.framed = false;

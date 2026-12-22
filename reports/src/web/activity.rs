@@ -1,5 +1,5 @@
 //! Account entries drill-down view (`Bilimbi Reports.Web.AccountActivityLive`).
-use super::figures::{amount, render as fig_render, row, table, text, EntryLink};
+use super::figures::{amount, render as fig_render, row, table_keyed, text, EntryLink};
 use super::{Pages, PATH};
 use crate::AccountActivity;
 use askama::Template;
@@ -135,8 +135,9 @@ pub(super) fn activity(
         ("posted", "Posted"),
     ]
     .map(|(k, v)| (k.into(), v.into()));
-    let t = table(
+    let t = table_keyed(
         "activity-entries",
+        None,
         &labels,
         rows,
         "Entries",
@@ -146,6 +147,7 @@ pub(super) fn activity(
         )),
         columns,
         list,
+        &["entry", "date", "description", "debit", "credit"],
     )?;
     let mut parts = Vec::new();
     if let Some(name) = cross_company {

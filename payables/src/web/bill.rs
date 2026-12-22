@@ -657,6 +657,9 @@ fn columns(id: &str, cols: &[(&str, &str)], right: &[&str]) -> Result<ListColumn
 }
 fn table(columns: &ListColumns, event: &str, caption: &str, rows: Vec<FlexRow>) -> Result<Html> {
     let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
+    if columns.id == "payables-bill-lines-table" {
+        table = table.phone_columns(&["description", "account", "quantity", "amount"]);
+    }
     table.event = event;
     table.caption = caption;
     table.framed = false;

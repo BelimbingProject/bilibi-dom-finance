@@ -729,7 +729,7 @@ impl Document {
             actions: edit,
             ..SectionHeading::default()
         })?;
-        b.push(&f::table(
+        b.push(&f::table_phone(
             &self.lines_cols,
             "lines_grid",
             "Lines",
@@ -739,6 +739,7 @@ impl Document {
             } else {
                 "This document has no lines."
             },
+            &["description", "quantity", "unit_price", "amount"],
         )?);
         if !d.tax_lines.is_empty() {
             b.push(&render(SectionHeading {
@@ -746,13 +747,8 @@ impl Document {
                 class: "p-5 pb-0",
                 ..SectionHeading::default()
             })?);
-            b.push(&f::table(
-                &self.tax_cols,
-                "tax_grid",
-                "Tax summary",
-                tax_rows,
-                "",
-            )?);
+            let tax = f::table(&self.tax_cols, "tax_grid", "Tax summary", tax_rows, "")?;
+            b.push(&tax);
         }
         let mut totals_rows = vec![
             ("Subtotal", doc_figures.money(d.subtotal)),
