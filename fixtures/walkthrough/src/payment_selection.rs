@@ -1,7 +1,6 @@
 //! "Select all matching" on the Payments page ticks only what the search and
 //! filters match, for `payment-batches`.
 use crate::payment_batches::{post_supplier_bill, submit_and_approve_payment, Outcome};
-use crate::COMPANY;
 use bilibi_database::{Db, Error};
 use bilibi_finance_ledger::MinorUnits;
 use bilibi_finance_payables::Payables;
