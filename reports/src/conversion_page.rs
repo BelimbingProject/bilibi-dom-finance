@@ -303,14 +303,13 @@ impl State {
         let rows = selected
             .iter()
             .map(|r| {
-                FlexRow::new(r["account_id"].to_string())
-                    .cell(
+                Ok(FlexRow::new(r["account_id"].to_string())
+                    .slot(
                         "account",
-                        Cell::text(format!(
-                            "{} · {}",
-                            r["name"].as_str().unwrap_or(""),
-                            r["code"].as_str().unwrap_or("")
-                        )),
+                        render(crate::web::AccountName {
+                            name: r["name"].as_str().unwrap_or(""),
+                            code: r["code"].as_str().unwrap_or(""),
+                        })?,
                     )
                     .cell(
                         "source",
@@ -323,12 +322,11 @@ impl State {
                     .cell(
                         "movement",
                         Cell::text(self.scalar("movement", &r["movement"])),
-                    )
+                    ))
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         let cols = self.account_columns.flex_columns();
-        let mut table = FlexTable::new("conversion-accounts", cols, rows)
-            .phone_columns(&["account", "source", "target", "movement"]);
+        let mut table = FlexTable::new("conversion-accounts", cols, rows).phone_table();
         table.caption = "Source and target trial balance by account (debit less credit)";
         table.zoom = self.account_columns.zoom;
         table.suggestions = self.account_columns.flex_suggestions();

@@ -69,7 +69,7 @@ pub(super) fn render_lines_card(
     let mut rows = Vec::new();
     for line in lines {
         let account = match chart.iter().find(|a| a.id == line.account_id) {
-            Some(account) => super::account_name(account)?,
+            Some(account) => super::stacked_account(&account.name, &account.code)?,
             None => Html::text(&format!("Account #{}", line.account_id)),
         };
         let mut row = FlexRow::new(line.line_number.to_string())
@@ -117,65 +117,72 @@ pub(super) fn render_lines_card(
             let txn_debit = view::decimal(&line.transaction_debit);
             let txn_credit = view::decimal(&line.transaction_credit);
             let original = if !txn_debit.is_zero() {
-                format!(
+                figure(&format!(
                     "{code} {}",
                     crate::Money::display_decimal(txn_debit, txn_units)
-                )
+                ))?
             } else if !txn_credit.is_zero() {
-                format!(
+                figure(&format!(
                     "{code} {}",
                     crate::Money::display_decimal(txn_credit, txn_units)
-                )
+                ))?
             } else {
-                "—".to_owned()
+                Html::EMPTY
             };
             row = row
                 .cell("currency", Cell::text(code))
                 .slot("rate", figure(rate)?)
-                .slot("original", figure(&original)?);
+                .slot("original", original);
         }
+        let side = |text: &str| -> Result<Html> {
+            let shown = view::amount_or_dash(text, config.book_units);
+            if shown == "—" {
+                Ok(Html::EMPTY)
+            } else {
+                figure(&shown)
+            }
+        };
         row = row
-            .slot(
-                "debit",
-                figure(&view::amount_or_dash(&line.debit, config.book_units))?,
-            )
-            .slot(
-                "credit",
-                figure(&view::amount_or_dash(&line.credit, config.book_units))?,
-            );
+            .slot("debit", side(&line.debit)?)
+            .slot("credit", side(&line.credit)?);
         rows.push(row);
     }
 
-    let debit_total: Decimal = lines.iter().map(|l| view::decimal(&l.debit)).sum();
-    let credit_total: Decimal = lines.iter().map(|l| view::decimal(&l.credit)).sum();
-    let mut total_row = FlexRow::new("total")
-        .cell("account", Cell::text("Total"))
-        .slot(
-            "debit",
-            figure(&view::amount(&debit_total.to_string(), config.book_units))?,
-        )
-        .slot(
-            "credit",
-            figure(&view::amount(&credit_total.to_string(), config.book_units))?,
-        );
-    if has_foreign {
-        total_row = total_row
-            .cell("currency", Cell::text(config.book_currency))
-            .cell("rate", Cell::text(""))
-            .cell("original", Cell::text(""));
-    }
-    if has_dimensions {
-        total_row = total_row.cell("dimensions", Cell::text(""));
-    }
-    rows.push(total_row);
-
-    let mut table = FlexTable::new(config.table_id, columns.flex_columns(), rows).phone_columns(
+    if !lines.is_empty() {
+        let debit_total: Decimal = lines.iter().map(|l| view::decimal(&l.debit)).sum();
+        let credit_total: Decimal = lines.iter().map(|l| view::decimal(&l.credit)).sum();
+        let mut total_row = FlexRow::new("total")
+            .total()
+            .slot("line", Html::EMPTY)
+            .cell("account", Cell::text("Total"))
+            .slot("description", Html::EMPTY)
+            .slot(
+                "debit",
+                figure(&view::amount(&debit_total.to_string(), config.book_units))?,
+            )
+            .slot(
+                "credit",
+                figure(&view::amount(&credit_total.to_string(), config.book_units))?,
+            );
         if has_foreign {
-            &["account", "debit", "credit", "original"]
+            total_row = total_row
+                .cell("currency", Cell::text(config.book_currency))
+                .slot("rate", Html::EMPTY)
+                .slot("original", Html::EMPTY);
+        }
+        if has_dimensions {
+            total_row = total_row.slot("dimensions", Html::EMPTY);
+        }
+        rows.push(total_row);
+    }
+
+    let mut table = FlexTable::new(config.table_id, columns.flex_columns(), rows)
+        .phone_table()
+        .phone_columns(if has_foreign {
+            &["account", "original", "debit", "credit"]
         } else {
-            &["account", "debit", "credit", "description"]
-        },
-    );
+            &["account", "debit", "credit"]
+        });
     table.caption = config.caption;
     table.framed = false;
     table.zoom = columns.zoom;

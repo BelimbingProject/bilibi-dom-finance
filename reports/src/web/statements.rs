@@ -290,12 +290,13 @@ pub(super) fn render_cash_flow(
         &r.opening_cash,
         h,
     )?);
-    rows.push(total(
+    let closing = total(
         "cash-flow-closing-cash",
         "Closing cash and cash equivalents",
         &r.closing_cash,
         h,
-    )?);
+    )?;
+    rows.push(if has_diff { closing } else { closing.total() });
     if has_diff {
         rows.push(total(
             "cash-flow-unexplained-difference",
@@ -304,11 +305,10 @@ pub(super) fn render_cash_flow(
             h,
         )?);
         for diff in &r.unexplained_accounts {
-            let mut label = render(AccountName {
-                name: &diff.name,
+            let label = render(AccountName {
+                name: &format!("{} — {}", diff.name, diff.reason),
                 code: &diff.code,
             })?;
-            label.push(&Html::text(&format!(" — {}", diff.reason)));
             let mut drow = row(&format!(
                 "cash-flow-unexplained-account-{}",
                 diff.account_id
@@ -564,12 +564,15 @@ pub(super) fn render_changes_in_equity(
         &r.closing_unclosed_earnings,
         h,
     )?);
-    rows.push(total(
-        "changes-in-equity-closing-total",
-        "Total closing equity",
-        &r.closing_total_equity,
-        h,
-    )?);
+    rows.push(
+        total(
+            "changes-in-equity-closing-total",
+            "Total closing equity",
+            &r.closing_total_equity,
+            h,
+        )?
+        .total(),
+    );
 
     let empty = r.accounts.is_empty()
         && r.opening_total_equity.iter().all(|m| m.is_zero())

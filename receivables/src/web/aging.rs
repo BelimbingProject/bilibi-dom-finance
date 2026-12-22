@@ -224,10 +224,10 @@ impl Aging {
         }
     }
 
-    /// An amount in a bucket cell: a link to the invoices behind it, or "—".
+    /// An amount in a bucket cell: a link to the invoices behind it, or blank when zero.
     fn bucket_cell(&self, amount: Decimal, narrow: Option<(i64, usize)>) -> Result<Html> {
         if amount.is_zero() {
-            return f::tabular("—");
+            return Ok(Html::EMPTY);
         }
         let text = self.figures.decimal(amount);
         match narrow {
@@ -301,7 +301,7 @@ impl Aging {
             }
             row = row.slot(
                 "customer",
-                f::link(&format!("{CUSTOMERS}/{}", c.customer_id), &c.name)?,
+                f::clamped_link(&format!("{CUSTOMERS}/{}", c.customer_id), &c.name)?,
             );
             for (i, total) in c.bucket_totals.iter().enumerate().take(5) {
                 row = row.slot(
@@ -319,13 +319,13 @@ impl Aging {
                             Some("sent") => "Sent",
                             Some("failed") => "Could not send",
                             Some(_) => "Delivery unconfirmed",
-                            None => "—",
+                            None => "",
                         }),
                     ),
             );
         }
         if !r.customers.is_empty() {
-            let mut row = FlexRow::new("all");
+            let mut row = FlexRow::new("all").total();
             row.dom_id = Some("receivables-aging-total".into());
             row = row.slot("customer", f::strong("Total")?);
             for (i, total) in r.bucket_totals.iter().enumerate().take(5) {
@@ -340,7 +340,8 @@ impl Aging {
                             self.figures.decimal(r.total),
                             r.currency_code
                         ))?,
-                    ),
+                    )
+                    .slot("statement", Html::EMPTY),
             );
         }
         let has_foreign = r.customers.iter().any(|c| {
@@ -372,7 +373,7 @@ impl Aging {
                 })?;
                 let mut table =
                     FlexTable::new(&self.customers.id, self.customers.flex_columns(), rows)
-                        .phone_columns(&["customer", "total", "b0", "b1"]);
+                        .phone_table();
                 table.event = "customers_grid";
                 table.caption = "Receivables aging by customer";
                 table.framed = false;
@@ -427,11 +428,11 @@ impl Aging {
                     )
                     .slot(
                         "late",
-                        f::tabular(&if d.days_overdue > 0 {
-                            d.days_overdue.to_string()
+                        if d.days_overdue > 0 {
+                            f::tabular(&d.days_overdue.to_string())?
                         } else {
-                            "—".into()
-                        })?,
+                            Html::EMPTY
+                        },
                     )
                     .slot(
                         "outstanding",
@@ -485,7 +486,7 @@ impl Aging {
                     "Invoices still owed",
                     invoice_rows,
                     "Nobody owes anything on this date.",
-                    &["invoice", "customer", "outstanding", "due", "late"],
+                    &["invoice", "customer", "due", "late", "outstanding"],
                 )?);
                 b
             },
@@ -548,7 +549,7 @@ impl Aging {
                         "Unapplied customer credits",
                         credit_rows,
                         "",
-                        &["invoice", "customer", "outstanding", "issued"],
+                        &["invoice", "customer", "issued", "outstanding"],
                     )?);
                     b
                 },

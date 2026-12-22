@@ -23,6 +23,21 @@ struct Posted<'a> {
     compact: bool,
 }
 
+/// Entry description in the account activity table: plain on desktop (where
+/// Entry and Date sit in their own columns), and stacked above muted `#N · date`
+/// as a single 44 px link on phones.
+#[derive(Template)]
+#[template(
+    source = r#"{% if let Some(id) = link_id %}<a href="/finance/ledger/journals/entry-{{ id }}" class="text-ink hover:text-link hover:underline"><span class="line-clamp-2">{{ description }}</span><span class="sm:hidden block text-xs font-normal tabular-nums text-ink-muted">#{{ number }} · {{ date }}</span></a>{% else %}<span class="line-clamp-2">{{ description }}</span><span class="sm:hidden block text-xs font-normal tabular-nums text-ink-muted">#{{ number }} · {{ date }}</span>{% endif %}"#,
+    ext = "html"
+)]
+struct ActivityDesc<'a> {
+    link_id: Option<i64>,
+    number: i64,
+    date: &'a str,
+    description: &'a str,
+}
+
 pub(super) fn window(a: &AccountActivity) -> String {
     match (a.from, a.to) {
         (None, None) => "All entries".into(),
@@ -108,20 +123,38 @@ pub(super) fn activity(
                 number: e.entry_number,
             })?,
         };
+        let date_text = bilibi_finance_ledger::dates::display(e.entry_date);
+        let desc_cell = fig_render(ActivityDesc {
+            link_id: cross_company.is_none().then_some(e.id),
+            number: e.entry_number,
+            date: &date_text,
+            description: &desc,
+        })?;
         rows.push(
             row(&format!("activity-entry-{}", e.id))
                 .slot("entry", entry)
-                .slot(
-                    "date",
-                    Html::text(&bilibi_finance_ledger::dates::display(e.entry_date)),
-                )
-                .slot("description", Html::text(&desc))
+                .slot("date", Html::text(&date_text))
+                .slot("description", desc_cell)
                 .slot(
                     "reference",
                     Html::text(e.reference.as_deref().unwrap_or("")),
                 )
-                .slot("debit", text("", &amount(own.debit, units), false)?)
-                .slot("credit", text("", &amount(own.credit, units), false)?)
+                .slot(
+                    "debit",
+                    if own.debit.is_zero() {
+                        Html::EMPTY
+                    } else {
+                        text("", &amount(own.debit, units), false)?
+                    },
+                )
+                .slot(
+                    "credit",
+                    if own.credit.is_zero() {
+                        Html::EMPTY
+                    } else {
+                        text("", &amount(own.credit, units), false)?
+                    },
+                )
                 .slot("posted", posted),
         );
     }
@@ -147,7 +180,7 @@ pub(super) fn activity(
         )),
         columns,
         list,
-        &["entry", "date", "description", "debit", "credit"],
+        &["description", "debit", "credit"],
     )?;
     let mut parts = Vec::new();
     if let Some(name) = cross_company {

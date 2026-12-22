@@ -196,6 +196,21 @@ pub(super) fn link(href: &str, text: &str) -> Result<Html> {
     render(Link { href, text })
 }
 
+#[derive(askama::Template)]
+#[template(
+    source = r#"<a href="{{ href }}" class="text-action hover:underline"><span class="line-clamp-2">{{ text }}</span></a>"#,
+    ext = "html"
+)]
+struct ClampedLink<'a> {
+    href: &'a str,
+    text: &'a str,
+}
+
+/// A navigation link in a frozen phone-table column, clamped to two lines.
+pub(super) fn clamped_link(href: &str, text: &str) -> Result<Html> {
+    render(ClampedLink { href, text })
+}
+
 /// What a refused write said, by field path (`lines.0.quantity`, `base`).
 pub(super) use bilibi_finance_ledger::PartyErrors as Errors;
 
@@ -298,7 +313,7 @@ pub(super) fn table(
     rows: Vec<FlexRow>,
     empty: &str,
 ) -> Result<Html> {
-    table_render(columns, event, caption, rows, empty, false, &[])
+    table_render(columns, event, caption, rows, empty, false, &[], false)
 }
 
 /// The same table with explicit phone card columns.
@@ -310,7 +325,19 @@ pub(super) fn table_phone(
     empty: &str,
     phone: &[&str],
 ) -> Result<Html> {
-    table_render(columns, event, caption, rows, empty, false, phone)
+    table_render(columns, event, caption, rows, empty, false, phone, false)
+}
+
+/// A figure-comparison table that stays a compact table on phones.
+pub(super) fn phone_table(
+    columns: &ListColumns,
+    event: &str,
+    caption: &str,
+    rows: Vec<FlexRow>,
+    empty: &str,
+    phone: &[&str],
+) -> Result<Html> {
+    table_render(columns, event, caption, rows, empty, false, phone, true)
 }
 
 /// The same table; `framed` draws its own border where no `p-0` card does.
@@ -322,9 +349,10 @@ pub(super) fn table_in(
     empty: &str,
     framed: bool,
 ) -> Result<Html> {
-    table_render(columns, event, caption, rows, empty, framed, &[])
+    table_render(columns, event, caption, rows, empty, framed, &[], false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn table_render(
     columns: &ListColumns,
     event: &str,
@@ -333,8 +361,12 @@ fn table_render(
     empty: &str,
     framed: bool,
     phone: &[&str],
+    phone_table: bool,
 ) -> Result<Html> {
     let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
+    if phone_table {
+        table = table.phone_table();
+    }
     if !phone.is_empty() {
         table = table.phone_columns(phone);
     }

@@ -184,10 +184,10 @@ impl Aged {
         }
     }
 
-    /// An amount in a bucket cell: a link to the bills behind it, or "—".
+    /// An amount in a bucket cell: a link to the bills behind it, or blank when zero.
     fn bucket_cell(&self, amount: &Money, href: Option<String>) -> Result<Html> {
         if amount.amount().is_zero() {
-            return Ok(Html::text("—"));
+            return Ok(Html::EMPTY);
         }
         let text = amount.display(self.units);
         match href {
@@ -222,7 +222,7 @@ impl Aged {
                     Cell::text(if d.days_overdue > 0 {
                         d.days_overdue.to_string()
                     } else {
-                        "—".into()
+                        String::new()
                     }),
                 )
                 .cell(
@@ -259,9 +259,15 @@ impl Aged {
         caption: &'static str,
         rows: Vec<FlexRow>,
         phone: &[&str],
+        phone_table: bool,
     ) -> Result<Html> {
-        let mut table =
-            FlexTable::new(&columns.id, columns.flex_columns(), rows).phone_columns(phone);
+        let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
+        if phone_table {
+            table = table.phone_table();
+        }
+        if !phone.is_empty() {
+            table = table.phone_columns(phone);
+        }
         table.event = event;
         table.caption = caption;
         table.framed = false;
@@ -313,7 +319,13 @@ impl Aged {
             credit_total += p.credit_total.amount();
             let mut row = FlexRow::new(p.party_key.clone());
             row.dom_id = Some(format!("payables-aged-party-{}", p.party_key));
-            row = row.cell("party", Cell::text(&p.party_name));
+            row = row.slot(
+                "party",
+                render(StackedParty {
+                    name: &p.party_name,
+                    code: &p.party_code,
+                })?,
+            );
             for (i, amount) in p.buckets.iter().enumerate() {
                 row = row.slot(
                     &format!("b{i}"),
@@ -326,7 +338,7 @@ impl Aged {
             );
         }
         if !aged.parties.is_empty() {
-            let mut row = FlexRow::new("all");
+            let mut row = FlexRow::new("all").total();
             row.dom_id = Some("payables-aged-total".into());
             row = row.slot(
                 "party",
@@ -341,7 +353,7 @@ impl Aged {
                 row.cell(
                     "credit",
                     Cell::text(if credit_total.is_zero() {
-                        "—".to_owned()
+                        String::new()
                     } else {
                         bilibi_finance_ledger::Money::display_decimal(credit_total, self.units)
                     }),
@@ -364,7 +376,8 @@ impl Aged {
                 "parties_grid",
                 "Owed by supplier",
                 rows,
-                &["party", "total", "b0", "b1"],
+                &[],
+                true,
             )?,
         })?);
 
@@ -408,7 +421,8 @@ impl Aged {
                 "bills_grid",
                 "Bills still owed",
                 self.bill_rows(documents, "payables-aged-bill")?,
-                &["bill", "party", "outstanding", "due", "late"],
+                &["bill", "party", "due", "late", "outstanding"],
+                false,
             )?,
         })?);
         if !aged.exceptions.is_empty() {
@@ -422,7 +436,8 @@ impl Aged {
                     "credits_grid",
                     "Credit balances",
                     self.bill_rows(aged.exceptions.iter().collect(), "payables-aged-credit")?,
-                    &["bill", "party", "outstanding", "due", "late"],
+                    &["bill", "party", "due", "late", "outstanding"],
+                    false,
                 )?,
             })?);
         }
@@ -438,7 +453,8 @@ impl Aged {
                     "opening_credits_grid",
                     "Unapplied supplier credits",
                     self.bill_rows(opening, "payables-aged-opening-credit")?,
-                    &["bill", "party", "outstanding", "due", "late"],
+                    &["bill", "party", "due", "late", "outstanding"],
+                    false,
                 )?,
             })?);
         }
@@ -473,6 +489,16 @@ struct Section<'a> {
     description: &'a str,
     actions: Html,
     body: Html,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<span class="line-clamp-2">{{ name }}</span>{% if !code.is_empty() %}<span class="block text-xs font-normal tabular-nums text-ink-muted">{{ code }}</span>{% endif %}"#,
+    ext = "html"
+)]
+struct StackedParty<'a> {
+    name: &'a str,
+    code: &'a str,
 }
 
 #[derive(Template)]

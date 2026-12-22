@@ -15,7 +15,7 @@ mod statements;
 pub(crate) use self::activity::clear_flash;
 pub(super) use self::activity::{company, render};
 use self::activity::{period, period_event, PageView};
-pub(crate) use self::figures::narrowing_text;
+pub(crate) use self::figures::{narrowing_text, AccountName};
 use crate::{ActivityQuery, Reports, ReportsError};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};

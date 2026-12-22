@@ -120,6 +120,7 @@ fn cols(id: &str, labels: &[(&str, &str)]) -> Result<ListColumns> {
                     "ledger",
                     "register",
                     "difference",
+                    "other",
                     "life",
                     "rate",
                 ]
