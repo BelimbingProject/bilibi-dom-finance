@@ -548,7 +548,7 @@ impl Payments {
             self.request_columns.flex_columns(),
             rows,
         )
-        .phone_columns(&["party", "amount", "status"]);
+        .phone_columns(&["party", "number", "amount", "status"]);
         table.event = "payments_grid";
         table.caption = "Payments";
         table.framed = false;

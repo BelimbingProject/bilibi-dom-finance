@@ -379,7 +379,7 @@ impl Customers {
             self.columns.flex_columns(),
             flex_rows,
         )
-        .phone_columns(&["name", "owed", "overdue"])
+        .phone_columns(&["name", "code", "owed", "overdue"])
         .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
         .pagination(Pagination {
             filters_event: "filter",

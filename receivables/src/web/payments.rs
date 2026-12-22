@@ -667,7 +667,7 @@ impl Payments {
             self.columns.flex_columns(),
             rows,
         )
-        .phone_columns(&["customer", "amount", "status"])
+        .phone_columns(&["customer", "number", "amount", "status"])
         .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
         .pagination(Pagination {
             filters_event: "filter",

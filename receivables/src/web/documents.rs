@@ -536,7 +536,7 @@ impl Documents {
             columns.retain(|column| column.id != "einvoice" && column.spec != "einvoice");
         }
         let mut table = FlexTable::new("receivables-invoices-table", columns, rows)
-            .phone_columns(&["customer", "outstanding", "status"])
+            .phone_columns(&["customer", "number", "outstanding", "status"])
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
             .pagination(Pagination {
                 filters_event: "filter",

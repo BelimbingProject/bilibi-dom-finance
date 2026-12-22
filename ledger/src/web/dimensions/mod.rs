@@ -46,7 +46,7 @@ static SPEC: LazyLock<Arc<ListSpec>> = LazyLock::new(|| {
 
 #[derive(askama::Template)]
 #[template(
-    source = r#"<div class="flex flex-wrap items-center gap-2"><a href="{{ href }}" class="font-medium text-link hover:underline">{{ name }}</a></div>"#,
+    source = r#"<div class="flex flex-wrap items-center gap-2"><a href="{{ href }}" data-record-link class="font-medium text-link hover:underline">{{ name }}</a></div>"#,
     ext = "html"
 )]
 struct DimensionLink<'a> {
@@ -432,7 +432,8 @@ impl Dimensions {
             }
             self.columns.load(&keys, |k| k.0.clone());
             let mut table =
-                FlexTable::new("ledger-dimensions-table", self.columns.flex_columns(), rows);
+                FlexTable::new("ledger-dimensions-table", self.columns.flex_columns(), rows)
+                    .phone_columns(&["name", "code", "values", "active"]);
             table.caption = "Analytical dimensions";
             table.framed = false;
             table.zoom = self.columns.zoom;

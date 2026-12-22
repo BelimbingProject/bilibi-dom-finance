@@ -402,7 +402,7 @@ impl DepositsTab {
             self.columns.flex_columns(),
             rows,
         )
-        .phone_columns(&["customer", "remaining", "status"])
+        .phone_columns(&["customer", "number", "remaining", "status"])
         .sorted(list.sort_by.as_deref(), list.sort_dir)
         .pagination(Pagination {
             filters_event: "filter",

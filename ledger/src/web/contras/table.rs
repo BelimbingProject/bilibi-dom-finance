@@ -97,7 +97,7 @@ impl Contras {
 
 #[derive(Template)]
 #[template(
-    source = r#"<a href="{{ href }}" class="text-link hover:underline">{{ label }}</a>"#,
+    source = r#"<a href="{{ href }}" data-record-link class="text-link hover:underline">{{ label }}</a>"#,
     ext = "html"
 )]
 struct ContraLink<'a> {

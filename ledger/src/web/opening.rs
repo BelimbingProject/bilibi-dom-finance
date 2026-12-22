@@ -121,7 +121,7 @@ impl Opening {
                 vec![
                     BuiltinColumn::new("step", "Step"),
                     BuiltinColumn::new("status", "Status"),
-                    BuiltinColumn::new("detail", "What it needs"),
+                    BuiltinColumn::new("detail", "Details"),
                 ],
             )?,
             reviewed: columns(
@@ -148,7 +148,7 @@ impl Opening {
                     BuiltinColumn::new("batches", "Batches").right(),
                     BuiltinColumn::new("rows", "Rows").right(),
                     BuiltinColumn::new("status", "Status"),
-                    BuiltinColumn::new("detail", "What it needs"),
+                    BuiltinColumn::new("detail", "Details"),
                     BuiltinColumn::new("actions", ""),
                 ],
             )?,

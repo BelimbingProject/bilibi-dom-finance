@@ -7,7 +7,10 @@ use crate::{
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
-use bilibi_ui::{params, Badge, BadgeKind, Card, Cell, FlexRow, Html, ListColumns, SectionHeading};
+use bilibi_ui::{
+    params, Badge, BadgeKind, Card, FlexRow, FlexTable, Html, ListColumns, RecordLink,
+    SectionHeading, TableEmpty,
+};
 use serde_json::{json, Value};
 
 pub(super) struct ReadinessPanel {
@@ -24,7 +27,7 @@ impl ReadinessPanel {
                 &[
                     ("step", "Step"),
                     ("status", "Status"),
-                    ("detail", "What is needed"),
+                    ("detail", "Details"),
                 ],
                 &[],
             )?,
@@ -75,12 +78,31 @@ impl ReadinessPanel {
                 ReadinessStatus::Optional => (BadgeKind::Neutral, "Optional"),
             };
             let mut row = FlexRow::new(item.key.clone())
-                .slot("step", f::link(&item.href, &item.title)?)
+                .slot(
+                    "step",
+                    render(RecordLink {
+                        workspace: false,
+                        kind: "",
+                        record_id: "",
+                        href: &item.href,
+                        class: "font-medium text-action hover:underline",
+                        body: Html::text(&item.title),
+                    })?,
+                )
                 .slot("status", render(Badge::status(kind, label))?)
-                .cell("detail", Cell::text(&item.detail));
+                .slot("detail", Html::text(&item.detail));
             row.dom_id = Some(format!("receivables-readiness-{}", item.key));
             rows.push(row);
         }
+        let mut table = FlexTable::new(&self.columns.id, self.columns.flex_columns(), rows)
+            .phone_columns(&["step", "status", "detail"]);
+        table.event = "readiness_grid";
+        table.caption = "First-invoice setup checklist";
+        table.framed = false;
+        self.columns.apply_to(&mut table);
+        table.empty = Some(TableEmpty::Content(Html::text(
+            "All setup steps are complete.",
+        )));
         let mut body = render(SectionHeading {
             id: "receivables-readiness-heading",
             title: "Before your first invoice",
@@ -92,13 +114,7 @@ impl ReadinessPanel {
             role: "region",
             labelledby: "receivables-readiness-heading",
             inner_class: "p-0",
-            body: f::table(
-                &self.columns,
-                "readiness_grid",
-                "First-invoice setup checklist",
-                rows,
-                "All setup steps are complete.",
-            )?,
+            body: render(table)?,
             ..Card::default()
         })?);
         Ok(body)

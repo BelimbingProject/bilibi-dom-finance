@@ -43,7 +43,7 @@ fn render(template: impl Template) -> Result<Html> {
 /// read it.
 #[derive(Template)]
 #[template(
-    source = r#"{% if linked %}<a id="setup-{{ id }}-link" href="{{ path }}" class="text-link underline">{{ name }}</a>{% else %}<span>{{ name }}</span>{% endif %}"#,
+    source = r#"{% if linked %}<a id="setup-{{ id }}-link" href="{{ path }}" data-record-link class="text-link underline">{{ name }}</a>{% else %}<span>{{ name }}</span>{% endif %}"#,
     ext = "html"
 )]
 struct AreaName<'a> {
@@ -170,11 +170,11 @@ impl Setup {
             rows.push(row);
         }
         let table_id = format!("{group}-table");
-        let mut table = FlexTable::new(&table_id, columns.flex_columns(), rows);
+        let mut table = FlexTable::new(&table_id, columns.flex_columns(), rows)
+            .phone_columns(&["area", "status", "detail"]);
         table.caption = "Setup";
         table.framed = false;
-        table.zoom = columns.zoom;
-        table.suggestions = columns.flex_suggestions();
+        columns.apply_to(&mut table);
         table.empty = Some(TableEmpty::Content(Html::text("Nothing to show.")));
         let heading_id = format!("{group}-heading");
         let mut card = render(SectionHeading {

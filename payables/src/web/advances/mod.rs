@@ -406,7 +406,7 @@ impl AdvancesTab {
 
         let mut table =
             FlexTable::new("payables-advances-table", self.columns.flex_columns(), rows)
-                .phone_columns(&["party", "remaining", "status"]);
+                .phone_columns(&["party", "number", "remaining", "status"]);
         table.event = "advances_grid";
         table.caption = "Supplier advances";
         table.actions = can_post;

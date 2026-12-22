@@ -476,14 +476,13 @@ impl Opening {
             }
             rows.push(
                 FlexRow::new(source.source_reference.clone())
-                    .cell("source", Cell::text(&source.source_reference))
                     .slot("source", Html::text(&source.source_reference))
                     .cell("batches", Cell::text(&batches))
                     .cell("rows", Cell::text(source.rows.to_string()))
                     .slot("status", render(Badge::status(kind, status))?)
-                    .cell(
+                    .slot(
                         "detail",
-                        Cell::text(format!(
+                        Html::text(&format!(
                             "{detail} Conversion date {}.",
                             super::date(display, &source.conversion_date)
                         )),
@@ -497,10 +496,11 @@ impl Opening {
             "opening-staged-sources",
             self.staged_columns.flex_columns(),
             rows,
-        );
+        )
+        .phone_columns(&["source", "status", "detail", "batches", "rows", "actions"]);
         table.caption = "Staged trial balances";
         table.class = "mt-4";
-        table.zoom = self.staged_columns.zoom;
+        self.staged_columns.apply_to(&mut table);
         render(table)
     }
 
