@@ -4,7 +4,7 @@
 use crate::{
     agent_operations::authorize_on,
     join,
-    settings::{account, optional},
+    settings::{account, bank_account_number, optional},
     store::{self, Table},
     Error, MutationTransaction, OperationClient, Payables, Result, MANAGE_SETTINGS, VIEW,
 };
@@ -164,7 +164,7 @@ impl Payables {
         )?;
         let normalized = PaymentBankAccountInput {
             ledger_account_id: input.ledger_account_id,
-            bank_account_number: optional(&input.bank_account_number, "bank_account_number", 64)?,
+            bank_account_number: bank_account_number(&input.bank_account_number)?,
             bank_code: optional(&input.bank_code, "bank_code", 32)?,
             payer_id: optional(&input.payer_id, "payer_id", 64)?,
         };

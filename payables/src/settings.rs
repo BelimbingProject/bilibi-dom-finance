@@ -67,6 +67,21 @@ pub(crate) fn optional(
 ) -> Result<Option<String>> {
     string(value.as_deref().unwrap_or_default(), field, max, false)
 }
+/// A bank account number as typed. Agents read it masked, so a masked value
+/// sent back is refused instead of replacing the real number.
+pub(crate) fn bank_account_number(value: &Option<String>) -> Result<Option<String>> {
+    const FIELD: &str = "bank_account_number";
+    if value
+        .as_deref()
+        .is_some_and(bilibi_finance_ledger::bank_numbers::is_masked)
+    {
+        return Err(invalid(
+            FIELD,
+            "is a masked number; type the full number, or leave it out to keep the current one",
+        ));
+    }
+    optional(value, FIELD, 64)
+}
 fn tolerance(t: &Option<Tolerance>, field: &'static str) -> Result<()> {
     if let Some(t) = t {
         let units =

@@ -586,6 +586,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .get(0);
     assert_eq!(stored.as_deref(), Some("4444"));
+    bilibi_finance_walkthrough_fixture::bank_numbers::verify(
+        db,
+        services,
+        &manager,
+        id,
+        bank,
+        (account("1100")?, account("4000")?),
+    )
+    .await?;
     let c = db.get().await?;
     assert!(c.execute("UPDATE finance_payables_vendors SET record_id='1' WHERE tenant_id=1 AND company_id=1 AND id=$1",&[&id]).await.is_err());
     for dataset in ["vendor"] {

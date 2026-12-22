@@ -298,6 +298,8 @@ The existing Print action and invoice email both call the private Artifacts rend
 
 The company-scoped invoice logo comes from the shared Media image editor. Company contact information, payment instructions, bank details and footer can still appear as letterhead and text. An invoice effective by the company’s current date can show a separately dated live balance with receipt and deposit allocations, credits, adjustments and the balance due. When its linked e-invoice is valid and readable, the fiscal owner supplies the validation URL for the offline print QR.
 
+`finance.receivables.setup.get` shows an AI agent, a queued job or a tenant script the account numbers in `invoice_layout.bank_details` by their last four digits (`Account •••• 9900`); a person in the browser and the printed invoice keep them in full. A masked text sent back through `setup.configure` is refused; leave `bank_details` out to keep it.
+
 For the disposable PDF proof, run the `party-code` walkthrough with `INVOICE_LAYOUT_PROOF_DIR` naming a private output directory. It prints default and configured invoices, a multi-page taxable and exempt invoice and a credit note, and proves draft, missing-document, cross-tenant and invalid-layout refusals. Inspect the resulting PDFs with `pdfinfo` and `pdftotext`, and open the document page through the Platform launcher for browser proof.
 
 ## Sales orders and deliveries

@@ -87,6 +87,18 @@ impl Receivables {
                 .as_object()
                 .ok_or_else(|| invalid("invoice_layout", "is invalid"))?
             {
+                // Agents read these numbers masked; saving one back would
+                // print it on the next invoice.
+                if key == "bank_details"
+                    && value
+                        .as_str()
+                        .is_some_and(bilibi_finance_ledger::bank_numbers::is_masked)
+                {
+                    return Err(invalid(
+                        "invoice_layout.bank_details",
+                        "contains a masked number; type the full number, or leave the field out to keep the current text",
+                    ));
+                }
                 layout_value[key] = value.clone();
             }
         }

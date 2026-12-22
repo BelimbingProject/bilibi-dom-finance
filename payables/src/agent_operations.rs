@@ -5,7 +5,7 @@ use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationFuture,
     PrepareFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
-use bilibi_finance_ledger::MinorUnits;
+use bilibi_finance_ledger::{bank_numbers, MinorUnits};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::OnceLock};
@@ -1049,6 +1049,7 @@ impl WriteHandler for Write {
                 false,
             )
             .await?;
+            bank_numbers::mask_for(s, &mut review);
             Ok(review.into())
         })
     }
@@ -1261,6 +1262,7 @@ impl WriteHandler for Write {
             if !attached_records.is_empty() {
                 answer["attachments"] = json!(attached_records);
             }
+            bank_numbers::mask(&mut answer);
             Ok(answer.into())
         })
     }
@@ -1397,7 +1399,9 @@ impl ReadHandler for Read {
                     }
                 };Ok(result)
             }.await;
-            Ok(result.map_err(|e| error(e, "lines"))?.into())
+            let mut answer = result.map_err(|e| error(e, "lines"))?;
+            bank_numbers::mask_for(s, &mut answer);
+            Ok(answer.into())
         })
     }
 }
@@ -1616,12 +1620,12 @@ fn list_schema(kind: &str) -> Value {
 inventory::submit! {Contribution::new(DEFINITIONS,"finance/payables.operations",Provenance {module:MODULE,source:file!(),line:line!()},&Definitions {
     operations:&[
         Operation {key:"finance.payables.aging.get",title:"Read payables aging",summary:"Read supplier residuals at a date and posting pin. Bills age from their due dates; unapplied credits age from their source dates. Opening records are excluded before conversion.",keywords:&["conversion"],capability:VIEW,input:aging,output,handler:Handler::Read(&Read::Aging),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.payables.vendor.get",title:"Read a vendor",summary:"Read Finance settings and the linked Core company.",keywords:&[],capability:VIEW,input:||schema(&["vendor_id"],json!({"vendor_id":identifier()})),output,handler:Handler::Read(&Read::Vendor),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.payables.vendor.list",title:"List vendors",summary:"Read the current company's vendors by ID.",keywords:&[],capability:VIEW,input:||list_schema("vendor"),output,handler:Handler::Read(&Read::Vendors),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.vendor.get",title:"Read a vendor",summary:"Read Finance settings and the linked Core company. The bank account number shows its last four characters only.",keywords:&[],capability:VIEW,input:||schema(&["vendor_id"],json!({"vendor_id":identifier()})),output,handler:Handler::Read(&Read::Vendor),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.vendor.list",title:"List vendors",summary:"Read the current company's vendors by ID. Bank account numbers show their last four characters only.",keywords:&[],capability:VIEW,input:||list_schema("vendor"),output,handler:Handler::Read(&Read::Vendors),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.vendor.create",title:"Add a vendor",summary:"Link a Core company through Base Records; retain Finance settings only.",keywords:&[],capability:MANAGE_SETTINGS,input:||vendor_schema(false),output,handler:Handler::SafeWrite(&Write::VendorCreate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.vendor.update",title:"Change vendor settings",summary:"Change terms, availability and account or tax defaults; code and company are permanent.",keywords:&[],capability:MANAGE_SETTINGS,input:||vendor_schema(true),output,handler:Handler::SafeWrite(&Write::VendorUpdate),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.settings.get",title:"Read payables settings",summary:"Read the control account and matching tolerances; null before configuration.",keywords:&[],capability:VIEW,input:||schema(&[],json!({})),output,handler:Handler::Read(&Read::Settings),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.payables.bank_account.list",title:"List paying bank account details",summary:"Read paying-company bank account numbers, bank/SWIFT codes and bank-assigned payer IDs by ledger account.",keywords:&["payment","batch","bank","payer"],capability:VIEW,input:||schema(&[],json!({})),output,handler:Handler::Read(&Read::BankAccounts),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.bank_account.list",title:"List paying bank account details",summary:"Read paying-company bank account numbers (last four characters only), bank/SWIFT codes and bank-assigned payer IDs by ledger account.",keywords:&["payment","batch","bank","payer"],capability:VIEW,input:||schema(&[],json!({})),output,handler:Handler::Read(&Read::BankAccounts),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.bank_account.put",title:"Set paying bank account details",summary:"Store or clear the bank account number, bank/SWIFT code and bank-assigned payer ID for an asset or liability ledger account.",keywords:&["payment","batch","bank","payer"],capability:MANAGE_SETTINGS,input:bank_account_schema,output,handler:Handler::SafeWrite(&Write::BankAccountPut),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.tax_code.list",title:"List payables tax codes",summary:"Read configured tax codes by ID with a bounded cursor.",keywords:&[],capability:VIEW,input:||list_schema("tax"),output,handler:Handler::Read(&Read::Taxes),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.document.get",title:"Read a payable document",summary:"Read a bill or debit note with immutable snapshots and either current or pinned outstanding and activity.",keywords:&[],capability:VIEW,input:dated_document,output,handler:Handler::Read(&Read::Document),channels:Channels::Every,step_up:&[]},

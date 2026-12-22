@@ -70,6 +70,7 @@ mod agent_operation_schemas;
 mod agent_operations;
 pub use dimensions::with_dimensions as dimension_input_schema;
 mod bank_links;
+pub mod bank_numbers;
 mod bookkeeping;
 mod books;
 mod chart_defaults;

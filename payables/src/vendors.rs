@@ -226,8 +226,7 @@ impl Payables {
                 ));
             }
         }
-        let bank_account_number =
-            crate::settings::optional(&input.bank_account_number, "bank_account_number", 64)?;
+        let bank_account_number = crate::settings::bank_account_number(&input.bank_account_number)?;
         let bank_code = crate::settings::optional(&input.bank_code, "bank_code", 32)?;
         let payee_id = crate::settings::optional(&input.payee_id, "payee_id", 64)?;
         let national_id = crate::settings::optional(&input.national_id, "national_id", 64)?;
@@ -269,7 +268,7 @@ impl Payables {
     ) -> Result<()> {
         join(tx, s, company, MANAGE_SETTINGS).await?;
         let bank_account_number =
-            crate::settings::optional(&details.bank_account_number, "bank_account_number", 64)?;
+            crate::settings::bank_account_number(&details.bank_account_number)?;
         let bank_code = crate::settings::optional(&details.bank_code, "bank_code", 32)?;
         let tenant = s.tenant();
         let before = tx

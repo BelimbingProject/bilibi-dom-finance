@@ -49,6 +49,8 @@ Vendor settings require `finance.payables.settings.manage`; reads require `finan
 
 Extensions that load supplier bank details from a source system can write them inside the transaction their own operation already owns with `Payables::update_vendor_bank_details(tx, scope, company_id, vendor_id, &VendorBankDetails { bank_account_number, bank_code })`; a `None` field clears it. It needs `finance.payables.settings.manage`, never opens or commits a transaction, and is the same write `vendor.update` uses for those two fields, so validation, the permission check and the audit row are shared. The captured vendor record redacts `bank_account_number` through `base/audit.redactions`, and the function returns nothing, so a number cannot come back in an operation's output; no code logs it.
 
+A person reads bank account numbers in full in the browser. An AI agent, a queued job or a tenant script reads the last four characters (`•••• 4567`) from `vendor.get`, `vendor.list`, `bank_account.list` and every review, and the answer to a saved write is masked for everyone. A masked value sent back is refused; leave `bank_account_number` out to keep the stored one. The rule lives in `bilibi_finance_ledger::bank_numbers`; the `vendors` walkthrough proves it.
+
 Run the linked-vendor proof on a disposable database with `cargo run -p bilibi-finance-walkthrough-fixture --bin vendors`. Set `VENDORS_UI=1`, `APP_ORIGIN` and `BIND_ADDR` to keep the same composed app running for browser proof. After the proof has populated the disposable database, `cargo run -p bilibi-finance-walkthrough-fixture --bin vendors -- serve` serves it again without rerunning the scenarios.
 
 ## Facade

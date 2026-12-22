@@ -8,6 +8,7 @@ use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationClient,
     OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
+use bilibi_finance_ledger::bank_numbers;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use schemas::{
     aging, codes, configure, customer, customer_create, customer_update, customers, dated_document,
@@ -440,7 +441,7 @@ impl WriteHandler for Write {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let (review, _) = self
+            let (mut review, _) = self
                 .review(client, scope, input)
                 .await
                 .map_err(|e| self.error(e))?;
@@ -450,6 +451,7 @@ impl WriteHandler for Write {
                 false,
             )
             .await?;
+            bank_numbers::mask_for(scope, &mut review);
             Ok(review.into())
         })
     }
@@ -548,7 +550,9 @@ impl WriteHandler for Write {
             .await;
             let record = record.map_err(|e| self.error(e))?;
             let path = self.page(&record);
-            Ok(json!({"record":record,"path":path}).into())
+            let mut answer = json!({"record":record,"path":path});
+            bank_numbers::mask(&mut answer);
+            Ok(answer.into())
         })
     }
 }
@@ -695,7 +699,9 @@ impl ReadHandler for Read {
                     }
                 })
             }.await;
-            Ok(result.map_err(|e| failure(e, "lines"))?.into())
+            let mut answer = result.map_err(|e| failure(e, "lines"))?;
+            bank_numbers::mask_for(scope, &mut answer);
+            Ok(answer.into())
         })
     }
 }
@@ -709,7 +715,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/receivables.operatio
         Operation {key:"finance.receivables.write_off.reverse",title:"Reverse a bad-debt journal",summary:"Restore the invoice balance with an owned mirror journal before recording any recovery receipt. Also requires a different reviewer.",keywords:&[],capability:APPROVE_WRITE_OFFS,input:write_off_reverse,output,handler:Handler::SafeWrite(&Write::BadDebt("reverse")),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.book_figures.get",title:"Read how amounts are written",summary:"Read the company's currency code and decimal places so amounts display correctly. Needs only receivables view, not ledger view; nothing else of the book is returned.",keywords:&[],capability:VIEW,input:target,output,handler:Handler::Read(&Read::BookFigures),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.invoicing.readiness",title:"Check first-invoice setup readiness",summary:"Check every prerequisite required to draft and issue an invoice for the company in one read: company book, chart of accounts, open accounting period, default receivables accounts, invoice numbering series, active customer, and optional tax codes, each with its in-app link and MCP operation key.",keywords:&["readiness","checklist","setup","first invoice","prerequisites","onboarding"],capability:VIEW,input:invoicing_readiness,output:invoicing_readiness_output,handler:Handler::Read(&Read::InvoicingReadiness),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.receivables.setup.get",title:"Read receivables setup",summary:"Read default accounts and the invoice layout; setup is null until configured.",keywords:&[],capability:VIEW,input:target,output,handler:Handler::Read(&Read::Setup),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.receivables.setup.get",title:"Read receivables setup",summary:"Read default accounts and the invoice layout; setup is null until configured. Bank account numbers in the layout's bank details show their last four digits only.",keywords:&[],capability:VIEW,input:target,output,handler:Handler::Read(&Read::Setup),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.setup.changes",title:"Read setup history",summary:"Read account-default changes in ascending identifier order.",keywords:&[],capability:VIEW,input:history,output,handler:Handler::Read(&Read::History),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.series.list",title:"List numbering series",summary:"Read active and inactive series in code order with a bounded cursor.",keywords:&[],capability:VIEW,input:codes,output,handler:Handler::Read(&Read::Codes(SERIES)),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.tax_code.list",title:"List tax codes",summary:"Read code, frozen rate, posting account and active flag in code order.",keywords:&[],capability:VIEW,input:codes,output,handler:Handler::Read(&Read::Codes(TAX)),channels:Channels::Every,step_up:&[]},
