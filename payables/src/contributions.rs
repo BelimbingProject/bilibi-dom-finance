@@ -1,6 +1,6 @@
 //! Bilimbi.Finance.Payables.Contributions (routes and menu live in `web`).
 use crate::MODULE;
-use bilibi_audit::{Redaction, SensitiveFields, REDACTIONS, SENSITIVE_FIELDS};
+use bilibi_audit::{SensitiveFields, SENSITIVE_FIELDS};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{Contribution, Provenance};
 pub const VIEW: &str = "finance.payables.view";
@@ -28,12 +28,9 @@ inventory::submit! { Contribution::new(VOCABULARY,MODULE,Provenance {module:MODU
         RoleDefinition { code: "appointed_auditor", name: "Appointed auditor", description: "Read-only access to one company's ledger, reports and source evidence for a named audit engagement.", grant_all: false, capabilities: &[VIEW] }],system_principals:&[],
 }) }
 
-// A supplier's bank account number is sensitive: every captured vendor record
-// hides it, whoever made the change. The write itself is
-// `Payables::update_vendor_bank_details`.
-inventory::submit! { Contribution::new(REDACTIONS, "finance/payables.vendor-bank", Provenance { module: MODULE, source: file!(), line: line!() }, &Redaction { kind: "finance.payables.vendor", fields: &["bank_account_number"] }) }
-
-// Keep the supplier bank number's existing capture redaction as well.
+// History stores a supplier's bank account number, old and new, so a change
+// can be traced. Audit screens still mask it for every reader. Who may see
+// it in clear is unchanged.
 inventory::submit! {
     Contribution::new(
         SENSITIVE_FIELDS,

@@ -7,8 +7,10 @@ use bilibi_finance_payables::{
     PayablesError, Settings, SettingsInput, VendorBankDetails, VendorInput,
 };
 use bilibi_finance_walkthrough_fixture::{install, sign_in, vendors::vendor};
-use bilibi_ui::page::PageService;
+use bilibi_tenancy::Scope;
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use jiff::civil::date;
+use std::collections::HashMap;
 
 // Linked into this binary only: a binary that verifies the composition refuses
 // an Extensions descriptor of no mounted module crate.
@@ -459,9 +461,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert!(records.iter().all(|r| r["vendor_id"].as_i64() == Some(id)));
     }
     // An extension writes a supplier's bank details inside its own audited
-    // transaction: the captured record is attributed to the person and the
-    // bank number is redacted, while the stored row keeps the real value.
+    // transaction. History keeps the previous number and the new one, attributed
+    // to the person. A viewer with no right to see the number in clear still
+    // gets it masked. The supplier row keeps the real value. Nothing below
+    // prints a number.
     let bank_number = "1234567890123";
+    let changed_number = "9876543210987";
     let mut tx = ledger
         .write(
             db.get_mut().await?,
@@ -483,20 +488,109 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     tx.commit().await?;
+    let mut tx = ledger
+        .write(
+            db.get_mut().await?,
+            &manager,
+            1,
+            &[bilibi_finance_payables::MANAGE_SETTINGS],
+            "finance.payables.vendor.update",
+        )
+        .await?;
+    p.update_vendor_bank_details(
+        &mut tx,
+        &manager,
+        1,
+        id,
+        &VendorBankDetails {
+            bank_account_number: Some(changed_number.into()),
+            bank_code: Some("MBBEMYKL".into()),
+        },
+    )
+    .await?;
+    tx.commit().await?;
     let audited = db
         .get()
         .await?
         .query_one(
-            "SELECT actor_type, actor_id, new_values->>'bank_account_number' FROM base_audit_mutations WHERE auditable_type='finance.payables.vendor' AND auditable_id=$1::text AND new_values->>'bank_code'='MBBEMYKL' ORDER BY id DESC LIMIT 1",
+            "SELECT actor_type, actor_id, old_values->>'bank_account_number', new_values->>'bank_account_number' FROM base_audit_mutations WHERE auditable_type='finance.payables.vendor' AND auditable_id=$1::text AND new_values->>'bank_code'='MBBEMYKL' AND old_values->>'bank_account_number' IS NOT NULL ORDER BY id DESC LIMIT 1",
             &[&id.to_string()],
         )
         .await?;
     assert_eq!(audited.get::<_, String>(0), "user");
     assert_eq!(audited.get::<_, i64>(1), 1);
-    assert_eq!(
-        audited.get::<_, Option<String>>(2).as_deref(),
-        Some("[redacted]"),
-        "the bank account number must not reach the audit"
+    let kept_old: Option<String> = audited.get(2);
+    let kept_new: Option<String> = audited.get(3);
+    assert!(
+        kept_old.as_deref() == Some(bank_number)
+            && kept_new.as_deref() == Some(changed_number)
+            && kept_old.as_deref() != Some(bilibi_audit::REDACTED)
+            && kept_new.as_deref() != Some(bilibi_audit::REDACTED),
+        "history dropped a supplier bank number"
+    );
+    {
+        let client = db.get().await?;
+        let trail = bilibi_audit::subject_history(
+            &*client,
+            &viewer,
+            &["finance.payables.vendor".to_string()],
+            &id.to_string(),
+            20,
+        )
+        .await?;
+        let change = trail
+            .iter()
+            .find(|entry| {
+                entry
+                    .masked
+                    .iter()
+                    .any(|field| field == "bank_account_number")
+            })
+            .ok_or("the bank-number change is missing from history")?;
+        let masked = |value: &serde_json::Value| value.as_str() == Some(bilibi_audit::MASKED);
+        let shown = format!("{change:?}");
+        assert!(
+            masked(&change.old_values["bank_account_number"])
+                && masked(&change.new_values["bank_account_number"])
+                && !shown.contains(bank_number)
+                && !shown.contains(changed_number),
+            "a viewer without the right saw a supplier bank number in history"
+        );
+    }
+    let path = HashMap::from([
+        ("panel".to_string(), "vendor-bank-history".to_string()),
+        ("kinds".to_string(), "finance.payables.vendor".to_string()),
+        ("id".to_string(), id.to_string()),
+    ]);
+    let history = services.get::<PageService<Scope, Error>>("base/audit_views.history")?;
+    let mut state = history
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "record",
+            scope: Some(&viewer),
+            path: &path,
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or("supplier history did not open")?;
+    let html = state
+        .update(LiveRequest {
+            db,
+            scope: &viewer,
+            credential: "",
+            input: LiveInput::Event(&serde_json::json!({"type": "toggle"})),
+        })
+        .await?
+        .html;
+    assert!(
+        html.contains(bilibi_audit::MASKED)
+            && html.contains("Sensitive")
+            && !html.contains(bank_number)
+            && !html.contains(changed_number),
+        "history showed a supplier bank number to a viewer without the right"
     );
     let stored: Option<String> = db
         .get()
@@ -507,7 +601,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?
         .get(0);
-    assert_eq!(stored.as_deref(), Some(bank_number));
+    assert_eq!(stored.as_deref(), Some(changed_number));
     // The caller owns commit: an uncommitted write leaves nothing behind.
     let mut tx = ledger
         .write(
@@ -539,7 +633,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?
         .get(0);
-    assert_eq!(stored.as_deref(), Some(bank_number));
+    assert_eq!(stored.as_deref(), Some(changed_number));
     // A refusal names the field and never echoes the number.
     let too_long = "7".repeat(65);
     let mut tx = ledger
@@ -603,7 +697,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &[&v.party.id],
         )
         .await?;
-    println!("Vendors: Core links and statuses; defaults; frozen facts; duplicate protection; payment approval, reversal and debit notes under the vendor's own key; evidence and SQL guards proved.");
+    println!("Vendors: Core links and statuses; defaults; frozen facts; duplicate protection; payment approval, reversal and debit notes under the vendor's own key; supplier bank history keeps the previous number and a viewer still sees it masked; evidence and SQL guards proved.");
     if std::env::var("VENDORS_UI").as_deref() == Ok("1") {
         println!("Vendor browser fixture at {origin}");
         axum::serve(
