@@ -9,6 +9,7 @@ pub(crate) const KEY: &str = "finance.einvoice.fiscal_document";
 const SAMPLE_MONEY: PrintValue<'static> = PrintValue::Money {
     amount: Decimal::ONE,
     currency: "MYR",
+    places: 2,
 };
 
 macro_rules! text {

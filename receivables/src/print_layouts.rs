@@ -54,6 +54,7 @@ const fn money(
         PrintValue::Money {
             amount,
             currency: CURRENCY,
+            places: 2,
         },
     )
 }
@@ -111,6 +112,7 @@ const SAMPLE_LINE: PrintFacts<'static> = &[
         PrintValue::Money {
             amount: PRICE,
             currency: CURRENCY,
+            places: 2,
         },
     ),
     (
@@ -118,6 +120,7 @@ const SAMPLE_LINE: PrintFacts<'static> = &[
         PrintValue::Money {
             amount: PRICE,
             currency: CURRENCY,
+            places: 2,
         },
     ),
     ("tax_code", PrintValue::Text("SV")),
@@ -127,6 +130,7 @@ const SAMPLE_LINE: PrintFacts<'static> = &[
         PrintValue::Money {
             amount: Decimal::from_parts(870, 0, 0, false, 2),
             currency: CURRENCY,
+            places: 2,
         },
     ),
 ];

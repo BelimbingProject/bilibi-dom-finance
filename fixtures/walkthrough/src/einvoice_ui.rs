@@ -218,13 +218,11 @@ fn check_long_pdf(bytes: &[u8], malay: bool, expected: (f64, f64)) -> Outcome<()
         "{text}"
     );
     assert!(!words.contains("99 Jalan Baru"), "{text}");
-    for (label, amount) in [(tax_label, 408.0), (total_label, 7208.0)] {
+    for (label, amount) in [(tax_label, "MYR 408.00"), (total_label, "MYR 7,208.00")] {
         assert_eq!(
-            printed_field(&text, label)
-                .strip_prefix("MYR ")
-                .and_then(|value| value.parse::<f64>().ok()),
-            Some(amount),
-            "85 lines at MYR 80 plus 6% tax should print {label} as MYR {amount}"
+            printed_field(&text, label),
+            amount,
+            "85 lines at MYR 80 plus 6% tax should print {label} as {amount}"
         );
     }
     let info = pdf_command(

@@ -130,7 +130,13 @@ pub(super) fn render(
         .into_iter()
         .flatten(),
     );
-    let money = |amount: Decimal| PrintValue::Money { amount, currency };
+    let places = u32::try_from(document.currency_minor_units)
+        .map_err(|_| ReceivableError::Pdf("currency_units"))?;
+    let money = |amount: Decimal| PrintValue::Money {
+        amount,
+        currency,
+        places,
+    };
     let rates: Vec<String> = document
         .lines
         .iter()

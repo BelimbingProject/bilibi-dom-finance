@@ -22,6 +22,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_database::migrate(db, &modules).await?;
     let origin = std::env::var("APP_ORIGIN").unwrap_or("http://localhost:4320".into());
     let app = bilibi_web::App::new(&pool, &origin)?;
+    // The currency list, which says how many decimals a printed amount has.
+    bilibi_database::seeds::run(db, &modules, app.services.catalog()?, &app.services).await?;
     bilibi_finance_walkthrough_fixture::without_step_up(&app.services)?;
     bilibi_finance_walkthrough_fixture::install(db, &app.services).await?;
     // Retain the real Queue executor for interactive submit/poll actions.

@@ -118,7 +118,7 @@ inventory::submit! {
         dependencies: &[
             "base/agent_api", "base/artifacts", "base/audit", "base/authz", "base/branding", "base/database", "base/integration",
             "base/datetime", "base/locale", "base/menu", "base/ui",
-            "base/party_ids", "base/principal_directory", "base/queue", "base/settings", "base/templates", "base/tenancy", "core/address", "core/company", "core/party",
+            "base/party_ids", "base/principal_directory", "base/queue", "base/settings", "base/templates", "base/tenancy", "core/address", "core/company", "core/currency", "core/party",
             "finance/ledger",
         ],
         migrations: &[
@@ -138,6 +138,7 @@ inventory::submit! {
                 branding: services.get(bilibi_branding::SERVICE)?,
                 templates: services.get(bilibi_templates::SERVICE)?,
                 parties: services.get("base/tenancy.parties")?,
+                currencies: services.get(bilibi_currency::SERVICE)?,
                 });
                 agent_operations::bind(owner.clone())?;
                 settlement_notes::bind(owner.clone())?;
@@ -420,6 +421,7 @@ pub struct Einvoice {
     branding: Arc<Branding>,
     templates: Arc<Templates>,
     parties: Arc<bilibi_tenancy::PartyProofs>,
+    currencies: Arc<bilibi_currency::Currencies>,
 }
 
 impl Einvoice {
