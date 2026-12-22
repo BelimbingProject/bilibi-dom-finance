@@ -403,7 +403,7 @@ impl BatchPage {
             );
         }
         let mut table = FlexTable::new(&self.items.id, self.items.flex_columns(), rows)
-            .phone_columns(&["party", "amount", "status"]);
+            .phone_columns(&["party", "payment", "amount", "status"]);
         table.event = "items_grid";
         table.caption = "Supplier payments in batch";
         table.framed = false;
@@ -670,7 +670,7 @@ struct DownloadLink {
 
 #[derive(Template)]
 #[template(
-    source = r#"<a href="/finance/payables/payments/{{ request_id }}" class="font-medium whitespace-nowrap text-action hover:underline">{{ text }}</a>"#,
+    source = r#"<a href="/finance/payables/payments/{{ request_id }}" data-record-link class="font-medium whitespace-nowrap text-action hover:underline">{{ text }}</a>"#,
     ext = "html"
 )]
 struct PaymentLink {

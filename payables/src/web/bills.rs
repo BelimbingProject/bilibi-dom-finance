@@ -436,7 +436,7 @@ impl Bills {
             pager.filters_event = "filter";
             let mut table =
                 FlexTable::new("payables-bills-table", self.columns.flex_columns(), rows)
-                    .phone_columns(&["party", "outstanding", "status"])
+                    .phone_columns(&["party", "party_document_number", "outstanding", "status"])
                     .sorted(self.list.sort_by.as_deref(), self.list.sort_dir)
                     .pagination(pager);
             table.actions = self.can_approve || self.can_match || self.can_pay;

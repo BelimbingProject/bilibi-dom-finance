@@ -5,7 +5,7 @@ use super::{Opening, Progress, Stage};
 use crate::web::render;
 use askama::Template;
 use bilibi_database::Result;
-use bilibi_ui::{Badge, BadgeKind, Card, Cell, FlexRow, FlexTable, Html, SectionHeading};
+use bilibi_ui::{Badge, BadgeKind, Card, FlexRow, FlexTable, Html, SectionHeading};
 
 /// A later step: an owner's opening register.
 struct Later {
@@ -66,7 +66,6 @@ impl Opening {
                     })?,
                 )
                 .slot("status", render(Badge::status(kind, status))?)
-                .cell("detail", Cell::text(&detail))
                 .slot("detail", Html::text(&detail)),
         );
         let posted = stage == Stage::Posted;
@@ -112,16 +111,16 @@ impl Opening {
                 FlexRow::new(later.id)
                     .slot("step", step)
                     .slot("status", render(Badge::status(kind, status))?)
-                    .cell("detail", Cell::text(&detail))
                     .slot("detail", Html::text(&detail)),
             );
         }
         let keys: Vec<String> = rows.iter().map(|r| r.key.clone()).collect();
         self.steps.load(&keys, Clone::clone);
-        let mut table = FlexTable::new("opening-steps", self.steps.flex_columns(), rows);
+        let mut table = FlexTable::new("opening-steps", self.steps.flex_columns(), rows)
+            .phone_columns(&["step", "status", "detail"]);
         table.caption = "Steps";
         table.framed = false;
-        table.zoom = self.steps.zoom;
+        self.steps.apply_to(&mut table);
         let mut card = render(SectionHeading {
             id: "opening-steps-heading",
             title: "Steps",
@@ -145,7 +144,7 @@ impl Opening {
 /// A step's name, linked to where it is done.
 #[derive(Template)]
 #[template(
-    source = r#"<a id="opening-step-{{ id }}" href="{{ href }}" class="text-link hover:underline">{{ name }}</a>"#,
+    source = r#"<a id="opening-step-{{ id }}" href="{{ href }}" data-record-link class="text-link hover:underline">{{ name }}</a>"#,
     ext = "html"
 )]
 struct StepName<'a> {
