@@ -48,9 +48,8 @@ inventory::submit! {
     )
 }
 
-// The print snapshot holds the seller's tax numbers in the same object as the
-// letterhead bank text, so the whole object stays masked. Tax numbers stay
-// masked. A bank account number on its own field is not in this list.
+// The print snapshot and the invoice layout are not sensitive fields: their
+// letterhead bank text shows in History, with the seller's tax numbers.
 inventory::submit! {
     Contribution::new(
         SENSITIVE_FIELDS,
@@ -58,21 +57,7 @@ inventory::submit! {
         Provenance { module: MODULE, source: file!(), line: line!() },
         &SensitiveFields {
             kind: "finance.receivables.document",
-            fields: &["party_tax_identifier", "party_registration_identifier", "print_facts"],
-        },
-    )
-}
-
-// The invoice layout holds a tax number in the same object as the letterhead
-// bank text, so the whole object stays masked. Tax numbers stay masked.
-inventory::submit! {
-    Contribution::new(
-        SENSITIVE_FIELDS,
-        "finance/receivables.setup",
-        Provenance { module: MODULE, source: file!(), line: line!() },
-        &SensitiveFields {
-            kind: "finance.receivables.setup",
-            fields: &["invoice_layout"],
+            fields: &["party_tax_identifier", "party_registration_identifier"],
         },
     )
 }
