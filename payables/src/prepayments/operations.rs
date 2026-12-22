@@ -12,7 +12,7 @@ use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Handler, Operation, OperationFuture, ReadHandler,
     WriteHandler, DEFINITIONS,
 };
-use bilibi_finance_ledger::{MinorUnits, Money};
+use bilibi_finance_ledger::{bank_numbers, MinorUnits, Money};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -445,7 +445,7 @@ impl WriteHandler for WritePrepayment {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let review = self
+            let mut review = self
                 .review(client, scope, input)
                 .await
                 .map_err(|e| self.failure(e))?;
@@ -455,6 +455,7 @@ impl WriteHandler for WritePrepayment {
                 false,
             )
             .await?;
+            bank_numbers::mask_for(scope, &mut review);
             Ok(review.into())
         })
     }

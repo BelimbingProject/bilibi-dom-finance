@@ -14,6 +14,7 @@ use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Handler, Operation, OperationFuture, PrepareFuture,
     ReadHandler, WriteHandler, DEFINITIONS,
 };
+use bilibi_finance_ledger::bank_numbers;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_tenancy::Scope;
 use data_encoding::BASE64;
@@ -485,8 +486,13 @@ impl WriteHandler for ExportWrite {
                 .preview_payment_batch_export_on(c, s, company, batch_id)
                 .await
                 .map_err(failure)?;
-            let review = json!(preview);
+            let mut review = json!(preview);
             fence(c, &json!({ "op": "batch.export", "review": review }), false).await?;
+            if !bank_numbers::is_person(s) {
+                if let Some(fields) = review.as_object_mut() {
+                    fields.remove("preview_lines");
+                }
+            }
             Ok(json!({ "changes": review }).into())
         })
     }

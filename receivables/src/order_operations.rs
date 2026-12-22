@@ -8,6 +8,7 @@ use bilibi_agent_api::{
     ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
+use bilibi_finance_ledger::bank_numbers;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -228,6 +229,7 @@ impl WriteHandler for OrderInvoice {
                 false,
             )
             .await?;
+            bank_numbers::mask_for(scope, &mut review);
             Ok(review.into())
         })
     }
@@ -306,6 +308,7 @@ impl WriteHandler for DeliveryInvoice {
                 false,
             )
             .await?;
+            bank_numbers::mask_for(scope, &mut review);
             Ok(review.into())
         })
     }
@@ -426,7 +429,7 @@ impl WriteHandler for ReturnCredit {
         input: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let review = owner()?
+            let mut review = owner()?
                 .return_review(
                     client,
                     scope,
@@ -442,6 +445,7 @@ impl WriteHandler for ReturnCredit {
                 false,
             )
             .await?;
+            bank_numbers::mask_for(scope, &mut review);
             Ok(review.into())
         })
     }

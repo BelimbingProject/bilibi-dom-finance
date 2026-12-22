@@ -20,6 +20,7 @@ use bilibi_base::{
 };
 use bilibi_database::Db;
 use bilibi_finance_receivables::{DocumentQuery, Receivables};
+use bilibi_finance_walkthrough_fixture::bank_numbers;
 use bilibi_finance_walkthrough_fixture::{install, sign_in, without_step_up, COMPANY};
 use bilibi_module_registry::Services;
 use bilibi_queue::{Config as QueueConfig, Executor};
@@ -261,6 +262,7 @@ async fn main() -> Outcome<()> {
         &json!({
             "receivable_account_id": account("1100"),
             "income_account_id": account("4000"),
+            "invoice_layout": {"bank_details": bank_numbers::INVOICE_TEXT},
         }),
     )
     .await?;
@@ -571,6 +573,16 @@ async fn main() -> Outcome<()> {
         key: "finance.receivables.sales_order.invoice".into(),
         input: json!({"company_id": COMPANY, "sales_order_id": sales_order_row_id}),
     }];
+    let bank_readers = bank_numbers::readers(db, &manager).await?;
+    bank_numbers::setup_review(
+        db,
+        services,
+        &manager,
+        &order_ops[0].key,
+        &order_ops[0].input,
+        &bank_readers,
+    )
+    .await?;
     let preview = plans.preview(db, &mgr_auth, &order_ops).await?;
     assert_eq!(preview["valid"], true, "preview must be valid: {preview}");
     assert_eq!(
@@ -819,6 +831,15 @@ async fn main() -> Outcome<()> {
         key: "finance.receivables.sales_delivery.invoice".into(),
         input: json!({"company_id": COMPANY, "delivery_id": 5002}),
     }];
+    bank_numbers::setup_review(
+        db,
+        services,
+        &manager,
+        &del_ops[0].key,
+        &del_ops[0].input,
+        &bank_readers,
+    )
+    .await?;
     let del_preview = plans.preview(db, &mgr_auth, &del_ops).await?;
     assert_eq!(
         del_preview["valid"], true,

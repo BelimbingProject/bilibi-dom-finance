@@ -20,12 +20,17 @@ const FREE_TEXT_DIGITS: usize = 6;
 /// Masks every bank account number in `value` unless `scope` is a person's
 /// own browser session.
 pub fn mask_for(scope: &Scope, value: &mut Value) {
-    let person = scope.channel() == Channel::Web
-        && scope.agent().is_none()
-        && scope.actor().principal().is_none();
-    if !person {
+    if !is_person(scope) {
         mask(value);
     }
+}
+
+/// Whether `scope` is a person's own browser session, which alone reads bank
+/// account numbers in full.
+pub fn is_person(scope: &Scope) -> bool {
+    scope.channel() == Channel::Web
+        && scope.agent().is_none()
+        && scope.actor().principal().is_none()
 }
 
 /// Masks every bank account number in `value`, at any depth: a
@@ -55,7 +60,8 @@ pub fn is_masked(value: &str) -> bool {
 }
 
 /// Keeps the words of a free text and masks its long numbers, with or without
-/// spaces, dots or dashes between the digits.
+/// spaces, tabs, dots, dashes, slashes or underscores between the digits. A
+/// line break ends a number.
 fn mask_text(text: &str) -> String {
     let characters: Vec<char> = text.chars().collect();
     let mut shown = String::with_capacity(text.len());
@@ -72,7 +78,7 @@ fn mask_text(text: &str) -> String {
             if character.is_numeric() {
                 digits.push(*character);
                 end = index + 1;
-            } else if !matches!(character, ' ' | '\u{a0}' | '.' | '-') {
+            } else if !separates_digits(*character) {
                 break;
             }
         }
@@ -84,4 +90,13 @@ fn mask_text(text: &str) -> String {
         at = end;
     }
     shown
+}
+
+fn separates_digits(character: char) -> bool {
+    match character {
+        '\n' | '\u{b}' | '\u{c}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => false,
+        '.' | '-' | '/' | '_' => true,
+        '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' => true,
+        other => other.is_whitespace(),
+    }
 }

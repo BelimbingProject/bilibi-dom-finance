@@ -1,5 +1,6 @@
 //! Bank account numbers: a person reads them in full in the browser; an AI
-//! agent, a queued job and every saved write answer show the last four only.
+//! agent, a queued job and every saved write answer show the last four only,
+//! and a payment file's lines are left out of an export review for them.
 use bilibi_agent_api::page::{PageContracts, SERVICE as PAGE_CONTRACTS};
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_database::Db;
@@ -12,9 +13,16 @@ type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 const SUPPLIER: &str = "8001234567";
 const PAYING: &str = "9900112233";
-const INVOICE: &str = "5566-7788 9900";
-const INVOICE_TEXT: &str = "Example Bank, branch 12\nAccount 5566-7788 9900";
-const INVOICE_MASKED: &str = "Example Bank, branch 12\nAccount •••• 9900";
+const INVOICE: [&str; 4] = [
+    "5566-7788 9900",
+    "5566/7788/9900",
+    "5566\u{2013}7788\u{2011}9900",
+    "5566\t7788_9900",
+];
+pub const INVOICE_TEXT: &str = "Example Bank, branch 12\nAccount 5566-7788 9900\n\
+     Second 5566/7788/9900\nThird 5566\u{2013}7788\u{2011}9900\nFourth 5566\t7788_9900";
+pub const INVOICE_MASKED: &str = "Example Bank, branch 12\nAccount •••• 9900\n\
+     Second •••• 9900\nThird •••• 9900\nFourth •••• 9900";
 
 struct Held<'a>(&'a Scope);
 impl PlanAuthority for Held<'_> {
@@ -28,33 +36,29 @@ impl PlanAuthority for Held<'_> {
     }
 }
 
-/// Whether any of the three numbers appears in full anywhere in `value`.
+/// Whether any of the numbers appears in full anywhere in `value`.
 fn full(value: &Value) -> bool {
     let text = value.to_string();
-    [SUPPLIER, PAYING, INVOICE]
+    [SUPPLIER, PAYING]
         .iter()
-        .any(|number| text.contains(number))
+        .chain(&INVOICE)
+        .any(|number| text.contains(json!(number).to_string().trim_matches('"')))
 }
 
-fn step(key: &str, input: Value) -> [PlannedOperation; 1] {
-    [PlannedOperation {
-        key: key.into(),
-        input,
-    }]
+/// The first field called `name` anywhere in `value`.
+pub fn field<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(fields) => fields
+            .get(name)
+            .or_else(|| fields.values().find_map(|v| field(v, name))),
+        Value::Array(items) => items.iter().find_map(|v| field(v, name)),
+        _ => None,
+    }
 }
 
-/// Proves the masking on Company 001 for `vendor`, the paying account `cash`
-/// and the invoice layout. `person` is a manager's own browser session.
-pub async fn verify(
-    db: &mut Db,
-    services: &Services,
-    person: &Scope,
-    vendor: i64,
-    cash: i64,
-    (receivable, income): (i64, i64),
-) -> Outcome<()> {
-    let contracts = services.get::<PageContracts>(PAGE_CONTRACTS)?;
-    let plans = services.get::<Plans>("base/agent_api.plans")?;
+/// `person`'s readers who are not a person in the browser: an AI agent over the
+/// API and over MCP, and a queued job.
+pub async fn readers(db: &Db, person: &Scope) -> Outcome<[Scope; 3]> {
     let connection: i64 = db
         .get()
         .await?
@@ -70,7 +74,64 @@ pub async fn verify(
         .clone()
         .for_agent(connection, None, "bank-numbers".into(), None);
     let mcp = api.clone().over_mcp();
-    let job = person.clone().in_job();
+    Ok([api, mcp, person.clone().in_job()])
+}
+
+/// What one operation's review answers `scope`.
+pub async fn review(
+    db: &mut Db,
+    services: &Services,
+    scope: &Scope,
+    key: &str,
+    input: &Value,
+) -> Outcome<Value> {
+    let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let shown = plans
+        .preview(db, &Held(scope), &step(key, input.clone()))
+        .await?;
+    assert_eq!(shown["valid"], true, "{key}: {shown}");
+    Ok(shown["results"].clone())
+}
+
+fn step(key: &str, input: Value) -> [PlannedOperation; 1] {
+    [PlannedOperation {
+        key: key.into(),
+        input,
+    }]
+}
+
+/// Proves a review that carries the receivables setup: the bank details in full
+/// for a person in the browser, masked for agents and jobs.
+pub async fn setup_review(
+    db: &mut Db,
+    services: &Services,
+    person: &Scope,
+    key: &str,
+    input: &Value,
+    readers: &[Scope],
+) -> Outcome<()> {
+    let shown = review(db, services, person, key, input).await?;
+    assert_eq!(field(&shown, "bank_details"), Some(&json!(INVOICE_TEXT)));
+    for reader in readers {
+        let hidden = review(db, services, reader, key, input).await?;
+        assert_eq!(field(&hidden, "bank_details"), Some(&json!(INVOICE_MASKED)));
+    }
+    Ok(())
+}
+
+/// Proves the masking on Company 001 for `vendor`, the paying account `cash`
+/// and the invoice layout. `person` is a manager's own browser session.
+pub async fn verify(
+    db: &mut Db,
+    services: &Services,
+    person: &Scope,
+    vendor: i64,
+    cash: i64,
+    (receivable, income): (i64, i64),
+) -> Outcome<()> {
+    let contracts = services.get::<PageContracts>(PAGE_CONTRACTS)?;
+    let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let [api, mcp, job] = readers(db, person).await?;
 
     // Each write is reviewed twice, by the person and by the agent, then saved
     // by the person: the saved answer is what a review keeps for its agent.

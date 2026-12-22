@@ -9,6 +9,7 @@ use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
 use bilibi_finance_ledger::{AccountType, Ledger, NewAccount};
 use bilibi_finance_receivables::{DocumentQuery, Receivables};
+use bilibi_finance_walkthrough_fixture::bank_numbers;
 use bilibi_finance_walkthrough_fixture::{install, sign_in, without_step_up};
 use bilibi_module_registry::Services;
 use bilibi_queue::{Config, Executor};
@@ -210,6 +211,7 @@ async fn main() -> Result<()> {
         &json!({
             "receivable_account_id": account("1100"),
             "income_account_id": account("4000"),
+            "invoice_layout": {"bank_details": bank_numbers::INVOICE_TEXT},
         }),
     )
     .await?;
@@ -385,6 +387,15 @@ async fn main() -> Result<()> {
 
     // Issue the invoice, then Retry the held return -> creates draft credit note!
     ar.issue_document(db, &manager, 1, inv_id).await?;
+    bank_numbers::setup_review(
+        db,
+        services,
+        &manager,
+        "finance.receivables.sales_return.credit",
+        &json!({"company_id": 1, "sales_return_id": held_row.id}),
+        &bank_numbers::readers(db, &manager).await?,
+    )
+    .await?;
     let retried = write(
         db,
         services,

@@ -29,6 +29,7 @@ use bilibi_finance_receivables::{
     AgingOptions, BalancePins as ArPins, PrepaymentQuery as ArPrepQuery, ReceivableError,
     Receivables, ReceivedTaxOptions,
 };
+use bilibi_finance_walkthrough_fixture::bank_numbers;
 use bilibi_finance_walkthrough_fixture::{
     install,
     multi_currency_payables::{approve_and_post, dec, myr, setup_desks_and_storage, usd, Outcome},
@@ -1008,6 +1009,50 @@ async fn main() -> Outcome<()> {
     );
     println!("PASS: MYR supplier advance recorded, partially and fully allocated");
 
+    let mut tx = ledger
+        .write(
+            db.get_mut().await?,
+            &manager,
+            COMPANY,
+            &[bilibi_finance_payables::MANAGE_SETTINGS],
+            "finance.payables.vendor.update",
+        )
+        .await?;
+    payables
+        .update_vendor_bank_details(
+            &mut tx,
+            &manager,
+            COMPANY,
+            import_vendor,
+            &bilibi_finance_payables::VendorBankDetails {
+                bank_account_number: Some("8001234567".into()),
+                bank_code: None,
+            },
+        )
+        .await?;
+    tx.commit().await?;
+    let record = "finance.payables.prepayment.record";
+    let advance = json!({
+        "company_id": COMPANY,
+        "vendor_id": import_vendor,
+        "payment_date": "2026-01-10",
+        "amount": "10.00",
+        "paid_from_account_id": cash,
+    });
+    let shown = bank_numbers::review(db, services, &manager, record, &advance).await?;
+    assert_eq!(
+        bank_numbers::field(&shown, "bank_account_number"),
+        Some(&json!("8001234567"))
+    );
+    for reader in &bank_numbers::readers(db, &manager).await? {
+        let hidden = bank_numbers::review(db, services, reader, record, &advance).await?;
+        assert_eq!(
+            bank_numbers::field(&hidden, "bank_account_number"),
+            Some(&json!("•••• 4567"))
+        );
+        assert!(!hidden.to_string().contains("8001234567"), "{hidden}");
+    }
+
     // 3b. Multi-currency USD supplier advance via reviewed agent contract (PageContracts)
     let usd_adv_res = write_contract(
         db,
@@ -1029,6 +1074,7 @@ async fn main() -> Outcome<()> {
         }),
     )
     .await?;
+    assert!(!usd_adv_res.to_string().contains("8001234567"));
     let usd_adv_id = usd_adv_res["result"]["record"]["id"]
         .as_i64()
         .expect("usd advance id");

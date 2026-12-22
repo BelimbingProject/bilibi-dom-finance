@@ -1,5 +1,5 @@
 //! Shared stand-in format adapter and fixture builders for `payment-batches`.
-use crate::COMPANY;
+use crate::{bank_numbers, COMPANY};
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity};
 use bilibi_database::Error;
 use bilibi_finance_ledger::{Ledger, MinorUnits, Money, NewBook};
@@ -15,6 +15,7 @@ use bilibi_module_registry::Services;
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::page::{PageRequest, PageService};
 use jiff::civil::date;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -327,6 +328,20 @@ pub async fn verify_extension_archive_evidence_and_pages(
             },
         )
         .await?;
+    let export = "finance.payables.payment_batch.export";
+    let export_input = json!({"company_id": COMPANY, "batch_id": batch3.id});
+    let shown = bank_numbers::review(db, ctx.services, ctx.admin, export, &export_input).await?;
+    let lines = bank_numbers::field(&shown, "preview_lines").ok_or("missing preview lines")?;
+    assert!(lines.to_string().contains("|9900112233|"), "{lines}");
+    for reader in &bank_numbers::readers(db, ctx.admin).await? {
+        let hidden = bank_numbers::review(db, ctx.services, reader, export, &export_input).await?;
+        assert!(
+            bank_numbers::field(&hidden, "preview_lines").is_none(),
+            "{hidden}"
+        );
+        assert!(!hidden.to_string().contains("9900112233"), "{hidden}");
+        assert!(bank_numbers::field(&hidden, "sha256").is_some(), "{hidden}");
+    }
     ctx.payables
         .export_payment_batch(db, ctx.admin, COMPANY, batch3.id)
         .await?;
