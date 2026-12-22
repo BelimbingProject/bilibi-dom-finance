@@ -28,33 +28,11 @@ inventory::submit! { Contribution::new(VOCABULARY,MODULE,Provenance {module:MODU
         RoleDefinition { code: "appointed_auditor", name: "Appointed auditor", description: "Read-only access to one company's ledger, reports and source evidence for a named audit engagement.", grant_all: false, capabilities: &[VIEW] }],system_principals:&[],
 }) }
 
-// History stores a supplier's bank account number, old and new, so a change
-// can be traced. Audit screens still mask it for every reader. Who may see
-// it in clear is unchanged.
-inventory::submit! {
-    Contribution::new(
-        SENSITIVE_FIELDS,
-        "finance/payables.vendor",
-        Provenance { module: MODULE, source: file!(), line: line!() },
-        &SensitiveFields {
-            kind: "finance.payables.vendor",
-            fields: &["bank_account_number", "national_id", "payee_id"],
-        },
-    )
-}
-
-inventory::submit! {
-    Contribution::new(
-        SENSITIVE_FIELDS,
-        "finance/payables.bank_account",
-        Provenance { module: MODULE, source: file!(), line: line!() },
-        &SensitiveFields {
-            kind: "finance.payables.bank_account",
-            fields: &["bank_account_number", "payer_id"],
-        },
-    )
-}
-
+// Supplier bank account numbers, payee IDs and national IDs, and paying-account
+// bank account numbers and payer IDs, are not sensitive fields. Anyone who may
+// open the record sees the old and new values, including History and an AI
+// read. Finance has no passport field. The declarations below are tax numbers
+// and the records that carry them.
 inventory::submit! {
     Contribution::new(
         SENSITIVE_FIELDS,

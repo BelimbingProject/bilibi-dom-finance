@@ -462,9 +462,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // An extension writes a supplier's bank details inside its own audited
     // transaction. History keeps the previous number and the new one, attributed
-    // to the person. A viewer with no right to see the number in clear still
-    // gets it masked. The supplier row keeps the real value. Nothing below
-    // prints a number.
+    // to the person, and a viewer who can open the supplier sees both. The
+    // supplier row keeps the same value. Nothing below prints a number.
     let bank_number = "1234567890123";
     let changed_number = "9876543210987";
     let mut tx = ledger
@@ -542,19 +541,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .find(|entry| {
                 entry
-                    .masked
-                    .iter()
-                    .any(|field| field == "bank_account_number")
+                    .new_values
+                    .get("bank_account_number")
+                    .and_then(|value| value.as_str())
+                    == Some(changed_number)
             })
             .ok_or("the bank-number change is missing from history")?;
-        let masked = |value: &serde_json::Value| value.as_str() == Some(bilibi_audit::MASKED);
-        let shown = format!("{change:?}");
         assert!(
-            masked(&change.old_values["bank_account_number"])
-                && masked(&change.new_values["bank_account_number"])
-                && !shown.contains(bank_number)
-                && !shown.contains(changed_number),
-            "a viewer without the right saw a supplier bank number in history"
+            change.old_values["bank_account_number"].as_str() == Some(bank_number)
+                && change.new_values["bank_account_number"].as_str() == Some(changed_number)
+                && !change
+                    .masked
+                    .iter()
+                    .any(|field| field == "bank_account_number"),
+            "history hid a supplier bank number from a viewer who can open the supplier"
         );
     }
     let path = HashMap::from([
@@ -586,11 +586,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .html;
     assert!(
-        html.contains(bilibi_audit::MASKED)
-            && html.contains("Sensitive")
-            && !html.contains(bank_number)
-            && !html.contains(changed_number),
-        "history showed a supplier bank number to a viewer without the right"
+        html.contains(bank_number) && html.contains(changed_number),
+        "history hid a supplier bank number from a viewer who can open the supplier"
     );
     let stored: Option<String> = db
         .get()
@@ -697,7 +694,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &[&v.party.id],
         )
         .await?;
-    println!("Vendors: Core links and statuses; defaults; frozen facts; duplicate protection; payment approval, reversal and debit notes under the vendor's own key; supplier bank history keeps the previous number and a viewer still sees it masked; evidence and SQL guards proved.");
+    println!("Vendors: Core links and statuses; defaults; frozen facts; duplicate protection; payment approval, reversal and debit notes under the vendor's own key; supplier bank history keeps the previous number and a viewer who can open the supplier sees it; evidence and SQL guards proved.");
     if std::env::var("VENDORS_UI").as_deref() == Ok("1") {
         println!("Vendor browser fixture at {origin}");
         axum::serve(

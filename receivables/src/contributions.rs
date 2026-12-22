@@ -48,7 +48,9 @@ inventory::submit! {
     )
 }
 
-// The print snapshot also holds the seller's tax IDs and bank details.
+// The print snapshot holds the seller's tax numbers in the same object as the
+// letterhead bank text, so the whole object stays masked. Tax numbers stay
+// masked. A bank account number on its own field is not in this list.
 inventory::submit! {
     Contribution::new(
         SENSITIVE_FIELDS,
@@ -61,7 +63,8 @@ inventory::submit! {
     )
 }
 
-// The invoice layout can contain bank details and tax or registration numbers.
+// The invoice layout holds a tax number in the same object as the letterhead
+// bank text, so the whole object stays masked. Tax numbers stay masked.
 inventory::submit! {
     Contribution::new(
         SENSITIVE_FIELDS,
