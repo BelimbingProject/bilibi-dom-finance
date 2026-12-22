@@ -16,6 +16,7 @@ use bilibi_finance_reports::Reports;
 use bilibi_finance_walkthrough_fixture::{
     attachments::configure_storage,
     install,
+    payment_selection::{verify_select_all_matching, SelectionContext},
     payment_batches::{
         post_supplier_bill, raw_refusal, sha256_hex, submit_and_approve_payment,
         verify_extension_archive_evidence_and_pages, Browser, Outcome, PipeSummaryFormat,
@@ -865,6 +866,22 @@ async fn main() -> Outcome<()> {
             person_pay_id: pay_person.id,
             batch2_id,
             valid_new: &valid_new,
+        },
+    )
+    .await?;
+
+    verify_select_all_matching(
+        db,
+        SelectionContext {
+            services,
+            payables: &payables,
+            manager: &manager,
+            admin: &admin,
+            cash,
+            expense,
+            vendor_a,
+            vendor_b,
+            units,
         },
     )
     .await?;

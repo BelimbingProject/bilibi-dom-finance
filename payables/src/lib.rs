@@ -51,7 +51,8 @@ pub use vendors::{Vendor, VendorBankDetails, VendorInput};
 mod payments;
 pub use payments::{
     Allocation, AllocationInput, NewPayment, Payment, PaymentDecision, PaymentQuery,
-    PaymentRequest, PaymentRequestPage, PaymentRequestPageQuery, PaymentRequestQuery,
+    PaymentRequest, PaymentRequestMatch, PaymentRequestPage, PaymentRequestPageQuery,
+    PaymentRequestQuery,
 };
 mod prepayments;
 pub use prepayments::{

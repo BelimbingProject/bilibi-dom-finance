@@ -9,12 +9,12 @@ use super::{
     company, format as f, render, Pages, ADVANCES, NEW_PAYMENT, PAYMENTS,
 };
 use crate::{
-    Payment, PaymentBatchLink, PaymentBatchSummary, PaymentRequest, PaymentRequestPageQuery,
-    PaymentRequestQuery, POST_PAYMENTS, SUBMIT_PAYMENTS,
+    Payment, PaymentBatchLink, PaymentBatchSummary, PaymentRequest, PaymentRequestMatch,
+    PaymentRequestPageQuery, POST_PAYMENTS, SUBMIT_PAYMENTS,
 };
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{dates, Account, AccountName, MinorUnits};
+use bilibi_finance_ledger::{dates, Account, AccountName, MinorUnits, Money};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
@@ -25,7 +25,7 @@ use bilibi_ui::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, LazyLock},
 };
 
@@ -87,6 +87,8 @@ pub(super) struct Payments {
     unavailable: bool,
     framed: bool,
     selection: Selection,
+    /// Every request the status and search match, on any page.
+    matching: Vec<PaymentRequestMatch>,
     batch_form: BatchForm,
     advances: AdvancesTab,
     open_new_batch_on_load: bool,
@@ -160,6 +162,7 @@ impl Payments {
                 noun: "payment requests".into(),
                 ..Selection::default()
             },
+            matching: Vec::new(),
             batch_form: BatchForm::default(),
             advances: AdvancesTab::new()?,
             open_new_batch_on_load: query.get("new_batch").is_some_and(|v| v == "1"),
@@ -231,6 +234,7 @@ impl Payments {
         self.payments.clear();
         self.batch_links.clear();
         self.batches.clear();
+        self.matching.clear();
         self.total = 0;
         let Some(company) = company(scope) else {
             self.unavailable = true;
@@ -286,27 +290,35 @@ impl Payments {
             return Ok(());
         }
 
+        let query = PaymentRequestPageQuery {
+            status,
+            search: self.list.search.trim().to_owned(),
+            page: self.list.page.max(1) as i64,
+            page_size: self.list.page_size as i64,
+        };
         let page = self
             .pages
             .payables
-            .page_payment_requests(
-                db,
-                scope,
-                company,
-                &PaymentRequestPageQuery {
-                    status,
-                    search: self.list.search.trim().to_owned(),
-                    page: self.list.page.max(1) as i64,
-                    page_size: self.list.page_size as i64,
-                },
-            )
+            .page_payment_requests(db, scope, company, &query)
             .await;
         let Ok(page) = page else {
             self.unavailable = true;
             return Ok(());
         };
+        if self.can_batch {
+            let Ok(matching) = self
+                .pages
+                .payables
+                .matching_payment_requests(db, scope, company, &query)
+                .await
+            else {
+                self.unavailable = true;
+                return Ok(());
+            };
+            self.matching = matching;
+        }
+        self.keep_matching_selection();
         self.total = page.total.max(0) as u64;
-        self.selection.matching = self.total;
         self.list.page = page.page.max(1) as u64;
         self.requests = page.requests;
         let request_ids: Vec<i64> = self.requests.iter().map(|r| r.id).collect();
@@ -334,6 +346,45 @@ impl Payments {
         self.request_columns
             .load(&self.requests, |r| r.id.to_string());
         Ok(())
+    }
+
+    /// Drops a tick, or an untick, of a request that no longer matches, so
+    /// the count is of the rows a batch would be offered.
+    fn keep_matching_selection(&mut self) {
+        let ids: HashSet<String> = self.matching.iter().map(|m| m.id.to_string()).collect();
+        self.selection.matching = ids.len() as u64;
+        self.selection.selected.retain(|key| ids.contains(key));
+        self.selection.excluded.retain(|key| ids.contains(key));
+    }
+
+    /// The selected requests: matching rows the person ticked, or did not
+    /// untick after selecting all.
+    fn selected_requests(&self) -> impl Iterator<Item = &PaymentRequestMatch> {
+        self.matching.iter().filter(|m| {
+            let key = m.id.to_string();
+            if self.selection.all_matching {
+                !self.selection.excluded.contains(&key)
+            } else {
+                self.selection.selected.contains(&key)
+            }
+        })
+    }
+
+    /// What the selected requests add up to, one figure for each currency.
+    fn selected_total(&self) -> String {
+        let mut totals: BTreeMap<&str, Money> = BTreeMap::new();
+        for m in self.selected_requests() {
+            let total = totals.entry(&m.currency_code).or_insert(Money::ZERO);
+            *total = *total + m.amount;
+        }
+        totals
+            .into_iter()
+            .map(|(currency, total)| {
+                let units = super::fx::minor_units_for(&self.units_map, self.units, currency);
+                format!("{} {currency}", super::fx::display_amount(total, units))
+            })
+            .collect::<Vec<_>>()
+            .join(" + ")
     }
 
     fn account_label(&self, id: i64) -> String {
@@ -556,15 +607,17 @@ impl Payments {
         table.suggestions = self.request_columns.flex_suggestions();
         if self.can_batch {
             let mut sel = self.selection.clone();
-            sel.matching = self.total;
-            sel.actions = render(Button {
+            sel.actions = render(SelectedTotal {
+                total: self.selected_total(),
+            })?;
+            sel.actions.push(&render(Button {
                 id: "payables-payments-batch-selected",
                 button_type: "button",
                 event: "batch_selected",
                 variant: ButtonVariant::Primary,
                 body: Html::text("New payment batch"),
                 ..Button::default()
-            })?;
+            })?);
             table.selection = Some(sel);
         }
         let filtered = !self.list.search.is_empty() || !self.list.filters["status"].is_empty();
@@ -593,41 +646,6 @@ impl Payments {
         pager.filters_event = "filter";
         content.push(&render(table.pagination(pager))?);
         Ok(())
-    }
-
-    async fn selected_request_ids(&self, db: &bilibi_database::Db, scope: &Scope) -> Vec<i64> {
-        if self.selection.all_matching {
-            let Some(company) = company(scope) else {
-                return Vec::new();
-            };
-            let status = params::blank_to_none(self.list.filters.get("status").map(String::as_str));
-            let all = self
-                .pages
-                .payables
-                .list_payment_requests(
-                    db,
-                    scope,
-                    company,
-                    &PaymentRequestQuery {
-                        status,
-                        limit: Some(500),
-                        newest_first: true,
-                        ..PaymentRequestQuery::default()
-                    },
-                )
-                .await
-                .unwrap_or_default();
-            all.into_iter()
-                .filter(|r| !self.selection.excluded.contains(&r.id.to_string()))
-                .map(|r| r.id)
-                .collect()
-        } else {
-            self.selection
-                .selected
-                .iter()
-                .filter_map(|s| s.parse::<i64>().ok())
-                .collect()
-        }
     }
 
     async fn handle_event(
@@ -684,7 +702,7 @@ impl Payments {
                 Ok((false, None))
             }
             "batch_selected" => {
-                let ids = self.selected_request_ids(db, scope).await;
+                let ids: Vec<i64> = self.selected_requests().map(|m| m.id).collect();
                 self.batch_form
                     .open_for_requests(&self.pages, db, scope, &ids)
                     .await?;
@@ -753,6 +771,15 @@ struct View {
 )]
 struct Tabular {
     text: String,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<span id="payables-payments-selected-total" class="mr-2 font-semibold tabular-nums">Total {{ total }}</span>"#,
+    ext = "html"
+)]
+struct SelectedTotal {
+    total: String,
 }
 
 impl LiveState<Scope, Error> for Payments {

@@ -21,7 +21,7 @@ use std::{
     sync::Arc,
 };
 
-const MAX_BATCH_ITEMS: usize = 500;
+pub(crate) const MAX_BATCH_ITEMS: usize = 500;
 
 pub(crate) struct PreparedBatch {
     pub header: Value,
@@ -64,7 +64,7 @@ impl Payables {
         paid_from_account_id: Option<i64>,
     ) -> Result<Vec<PaymentBatchCandidate>> {
         let c = db.get().await.map_err(Error::from)?;
-        self.list_payment_batch_candidates_on(&**c, s, company, paid_from_account_id)
+        self.list_payment_batch_candidates_on(&**c, s, company, paid_from_account_id, None)
             .await
     }
 
@@ -74,9 +74,10 @@ impl Payables {
         s: &Scope,
         company: i64,
         paid_from_account_id: Option<i64>,
+        request_ids: Option<&[i64]>,
     ) -> Result<Vec<PaymentBatchCandidate>> {
         crate::agent_operations::authorize_on(c, s, company, VIEW).await?;
-        bstore::candidates(c, s.tenant(), company, paid_from_account_id).await
+        bstore::candidates(c, s.tenant(), company, paid_from_account_id, request_ids).await
     }
 
     pub(crate) async fn batch_links_for_requests(
