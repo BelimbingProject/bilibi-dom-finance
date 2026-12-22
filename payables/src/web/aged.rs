@@ -258,8 +258,10 @@ impl Aged {
         event: &'static str,
         caption: &'static str,
         rows: Vec<FlexRow>,
+        phone: &[&str],
     ) -> Result<Html> {
-        let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
+        let mut table =
+            FlexTable::new(&columns.id, columns.flex_columns(), rows).phone_columns(phone);
         table.event = event;
         table.caption = caption;
         table.framed = false;
@@ -357,7 +359,13 @@ impl Aged {
             label: "By supplier".into(),
             description: "",
             actions: Html::EMPTY,
-            body: Self::table(&self.parties, "parties_grid", "Owed by supplier", rows)?,
+            body: Self::table(
+                &self.parties,
+                "parties_grid",
+                "Owed by supplier",
+                rows,
+                &["party", "total", "b0", "b1"],
+            )?,
         })?);
 
         // The bills behind the figures, or behind the one figure chosen.
@@ -400,6 +408,7 @@ impl Aged {
                 "bills_grid",
                 "Bills still owed",
                 self.bill_rows(documents, "payables-aged-bill")?,
+                &["bill", "party", "outstanding", "due", "late"],
             )?,
         })?);
         if !aged.exceptions.is_empty() {
@@ -413,6 +422,7 @@ impl Aged {
                     "credits_grid",
                     "Credit balances",
                     self.bill_rows(aged.exceptions.iter().collect(), "payables-aged-credit")?,
+                    &["bill", "party", "outstanding", "due", "late"],
                 )?,
             })?);
         }
@@ -428,6 +438,7 @@ impl Aged {
                     "opening_credits_grid",
                     "Unapplied supplier credits",
                     self.bill_rows(opening, "payables-aged-opening-credit")?,
+                    &["bill", "party", "outstanding", "due", "late"],
                 )?,
             })?);
         }
@@ -485,7 +496,7 @@ struct Strong {
 
 #[derive(Template)]
 #[template(
-    source = r#"<a href="/finance/payables/bills/{{ id }}{{ query }}" class="text-action hover:underline">{{ text }}</a>"#,
+    source = r#"<a href="/finance/payables/bills/{{ id }}{{ query }}" data-record-link class="text-action hover:underline">{{ text }}</a>"#,
     ext = "html"
 )]
 struct BillLink {

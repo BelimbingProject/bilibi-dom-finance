@@ -149,7 +149,7 @@ pub(super) fn render_lines_card(
     let debit_total: Decimal = lines.iter().map(|l| view::decimal(&l.debit)).sum();
     let credit_total: Decimal = lines.iter().map(|l| view::decimal(&l.credit)).sum();
     let mut total_row = FlexRow::new("total")
-        .cell("line", Cell::text("Total"))
+        .cell("account", Cell::text("Total"))
         .slot(
             "debit",
             figure(&view::amount(&debit_total.to_string(), config.book_units))?,
@@ -169,10 +169,13 @@ pub(super) fn render_lines_card(
     }
     rows.push(total_row);
 
-    let mut table = FlexTable::new(config.table_id, columns.flex_columns(), rows);
-    if has_foreign {
-        table = table.phone_columns(&["account", "debit", "credit", "original"]);
-    }
+    let mut table = FlexTable::new(config.table_id, columns.flex_columns(), rows).phone_columns(
+        if has_foreign {
+            &["account", "debit", "credit", "original"]
+        } else {
+            &["account", "debit", "credit", "description"]
+        },
+    );
     table.caption = config.caption;
     table.framed = false;
     table.zoom = columns.zoom;

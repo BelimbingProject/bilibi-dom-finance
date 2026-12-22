@@ -553,7 +553,8 @@ impl Paste {
                 Row::Skipped => line,
             });
         }
-        let mut table = FlexTable::new("source-period-paste-result", result.flex_columns(), lines);
+        let mut table = FlexTable::new("source-period-paste-result", result.flex_columns(), lines)
+            .phone_columns(&["item", "side", "amount", "row"]);
         table.caption = "How the first rows are read";
         table.empty = Some(bilibi_ui::TableEmpty::State(
             bilibi_ui::EmptyState::missing("No row has an amount in the chosen columns", "")

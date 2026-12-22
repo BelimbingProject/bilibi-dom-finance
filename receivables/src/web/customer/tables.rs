@@ -93,12 +93,13 @@ impl Customer {
                     class: "p-5 pb-0",
                     ..SectionHeading::default()
                 })?;
-                b.push(&f::table(
+                b.push(&f::table_phone(
                     &self.invoices,
                     "invoices_grid",
                     "Invoices and credit notes",
                     invoice_rows,
                     "Nothing has been invoiced to this customer yet.",
+                    &["number", "total", "outstanding", "status"],
                 )?);
                 b
             },

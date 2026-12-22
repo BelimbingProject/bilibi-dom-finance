@@ -272,14 +272,16 @@ fn overview(
             .map(|(i, c)| (format!("v{i}"), column_label(c, &r.header, display, i))),
     );
     labels.push(("change".into(), "Change".into()));
-    let table = table(
+    let table = table_keyed(
         "overview-figures",
+        None,
         &labels,
         rows,
         "Headline figures against the comparison period",
         None,
         columns,
         list,
+        &[],
     )?;
     Ok(vec![
         render(OverviewView { strips })?,
@@ -614,6 +616,11 @@ pub(super) fn statement(
                 .join("|");
             format!("{id}:{cols}")
         });
+        let group_phone = h
+            .consolidation
+            .as_ref()
+            .and_then(|note| note.group_total)
+            .map(|i| [labels[0].0.as_str(), labels[i + 1].0.as_str()]);
         body.push(&table_keyed(
             id,
             key,
@@ -623,7 +630,7 @@ pub(super) fn statement(
             None,
             columns,
             list,
-            h.consolidation.as_ref().and_then(|note| note.group_total),
+            group_phone.as_ref().map_or(&[][..], |cols| cols.as_slice()),
         )?);
     }
     // The unframed FlexTable notch rises above its card. Keep the label
@@ -642,20 +649,8 @@ pub(super) fn statement(
     Ok(statement)
 }
 
-pub(super) fn table(
-    id: &'static str,
-    labels: &[(String, String)],
-    rows: Vec<FlexRow>,
-    caption: &str,
-    empty: Option<EmptyState>,
-    columns: &mut HashMap<String, ListColumns>,
-    list: &ListState,
-) -> Result<Html> {
-    table_keyed(id, None, labels, rows, caption, empty, columns, list, None)
-}
-
 #[allow(clippy::too_many_arguments)]
-fn table_keyed(
+pub(super) fn table_keyed(
     id: &'static str,
     key_override: Option<String>,
     labels: &[(String, String)],
@@ -664,7 +659,7 @@ fn table_keyed(
     empty: Option<EmptyState>,
     columns: &mut HashMap<String, ListColumns>,
     list: &ListState,
-    phone_group: Option<usize>,
+    phone: &[&str],
 ) -> Result<Html> {
     // Different comparison widths have different columns; each keeps its own arrangement.
     let key = key_override.unwrap_or_else(|| {
@@ -681,11 +676,12 @@ fn table_keyed(
     if !columns.contains_key(&key) {
         let builtins = labels
             .iter()
-            .map(|(key, label)| {
-                let c = BuiltinColumn::new(key, label);
-                if key == "account"
-                    || ["date", "description", "reference", "posted"].contains(&key.as_str())
-                {
+            .map(|(k, label)| {
+                let c = BuiltinColumn::new(k, label);
+                if matches!(
+                    k.as_str(),
+                    "account" | "date" | "description" | "reference" | "posted"
+                ) {
                     c
                 } else {
                     c.right()
@@ -705,13 +701,13 @@ fn table_keyed(
             c.short_label = label.clone();
         }
     }
-    // A phone card keeps the account and the group total: the members behind it
-    // are a table's job, not a card's.
-    let phone: Vec<String> = match phone_group {
-        Some(index) => vec![labels[0].0.clone(), labels[index + 1].0.clone()],
-        None => Vec::new(),
+    let phone: Vec<&str> = if !phone.is_empty() {
+        phone.to_vec()
+    } else if labels.first().is_some_and(|(k, _)| k == "account") {
+        labels.iter().take(5).map(|(k, _)| k.as_str()).collect()
+    } else {
+        Vec::new()
     };
-    let phone: Vec<&str> = phone.iter().map(String::as_str).collect();
     let mut t = FlexTable::new(id, flex, rows).sorted(list.sort_by.as_deref(), list.sort_dir);
     if !phone.is_empty() {
         t = t.phone_columns(&phone);
@@ -899,7 +895,7 @@ pub(super) struct AccountName<'a> {
 /// An entry's number, opening the entry in the ledger.
 #[derive(Template)]
 #[template(
-    source = r#"<a href="/finance/ledger/journals/entry-{{ id }}" class="tabular-nums text-link hover:underline">{{ number }}</a>"#,
+    source = r#"<a href="/finance/ledger/journals/entry-{{ id }}" data-record-link class="tabular-nums text-link hover:underline">{{ number }}</a>"#,
     ext = "html"
 )]
 pub(super) struct EntryLink {

@@ -255,7 +255,8 @@ impl State {
             "source-period-bridge-accounts",
             columns.flex_columns(),
             rows,
-        );
+        )
+        .phone_columns(&["account", "source", "opening", "difference"]);
         table.caption = "Income and expense accounts";
         table.framed = false;
         table.empty = Some(TableEmpty::State(

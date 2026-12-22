@@ -298,7 +298,19 @@ pub(super) fn table(
     rows: Vec<FlexRow>,
     empty: &str,
 ) -> Result<Html> {
-    table_in(columns, event, caption, rows, empty, false)
+    table_render(columns, event, caption, rows, empty, false, &[])
+}
+
+/// The same table with explicit phone card columns.
+pub(super) fn table_phone(
+    columns: &ListColumns,
+    event: &str,
+    caption: &str,
+    rows: Vec<FlexRow>,
+    empty: &str,
+    phone: &[&str],
+) -> Result<Html> {
+    table_render(columns, event, caption, rows, empty, false, phone)
 }
 
 /// The same table; `framed` draws its own border where no `p-0` card does.
@@ -310,7 +322,22 @@ pub(super) fn table_in(
     empty: &str,
     framed: bool,
 ) -> Result<Html> {
+    table_render(columns, event, caption, rows, empty, framed, &[])
+}
+
+fn table_render(
+    columns: &ListColumns,
+    event: &str,
+    caption: &str,
+    rows: Vec<FlexRow>,
+    empty: &str,
+    framed: bool,
+    phone: &[&str],
+) -> Result<Html> {
     let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows);
+    if !phone.is_empty() {
+        table = table.phone_columns(phone);
+    }
     table.event = event;
     table.caption = caption;
     table.framed = framed;

@@ -371,7 +371,8 @@ impl Aging {
                     ..SectionHeading::default()
                 })?;
                 let mut table =
-                    FlexTable::new(&self.customers.id, self.customers.flex_columns(), rows);
+                    FlexTable::new(&self.customers.id, self.customers.flex_columns(), rows)
+                        .phone_columns(&["customer", "total", "b0", "b1"]);
                 table.event = "customers_grid";
                 table.caption = "Receivables aging by customer";
                 table.framed = false;
@@ -478,12 +479,13 @@ impl Aging {
                     actions: show_all,
                     ..SectionHeading::default()
                 })?;
-                b.push(&f::table(
+                b.push(&f::table_phone(
                     &self.invoices,
                     "invoices_grid",
                     "Invoices still owed",
                     invoice_rows,
                     "Nobody owes anything on this date.",
+                    &["invoice", "customer", "outstanding", "due", "late"],
                 )?);
                 b
             },
@@ -540,12 +542,13 @@ impl Aging {
                             "They age from their original dates, apart from unpaid invoices.",
                         ..SectionHeading::default()
                     })?;
-                    b.push(&f::table(
+                    b.push(&f::table_phone(
                         &self.credits,
                         "credits_grid",
                         "Unapplied customer credits",
                         credit_rows,
                         "",
+                        &["invoice", "customer", "outstanding", "issued"],
                     )?);
                     b
                 },

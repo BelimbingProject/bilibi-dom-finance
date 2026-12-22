@@ -111,7 +111,8 @@ impl State {
                     .cell("amount", Cell::text(money(r).display(units)))
             })
             .collect();
-        let mut table = FlexTable::new("source-period-review-rows", columns.flex_columns(), lines);
+        let mut table = FlexTable::new("source-period-review-rows", columns.flex_columns(), lines)
+            .phone_columns(&["item", "side", "amount", "source"]);
         table.caption = if rows.len() > REVIEWED {
             "The first rows"
         } else {

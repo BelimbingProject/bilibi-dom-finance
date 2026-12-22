@@ -228,7 +228,8 @@ impl State {
                 row.cell("amount", Cell::text(amount))
             })
             .collect();
-        let mut table = FlexTable::new("source-period-detail-rows", columns.flex_columns(), rows);
+        let mut table = FlexTable::new("source-period-detail-rows", columns.flex_columns(), rows)
+            .phone_columns(&["item", "side", "amount", "source"]);
         table.caption = "Retained source rows";
         body.push(&render(table)?);
         body.push(&render(AttachmentSlot)?);

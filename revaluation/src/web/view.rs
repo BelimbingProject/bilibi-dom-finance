@@ -6,7 +6,8 @@ use bilibi_datetime::DisplayContext;
 use bilibi_finance_ledger::dates;
 use bilibi_ui::{
     Alert, BuiltinColumn, Button, ButtonVariant, Card, Cell, Choice, Combobox, EmptyState, Field,
-    FlexRow, FlexTable, Fold, Form, Header, Html, InputKind, ListColumns, Modal, StatusKind,
+    FlexRow, FlexTable, Fold, Form, Header, Html, InputKind, ListColumns, Modal, RecordLink,
+    StatusKind,
 };
 use serde_json::Value;
 
@@ -245,14 +246,26 @@ impl Screen {
             ],
         )
         .map_err(|_| Error::Internal)?;
-        let rows = self
-            .runs
-            .iter()
-            .filter_map(|run| {
-                let id = run["id"].as_i64()?;
-                let units = units_of(run);
-                let date = dates::display_text(&text_of(run, "valuation_date"));
-                let mut row = FlexRow::new(id.to_string())
+        let mut rows = Vec::new();
+        for run in &self.runs {
+            let Some(id) = run["id"].as_i64() else {
+                continue;
+            };
+            let units = units_of(run);
+            let date = dates::display_text(&text_of(run, "valuation_date"));
+            rows.push(
+                FlexRow::new(id.to_string())
+                    .slot(
+                        "date",
+                        render(RecordLink {
+                            workspace: false,
+                            kind: crate::MODULE,
+                            record_id: &id.to_string(),
+                            href: &format!("/finance/revaluation/runs/{id}"),
+                            class: "font-medium whitespace-nowrap text-link hover:underline",
+                            body: Html::text(&date),
+                        })?,
+                    )
                     .cell("rate_type", Cell::text(text_of(run, "rate_type")))
                     .cell("gain", Cell::text(amount(&run["functional_gain"], units)))
                     .cell("loss", Cell::text(amount(&run["functional_loss"], units)))
@@ -264,17 +277,11 @@ impl Screen {
                                 .map(dates::display_text)
                                 .unwrap_or_else(|| "Not reversed".into()),
                         ),
-                    );
-                row.slots.insert(
-                    "date".into(),
-                    Html::raw(format!(
-                        "<a href=\"/finance/revaluation/runs/{id}\">{date}</a>"
-                    )),
-                );
-                Some(row)
-            })
-            .collect();
-        let mut table = FlexTable::new("revaluation-runs", columns.flex_columns(), rows);
+                    ),
+            );
+        }
+        let mut table = FlexTable::new("revaluation-runs", columns.flex_columns(), rows)
+            .phone_columns(&["date", "gain", "loss", "rate_type"]);
         table.caption = "Posted revaluations";
         table.framed = true;
         table.empty = Some(bilibi_ui::TableEmpty::Content(Html::text(
@@ -493,7 +500,8 @@ impl Screen {
                     .cell("adjustment", Cell::text(amount(&line["gain_loss"], units)))
             })
             .collect();
-        let mut table = FlexTable::new("revaluation-lines", columns.flex_columns(), rows);
+        let mut table = FlexTable::new("revaluation-lines", columns.flex_columns(), rows)
+            .phone_columns(&["source", "currency", "carrying", "adjustment"]);
         table.caption = "Balances restated";
         table.framed = false;
         let mut cards = render(Card {

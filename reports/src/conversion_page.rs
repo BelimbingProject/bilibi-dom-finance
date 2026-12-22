@@ -54,7 +54,7 @@ fn new_report_button(id: &str) -> Result<Html> {
 }
 #[derive(Template)]
 #[template(
-    source = r#"<a href="{{ href }}" class="font-medium text-link hover:underline">{{ label }}</a>"#,
+    source = r#"<a href="{{ href }}" data-record-link class="font-medium text-link hover:underline">{{ label }}</a>"#,
     ext = "html"
 )]
 struct ReportLink<'a> {
@@ -326,11 +326,9 @@ impl State {
                     )
             })
             .collect();
-        let mut table = FlexTable::new(
-            "conversion-accounts",
-            self.account_columns.flex_columns(),
-            rows,
-        );
+        let cols = self.account_columns.flex_columns();
+        let mut table = FlexTable::new("conversion-accounts", cols, rows)
+            .phone_columns(&["account", "source", "target", "movement"]);
         table.caption = "Source and target trial balance by account (debit less credit)";
         table.zoom = self.account_columns.zoom;
         table.suggestions = self.account_columns.flex_suggestions();
