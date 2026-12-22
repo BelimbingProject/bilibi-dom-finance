@@ -690,12 +690,11 @@ impl Payments {
             "select_requests" => {
                 let page_keys: Vec<String> =
                     self.requests.iter().map(|r| r.id.to_string()).collect();
-                self.selection.apply(
-                    v["op"].as_str().unwrap_or(""),
-                    v["key"].as_str(),
-                    &page_keys,
-                );
-                Ok((false, None))
+                let op = v["op"].as_str().unwrap_or("");
+                self.selection.apply(op, v["key"].as_str(), &page_keys);
+                // "Every match" is of the rows that match now, not at the
+                // last read.
+                Ok((op == "all", None))
             }
             "open_batch_form" => {
                 self.batch_form.open_fresh(&self.pages, db, scope).await?;
