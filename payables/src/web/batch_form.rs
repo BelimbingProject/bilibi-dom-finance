@@ -733,7 +733,7 @@ impl BatchForm {
                 id: "new-batch-alert",
                 class: "",
                 body: Html::text(&format!(
-                    "A batch holds at most {MAX_BATCH_ITEMS} payments. Search the list to select fewer."
+                    "A batch holds at most {MAX_BATCH_ITEMS} payments. Untick some, or search the list to select fewer."
                 )),
             })?
         } else {
