@@ -5,6 +5,7 @@
 //! figures compared and the exceptions found, which the facade records as a
 //! match event. Callers authorize first.
 use crate::*;
+use bilibi_finance_ledger::MinorUnits;
 use rust_decimal::RoundingStrategy;
 use std::collections::BTreeMap;
 
@@ -39,12 +40,14 @@ const OPEN_ORDER_STATUSES: [&str; 4] = ["approved", "sent", "partially_received"
 /// line, each with the figures compared and its exceptions, empty when the
 /// line matched. A bill naming one order line on several lines is matched
 /// cumulatively: each counts the bill's earlier lines as already billed.
+/// `units` are the bill currency's decimals.
 pub(crate) async fn evaluate(
     c: &dyn OperationClient,
     tenant: i64,
     company: i64,
     document: &Document,
     settings: &Settings,
+    units: MinorUnits,
     source: bool,
 ) -> Result<Vec<MatchLine>> {
     let lines: Vec<_> = document
@@ -101,7 +104,7 @@ pub(crate) async fn evaluate(
             check_quantities(&mut result, &order);
             // A currency mismatch already says the prices cannot be compared.
             if same_currency {
-                check_price(&mut result, &order);
+                check_price(&mut result, &order, line.amount.amount(), units);
             }
         } else {
             exception(
@@ -174,13 +177,32 @@ fn check_quantities(line: &mut MatchLine, order: &orders::OrderLine) {
         exception(line, "quantity_exceeds_received", detail);
     }
 }
-fn check_price(line: &mut MatchLine, order: &orders::OrderLine) {
+/// A bill line's amount is already rounded to its currency, so it is compared
+/// with the billed quantity at the ordered price, rounded the same way: 0.50
+/// for 1.5 at 0.33 agrees, though 0.50 / 1.5 is not 0.33. A tolerance widens
+/// that to the amounts its lowest and highest prices give.
+fn check_price(
+    line: &mut MatchLine,
+    order: &orders::OrderLine,
+    billed: Decimal,
+    units: MinorUnits,
+) {
     let ordered = order.unit_price;
     let allowance = allowance(&line.price_tolerance, ordered);
-    if (line.billed_unit_price - ordered).abs() > allowance {
+    let at = |price: Decimal| {
+        line.billed_quantity
+            .saturating_mul(price)
+            .round_dp_with_strategy(
+                u32::from(units.get()),
+                RoundingStrategy::MidpointAwayFromZero,
+            )
+    };
+    if billed < at(ordered - allowance) || billed > at(ordered + allowance) {
         let detail = format!(
-            "{} per unit billed against {} ordered{}",
-            text(line.billed_unit_price),
+            "{} billed for {} against {} at the ordered price of {}{}",
+            text(billed),
+            text(line.billed_quantity),
+            text(at(ordered)),
             text(ordered),
             within(allowance)
         );

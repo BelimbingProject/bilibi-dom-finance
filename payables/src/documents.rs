@@ -893,9 +893,17 @@ impl Payables {
                 .await?
                 .ok_or(PayablesError::PayablesNotConfigured)?
                 .1;
-            let lines =
-                matching::evaluate(c, s.tenant(), company, &d, &settings, self.order_source)
-                    .await?;
+            let units = crate::currency::minor_units_for(c, &book, &d.currency_code).await?;
+            let lines = matching::evaluate(
+                c,
+                s.tenant(),
+                company,
+                &d,
+                &settings,
+                units,
+                self.order_source,
+            )
+            .await?;
             if !lines.iter().all(|l| l.exceptions.is_empty())
                 && !matching::covered(&approved_lines(&d), &lines)
             {
