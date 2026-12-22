@@ -537,7 +537,7 @@ impl Detail {
 }
 #[derive(Template)]
 #[template(
-    source = r#"{% import "flex_table.html" as flex %}{% call flex::text(id="asset-recorded-at", cell=cell) %}{% endcall %}"#,
+    source = r#"{% import "flex_table.html" as flex %}{% call flex::text(id="asset-recorded-at", cell=cell, blank=false) %}{% endcall %}"#,
     ext = "html"
 )]
 struct Recorded {
