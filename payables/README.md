@@ -139,13 +139,13 @@ The contributed `finance/payables/document` source reads on the connection Attac
 
 ## Three-way match
 
-A bill line may name an order line of the order source with `order_line_id` and the `quantity` billed against it (positive, at most four decimal places); the two come together. The unit price billed is the line's amount over that quantity, rounded half up to four places. When such a bill posts, each such line is compared within the company's tolerances, exactly as Bilimbi does:
+A bill line may name an order line of the order source with `order_line_id` and the `quantity` billed against it (positive, at most four decimal places); the two come together. The unit price billed, kept for reading, is the line's amount over that quantity, rounded half up to four places. When such a bill posts, each such line is compared within the company's tolerances, as Bilimbi does except that prices are compared as rounded amounts:
 
 | Exception | Rule |
 | --- | --- |
 | `quantity_exceeds_ordered` | the quantities every posted bill billed on the line, this one included, exceed the ordered quantity |
 | `quantity_exceeds_received` | the quantity exceeds what was received (net of reversals and purchase returns) and not yet billed by other posted bills, less posted debit notes |
-| `price_differs` | the billed unit price differs from the ordered unit price, either way |
+| `price_differs` | the line's amount differs, either way, from the billed quantity times the ordered unit price rounded to the bill currency's decimals; a price tolerance widens that to the amounts its lowest and highest prices give |
 | `order_not_open` | the order is not approved, sent, partially received or closed |
 | `order_line_superseded` | an amendment replaced the line |
 | `currency_mismatch` | the order's currency does not match the bill's currency, so the prices are not compared |

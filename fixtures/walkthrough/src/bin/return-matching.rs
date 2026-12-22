@@ -296,6 +296,47 @@ impl Walkthrough<'_> {
         Ok(())
     }
 
+    /// Records and posts a bill for one order line; it may come back held.
+    async fn bill(
+        &mut self,
+        vendor_id: i64,
+        num: &str,
+        order_line_id: i64,
+        qty: &str,
+        amt: &str,
+    ) -> Result<bilibi_finance_payables::Document> {
+        let new = NewDocument {
+            vendor_id: Some(vendor_id),
+            party_document_number: Some(num.into()),
+            document_date: date(2026, 12, 20),
+            due_date: None,
+            currency_code: None,
+            exchange_rate: None,
+            description: None,
+            lines: vec![DocumentLineInput {
+                tariff_code: None,
+                description: format!("{qty} billed at {amt}"),
+                account_id: self.account_id,
+                amount: Money::parse(amt, self.units)?,
+                tax_code_id: None,
+                external_order_line_id: None,
+                order_line_id: Some(order_line_id),
+                quantity: Some(qty.parse()?),
+                dimensions: Vec::new(),
+            }],
+            tax_lines: None,
+        };
+        let (p, manager) = (self.payables, self.manager);
+        let bill = p.create_bill(self.db, manager, COMPANY, &new).await?;
+        let bill = p
+            .approve_document(self.db, self.admin, COMPANY, bill.id)
+            .await?;
+        if bill.status == "posted" {
+            return Ok(bill);
+        }
+        Ok(p.post_document(self.db, manager, COMPANY, bill.id).await?)
+    }
+
     async fn assert_match(&mut self, bill_id: i64, expected: &str) -> Result<()> {
         let doc = self
             .payables
@@ -567,42 +608,11 @@ async fn main() -> Result<()> {
     //    and posting a debit note for 4 clears the review back to matched.
     w.post_receipt(po_id, line2_id, "10").await?;
 
-    let bill2 = p
-        .create_bill(
-            w.db,
-            &manager,
-            COMPANY,
-            &NewDocument {
-                vendor_id: Some(vendor_id),
-                party_document_number: Some("BILL-POSTED-RET".into()),
-                document_date: date(2026, 12, 20),
-                due_date: None,
-                currency_code: None,
-                exchange_rate: None,
-                description: None,
-                lines: vec![DocumentLineInput {
-                    tariff_code: None,
-                    description: "Brass Nut billed for 10".into(),
-                    account_id: exp_acct,
-                    amount: Money::parse("100.00", units)?,
-                    tax_code_id: None,
-                    external_order_line_id: None,
-                    order_line_id: Some(line2_id),
-                    quantity: Some(Decimal::from(10)),
-                    dimensions: Vec::new(),
-                }],
-                tax_lines: None,
-            },
-        )
+    let bill2 = w
+        .bill(vendor_id, "BILL-POSTED-RET", line2_id, "10", "100.00")
         .await?;
-    let bill2_approved = p.approve_document(w.db, &admin, COMPANY, bill2.id).await?;
-    let bill2_posted = if bill2_approved.status == "posted" {
-        bill2_approved
-    } else {
-        p.post_document(w.db, &manager, COMPANY, bill2.id).await?
-    };
-    assert_eq!(bill2_posted.status, "posted");
-    assert_eq!(bill2_posted.match_status.as_deref(), Some("matched"));
+    assert_eq!(bill2.status, "posted");
+    assert_eq!(bill2.match_status.as_deref(), Some("matched"));
 
     // Return 4 on line 2 (PO stays partially_received because line 1 has 7 of 10).
     w.post_return(po_id, line2_id, "4", "4 returned after billing")
@@ -649,41 +659,10 @@ async fn main() -> Result<()> {
     // 8. Multi-bill order line: receive 3 more on line 1 (net = 10) and post bill_b for 4.
     w.post_receipt(po_id, line1_id, "3").await?;
 
-    let bill_b = p
-        .create_bill(
-            w.db,
-            &manager,
-            COMPANY,
-            &NewDocument {
-                vendor_id: Some(vendor_id),
-                party_document_number: Some("BILL-B-4".into()),
-                document_date: date(2026, 12, 20),
-                due_date: None,
-                currency_code: None,
-                exchange_rate: None,
-                description: None,
-                lines: vec![DocumentLineInput {
-                    tariff_code: None,
-                    description: "Steel Rod billed for 4".into(),
-                    account_id: exp_acct,
-                    amount: Money::parse("100.00", units)?,
-                    tax_code_id: None,
-                    external_order_line_id: None,
-                    order_line_id: Some(line1_id),
-                    quantity: Some(Decimal::from(4)),
-                    dimensions: Vec::new(),
-                }],
-                tax_lines: None,
-            },
-        )
+    let bill_b = w
+        .bill(vendor_id, "BILL-B-4", line1_id, "4", "100.00")
         .await?;
-    let bill_b_app = p.approve_document(w.db, &admin, COMPANY, bill_b.id).await?;
-    let bill_b_post = if bill_b_app.status == "posted" {
-        bill_b_app
-    } else {
-        p.post_document(w.db, &manager, COMPANY, bill_b.id).await?
-    };
-    assert_eq!(bill_b_post.match_status.as_deref(), Some("matched"));
+    assert_eq!(bill_b.match_status.as_deref(), Some("matched"));
 
     // Return 2 (net = 8 < 10) flags both bill1 and bill_b; crediting 2 on bill_b resolves both.
     w.post_return(po_id, line1_id, "2", "Multi-bill return 2")
@@ -713,6 +692,57 @@ async fn main() -> Result<()> {
     w.assert_match(bill_b.id, "matched").await?;
     w.assert_match(bill1.id, "review_needed").await?;
     println!("PASS multi-bill and full-credit debit note review resolution");
+
+    // 9. A bill line is money, so it is compared with the rounded amount the
+    //    order gives: 1.5 at 0.33 is 0.50. One cent more is a real difference.
+    let po = write(
+        w.db,
+        services,
+        &manager,
+        "supply_chain.purchasing.order.create",
+        json!({
+            "company_id": COMPANY, "supplier_id": supplier_id, "currency_code": "MYR",
+            "lines": [{"description": "Sealant", "quantity": "3", "unit": "kg", "unit_price": "0.33"}]
+        }),
+    )
+    .await?;
+    let po_id = po["record"]["id"].as_i64().unwrap();
+    let line_id = po["record"]["lines"][0]["id"].as_i64().unwrap();
+    for (step, scope) in [
+        ("submit", &manager),
+        ("approve", &admin),
+        ("send", &manager),
+    ] {
+        let order = read_op(
+            w.db,
+            services,
+            &manager,
+            "supply_chain.purchasing.order.get",
+            json!({"company_id": COMPANY, "order_id": po_id}),
+        )
+        .await?;
+        let mut input = json!({"company_id": COMPANY, "order_id": po_id});
+        if step != "submit" {
+            input["expected_revision"] = order["record"]["revision"].clone();
+        }
+        let key = format!("supply_chain.purchasing.order.{step}");
+        write(w.db, services, scope, &key, input).await?;
+    }
+    w.post_receipt(po_id, line_id, "3").await?;
+    let exact = w
+        .bill(vendor_id, "BILL-ROUND", line_id, "1.5", "0.50")
+        .await?;
+    assert_eq!(exact.match_status.as_deref(), Some("matched"));
+    let over = w
+        .bill(vendor_id, "BILL-CENT", line_id, "1.5", "0.51")
+        .await?;
+    assert_eq!(over.match_status.as_deref(), Some("held"));
+    let held = &over.match_events.last().unwrap().lines[0].exceptions;
+    assert!(
+        held.len() == 1 && held[0].code == "price_differs",
+        "{held:?}"
+    );
+    println!("PASS 1.5 at 0.33 billed 0.50 matches; 0.51 is held: {held:?}");
 
     Ok(())
 }
