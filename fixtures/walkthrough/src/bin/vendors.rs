@@ -531,7 +531,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let client = db.get().await?;
         let trail = bilibi_audit::subject_history(
-            &*client,
+            &**client,
             &viewer,
             &["finance.payables.vendor".to_string()],
             &id.to_string(),
