@@ -68,6 +68,27 @@ pub(super) fn account_name(accounts: &Accounts, id: i64) -> Result<Html> {
     }
 }
 
+/// An account in a figures table: the name (clamped to two lines) above its muted code.
+#[derive(Template)]
+#[template(
+    source = r#"<span class="line-clamp-2">{{ name }}</span>{% if !code.is_empty() %}<span class="block text-xs font-normal tabular-nums text-ink-muted">{{ code }}</span>{% endif %}"#,
+    ext = "html"
+)]
+struct StackedAccountName<'a> {
+    name: &'a str,
+    code: &'a str,
+}
+
+pub(super) fn stacked_account_name(accounts: &Accounts, id: i64) -> Result<Html> {
+    match accounts.iter().find(|a| a.0 == id) {
+        Some(a) => render(StackedAccountName {
+            name: &a.1,
+            code: &a.4,
+        }),
+        None => Ok(Html::text("Account unavailable")),
+    }
+}
+
 fn rate_text(rate: Option<rust_decimal::Decimal>) -> String {
     rate.map(|r| format!("{}%", r.normalize()))
         .unwrap_or_default()

@@ -98,12 +98,14 @@ impl Report {
                 for g in &r.groups {
                     group(&mut rows, "profit-and-loss", g, &r.header, framed, query)?;
                 }
-                rows.push(total(
+                let mut net = total(
                     "profit-and-loss-net-income",
                     "Net income",
                     &r.net_income,
                     &r.header,
-                )?);
+                )?;
+                net.total = r.ratios.is_empty();
+                rows.push(net);
                 ratio_rows(&mut rows, "profit-and-loss", &r.ratios, &r.header)?;
                 let empty = r.groups.iter().all(|g| g.sections.is_empty()) && r.ratios.is_empty();
                 parts.push(statement(
@@ -157,12 +159,14 @@ impl Report {
                     }
                     rows.extend(grouped);
                 }
-                rows.push(total(
+                let mut grand = total(
                     "balance-sheet-total-liabilities-and-equity",
                     "Total liabilities and equity",
                     &r.total_liabilities_and_equity,
                     &r.header,
-                )?);
+                )?;
+                grand.total = r.ratios.is_empty();
+                rows.push(grand);
                 ratio_rows(&mut rows, "balance-sheet", &r.ratios, &r.header)?;
                 parts.push(statement(
                     "balance-sheet",
@@ -185,12 +189,15 @@ impl Report {
                     framed,
                     query,
                 )?;
-                rows.push(total(
-                    "cash-position-cash-total",
-                    "Total cash",
-                    &r.totals,
-                    &r.header,
-                )?);
+                rows.push(
+                    total(
+                        "cash-position-cash-total",
+                        "Total cash",
+                        &r.totals,
+                        &r.header,
+                    )?
+                    .total(),
+                );
                 parts.push(statement("cash-position",&r.header,rows,r.sections.is_empty().then_some(("No cash accounts configured","Add a bank account in Bank reconciliation, or choose accounts in Report sections.")),columns,list,display)?);
             }
         }
@@ -522,14 +529,11 @@ pub(super) fn total(id: &str, label: &str, values: &[Money], h: &Header) -> Resu
 fn extra_optional(id: &str, label: &str, values: &[Option<Money>], h: &Header) -> Result<FlexRow> {
     let mut row = row(id).slot("account", render(Italic { text: label })?);
     for (i, value) in values.iter().enumerate() {
-        row = row.slot(
-            &format!("v{i}"),
-            text(
-                "",
-                &value.map_or_else(|| "—".into(), |v| figure(h, i, v)),
-                false,
-            )?,
-        );
+        let cell = match value {
+            Some(v) => text("", &figure(h, i, *v), false)?,
+            None => Html::EMPTY,
+        };
+        row = row.slot(&format!("v{i}"), cell);
     }
     Ok(row)
 }
@@ -616,11 +620,6 @@ pub(super) fn statement(
                 .join("|");
             format!("{id}:{cols}")
         });
-        let group_phone = h
-            .consolidation
-            .as_ref()
-            .and_then(|note| note.group_total)
-            .map(|i| [labels[0].0.as_str(), labels[i + 1].0.as_str()]);
         body.push(&table_keyed(
             id,
             key,
@@ -630,7 +629,7 @@ pub(super) fn statement(
             None,
             columns,
             list,
-            group_phone.as_ref().map_or(&[][..], |cols| cols.as_slice()),
+            &[],
         )?);
     }
     // The unframed FlexTable notch rises above its card. Keep the label
@@ -680,7 +679,7 @@ pub(super) fn table_keyed(
                 let c = BuiltinColumn::new(k, label);
                 if matches!(
                     k.as_str(),
-                    "account" | "date" | "description" | "reference" | "posted"
+                    "account" | "entry" | "date" | "description" | "reference" | "posted"
                 ) {
                     c
                 } else {
@@ -701,16 +700,11 @@ pub(super) fn table_keyed(
             c.short_label = label.clone();
         }
     }
-    let phone: Vec<&str> = if !phone.is_empty() {
-        phone.to_vec()
-    } else if labels.first().is_some_and(|(k, _)| k == "account") {
-        labels.iter().take(5).map(|(k, _)| k.as_str()).collect()
-    } else {
-        Vec::new()
-    };
-    let mut t = FlexTable::new(id, flex, rows).sorted(list.sort_by.as_deref(), list.sort_dir);
+    let mut t = FlexTable::new(id, flex, rows)
+        .phone_table()
+        .sorted(list.sort_by.as_deref(), list.sort_dir);
     if !phone.is_empty() {
-        t = t.phone_columns(&phone);
+        t = t.phone_columns(phone);
     }
     let event = format!("grid:{key}");
     t.event = &event;
@@ -882,15 +876,15 @@ struct Text<'a> {
     text: &'a str,
     emphasis: bool,
 }
-/// An account as a person reads it: the name, then the code muted.
+/// An account in a figures table: the name (clamped to two lines) above its muted code.
 #[derive(Template)]
 #[template(
-    source = r#"{{ name }} <span class="italic text-ink-muted">{{ code }}</span>"#,
+    source = r#"<span class="line-clamp-2">{{ name }}</span>{% if !code.is_empty() %}<span class="block text-xs font-normal tabular-nums text-ink-muted">{{ code }}</span>{% endif %}"#,
     ext = "html"
 )]
-pub(super) struct AccountName<'a> {
-    pub(super) name: &'a str,
-    pub(super) code: &'a str,
+pub(crate) struct AccountName<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) code: &'a str,
 }
 /// An entry's number, opening the entry in the ledger.
 #[derive(Template)]

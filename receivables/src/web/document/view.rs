@@ -729,7 +729,7 @@ impl Document {
             actions: edit,
             ..SectionHeading::default()
         })?;
-        b.push(&f::table_phone(
+        b.push(&f::phone_table(
             &self.lines_cols,
             "lines_grid",
             "Lines",
@@ -747,7 +747,7 @@ impl Document {
                 class: "p-5 pb-0",
                 ..SectionHeading::default()
             })?);
-            let tax = f::table(&self.tax_cols, "tax_grid", "Tax summary", tax_rows, "")?;
+            let tax = f::phone_table(&self.tax_cols, "tax_grid", "Tax summary", tax_rows, "", &[])?;
             b.push(&tax);
         }
         let mut totals_rows = vec![

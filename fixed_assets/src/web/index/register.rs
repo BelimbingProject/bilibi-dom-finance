@@ -171,7 +171,7 @@ impl Index {
                 FlexRow::new(line.account_id.to_string())
                     .slot(
                         "account",
-                        categories::account_name(accounts, line.account_id)?,
+                        categories::stacked_account_name(accounts, line.account_id)?,
                     )
                     .cell("ledger", Cell::text(line.ledger_balance.display(units)))
                     .cell("register", Cell::text(line.register_balance.display(units)))
@@ -179,7 +179,7 @@ impl Index {
                     .cell(
                         "other",
                         Cell::text(if line.other_postings.is_zero() {
-                            "—".into()
+                            String::new()
                         } else {
                             line.other_postings.display(units)
                         }),
@@ -195,6 +195,7 @@ impl Index {
                 "check_grid",
                 "No differences found.",
             )
+            .phone_table()
             .phone_columns(&["account", "ledger", "register", "difference"]),
         )?);
         Ok(html)

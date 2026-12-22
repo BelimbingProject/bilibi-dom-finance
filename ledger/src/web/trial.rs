@@ -3,7 +3,10 @@
 //! it counted, so reloading shows the same numbers; "Show latest" lets them move.
 //! Each balance is the link to the entries that make it up, as the reports'
 //! figures are.
-use super::{event_type, figure, no_company, render, shell, unavailable, view, Flash, Pages, Read};
+use super::{
+    event_type, figure, no_company, render, shell, stacked_account, unavailable, view, Flash,
+    Pages, Read,
+};
 use crate::{DimensionChoice, DimensionControls, NO_VALUE_CHOICE};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -12,7 +15,8 @@ use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Badge, BadgeKind, BuiltinColumn, Button, Card, Cell, EmptyState, FilterToolbar,
-    FlexRow, FlexTable, Header, Html, ListColumns, PageVariant, TableEmpty, ToolbarControl,
+    FlexRow, FlexTable, Header, Html, ListColumns, PageVariant, RecordLink, TableEmpty,
+    ToolbarControl,
 };
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -243,8 +247,7 @@ impl Trial {
         }
 
         let mut labels: Vec<(String, String)> = [
-            ("code", "Code"),
-            ("name", "Name"),
+            ("account", "Account"),
             ("type", "Type"),
             ("debit_balance", "Debit balance"),
             ("credit_balance", "Credit balance"),
@@ -274,7 +277,7 @@ impl Trial {
                         .iter()
                         .map(|(id, label)| {
                             let column = BuiltinColumn::new(id, label);
-                            if ["code", "name", "type"].contains(&id.as_str()) {
+                            if ["account", "type"].contains(&id.as_str()) {
                                 column
                             } else {
                                 column.right()
@@ -305,7 +308,7 @@ impl Trial {
             let balance = |id: &str, text: &str, href: &str| -> Result<Html> {
                 let shown = view::amount_or_dash(text, units);
                 if shown == "—" {
-                    return figure(&shown);
+                    return Ok(Html::EMPTY);
                 }
                 render(BalanceLink {
                     id,
@@ -316,13 +319,16 @@ impl Trial {
             };
             let mut flex = FlexRow::new(row.id.to_string())
                 .slot(
-                    "code",
-                    render(super::AccountLink {
-                        id: row.id,
-                        label: &row.code,
+                    "account",
+                    render(RecordLink {
+                        workspace: false,
+                        kind: crate::MODULE,
+                        record_id: &row.id.to_string(),
+                        href: &format!("/finance/ledger/accounts/{}", row.id),
+                        class: "font-medium text-ink-strong hover:underline",
+                        body: stacked_account(&row.name, &row.code)?,
                     })?,
                 )
-                .cell("name", Cell::text(&row.name))
                 .cell("type", Cell::text(view::type_label(&row.account_type)))
                 .slot(
                     "debit_balance",
@@ -380,44 +386,54 @@ impl Trial {
             }
             rows.push(flex);
         }
-        let totals: (Decimal, Decimal) = trial
-            .rows
-            .iter()
-            .fold((Decimal::ZERO, Decimal::ZERO), |(d, c), r| {
-                (d + view::decimal(&r.debits), c + view::decimal(&r.credits))
-            });
-        let mut total = FlexRow::new("total")
-            .cell("code", Cell::text("Total"))
-            .slot(
-                "debit_balance",
-                figure(&view::amount(&trial.total_debit, units))?,
-            )
-            .slot(
-                "credit_balance",
-                figure(&view::amount(&trial.total_credit, units))?,
-            )
-            .slot(
-                "debits",
-                figure(&view::amount(&totals.0.to_string(), units))?,
-            )
-            .slot(
-                "credits",
-                figure(&view::amount(&totals.1.to_string(), units))?,
-            );
-        for (index, (debit, credit)) in cell_ids.iter().enumerate() {
-            if let Some(column) = trial.column_totals.get(index) {
-                total = total
-                    .slot(debit, figure(&view::amount(&column.debit_balance, units))?)
-                    .slot(
-                        credit,
-                        figure(&view::amount(&column.credit_balance, units))?,
-                    );
+        if !trial.rows.is_empty() {
+            let totals: (Decimal, Decimal) = trial
+                .rows
+                .iter()
+                .fold((Decimal::ZERO, Decimal::ZERO), |(d, c), r| {
+                    (d + view::decimal(&r.debits), c + view::decimal(&r.credits))
+                });
+            let mut total = FlexRow::new("total")
+                .total()
+                .cell("account", Cell::text("Total"))
+                .slot("type", Html::EMPTY)
+                .slot(
+                    "debit_balance",
+                    figure(&view::amount(&trial.total_debit, units))?,
+                )
+                .slot(
+                    "credit_balance",
+                    figure(&view::amount(&trial.total_credit, units))?,
+                )
+                .slot(
+                    "debits",
+                    figure(&view::amount(&totals.0.to_string(), units))?,
+                )
+                .slot(
+                    "credits",
+                    figure(&view::amount(&totals.1.to_string(), units))?,
+                );
+            for (index, (debit, credit)) in cell_ids.iter().enumerate() {
+                if let Some(column) = trial.column_totals.get(index) {
+                    total = total
+                        .slot(debit, figure(&view::amount(&column.debit_balance, units))?)
+                        .slot(
+                            credit,
+                            figure(&view::amount(&column.credit_balance, units))?,
+                        );
+                }
             }
+            rows.push(total);
         }
-        rows.push(total);
         let columns = self.columns.as_ref().ok_or(Error::Internal)?;
+        let mut phone_cols: Vec<&str> = vec!["account", "debit_balance", "credit_balance"];
+        for (debit, credit) in &cell_ids {
+            phone_cols.push(debit.as_str());
+            phone_cols.push(credit.as_str());
+        }
         let mut table = FlexTable::new("ledger-trial-table", columns.flex_columns(), rows)
-            .phone_columns(&["code", "name", "debit_balance", "credit_balance"]);
+            .phone_table()
+            .phone_columns(&phone_cols);
         table.caption = "Trial balance";
         table.framed = false;
         table.zoom = columns.zoom;

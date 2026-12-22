@@ -106,15 +106,20 @@ pub(crate) fn account_name(account: &view::Account) -> Result<Html> {
     })
 }
 
-/// A plain link to an account's page.
+/// An account in a figures table: the name (clamped to two lines) above its
+/// muted code.
 #[derive(Template)]
 #[template(
-    source = r#"<a href="/finance/ledger/accounts/{{ id }}" class="text-link hover:underline">{{ label }}</a>"#,
+    source = r#"<span class="line-clamp-2">{{ name }}</span>{% if !code.is_empty() %}<span class="block text-xs font-normal tabular-nums text-ink-muted">{{ code }}</span>{% endif %}"#,
     ext = "html"
 )]
-pub(crate) struct AccountLink<'a> {
-    pub id: i64,
-    pub label: &'a str,
+pub(crate) struct StackedAccount<'a> {
+    pub name: &'a str,
+    pub code: &'a str,
+}
+
+pub(crate) fn stacked_account(name: &str, code: &str) -> Result<Html> {
+    render(StackedAccount { name, code })
 }
 
 /// A plain link to the page of the record that owns an entry.

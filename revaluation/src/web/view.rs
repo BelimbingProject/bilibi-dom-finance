@@ -70,7 +70,7 @@ fn preview_lines(preview: &Value) -> Result<Html, Error> {
         vec![
             BuiltinColumn::new("source", "Open balance"),
             BuiltinColumn::new("currency", "Currency"),
-            BuiltinColumn::new("adjustment", "Gain or loss"),
+            BuiltinColumn::new("adjustment", "Gain or loss").right(),
         ],
     )
     .map_err(|_| Error::Internal)?;
@@ -89,7 +89,8 @@ fn preview_lines(preview: &Value) -> Result<Html, Error> {
                 .collect()
         })
         .unwrap_or_default();
-    let mut table = FlexTable::new("revaluation-preview", columns.flex_columns(), rows);
+    let mut table =
+        FlexTable::new("revaluation-preview", columns.flex_columns(), rows).phone_table();
     table.caption = "What this revaluation would post";
     table.framed = false;
     let mut body = Html::text(&heading);
@@ -470,10 +471,10 @@ impl Screen {
                 BuiltinColumn::new("source", "Open balance"),
                 BuiltinColumn::new("account", "Account"),
                 BuiltinColumn::new("currency", "Currency"),
-                BuiltinColumn::new("foreign", "Foreign amount"),
-                BuiltinColumn::new("carrying", "Carrying amount"),
-                BuiltinColumn::new("rate", "Closing rate"),
-                BuiltinColumn::new("adjustment", "Gain or loss"),
+                BuiltinColumn::new("foreign", "Foreign amount").right(),
+                BuiltinColumn::new("carrying", "Carrying amount").right(),
+                BuiltinColumn::new("rate", "Closing rate").right(),
+                BuiltinColumn::new("adjustment", "Gain or loss").right(),
             ],
         )
         .map_err(|_| Error::Internal)?;
@@ -501,6 +502,7 @@ impl Screen {
             })
             .collect();
         let mut table = FlexTable::new("revaluation-lines", columns.flex_columns(), rows)
+            .phone_table()
             .phone_columns(&["source", "currency", "carrying", "adjustment"]);
         table.caption = "Balances restated";
         table.framed = false;

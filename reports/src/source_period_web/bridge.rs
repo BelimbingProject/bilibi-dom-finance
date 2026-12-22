@@ -223,13 +223,12 @@ impl State {
         for account in bridge["accounts"].as_array().into_iter().flatten() {
             rows.push(
                 FlexRow::new(account["account_id"].to_string())
-                    .cell(
+                    .slot(
                         "account",
-                        Cell::text(format!(
-                            "{} · {}",
-                            account["name"].as_str().unwrap_or(""),
-                            account["code"].as_str().unwrap_or("")
-                        )),
+                        render(crate::web::AccountName {
+                            name: account["name"].as_str().unwrap_or(""),
+                            code: account["code"].as_str().unwrap_or(""),
+                        })?,
                     )
                     .cell("source", Cell::text(sided(&account["source"], units)))
                     .cell("opening", Cell::text(sided(&account["opening"], units)))
@@ -244,10 +243,11 @@ impl State {
             // No net difference: accounts that differ both ways would add up
             // to a zero that reads as agreement.
             let mut total = FlexRow::new("total")
+                .total()
                 .cell("account", Cell::text("Net"))
                 .cell("source", Cell::text(sided(&totals["source"], units)))
                 .cell("opening", Cell::text(sided(&totals["opening"], units)))
-                .cell("difference", Cell::text(""));
+                .slot("difference", Html::EMPTY);
             total.dom_id = Some("source-period-bridge-total".into());
             rows.push(total);
         }
@@ -256,7 +256,7 @@ impl State {
             columns.flex_columns(),
             rows,
         )
-        .phone_columns(&["account", "source", "opening", "difference"]);
+        .phone_table();
         table.caption = "Income and expense accounts";
         table.framed = false;
         table.empty = Some(TableEmpty::State(
