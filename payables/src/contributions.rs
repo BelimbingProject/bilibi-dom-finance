@@ -1,6 +1,6 @@
 //! Bilimbi.Finance.Payables.Contributions (routes and menu live in `web`).
 use crate::MODULE;
-use bilibi_audit::{Redaction, SensitiveFields, REDACTIONS, SENSITIVE_FIELDS};
+use bilibi_audit::{SensitiveFields, SENSITIVE_FIELDS};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_module_registry::{Contribution, Provenance};
 pub const VIEW: &str = "finance.payables.view";
@@ -28,36 +28,11 @@ inventory::submit! { Contribution::new(VOCABULARY,MODULE,Provenance {module:MODU
         RoleDefinition { code: "appointed_auditor", name: "Appointed auditor", description: "Read-only access to one company's ledger, reports and source evidence for a named audit engagement.", grant_all: false, capabilities: &[VIEW] }],system_principals:&[],
 }) }
 
-// A supplier's bank account number is sensitive: every captured vendor record
-// hides it, whoever made the change. The write itself is
-// `Payables::update_vendor_bank_details`.
-inventory::submit! { Contribution::new(REDACTIONS, "finance/payables.vendor-bank", Provenance { module: MODULE, source: file!(), line: line!() }, &Redaction { kind: "finance.payables.vendor", fields: &["bank_account_number"] }) }
-
-// Keep the supplier bank number's existing capture redaction as well.
-inventory::submit! {
-    Contribution::new(
-        SENSITIVE_FIELDS,
-        "finance/payables.vendor",
-        Provenance { module: MODULE, source: file!(), line: line!() },
-        &SensitiveFields {
-            kind: "finance.payables.vendor",
-            fields: &["bank_account_number", "national_id", "payee_id"],
-        },
-    )
-}
-
-inventory::submit! {
-    Contribution::new(
-        SENSITIVE_FIELDS,
-        "finance/payables.bank_account",
-        Provenance { module: MODULE, source: file!(), line: line!() },
-        &SensitiveFields {
-            kind: "finance.payables.bank_account",
-            fields: &["bank_account_number", "payer_id"],
-        },
-    )
-}
-
+// Supplier bank account numbers, payee IDs and national IDs, and paying-account
+// bank account numbers and payer IDs, are not sensitive fields. Anyone who may
+// open the record sees the old and new values, including History and an AI
+// read. Finance has no passport field. The declarations below are tax numbers
+// and the records that carry them.
 inventory::submit! {
     Contribution::new(
         SENSITIVE_FIELDS,

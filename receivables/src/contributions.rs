@@ -48,7 +48,8 @@ inventory::submit! {
     )
 }
 
-// The print snapshot also holds the seller's tax IDs and bank details.
+// The print snapshot and the invoice layout are not sensitive fields: their
+// letterhead bank text shows in History, with the seller's tax numbers.
 inventory::submit! {
     Contribution::new(
         SENSITIVE_FIELDS,
@@ -56,20 +57,7 @@ inventory::submit! {
         Provenance { module: MODULE, source: file!(), line: line!() },
         &SensitiveFields {
             kind: "finance.receivables.document",
-            fields: &["party_tax_identifier", "party_registration_identifier", "print_facts"],
-        },
-    )
-}
-
-// The invoice layout can contain bank details and tax or registration numbers.
-inventory::submit! {
-    Contribution::new(
-        SENSITIVE_FIELDS,
-        "finance/receivables.setup",
-        Provenance { module: MODULE, source: file!(), line: line!() },
-        &SensitiveFields {
-            kind: "finance.receivables.setup",
-            fields: &["invoice_layout"],
+            fields: &["party_tax_identifier", "party_registration_identifier"],
         },
     )
 }

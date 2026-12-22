@@ -35,6 +35,7 @@ name = "bilibi-finance-walkthrough-ui"
 path = "src/ui.rs"
 
 [dependencies]
+bilibi-audit.workspace = true
 bilibi-authz.workspace = true
 bilibi-base.workspace = true
 bilibi-templates.workspace = true
