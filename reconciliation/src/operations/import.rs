@@ -1,7 +1,6 @@
 //! Reviewed AI Connect contract for `finance.reconciliation.statement.import`.
 //!
-//! Accepts either structured tabular `rows` or a base64-encoded uploaded
-//! statement file (`content` + `file_name`, parsed as CSV, OFX, or PDF).
+//! Accepts a base64-encoded uploaded statement file (`content` + `file_name`, parsed as CSV, OFX, or PDF).
 //! Uploaded files are staged privately in `WriteHandler::prepare` as expiring,
 //! non-retained Base Artifacts keyed idempotently by `request_key`, then
 //! linked and promoted to statutory retention via `retain_in` inside
@@ -13,8 +12,7 @@ use super::{
 use crate::{
     bank_accounts, currency, import, people,
     statement_import::{
-        detect_format, parse_money_field, parse_tabular_rows, prepare_import, ImportSource,
-        PreparedImport,
+        detect_format, parse_money_field, prepare_import, FileImport, PreparedImport,
     },
     statements, BankAccount, FieldError, ImportMapping, Reconciliation, ReconciliationError,
     Result, IMPORT_STATEMENTS, MANAGE_BANK_ACCOUNTS, MODULE, STATEMENT_SOURCE, VIEW,
@@ -36,30 +34,12 @@ pub(super) struct ImportStatement;
 pub(super) fn statement_import_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["bank_account_id"],
+        "required": ["bank_account_id", "file_name", "content"],
         "properties": {
             "company_id": { "type": "integer", "minimum": 1 },
             "bank_account_id": { "type": "integer", "minimum": 1 },
-            "rows": {
-                "type": "array",
-                "nullable": true,
-                "description": "Structured statement rows. Provide either rows or file_name + content, never both.",
-                "items": {
-                    "type": "object",
-                    "required": ["date", "description"],
-                    "properties": {
-                        "date": { "type": "string", "format": "date" },
-                        "description": { "type": "string", "maxLength": 500 },
-                        "reference": { "type": "string", "maxLength": 100, "nullable": true },
-                        "amount": { "type": "string", "x-bilibi-money": true, "nullable": true, "description": "Signed amount: positive for money in (deposits), negative for money out (withdrawals)." },
-                        "debit": { "type": "string", "x-bilibi-money": true, "nullable": true, "description": "Money out (withdrawal) amount when not using signed amount." },
-                        "credit": { "type": "string", "x-bilibi-money": true, "nullable": true, "description": "Money in (deposit) amount when not using signed amount." },
-                        "running_balance": { "type": "string", "x-bilibi-money": true, "nullable": true }
-                    }
-                }
-            },
-            "file_name": { "type": "string", "maxLength": 255, "nullable": true, "description": "Source statement file name (required with content; optional label for tabular rows)." },
-            "content": { "type": "string", "writeOnly": true, "maxLength": INLINE_FILE_BASE64, "nullable": true, "description": "Base64-encoded CSV, OFX, or PDF bank statement file (at most 8 MiB decoded). Retained as source evidence on commit." },
+            "file_name": { "type": "string", "maxLength": 255, "description": "Source statement file name." },
+            "content": { "type": "string", "writeOnly": true, "maxLength": INLINE_FILE_BASE64, "description": "Base64-encoded CSV, OFX, or PDF bank statement file (at most 8 MiB decoded). Retained as source evidence on commit." },
             "content_type": { "type": "string", "maxLength": 255, "nullable": true },
             "format": { "type": "string", "enum": ["auto", "csv", "ofx", "pdf"], "nullable": true, "description": "File format override; defaults to auto-detection from bytes, file extension, and content_type." },
             "import_mapping": import_mapping_schema(),
@@ -78,38 +58,12 @@ struct ParsedInput {
     explicit_request_key: Option<String>,
     opening_raw: Option<String>,
     closing_raw: Option<String>,
-    mode: RawMode,
-}
-
-enum RawMode {
-    Rows {
-        file_name: Option<String>,
-        rows: Vec<Value>,
-    },
-    File {
-        file_name: String,
-        bytes: Vec<u8>,
-        content_type: Option<String>,
-        format: Option<String>,
-    },
+    file: NewFile,
+    format: Option<String>,
 }
 
 fn parse_input(input: &Value) -> Result<ParsedInput> {
     let bank_account_id = positive_id(input, "bank_account_id")?;
-    let has_rows = input.get("rows").is_some_and(|v| !v.is_null());
-    let has_content = input.get("content").is_some_and(|v| !v.is_null());
-    if has_rows && has_content {
-        return Err(ReconciliationError::Invalid(vec![FieldError::new(
-            "rows",
-            "provide either rows or content, not both",
-        )]));
-    }
-    if !has_rows && !has_content {
-        return Err(ReconciliationError::Invalid(vec![FieldError::new(
-            "rows",
-            "provide either tabular rows or an uploaded file content",
-        )]));
-    }
 
     let explicit_mapping = match input.get("import_mapping") {
         None | Some(Value::Null) => None,
@@ -148,60 +102,39 @@ fn parse_input(input: &Value) -> Result<ParsedInput> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
-    let mode = if has_rows {
-        let rows = input["rows"]
-            .as_array()
-            .ok_or_else(|| {
-                ReconciliationError::Invalid(vec![FieldError::new("rows", "must be an array")])
-            })?
-            .clone();
-        let file_name = input["file_name"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        RawMode::Rows { file_name, rows }
-    } else {
-        let file_name = input["file_name"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ReconciliationError::Invalid(vec![FieldError::new(
-                    "file_name",
-                    "is required when uploading file content",
-                )])
-            })?
-            .to_owned();
-        let b64 = input["content"].as_str().ok_or_else(|| {
-            ReconciliationError::Invalid(vec![FieldError::new("content", "must be base64 text")])
-        })?;
-        let bytes = BASE64.decode(b64.trim()).map_err(|_| {
-            ReconciliationError::Invalid(vec![FieldError::new("content", "is not valid base64")])
-        })?;
-        if bytes.len() > INLINE_FILE_BYTES {
-            return Err(ReconciliationError::Invalid(vec![FieldError::new(
-                "content",
-                format!("must be at most 8 MiB ({INLINE_FILE_BYTES} bytes) decoded"),
-            )]));
-        }
-        let content_type = input["content_type"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let format = input["format"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        RawMode::File {
-            file_name,
-            bytes,
-            content_type,
-            format,
-        }
-    };
+    let file_name = input["file_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ReconciliationError::Invalid(vec![FieldError::new(
+                "file_name",
+                "is required when uploading file content",
+            )])
+        })?
+        .to_owned();
+    let b64 = input["content"].as_str().ok_or_else(|| {
+        ReconciliationError::Invalid(vec![FieldError::new("content", "must be base64 text")])
+    })?;
+    let bytes = BASE64.decode(b64.trim()).map_err(|_| {
+        ReconciliationError::Invalid(vec![FieldError::new("content", "is not valid base64")])
+    })?;
+    if bytes.len() > INLINE_FILE_BYTES {
+        return Err(ReconciliationError::Invalid(vec![FieldError::new(
+            "content",
+            format!("must be at most 8 MiB ({INLINE_FILE_BYTES} bytes) decoded"),
+        )]));
+    }
+    let content_type = input["content_type"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let format = input["format"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
 
     Ok(ParsedInput {
         bank_account_id,
@@ -210,7 +143,12 @@ fn parse_input(input: &Value) -> Result<ParsedInput> {
         explicit_request_key,
         opening_raw,
         closing_raw,
-        mode,
+        file: NewFile {
+            file_name,
+            content: bytes,
+            content_type,
+        },
+        format,
     })
 }
 
@@ -253,82 +191,57 @@ async fn evaluate_on(
         .map(|raw| parse_money_field(raw, units, "closing_balance"))
         .transpose()?;
 
-    let source = match parsed.mode {
-        RawMode::Rows { file_name, rows } => {
-            let (parsed_rows, skipped) = parse_tabular_rows(&rows, units)?;
-            ImportSource::Rows {
-                file_name,
-                rows: parsed_rows,
-                skipped,
-            }
-        }
-        RawMode::File {
-            file_name,
-            bytes,
-            content_type,
-            format,
-        } => {
-            let fmt = detect_format(
-                format.as_deref(),
-                &file_name,
-                content_type.as_deref(),
-                &bytes,
-            )?;
-            ImportSource::File {
-                file: NewFile {
-                    file_name,
-                    content: bytes,
-                    content_type,
-                },
-                format: fmt,
-            }
-        }
-    };
-
+    let format = detect_format(
+        parsed.format.as_deref(),
+        &parsed.file.file_name,
+        parsed.file.content_type.as_deref(),
+        &parsed.file.content,
+    )?;
     let prepared_import = prepare_import(
         sql,
         s.tenant(),
         company_id,
         &account,
         units,
-        source,
-        parsed.explicit_mapping,
-        parsed.save_mapping,
-        explicit_opening,
-        explicit_closing,
+        FileImport {
+            file: parsed.file,
+            format,
+            explicit_mapping: parsed.explicit_mapping,
+            save_mapping: parsed.save_mapping,
+            explicit_opening,
+            explicit_closing,
+        },
     )
     .await?;
 
-    if prepared_import.retains_source_document {
-        service
-            .attachments
-            .preview_capture_on(
-                sql,
-                s,
-                company_id,
-                STATEMENT_SOURCE,
-                prepared_import.prepared.end_date,
-                &prepared_import.prepared.file,
-            )
-            .await?;
-        let target_key = format!("bank_account:{}", account.id);
-        service
-            .attachments
-            .check_stage_on(
-                sql,
-                s,
-                company_id,
-                STATEMENT_SOURCE,
-                prepared_import.prepared.end_date,
-                &prepared_import.prepared.file,
-                StageKey {
-                    target_key: &target_key,
-                    request_key: parsed.explicit_request_key.as_deref(),
-                    slot_index: 0,
-                },
-            )
-            .await?;
-    }
+    service
+        .attachments
+        .preview_capture_on(
+            sql,
+            s,
+            company_id,
+            STATEMENT_SOURCE,
+            prepared_import.prepared.end_date,
+            &prepared_import.prepared.file,
+        )
+        .await?;
+    let target_key = format!("bank_account:{}", account.id);
+    service
+        .attachments
+        .check_stage_on(
+            sql,
+            s,
+            company_id,
+            STATEMENT_SOURCE,
+            prepared_import.prepared.end_date,
+            &prepared_import.prepared.file,
+            StageKey {
+                target_key: &target_key,
+                request_key: parsed.explicit_request_key.as_deref(),
+                slot_index: 0,
+            },
+        )
+        .await?;
 
     Ok((account, prepared_import))
 }
@@ -357,17 +270,14 @@ impl WriteHandler for ImportStatement {
         &'a self,
         _client: &'a dyn OperationClient,
         _scope: &'a Scope,
-        input: &'a Value,
+        _input: &'a Value,
         _review_schema: &'a mut Value,
     ) -> Pin<Box<dyn Future<Output = bilibi_agent_api::Result<()>> + Send + 'a>> {
-        Box::pin(async move {
-            if input.get("content").is_some_and(|v| !v.is_null()) {
-                return Err(bilibi_agent_api::invalid(
-                    "content",
-                    "cannot go through a review card; use plan and commit",
-                ));
-            }
-            Ok(())
+        Box::pin(async {
+            Err(bilibi_agent_api::invalid(
+                "content",
+                "cannot go through a review card; use plan and commit",
+            ))
         })
     }
 
@@ -410,9 +320,6 @@ impl WriteHandler for ImportStatement {
         authority: &'a dyn PlanAuthority,
     ) -> PrepareFuture<'a> {
         Box::pin(async move {
-            if !input.get("content").is_some_and(|v| !v.is_null()) {
-                return Ok(None);
-            }
             let service = owner().map_err(failure)?;
             let parsed = parse_input(input).map_err(failure)?;
 
@@ -499,25 +406,20 @@ impl WriteHandler for ImportStatement {
             )
             .await?;
 
-            let staged: Option<StagedCapture> = if evaluated.retains_source_document {
-                let raw = prepared.ok_or_else(|| {
-                    bilibi_agent_api::invalid(
-                        "content",
-                        "uploaded file was not staged; run through plan and commit",
-                    )
-                })?;
-                let capture: StagedCapture =
-                    serde_json::from_value(raw.clone()).map_err(|_| Error::Internal)?;
-                if capture.source() != STATEMENT_SOURCE
-                    || capture.sha256() != evaluated.prepared.sha256
-                    || capture.document_date() != evaluated.prepared.end_date
-                {
-                    return Err(bilibi_agent_api::Error::Backend(Error::Conflict));
-                }
-                Some(capture)
-            } else {
-                None
-            };
+            let raw = prepared.ok_or_else(|| {
+                bilibi_agent_api::invalid(
+                    "content",
+                    "uploaded file was not staged; run through plan and commit",
+                )
+            })?;
+            let staged: StagedCapture =
+                serde_json::from_value(raw.clone()).map_err(|_| Error::Internal)?;
+            if staged.source() != STATEMENT_SOURCE
+                || staged.sha256() != evaluated.prepared.sha256
+                || staged.document_date() != evaluated.prepared.end_date
+            {
+                return Err(bilibi_agent_api::Error::Backend(Error::Conflict));
+            }
 
             let tenant = s.tenant();
             let (actor, impersonator) = people(s);
@@ -559,33 +461,29 @@ impl WriteHandler for ImportStatement {
                 }
             }
 
-            let attachment = if let Some(staged) = &staged {
-                let linked = service
-                    .attachments
-                    .attach_staged(tx, s, company_id, STATEMENT_SOURCE, statement_id, staged)
-                    .await
-                    .map_err(ReconciliationError::from)
-                    .map_err(failure)?;
-                Some(json!({
-                    "id": linked.id,
-                    "attachment_number": linked.attachment_number,
-                    "source": linked.source,
-                    "source_label": linked.source_label,
-                    "document_id": linked.document_id,
-                    "document_label": linked.document_label,
-                    "document_date": linked.document_date.to_string(),
-                    "file_name": linked.file_name,
-                    "content_type": linked.content_type,
-                    "byte_size": linked.byte_size,
-                    "sha256": linked.sha256,
-                    "retain_until": linked.retain_until.to_string(),
-                    "captured_at": linked.captured_at.to_string(),
-                    "status": linked.status,
-                    "on_hold": linked.on_hold,
-                }))
-            } else {
-                None
-            };
+            let linked = service
+                .attachments
+                .attach_staged(tx, s, company_id, STATEMENT_SOURCE, statement_id, &staged)
+                .await
+                .map_err(ReconciliationError::from)
+                .map_err(failure)?;
+            let attachment = json!({
+                "id": linked.id,
+                "attachment_number": linked.attachment_number,
+                "source": linked.source,
+                "source_label": linked.source_label,
+                "document_id": linked.document_id,
+                "document_label": linked.document_label,
+                "document_date": linked.document_date.to_string(),
+                "file_name": linked.file_name,
+                "content_type": linked.content_type,
+                "byte_size": linked.byte_size,
+                "sha256": linked.sha256,
+                "retain_until": linked.retain_until.to_string(),
+                "captured_at": linked.captured_at.to_string(),
+                "status": linked.status,
+                "on_hold": linked.on_hold,
+            });
 
             let statement = statements::find(tx.sql(), tenant, company_id, statement_id, true)
                 .await?

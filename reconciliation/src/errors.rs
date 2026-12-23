@@ -71,17 +71,6 @@ pub enum ReconciliationError {
     /// Closing balance does not match opening balance plus lines, or next statement's opening.
     #[error("{0}")]
     BalanceMismatch(String),
-    /// Statement is covered by a finalised reconciliation and cannot accept new lines.
-    #[error("That statement is covered by a finalised reconciliation and cannot be modified.")]
-    StatementFinalised,
-    /// Statement was imported from a bank file and cannot accept manual line additions.
-    #[error("this statement came from a bank file; import a corrected file instead")]
-    StatementFileBacked,
-    /// Changing this statement's closing balance would break a later statement's opening balance.
-    #[error(
-        "Cannot change the closing balance of a statement that a later statement chains from."
-    )]
-    StatementBalanceChained,
     /// Uploaded statement format is not supported.
     #[error("Unsupported statement format: {0}")]
     UnsupportedFormat(String),

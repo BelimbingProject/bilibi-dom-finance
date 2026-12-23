@@ -1,15 +1,12 @@
-//! Disposable end-to-end walkthrough proof for `BelimbingProject/bilibi-dom-finance#335`:
-//! - `finance.reconciliation.statement.import` with structured tabular rows (dry-run preview,
-//!   zero-row skipping, commit, balance chaining, duplicate detection, period-overlap refusal)
+//! Disposable walkthrough for AI Connect bank statement uploads.
 //! - `finance.reconciliation.statement.import` with uploaded CSV, OFX (1.x SGML & 2.x XML),
 //!   and PDF (plain + FlateDecode) files via `import_mapping`
 //! - Expiring staging & statutory retention contract proof: dry-run writes 0 bytes/rows,
 //!   post-staging commit rollback leaves 0 retained artifacts, `request_key` retry reuses the
 //!   existing staged artifact without duplicating bytes, committed import promotes via
 //!   `base/artifacts::retain_in` inside the commit transaction, and source bytes download intact
-//! - `finance.reconciliation.statement_line.create` on open statements, balance updates,
-//!   duplicate/period/chained-statement/finalised-reconciliation refusals, wrong-company &
-//!   missing-capability refusals, and PostgreSQL immutability trigger verification.
+//! - Balance chaining, duplicate detection, period overlap, and authorization refusals
+//! - PostgreSQL immutability checks for file-backed statements
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
@@ -19,9 +16,7 @@ use bilibi_artifacts::pdf::{self, Block, Document, Metadata};
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
 use bilibi_finance_attachments::Attachments;
-use bilibi_finance_ledger::{
-    AccountType, Ledger, NewAccount, NewBook, NewEntry, NewFiscalYear, NewLine, PostOptions,
-};
+use bilibi_finance_ledger::{AccountType, Ledger, NewAccount, NewFiscalYear};
 use bilibi_finance_reconciliation::{NewBankAccount, Reconciliation};
 use bilibi_finance_walkthrough_fixture::{
     attachments::configure_storage, install, sign_in, without_step_up, COMPANY,
@@ -170,7 +165,6 @@ async fn main() -> Outcome<()> {
 
     let manager = sign_in(db, services, 1, 1).await?;
     let _viewer = sign_in(db, services, 1, 2).await?;
-    let staff = sign_in(db, services, 1, 3).await?;
     let admin = sign_in(db, services, 1, 4).await?;
     let foreign = sign_in(db, services, 2, 5).await?;
 
@@ -216,7 +210,7 @@ async fn main() -> Outcome<()> {
     assert!(registry
         .operations
         .contains_key("finance.reconciliation.statement.import"));
-    assert!(registry
+    assert!(!registry
         .operations
         .contains_key("finance.reconciliation.statement_line.create"));
     let import_meta = &registry.operations["finance.reconciliation.statement.import"];
@@ -252,12 +246,12 @@ async fn main() -> Outcome<()> {
         next_code += 1;
         NewAccount::new(next_code.to_string(), name, kind)
     };
-    let gl_rows = ledger
+    let gl_january = ledger
         .create_account(
             db,
             &manager,
             COMPANY,
-            &make_gl("Rows Bank", AccountType::Asset),
+            &make_gl("January Bank", AccountType::Asset),
         )
         .await?;
     let gl_files = ledger
@@ -292,15 +286,6 @@ async fn main() -> Outcome<()> {
             &make_gl("PDF Bank", AccountType::Asset),
         )
         .await?;
-    let gl_income = ledger
-        .create_account(
-            db,
-            &manager,
-            COMPANY,
-            &make_gl("Misc Income", AccountType::Income),
-        )
-        .await?;
-
     let csv_mapping = json!({
         "delimiter": ",",
         "header_rows": 1,
@@ -314,16 +299,16 @@ async fn main() -> Outcome<()> {
         "decimal_separator": "."
     });
 
-    let rows_bank = reconciliation
+    let january_bank = reconciliation
         .create_bank_account(
             db,
             &manager,
             COMPANY,
             &NewBankAccount {
-                name: "Rows Account".into(),
-                ledger_account_id: gl_rows.id,
+                name: "January Account".into(),
+                ledger_account_id: gl_january.id,
                 currency_code: None,
-                import_mapping: Value::Null,
+                import_mapping: csv_mapping.clone(),
                 charges_account_id: None,
                 interest_account_id: None,
                 match_window_days: None,
@@ -416,213 +401,8 @@ async fn main() -> Outcome<()> {
         )
         .await?;
 
-    // Second company on tenant 1 for wrong-company checks.
-    let company2: i64 = {
-        let c = db.get().await?;
-        c.query_one(
-            "INSERT INTO companies(tenant_id,code,name,status) VALUES(1,'COMP2','Second Co','active') RETURNING id",
-            &[],
-        )
-        .await?
-        .get(0)
-    };
-    ledger
-        .open_book(
-            db,
-            &manager,
-            company2,
-            &NewBook {
-                currency_code: "MYR".into(),
-                minor_units: 2,
-            },
-        )
-        .await?;
-
-    // 2. Tabular rows: dry-run preview -> commit -> balance chaining -> dupes -> overlap.
-    println!("== 2. Tabular rows import");
-    let rows_op = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": rows_bank.id,
-            "file_name": "jan-part1.csv",
-            "rows": [
-                {"date": "2026-01-05", "description": "Opening deposit", "reference": "DEP-01", "credit": "1000.00", "running_balance": "1000.00"},
-                {"date": "2026-01-06", "description": "Zero note", "amount": "0.00", "running_balance": "1000.00"},
-                {"date": "2026-01-07", "description": "Supplier payment", "reference": "PAY-01", "debit": "250.00", "running_balance": "750.00"},
-                {"date": "2026-01-09", "description": "Customer wire", "reference": "WIR-01", "amount": "500.00", "running_balance": "1250.00"}
-            ]
-        }),
-    };
-    let preview = plan_preview(db, &plans, &mgr_auth, std::slice::from_ref(&rows_op)).await?;
-    assert_eq!(preview["valid"], true, "rows preview failed: {preview}");
-    let changes = &preview["results"][0]["preview"]["result"]["changes"];
-    assert_eq!(changes["line_count"], 3);
-    assert_eq!(changes["skipped_count"], 1);
-    assert_money_eq(&changes["total_debits"], "250.00");
-    assert_money_eq(&changes["total_credits"], "1500.00");
-    assert_money_eq(&changes["net_amount"], "1250.00");
-    assert_money_eq(&changes["opening_balance"], "0.00");
-    assert_money_eq(&changes["closing_balance"], "1250.00");
-    assert_eq!(changes["retains_source_document"], false);
-    assert_eq!(
-        count_sql(db, "SELECT count(*) FROM finance_reconciliation_statements").await?,
-        0
-    );
-    assert_eq!(
-        count_sql(db, "SELECT count(*) FROM base_artifacts").await?,
-        0
-    );
-
-    let committed = plan_commit(db, &plans, &manager, &mgr_auth, &[rows_op]).await?;
-    let stmt1_id = committed["results"][0]["result"]["result"]["record"]["id"]
-        .as_i64()
-        .expect("statement 1 id");
-    assert_eq!(
-        committed["results"][0]["result"]["result"]["skipped_count"],
-        1
-    );
-    assert_eq!(
-        committed["results"][0]["result"]["result"]["attachment"],
-        Value::Null
-    );
-    println!("ok  tabular rows preview + commit (statement id={stmt1_id})");
-
-    // Balance chaining refusal: wrong opening balance against prior closing 1250.00.
-    let bad_open = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": rows_bank.id,
-            "opening_balance": "1200.00",
-            "closing_balance": "1300.00",
-            "rows": [
-                {"date": "2026-01-12", "description": "Later credit", "reference": "DEP-02", "amount": "100.00"}
-            ]
-        }),
-    };
-    let bad_open_prev = plan_preview(db, &plans, &mgr_auth, &[bad_open]).await?;
-    assert_eq!(bad_open_prev["valid"], false);
-    assert!(
-        bad_open_prev.to_string().contains("prior statement"),
-        "{bad_open_prev}"
-    );
-
-    // Balance equation refusal: closing != opening + net.
-    let bad_close = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": rows_bank.id,
-            "opening_balance": "1250.00",
-            "closing_balance": "1999.00",
-            "rows": [
-                {"date": "2026-01-12", "description": "Later credit", "reference": "DEP-02", "amount": "100.00"}
-            ]
-        }),
-    };
-    let bad_close_prev = plan_preview(db, &plans, &mgr_auth, &[bad_close]).await?;
-    assert_eq!(bad_close_prev["valid"], false);
-    assert!(
-        bad_close_prev
-            .to_string()
-            .contains("does not equal opening balance"),
-        "{bad_close_prev}"
-    );
-
-    // Within-batch duplicate `(date, amount, reference)` refusal.
-    let batch_dup = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": rows_bank.id,
-            "rows": [
-                {"date": "2026-01-12", "description": "Dup A", "reference": "DUP-REF", "amount": "50.00"},
-                {"date": "2026-01-12", "description": "Dup B", "reference": "dup-ref", "amount": "50.00"}
-            ]
-        }),
-    };
-    let batch_dup_prev = plan_preview(db, &plans, &mgr_auth, &[batch_dup]).await?;
-    assert_eq!(batch_dup_prev["valid"], false);
-    assert!(
-        batch_dup_prev.to_string().contains("same batch"),
-        "{batch_dup_prev}"
-    );
-
-    // Cross-statement duplicate `(date, amount, reference)` refusal (different description!).
-    let cross_dup = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": rows_bank.id,
-            "rows": [
-                {"date": "2026-01-09", "description": "Renamed customer wire", "reference": "wir-01", "amount": "500.00"}
-            ]
-        }),
-    };
-    let cross_dup_prev = plan_preview(db, &plans, &mgr_auth, &[cross_dup]).await?;
-    assert_eq!(cross_dup_prev["valid"], false);
-    assert!(
-        cross_dup_prev.to_string().contains("duplicates statement"),
-        "{cross_dup_prev}"
-    );
-
-    // Period-overlap refusal (disjoint line, overlapping date range 2026-01-08..=2026-01-13).
-    let overlap_op = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": rows_bank.id,
-            "rows": [
-                {"date": "2026-01-08", "description": "Overlapping item", "reference": "OVL-1", "amount": "25.00"},
-                {"date": "2026-01-13", "description": "Later item", "reference": "OVL-2", "amount": "35.00"}
-            ]
-        }),
-    };
-    let overlap_prev = plan_preview(db, &plans, &mgr_auth, &[overlap_op]).await?;
-    assert_eq!(overlap_prev["valid"], false);
-    assert!(
-        overlap_prev
-            .to_string()
-            .contains("overlaps existing statement"),
-        "{overlap_prev}"
-    );
-
-    // Valid chained second statement on rows_bank (with non-blocking same-date/amount unreferenced fee warning).
-    let rows_op2 = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": rows_bank.id,
-            "opening_balance": "1250.00",
-            "closing_balance": "1340.00",
-            "rows": [
-                {"date": "2026-01-12", "description": "ATM fee 1", "amount": "-5.00"},
-                {"date": "2026-01-12", "description": "ATM fee 2", "amount": "-5.00"},
-                {"date": "2026-01-15", "description": "Deposit 2", "reference": "DEP-02", "amount": "100.00"}
-            ]
-        }),
-    };
-    let prev2 = plan_preview(db, &plans, &mgr_auth, std::slice::from_ref(&rows_op2)).await?;
-    assert_eq!(prev2["valid"], true, "chained preview failed: {prev2}");
-    assert_money_eq(
-        &prev2["results"][0]["preview"]["result"]["changes"]["prior_closing_balance"],
-        "1250.00",
-    );
-    assert_eq!(
-        prev2["results"][0]["preview"]["result"]["changes"]["duplicate_warnings"]
-            .as_array()
-            .map(Vec::len),
-        Some(1)
-    );
-    let committed2 = plan_commit(db, &plans, &manager, &mgr_auth, &[rows_op2]).await?;
-    let stmt2_id = committed2["results"][0]["result"]["result"]["record"]["id"]
-        .as_i64()
-        .expect("statement 2 id");
-    println!("ok  balance chaining + duplicate/overlap refusals + chained statement id={stmt2_id}");
-
-    // 3. CSV upload: dry-run 0 bytes/rows, failed commit 0 retained, request_key retry reuse, retain_in on commit.
-    println!("== 3. CSV upload + expiring staging & statutory retention contract");
+    // 2. CSV upload: dry-run 0 bytes/rows, failed commit 0 retained, request_key retry reuse, retain_in on commit.
+    println!("== 2. CSV upload + expiring staging & statutory retention contract");
     let csv_bytes = b"Date,Details,Ref,Amount,Balance\n\
                       2026-02-01,Feb opening,FEB-1,800.00,800.00\n\
                       2026-02-05,Office rent,FEB-2,-300.00,500.00\n";
@@ -638,6 +418,18 @@ async fn main() -> Outcome<()> {
             "request_key": "req-csv-feb-1"
         }),
     };
+
+    let mut extra_input = csv_op.clone();
+    extra_input.input["rows"] = json!([]);
+    let rows_result = plan_preview(db, &plans, &mgr_auth, &[extra_input]).await;
+    let refusal = match rows_result {
+        Ok(result) => {
+            assert_eq!(result["valid"], false);
+            result.to_string()
+        }
+        Err(error) => error.to_string(),
+    };
+    assert!(refusal.contains("rows"), "{refusal}");
 
     // Dry-run must scrub writeOnly content and write 0 bytes and 0 artifact rows.
     let csv_prev = plan_preview(db, &plans, &mgr_auth, std::slice::from_ref(&csv_op)).await?;
@@ -661,9 +453,9 @@ async fn main() -> Outcome<()> {
         input: json!({
             "company_id": COMPANY,
             "bank_account_id": files_bank.id,
-            "rows": [
-                {"date": "2026-02-03", "description": "Conflict in same commit", "reference": "CONF-1", "amount": "10.00"}
-            ]
+            "file_name": "feb-overlap.csv",
+            "content": BASE64.encode(b"Date,Details,Ref,Amount,Balance\n2026-02-03,Overlap,CONF-1,10.00,810.00\n"),
+            "request_key": "req-csv-feb-overlap"
         }),
     };
     let rollback_err = plan_commit(
@@ -678,7 +470,7 @@ async fn main() -> Outcome<()> {
         rollback_err.is_err(),
         "overlapping step 2 must roll back the commit"
     );
-    // Verify ZERO retained artifacts and 1 expiring non-retained staged artifact!
+    // Verify zero retained artifacts and two expiring staged artifacts.
     assert_eq!(
         count_sql(
             db,
@@ -690,12 +482,12 @@ async fn main() -> Outcome<()> {
     );
     assert_eq!(
         count_sql(db, "SELECT count(*) FROM base_artifacts WHERE retain_until IS NULL AND expires_at IS NOT NULL").await?,
-        1,
-        "prepare must stage an expiring non-retained artifact"
+        2,
+        "prepare must stage both files as expiring artifacts"
     );
     assert_eq!(
         count_sql(db, "SELECT count(*) FROM finance_attachments_staged").await?,
-        1
+        2
     );
     assert_eq!(
         count_sql(db, "SELECT count(*) FROM finance_attachments").await?,
@@ -722,8 +514,7 @@ async fn main() -> Outcome<()> {
         "{conflict_key_prev}"
     );
 
-    // Retry with identical request_key must REUSE the exact same artifact (still 1 artifact total)
-    // and promote it via `retain_in` inside commit!
+    // Retrying the first file reuses its staged artifact and promotes it to retention.
     let csv_commit = plan_commit(db, &plans, &manager, &mgr_auth, &[csv_op]).await?;
     let csv_stmt_id = csv_commit["results"][0]["result"]["result"]["record"]["id"]
         .as_i64()
@@ -733,7 +524,7 @@ async fn main() -> Outcome<()> {
         .expect("attachment id");
     assert_eq!(
         count_sql(db, "SELECT count(*) FROM base_artifacts").await?,
-        1,
+        2,
         "request_key retry must reuse the already-staged artifact without duplicating bytes"
     );
     assert_eq!(
@@ -751,7 +542,7 @@ async fn main() -> Outcome<()> {
     );
     assert_eq!(
         count_sql(db, "SELECT count(*) FROM finance_attachments_staged").await?,
-        0
+        1
     );
     let downloaded = attachments
         .read_attachment(db, &manager, COMPANY, att_id)
@@ -794,6 +585,171 @@ async fn main() -> Outcome<()> {
         .await?;
     assert!(reloaded_unmapped.import_mapping.is_some());
     println!("ok  save_mapping persisted on first CSV import");
+
+    // 3. January CSVs: dry-run preview -> commit -> balance chaining -> dupes -> overlap.
+    println!("== 3. CSV balances, duplicates and overlap");
+    let january_op = PlannedOperation {
+        key: "finance.reconciliation.statement.import".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "bank_account_id": january_bank.id,
+            "file_name": "jan-part1.csv",
+            "content": BASE64.encode(b"Date,Details,Ref,Amount,Balance\n2026-01-05,Opening deposit,DEP-01,1000.00,1000.00\n2026-01-06,Zero note,,0.00,1000.00\n2026-01-07,Supplier payment,PAY-01,-250.00,750.00\n2026-01-09,Customer wire,WIR-01,500.00,1250.00\n"),
+        }),
+    };
+    let preview = plan_preview(db, &plans, &mgr_auth, std::slice::from_ref(&january_op)).await?;
+    assert_eq!(preview["valid"], true, "January preview failed: {preview}");
+    let changes = &preview["results"][0]["preview"]["result"]["changes"];
+    assert_eq!(changes["line_count"], 3);
+    assert_eq!(changes["skipped_count"], 1);
+    assert_money_eq(&changes["total_debits"], "250.00");
+    assert_money_eq(&changes["total_credits"], "1500.00");
+    assert_money_eq(&changes["net_amount"], "1250.00");
+    assert_money_eq(&changes["opening_balance"], "0.00");
+    assert_money_eq(&changes["closing_balance"], "1250.00");
+    assert_eq!(changes["retains_source_document"], true);
+    let committed = plan_commit(db, &plans, &manager, &mgr_auth, &[january_op]).await?;
+    let stmt1_id = committed["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .expect("statement 1 id");
+    assert_eq!(
+        committed["results"][0]["result"]["result"]["skipped_count"],
+        1
+    );
+    assert!(committed["results"][0]["result"]["result"]["attachment"]["id"].is_i64());
+    println!("ok  January CSV preview + commit (statement id={stmt1_id})");
+
+    let mut without_balance = csv_mapping.clone();
+    without_balance.as_object_mut().unwrap().remove("balance");
+
+    // Balance chaining refusal: wrong opening balance against prior closing 1250.00.
+    let bad_open = PlannedOperation {
+        key: "finance.reconciliation.statement.import".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "bank_account_id": january_bank.id,
+            "opening_balance": "1200.00",
+            "closing_balance": "1300.00",
+            "file_name": "bad-opening.csv",
+            "import_mapping": without_balance,
+            "content": BASE64.encode(b"Date,Details,Ref,Amount\n2026-01-12,Later credit,DEP-02,100.00\n"),
+        }),
+    };
+    let bad_open_prev = plan_preview(db, &plans, &mgr_auth, &[bad_open]).await?;
+    assert_eq!(bad_open_prev["valid"], false);
+    assert!(
+        bad_open_prev.to_string().contains("prior statement"),
+        "{bad_open_prev}"
+    );
+
+    // Balance equation refusal: closing != opening + net.
+    let bad_close = PlannedOperation {
+        key: "finance.reconciliation.statement.import".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "bank_account_id": january_bank.id,
+            "opening_balance": "1250.00",
+            "closing_balance": "1999.00",
+            "file_name": "bad-closing.csv",
+            "import_mapping": without_balance,
+            "content": BASE64.encode(b"Date,Details,Ref,Amount\n2026-01-12,Later credit,DEP-02,100.00\n"),
+        }),
+    };
+    let bad_close_prev = plan_preview(db, &plans, &mgr_auth, &[bad_close]).await?;
+    assert_eq!(bad_close_prev["valid"], false);
+    assert!(
+        bad_close_prev
+            .to_string()
+            .contains("does not equal opening balance"),
+        "{bad_close_prev}"
+    );
+
+    // Within-batch duplicate `(date, amount, reference)` refusal.
+    let batch_dup = PlannedOperation {
+        key: "finance.reconciliation.statement.import".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "bank_account_id": january_bank.id,
+            "file_name": "batch-duplicate.csv",
+            "import_mapping": without_balance,
+            "content": BASE64.encode(b"Date,Details,Ref,Amount\n2026-01-12,Dup A,DUP-REF,50.00\n2026-01-12,Dup B,dup-ref,50.00\n"),
+        }),
+    };
+    let batch_dup_prev = plan_preview(db, &plans, &mgr_auth, &[batch_dup]).await?;
+    assert_eq!(batch_dup_prev["valid"], false);
+    assert!(
+        batch_dup_prev.to_string().contains("same batch"),
+        "{batch_dup_prev}"
+    );
+
+    // Cross-statement duplicate `(date, amount, reference)` refusal (different description!).
+    let cross_dup = PlannedOperation {
+        key: "finance.reconciliation.statement.import".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "bank_account_id": january_bank.id,
+            "file_name": "cross-duplicate.csv",
+            "import_mapping": without_balance,
+            "content": BASE64.encode(b"Date,Details,Ref,Amount\n2026-01-09,Renamed customer wire,wir-01,500.00\n"),
+        }),
+    };
+    let cross_dup_prev = plan_preview(db, &plans, &mgr_auth, &[cross_dup]).await?;
+    assert_eq!(cross_dup_prev["valid"], false);
+    assert!(
+        cross_dup_prev.to_string().contains("duplicates statement"),
+        "{cross_dup_prev}"
+    );
+
+    // Period-overlap refusal (disjoint line, overlapping date range 2026-01-08..=2026-01-13).
+    let overlap_op = PlannedOperation {
+        key: "finance.reconciliation.statement.import".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "bank_account_id": january_bank.id,
+            "file_name": "overlap.csv",
+            "import_mapping": without_balance,
+            "content": BASE64.encode(b"Date,Details,Ref,Amount\n2026-01-08,Overlapping item,OVL-1,25.00\n2026-01-13,Later item,OVL-2,35.00\n"),
+        }),
+    };
+    let overlap_prev = plan_preview(db, &plans, &mgr_auth, &[overlap_op]).await?;
+    assert_eq!(overlap_prev["valid"], false);
+    assert!(
+        overlap_prev
+            .to_string()
+            .contains("overlaps existing statement"),
+        "{overlap_prev}"
+    );
+
+    // Valid chained second statement on january_bank (with non-blocking same-date/amount unreferenced fee warning).
+    let january_op2 = PlannedOperation {
+        key: "finance.reconciliation.statement.import".into(),
+        input: json!({
+            "company_id": COMPANY,
+            "bank_account_id": january_bank.id,
+            "opening_balance": "1250.00",
+            "closing_balance": "1340.00",
+            "file_name": "jan-part2.csv",
+            "import_mapping": without_balance,
+            "content": BASE64.encode(b"Date,Details,Ref,Amount\n2026-01-12,ATM fee 1,,-5.00\n2026-01-12,ATM fee 2,,-5.00\n2026-01-15,Deposit 2,DEP-02,100.00\n"),
+        }),
+    };
+    let prev2 = plan_preview(db, &plans, &mgr_auth, std::slice::from_ref(&january_op2)).await?;
+    assert_eq!(prev2["valid"], true, "chained preview failed: {prev2}");
+    assert_money_eq(
+        &prev2["results"][0]["preview"]["result"]["changes"]["prior_closing_balance"],
+        "1250.00",
+    );
+    assert_eq!(
+        prev2["results"][0]["preview"]["result"]["changes"]["duplicate_warnings"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let committed2 = plan_commit(db, &plans, &manager, &mgr_auth, &[january_op2]).await?;
+    let stmt2_id = committed2["results"][0]["result"]["result"]["record"]["id"]
+        .as_i64()
+        .expect("statement 2 id");
+    println!("ok  balance chaining + duplicate/overlap refusals + chained statement id={stmt2_id}");
 
     // 4. OFX 1.x SGML + OFX 2.x XML + wrong currency refusal.
     println!("== 4. OFX 1.x SGML and 2.x XML upload");
@@ -1046,8 +1002,9 @@ async fn main() -> Outcome<()> {
             key: "finance.reconciliation.statement.import".into(),
             input: json!({
                 "company_id": COMPANY,
-                "bank_account_id": rows_bank.id,
-                "rows": [{"date": "2026-05-01", "description": "No perm", "amount": "10.00"}]
+                "bank_account_id": files_bank.id,
+                "file_name": "viewer.csv",
+                "content": BASE64.encode(b"Date,Details,Ref,Amount,Balance\n2026-05-01,Test,T1,10.00,510.00\n")
             }),
         }],
     )
@@ -1058,7 +1015,7 @@ async fn main() -> Outcome<()> {
         "{viewer_prev}"
     );
 
-    // Deny `finance.attachments.create` on staff -> file upload refused, tabular rows still allowed!
+    // Staff without `finance.attachments.create` cannot upload a statement.
     grants
         .set_direct(
             db,
@@ -1089,309 +1046,13 @@ async fn main() -> Outcome<()> {
         .await?;
     println!("ok  size bound + capability refusals");
 
-    // 7. `finance.reconciliation.statement_line.create` proofs.
-    println!("== 7. statement_line.create");
-    // Succeeds on latest open statement (`stmt2_id`, 2026-01-12..=2026-01-15, closing 1340.00).
-    let add_line_op = PlannedOperation {
-        key: "finance.reconciliation.statement_line.create".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "statement_id": stmt2_id,
-            "line_date": "2026-01-14",
-            "description": "Edge-case adjustment credit",
-            "reference": "ADJ-1",
-            "amount": "60.00"
-        }),
-    };
-    let add_prev = plan_preview(db, &plans, &mgr_auth, std::slice::from_ref(&add_line_op)).await?;
-    assert_eq!(
-        add_prev["valid"], true,
-        "statement_line.create preview failed: {add_prev}"
-    );
-    assert_eq!(
-        add_prev["results"][0]["preview"]["result"]["changes"]["new_line_count"],
-        4
-    );
-    assert_money_eq(
-        &add_prev["results"][0]["preview"]["result"]["changes"]["new_closing_balance"],
-        "1400.00",
-    );
-    let add_done = plan_commit(db, &plans, &manager, &mgr_auth, &[add_line_op]).await?;
-    assert_eq!(
-        add_done["results"][0]["result"]["result"]["record"]["line_number"],
-        4
-    );
-    assert_money_eq(
-        &add_done["results"][0]["result"]["result"]["statement"]["closing_balance"],
-        "1400.00",
-    );
-
-    // Identical unreferenced lines on the same rows-mode statement increment occurrence cleanly.
-    for (expected_line_no, expected_closing) in [(5, "1395.00"), (6, "1390.00")] {
-        let same_fee_op = PlannedOperation {
-            key: "finance.reconciliation.statement_line.create".into(),
-            input: json!({
-                "company_id": COMPANY,
-                "statement_id": stmt2_id,
-                "line_date": "2026-01-14",
-                "description": "Same-day bank fee",
-                "amount": "-5.00"
-            }),
-        };
-        let fee_done = plan_commit(db, &plans, &manager, &mgr_auth, &[same_fee_op]).await?;
-        assert_eq!(
-            fee_done["results"][0]["result"]["result"]["record"]["line_number"],
-            expected_line_no
-        );
-        assert_money_eq(
-            &fee_done["results"][0]["result"]["result"]["statement"]["closing_balance"],
-            expected_closing,
-        );
-    }
-
-    // Refuses file-backed statements (CSV and PDF) cleanly.
-    for (label, file_stmt_id, line_date) in [
-        ("CSV", csv_stmt_id, "2026-02-03"),
-        ("PDF", pdf_stmt_id, "2026-04-03"),
-    ] {
-        let file_backed_prev = plan_preview(
-            db,
-            &plans,
-            &mgr_auth,
-            &[PlannedOperation {
-                key: "finance.reconciliation.statement_line.create".into(),
-                input: json!({
-                    "company_id": COMPANY,
-                    "statement_id": file_stmt_id,
-                    "line_date": line_date,
-                    "description": format!("Attempt on {label} file statement"),
-                    "amount": "10.00"
-                }),
-            }],
-        )
-        .await?;
-        assert_eq!(
-            file_backed_prev["valid"], false,
-            "{label} file-backed statement must refuse statement_line.create"
-        );
-        assert!(
-            file_backed_prev
-                .to_string()
-                .contains("this statement came from a bank file; import a corrected file instead"),
-            "{label} refusal mismatch: {file_backed_prev}"
-        );
-    }
-
-    // Refuses duplicate `(date, amount, reference)` on statement_line.create.
-    let dup_line_prev = plan_preview(
-        db,
-        &plans,
-        &mgr_auth,
-        &[PlannedOperation {
-            key: "finance.reconciliation.statement_line.create".into(),
-            input: json!({
-                "company_id": COMPANY,
-                "statement_id": stmt2_id,
-                "line_date": "2026-01-14",
-                "description": "Duplicate ref",
-                "reference": "adj-1",
-                "amount": "60.00"
-            }),
-        }],
-    )
-    .await?;
-    assert_eq!(dup_line_prev["valid"], false);
-    assert!(
-        dup_line_prev.to_string().contains("Duplicate"),
-        "{dup_line_prev}"
-    );
-
-    // Refuses date outside statement period (2026-01-12..=2026-01-15).
-    let out_of_range = plan_preview(
-        db,
-        &plans,
-        &mgr_auth,
-        &[PlannedOperation {
-            key: "finance.reconciliation.statement_line.create".into(),
-            input: json!({
-                "company_id": COMPANY,
-                "statement_id": stmt2_id,
-                "line_date": "2026-01-20",
-                "description": "Too late",
-                "amount": "10.00"
-            }),
-        }],
-    )
-    .await?;
-    assert_eq!(out_of_range["valid"], false);
-    assert!(
-        out_of_range.to_string().contains("statement period"),
-        "{out_of_range}"
-    );
-
-    // Refuses adding a line to `stmt1_id` because `stmt2_id` chains off its closing balance!
-    let chained_refusal = plan_preview(
-        db,
-        &plans,
-        &mgr_auth,
-        &[PlannedOperation {
-            key: "finance.reconciliation.statement_line.create".into(),
-            input: json!({
-                "company_id": COMPANY,
-                "statement_id": stmt1_id,
-                "line_date": "2026-01-08",
-                "description": "Would break chain",
-                "amount": "10.00"
-            }),
-        }],
-    )
-    .await?;
-    assert_eq!(chained_refusal["valid"], false);
-    assert!(
-        chained_refusal
-            .to_string()
-            .contains("later statement chains"),
-        "{chained_refusal}"
-    );
-
-    // Refuses wrong company (`company2`) & viewer missing capability.
-    let wrong_co_auth = AgentAuthority {
-        authentication: auth.clone(),
-        tenant: 1,
-        user: 1,
-        company: company2,
-    };
-    let wrong_co_prev = plan_preview(
-        db,
-        &plans,
-        &wrong_co_auth,
-        &[PlannedOperation {
-            key: "finance.reconciliation.statement_line.create".into(),
-            input: json!({
-                "company_id": company2,
-                "statement_id": stmt2_id,
-                "line_date": "2026-01-14",
-                "description": "Wrong co",
-                "amount": "10.00"
-            }),
-        }],
-    )
-    .await?;
-    assert_eq!(wrong_co_prev["valid"], false);
-    let viewer_line_prev = plan_preview(
-        db,
-        &plans,
-        &viewer_auth,
-        &[PlannedOperation {
-            key: "finance.reconciliation.statement_line.create".into(),
-            input: json!({
-                "company_id": COMPANY,
-                "statement_id": stmt2_id,
-                "line_date": "2026-01-14",
-                "description": "No perm",
-                "amount": "10.00"
-            }),
-        }],
-    )
-    .await?;
-    assert_eq!(viewer_line_prev["valid"], false);
-
     // Other tenant cannot see statement.
     assert!(reconciliation
         .get_statement(db, &foreign, COMPANY, stmt2_id)
         .await
         .is_err());
 
-    // Finalise a reconciliation through 2026-01-15 on `rows_bank` (balance 1390.00), then prove
-    // `statement_line.create` and direct SQL UPDATE are both refused on finalised statements!
-    ledger
-        .post_entry(
-            db,
-            &manager,
-            COMPANY,
-            &NewEntry {
-                entry_date: date(2026, 1, 15),
-                description: "Reconcile rows bank".into(),
-                reference: Some("REC-1".into()),
-                lines: vec![
-                    NewLine::debit(
-                        gl_rows.id,
-                        bilibi_finance_ledger::Money::parse(
-                            "1390.00",
-                            bilibi_finance_ledger::MinorUnits::new(2).unwrap(),
-                        )?,
-                    ),
-                    NewLine::credit(
-                        gl_income.id,
-                        bilibi_finance_ledger::Money::parse(
-                            "1390.00",
-                            bilibi_finance_ledger::MinorUnits::new(2).unwrap(),
-                        )?,
-                    ),
-                ],
-            },
-            &PostOptions::default(),
-        )
-        .await?;
-    let opened = reconciliation
-        .open_reconciliation(
-            db,
-            &manager,
-            COMPANY,
-            rows_bank.id,
-            &bilibi_finance_reconciliation::NewReconciliation {
-                end_date: Some(date(2026, 1, 15)),
-                statement_balance: "1390.00".into(),
-            },
-        )
-        .await?;
-    grants
-        .set_direct(
-            db,
-            &admin,
-            3,
-            bilibi_finance_reconciliation::FINALISE_RECONCILIATIONS,
-            Some(bilibi_authz::grants::Direct::Allow(
-                bilibi_authz::Reach::All,
-            )),
-        )
-        .await?;
-    let _finalised = reconciliation
-        .finalise_reconciliation(
-            db,
-            &staff,
-            COMPANY,
-            opened.id,
-            Some("All lines verified for walkthrough"),
-        )
-        .await?;
-
-    let finalised_prev = plan_preview(
-        db,
-        &plans,
-        &mgr_auth,
-        &[PlannedOperation {
-            key: "finance.reconciliation.statement_line.create".into(),
-            input: json!({
-                "company_id": COMPANY,
-                "statement_id": stmt2_id,
-                "line_date": "2026-01-14",
-                "description": "After finalisation",
-                "amount": "5.00"
-            }),
-        }],
-    )
-    .await?;
-    assert_eq!(finalised_prev["valid"], false);
-    assert!(
-        finalised_prev
-            .to_string()
-            .contains("finalised reconciliation"),
-        "{finalised_prev}"
-    );
-
-    // Verify PostgreSQL triggers refuse direct UPDATE on a file-backed statement, standalone INSERT
-    // onto a file-backed statement, UPDATE on a finalised statement, and immutable column changes.
+    // PostgreSQL refuses direct updates and standalone inserts on file-backed statements.
     {
         let client = db.get().await?;
         assert!(
@@ -1420,16 +1081,6 @@ async fn main() -> Outcome<()> {
         assert!(
             client
                 .execute(
-                    "UPDATE finance_reconciliation_statements SET line_count = line_count + 1 WHERE id = $1",
-                    &[&stmt2_id],
-                )
-                .await
-                .is_err(),
-            "DB trigger must refuse updating a finalised statement"
-        );
-        assert!(
-            client
-                .execute(
                     "UPDATE finance_reconciliation_statements SET file_name = 'tampered.csv' WHERE id = $1",
                     &[&stmt2_id],
                 )
@@ -1438,7 +1089,7 @@ async fn main() -> Outcome<()> {
             "DB trigger must refuse mutating immutable columns"
         );
     }
-    println!("ok  statement_line.create + finalised/chained/company/perm/DB-trigger refusals");
+    println!("ok  tenant isolation and database immutability");
     println!("\nALL RECONCILIATION STATEMENT IMPORT PROOFS PASSED");
     Ok(())
 }

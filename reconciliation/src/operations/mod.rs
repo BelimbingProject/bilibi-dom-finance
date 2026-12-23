@@ -9,7 +9,6 @@ mod bank_accounts;
 mod import;
 mod reconciliation_ops;
 mod reconciliation_writes;
-mod statement_line;
 mod unmatch;
 
 use crate::{
@@ -528,24 +527,12 @@ inventory::submit! { Contribution::new(
             Operation {
                 key: "finance.reconciliation.statement.import",
                 title: "Import a bank statement",
-                summary: "Preview and import bank statement lines from structured tabular rows or an uploaded CSV, OFX, or PDF statement file.",
+                summary: "Preview and import bank statement lines from an uploaded CSV, OFX, or PDF statement file.",
                 keywords: &["bank", "reconciliation", "statement", "import", "csv", "ofx", "pdf"],
                 capability: IMPORT_STATEMENTS,
                 input: import::statement_import_schema,
                 output,
                 handler: Handler::SafeWrite(&import::ImportStatement),
-                channels: Channels::Every,
-                step_up: &[],
-            },
-            Operation {
-                key: "finance.reconciliation.statement_line.create",
-                title: "Add a bank statement line",
-                summary: "Add one statement line onto an existing unfinalised rows-mode bank statement within its period.",
-                keywords: &["bank", "reconciliation", "statement", "line", "create"],
-                capability: IMPORT_STATEMENTS,
-                input: statement_line::statement_line_create_schema,
-                output,
-                handler: Handler::SafeWrite(&statement_line::CreateStatementLine),
                 channels: Channels::Every,
                 step_up: &[],
             },
