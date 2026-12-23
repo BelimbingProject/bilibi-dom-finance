@@ -23,7 +23,8 @@ pub const MATCH_EXCEPTION_CODES: [&str; 8] = [
 /// `pending` until first posted, `held` with unapproved exceptions,
 /// `exception_approved` once approved, `matched` when it posted within
 /// tolerance, `posted_with_exceptions` when it posted over approved ones, and
-/// `review_needed` when a posted bill exceeds a later net received quantity.
+/// `review_needed` when total billed exceeds net received quantity after
+/// posting.
 pub const MATCH_STATUSES: [&str; 6] = [
     "pending",
     "held",
