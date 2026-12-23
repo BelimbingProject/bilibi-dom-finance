@@ -115,6 +115,7 @@ pub(crate) async fn candidates(
     tenant: i64,
     company: i64,
     paid_from_account_id: Option<i64>,
+    request_ids: Option<&[i64]>,
 ) -> Result<Vec<PaymentBatchCandidate>> {
     let rows = c
         .query(
@@ -140,8 +141,10 @@ pub(crate) async fn candidates(
                  WHERE bi.tenant_id=p.tenant_id AND bi.company_id=p.company_id \
                    AND bi.payment_id=p.id AND bi.status IN ('pending','exported','accepted') \
                ) \
-             ORDER BY p.payment_number DESC LIMIT 500",
-            &[&tenant, &company, &paid_from_account_id],
+               AND ($4::bigint[] IS NULL OR r.id = ANY($4)) \
+             ORDER BY p.payment_number DESC \
+             LIMIT CASE WHEN $4::bigint[] IS NULL THEN 500 END",
+            &[&tenant, &company, &paid_from_account_id, &request_ids],
         )
         .await?;
     let mut out = Vec::with_capacity(rows.len());

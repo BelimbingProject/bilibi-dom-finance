@@ -119,6 +119,19 @@ async fn fence(
     Ok(())
 }
 
+fn request_ids(v: &Value) -> Result<Vec<i64>> {
+    v["request_ids"]
+        .as_array()
+        .ok_or_else(|| invalid("request_ids", "is required"))?
+        .iter()
+        .map(|item| {
+            item.as_i64()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| invalid("request_ids", "must contain positive request IDs"))
+        })
+        .collect()
+}
+
 async fn parse_new_batch(
     c: &dyn OperationClient,
     s: &bilibi_tenancy::Scope,
@@ -134,16 +147,7 @@ async fn parse_new_batch(
         ));
     }
     let (payment_ids, array_name) = if has_requests {
-        let req_ids: Vec<i64> = v["request_ids"]
-            .as_array()
-            .ok_or_else(|| invalid("request_ids", "is required"))?
-            .iter()
-            .map(|item| {
-                item.as_i64()
-                    .filter(|n| *n > 0)
-                    .ok_or_else(|| invalid("request_ids", "must contain positive request IDs"))
-            })
-            .collect::<Result<_>>()?;
+        let req_ids = request_ids(v)?;
         let ids =
             bstore::resolve_payment_ids_from_requests(c, s.tenant(), company, &req_ids).await?;
         (ids, "request_ids")
@@ -233,9 +237,15 @@ impl ReadHandler for CandidatesRead {
         Box::pin(async move {
             let company = company(s, input).map_err(failure)?;
             let paid_from = opt_id(input, "paid_from_account_id").map_err(failure)?;
+            let requests = input
+                .get("request_ids")
+                .filter(|v| !v.is_null())
+                .map(|_| request_ids(input))
+                .transpose()
+                .map_err(failure)?;
             let candidates = owner()
                 .map_err(failure)?
-                .list_payment_batch_candidates_on(c, s, company, paid_from)
+                .list_payment_batch_candidates_on(c, s, company, paid_from, requests.as_deref())
                 .await
                 .map_err(failure)?;
             let last_paid_from: Option<i64> = c
@@ -729,7 +739,7 @@ fn company_schema() -> Value {
     json!({"type":"object","required": [],"properties":{"company_id":{"type":"integer","minimum":1}}})
 }
 fn candidates_schema() -> Value {
-    json!({"type":"object","required": [],"properties":{"company_id":{"type":"integer","minimum":1},"paid_from_account_id":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required": [],"properties":{"company_id":{"type":"integer","minimum":1},"paid_from_account_id":{"type":"integer","minimum":1},"request_ids":{"type":"array","items":{"type":"integer","minimum":1}}}})
 }
 fn batch_target_schema() -> Value {
     json!({"type":"object","required": ["batch_id"],"properties":{"company_id":{"type":"integer","minimum":1},"batch_id":{"type":"integer","minimum":1}}})
@@ -756,7 +766,7 @@ fn output_schema() -> Value {
 inventory::submit! { Contribution::new(DEFINITIONS, "finance/payables.payment-batch-operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
     operations: &[
         Operation { key: "finance.payables.payment_batch.formats", title: "List payment batch file formats", summary: "List installed bank-payment export and confirmation formats.", keywords: &["payment", "batch", "bank", "format"], capability: VIEW, input: company_schema, output: output_schema, handler: Handler::Read(&FormatsRead), channels: Channels::Every, step_up: &[] },
-        Operation { key: "finance.payables.payment_batch.candidates", title: "List payments eligible for a payment batch", summary: "List approved, unreversed supplier payments not currently held in an active or confirmed payment batch.", keywords: &["payment", "batch", "eligible", "supplier"], capability: VIEW, input: candidates_schema, output: output_schema, handler: Handler::Read(&CandidatesRead), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.payables.payment_batch.candidates", title: "List payments eligible for a payment batch", summary: "List approved, unreversed supplier payments not currently held in an active or confirmed payment batch: the newest 500, or every one of the payment requests in request_ids.", keywords: &["payment", "batch", "eligible", "supplier"], capability: VIEW, input: candidates_schema, output: output_schema, handler: Handler::Read(&CandidatesRead), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.payables.payment_batch.get", title: "Read a payment batch", summary: "Read a multi-supplier payment batch, its items, exported file details and bank confirmation record.", keywords: &["payment", "batch", "export", "confirmation"], capability: VIEW, input: batch_target_schema, output: output_schema, handler: Handler::Read(&GetRead), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.payables.payment_batch.list", title: "List payment batches", summary: "List a company's multi-supplier payment batches by ID cursor.", keywords: &["payment", "batch", "list"], capability: VIEW, input: list_schema, output: output_schema, handler: Handler::Read(&ListRead), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.payables.payment_batch.page", title: "Page payment batches", summary: "Read one newest-first page of payment batches with search and status filters.", keywords: &["payment", "batch", "page"], capability: VIEW, input: page_schema, output: output_schema, handler: Handler::Read(&PageRead), channels: Channels::Every, step_up: &[] },
