@@ -69,6 +69,7 @@ struct OrderLineFacts {
     unit: Option<String>,
     #[serde(default)]
     received_quantity: Option<String>,
+    already_billed_quantity: Option<String>,
 }
 
 /// One part of an order snapshot: an order line (current or superseded) as
@@ -103,7 +104,9 @@ impl Subscribe for PurchaseOrders {
                     .as_deref()
                     .map(quantity)
                     .transpose()?;
-                let mut facts = json!({"order_id": order.order_id, "order_number": order.order_number,
+                let already_billed =
+                    quantity(line.already_billed_quantity.as_deref().unwrap_or("0"))?;
+                let mut facts = json!({"already_billed_quantity": already_billed, "order_id": order.order_id, "order_number": order.order_number,
                     "quantity": ordered, "unit_price": quantity(&line.unit_price)?,
                     "currency_code": line.currency_code, "order_status": line.order_status,
                     "superseded_by_amendment_id": line.superseded_by_amendment_id,
@@ -111,23 +114,22 @@ impl Subscribe for PurchaseOrders {
                 if let Some(received) = received {
                     facts["received_quantity"] = json!(received);
                 }
-                let old_received =
+                let previous =
                     keep_order_facts(tx, tenant, order.company_id, line.id, facts, &mut changes)
                         .await?;
-                if let Some(new_received) = received {
-                    if old_received != Some(new_received) {
-                        sync_match_reviews(
-                            tx,
-                            tenant,
-                            order.company_id,
-                            line.id,
-                            ordered,
-                            new_received,
-                            &event.key,
-                            &mut changes,
-                        )
-                        .await?;
-                    }
+                let current = received.unwrap_or_else(|| previous.unwrap_or_default().0);
+                if previous != Some((current, already_billed)) {
+                    sync_match_reviews(
+                        tx,
+                        tenant,
+                        order.company_id,
+                        line.id,
+                        ordered,
+                        current,
+                        &event.key,
+                        &mut changes,
+                    )
+                    .await?;
                 }
             }
             Ok(changes)
@@ -137,7 +139,7 @@ impl Subscribe for PurchaseOrders {
 
 /// Creates the copy of an order line with the order's facts, or replaces the
 /// order facts it held; what only receipts carry (line number, description)
-/// stays. Returns the previous `received_quantity` when the row existed.
+/// stays. Returns the previous received and pre-entry billed quantities.
 async fn keep_order_facts(
     tx: &Transaction<'_>,
     tenant: i64,
@@ -145,10 +147,10 @@ async fn keep_order_facts(
     order_line: i64,
     facts: Value,
     changes: &mut Vec<Change>,
-) -> DbResult<Option<Decimal>> {
+) -> DbResult<Option<(Decimal, Decimal)>> {
     let existing = tx
         .query_opt(
-            "SELECT id,to_jsonb(l),received_quantity FROM finance_payables_order_lines l WHERE tenant_id=$1 AND company_id=$2 AND order_line_id=$3",
+            "SELECT id,to_jsonb(l),received_quantity,already_billed_quantity FROM finance_payables_order_lines l WHERE tenant_id=$1 AND company_id=$2 AND order_line_id=$3",
             &[&tenant, &company, &order_line],
         )
         .await?;
@@ -166,11 +168,11 @@ async fn keep_order_facts(
     let (id, before, old_received): (i64, Value, Decimal) =
         (existing.get(0), existing.get(1), existing.get(2));
     let after: Value = tx.query_one(
-        "UPDATE finance_payables_order_lines SET order_number=($4::jsonb->>'order_number')::bigint, quantity=($4::jsonb->>'quantity')::numeric, unit_price=($4::jsonb->>'unit_price')::numeric, currency_code=$4::jsonb->>'currency_code', order_status=$4::jsonb->>'order_status', superseded_by_amendment_id=($4::jsonb->>'superseded_by_amendment_id')::bigint, unit=COALESCE(unit,$4::jsonb->>'unit'), received_quantity=COALESCE(($4::jsonb->>'received_quantity')::numeric,received_quantity), order_event_key=$4::jsonb->>'order_event_key', updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND order_id=($4::jsonb->>'order_id')::bigint RETURNING to_jsonb(finance_payables_order_lines)",
+        "UPDATE finance_payables_order_lines SET order_number=($4::jsonb->>'order_number')::bigint, quantity=($4::jsonb->>'quantity')::numeric, unit_price=($4::jsonb->>'unit_price')::numeric, currency_code=$4::jsonb->>'currency_code', order_status=$4::jsonb->>'order_status', superseded_by_amendment_id=($4::jsonb->>'superseded_by_amendment_id')::bigint, unit=COALESCE(unit,$4::jsonb->>'unit'), received_quantity=COALESCE(($4::jsonb->>'received_quantity')::numeric,received_quantity), already_billed_quantity=($4::jsonb->>'already_billed_quantity')::numeric, order_event_key=$4::jsonb->>'order_event_key', updated_at=timezone('UTC',clock_timestamp()) WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND order_id=($4::jsonb->>'order_id')::bigint RETURNING to_jsonb(finance_payables_order_lines)",
         &[&tenant, &company, &id, &facts],
     ).await?.get(0);
     changes.push(store::update_change(Table::OrderLines, id, before, after));
-    Ok(Some(old_received.normalize()))
+    Ok(Some((old_received, existing.get(3))))
 }
 
 async fn quantity_tolerance(
@@ -202,16 +204,9 @@ async fn net_billed_on_line(
     company: i64,
     order_line: i64,
 ) -> DbResult<Decimal> {
-    let row = c
-        .query_one(
-            "SELECT COALESCE(sum(CASE WHEN d.document_type='bill' THEN l.quantity ELSE -l.quantity END),0) \
-             FROM finance_payables_document_lines l \
-             JOIN finance_payables_documents d ON d.id=l.document_id AND d.tenant_id=l.tenant_id \
-             WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.order_line_id=$3 AND d.status='posted'",
-            &[&tenant, &company, &order_line],
-        )
-        .await?;
-    Ok(row.get::<_, Decimal>(0).normalize())
+    let totals =
+        crate::matching::billed_quantities(c, tenant, company, &[order_line], None).await?;
+    Ok(totals.get(&order_line).copied().unwrap_or_default())
 }
 
 async fn bill_net_billed_on_line(
@@ -598,6 +593,7 @@ async fn keep_line(
         row["company_id"] = json!(company);
         row["order_line_id"] = json!(order_line);
         row["received_quantity"] = json!(Decimal::ZERO);
+        row["already_billed_quantity"] = json!(Decimal::ZERO);
         changes.push(store::insert(tx, Table::OrderLines, row).await?.1);
         return Ok(());
     };
