@@ -342,10 +342,12 @@ impl BatchForm {
                     .or_else(|| eligible.first())
                     .map(|c| c.currency_code.clone());
                 if let Some(cur) = target_cur {
+                    let room = MAX_BATCH_ITEMS.saturating_sub(self.picked.len());
                     let ids: Vec<i64> = eligible
                         .into_iter()
-                        .filter(|c| c.currency_code == cur)
+                        .filter(|c| c.currency_code == cur && !self.picked.contains(&c.payment_id))
                         .map(|c| c.payment_id)
+                        .take(room)
                         .collect();
                     self.picked.extend(ids);
                 }
@@ -698,8 +700,13 @@ impl BatchForm {
                     &self.currency,
                     true,
                 );
+                let limit = if selected_count == MAX_BATCH_ITEMS && rows.len() > selected_count {
+                    ", the most one batch can hold"
+                } else {
+                    ""
+                };
                 format!(
-                    "{selected_count} of {} selected · Total {total_label}",
+                    "{selected_count} of {} selected{limit} · Total {total_label}",
                     rows.len()
                 )
             };

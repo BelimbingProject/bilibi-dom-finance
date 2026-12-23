@@ -182,6 +182,25 @@ pub async fn verify_select_all_matching(db: &mut Db, ctx: SelectionContext<'_>) 
         println!("{ticked} ticked: batch [{shown}] refused={alert} create disabled={disabled}");
         assert!(shown.starts_with(&format!("{ticked} of ")), "{shown}");
         assert_eq!((alert, disabled), (refused, refused));
+        if !refused {
+            send(json!({"type":"batch_pick_none"})).await?;
+            let dialog = send(json!({"type":"batch_pick_all"})).await?;
+            let shown = text(between(
+                &dialog,
+                "id=\"new-batch-selection-summary\"",
+                "</span>",
+            ));
+            let disabled = between(&dialog, "id=\"new-batch-submit\"", ">")
+                .split_whitespace()
+                .any(|word| word == "disabled" || word.starts_with("disabled="));
+            println!("dialog Select all: [{shown}] create disabled={disabled}");
+            assert!(
+                shown.starts_with("500 of ")
+                    && shown.contains(" selected, the most one batch can hold · "),
+                "{shown}"
+            );
+            assert!(!disabled);
+        }
     }
     println!("PASS: a selection beyond the newest 500 is ticked whole, and above 500 is refused");
     Ok(())
