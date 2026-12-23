@@ -153,6 +153,27 @@ pub struct FiscalTax {
     pub functional_tax_amount: Decimal,
 }
 
+/// The tax a posted record put in the ledger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FiscalCharged {
+    /// Its tax lines, at least one.
+    Lines(Vec<FiscalTax>),
+    /// It records none, as a payment or a document without tax codes does.
+    Unrecorded,
+    /// The person may not view the record.
+    Hidden,
+}
+
+impl From<Vec<FiscalTax>> for FiscalCharged {
+    fn from(lines: Vec<FiscalTax>) -> Self {
+        if lines.is_empty() {
+            Self::Unrecorded
+        } else {
+            Self::Lines(lines)
+        }
+    }
+}
+
 /// One posted settlement adjustment (such as an early-payment cash discount or
 /// its reversal) that may need a fiscal credit or debit note referencing the
 /// original invoice's validated fiscal document.
@@ -254,16 +275,14 @@ pub trait FiscalSources: Send + Sync {
         record: &'a str,
     ) -> FiscalFuture<'a, Option<FiscalSource>>;
 
-    /// The tax lines a posted record put in the ledger, or `None` when the
-    /// company has none by that name, it is not posted, or the person may not
-    /// view it.
+    /// The tax a posted record put in the ledger.
     fn charged<'a>(
         &'a self,
         client: &'a dyn OperationClient,
         scope: &'a Scope,
         company_id: i64,
         record: &'a str,
-    ) -> FiscalFuture<'a, Option<Vec<FiscalTax>>>;
+    ) -> FiscalFuture<'a, FiscalCharged>;
 
     /// References for the requested posted records the reader may view.
     fn references<'a>(
@@ -604,13 +623,13 @@ pub(crate) async fn charged(
     company_id: i64,
     module: &str,
     record: &str,
-) -> Result<Option<Vec<FiscalTax>>, bilibi_database::Error> {
+) -> Result<FiscalCharged, bilibi_database::Error> {
     for (owner, reader) in SOURCES.get().into_iter().flatten() {
         if *owner == module {
             return reader.charged(client, scope, company_id, record).await;
         }
     }
-    Ok(None)
+    Ok(FiscalCharged::Unrecorded)
 }
 
 pub(crate) async fn references(

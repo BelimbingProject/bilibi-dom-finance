@@ -39,7 +39,7 @@ use bilibi_agent_api::OperationClient;
 use bilibi_audit::Attribution;
 use bilibi_company::WriteError;
 use bilibi_database::{Db, Error, MutationTransaction};
-use bilibi_finance_ledger::{FiscalTax, LedgerError};
+use bilibi_finance_ledger::{FiscalCharged, FiscalTax, LedgerError};
 use bilibi_party_ids::OrganisationId;
 use bilibi_queue::{Execution, Outcome};
 use bilibi_settings::Target;
@@ -1471,9 +1471,10 @@ impl Einvoice {
     /// The source a draft names, held to the ledger: the entry exists, that
     /// module and record own it, it stands unreversed and is not a reversal,
     /// and it recognises what the document bills, in the document's currency
-    /// and at its exchange rate; its amount and tax at each rate are those the
-    /// record posted; and no other standing document links the source. The
-    /// posted taxes come back in the tax currency when the book is kept in it.
+    /// and at its exchange rate; where the record posted tax lines, its amount
+    /// and tax at each rate are theirs; and no other standing document links
+    /// the source. Those tax lines come back when the book is kept in the tax
+    /// currency.
     /// The inner error is the `source` field's message.
     async fn source_link(
         &self,
@@ -1577,7 +1578,7 @@ impl Einvoice {
                 )]));
             }
         }
-        let posted = self
+        let charged = self
             .ledger
             .fiscal_charged_on(client, scope, company_id, module, record)
             .await
@@ -1585,24 +1586,25 @@ impl Einvoice {
                 LedgerError::Failed(error) => EinvoiceError::Failed(error),
                 _ => EinvoiceError::Failed(Error::Internal),
             })?;
-        match &posted {
-            Some(posted) => {
-                if let Some(message) = crate::currency::tax_mismatch(draft, posted) {
+        let posted = match charged {
+            FiscalCharged::Lines(posted) => {
+                if let Some(message) = crate::currency::tax_mismatch(draft, &posted) {
                     return Err(EinvoiceError::Invalid(vec![FieldError::new(
                         "lines", message,
                     )]));
                 }
+                Some(posted)
             }
-            // A payment posts no tax of its own to hold an untaxed draft to.
-            None if record.starts_with("payment:") && draft.tax_amount.is_zero() => {}
-            None => {
+            // The total held above is all such a record says about the tax.
+            FiscalCharged::Unrecorded => None,
+            FiscalCharged::Hidden => {
                 return Ok(Err(
                     "cannot be read to check the tax, so ask for access to \
                      view that invoice or bill"
                         .into(),
                 ));
             }
-        }
+        };
         if let Some(standing) =
             documents::standing_source_document(client, scope.tenant(), company_id, module, record)
                 .await?

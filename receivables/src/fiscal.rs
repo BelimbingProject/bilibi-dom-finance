@@ -8,9 +8,10 @@
 use crate::{documents, Document, Payment, ReceivableError, Receivables, Result, MODULE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_finance_ledger::{
-    FiscalAdjustment, FiscalAdjustmentKind, FiscalChoice, FiscalFuture, FiscalLine, FiscalParty,
-    FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources, FiscalSourcesDefinition,
-    FiscalStanding, FiscalStart, FiscalTax, FISCAL_ADJUSTMENT_PAGE, FISCAL_SOURCES,
+    FiscalAdjustment, FiscalAdjustmentKind, FiscalCharged, FiscalChoice, FiscalFuture, FiscalLine,
+    FiscalParty, FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources,
+    FiscalSourcesDefinition, FiscalStanding, FiscalStart, FiscalTax, FISCAL_ADJUSTMENT_PAGE,
+    FISCAL_SOURCES,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
@@ -477,33 +478,33 @@ impl FiscalSources for Issued {
         scope: &'a Scope,
         company_id: i64,
         record: &'a str,
-    ) -> FiscalFuture<'a, Option<Vec<FiscalTax>>> {
+    ) -> FiscalFuture<'a, FiscalCharged> {
         Box::pin(async move {
             let Some(id) = record
                 .strip_prefix("document:")
                 .and_then(|id| id.parse::<i64>().ok())
                 .filter(|id| *id > 0)
             else {
-                return Ok(None);
+                return Ok(FiscalCharged::Unrecorded);
             };
             if !may_view(client, scope, company_id).await? {
-                return Ok(None);
+                return Ok(FiscalCharged::Hidden);
             }
             match documents::read(client, scope.tenant(), company_id, id).await {
-                Ok(d) if eligible(&d.kind, &d.status, d.opening.is_some()) => Ok(Some(
-                    d.tax_lines
-                        .into_iter()
-                        .map(|tax| FiscalTax {
-                            tax_rate: tax.tax_rate,
-                            tariff_code: tax.tariff_code,
-                            taxable_amount: tax.taxable_amount.amount(),
-                            tax_amount: tax.tax_amount.amount(),
-                            functional_tax_amount: tax.functional_tax_amount.amount(),
-                        })
-                        .collect(),
-                )),
+                Ok(d) if eligible(&d.kind, &d.status, d.opening.is_some()) => Ok(d
+                    .tax_lines
+                    .into_iter()
+                    .map(|tax| FiscalTax {
+                        tax_rate: tax.tax_rate,
+                        tariff_code: tax.tariff_code,
+                        taxable_amount: tax.taxable_amount.amount(),
+                        tax_amount: tax.tax_amount.amount(),
+                        functional_tax_amount: tax.functional_tax_amount.amount(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into()),
                 Err(ReceivableError::Failed(error)) => Err(error),
-                _ => Ok(None),
+                _ => Ok(FiscalCharged::Unrecorded),
             }
         })
     }

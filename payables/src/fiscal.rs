@@ -2,7 +2,7 @@ use crate::{document_label, MODULE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Error;
 use bilibi_finance_ledger::{
-    FiscalChoice, FiscalFuture, FiscalReference, FiscalSource, FiscalSources,
+    FiscalCharged, FiscalChoice, FiscalFuture, FiscalReference, FiscalSource, FiscalSources,
     FiscalSourcesDefinition, FiscalTax, FISCAL_SOURCES,
 };
 use bilibi_module_registry::{Contribution, Provenance};
@@ -45,45 +45,40 @@ impl FiscalSources for Posted {
         scope: &'a Scope,
         company_id: i64,
         record: &'a str,
-    ) -> FiscalFuture<'a, Option<Vec<FiscalTax>>> {
+    ) -> FiscalFuture<'a, FiscalCharged> {
         Box::pin(async move {
             let Some(id) = record
                 .strip_prefix("document:")
                 .and_then(|id| id.parse::<i64>().ok())
             else {
-                return Ok(None);
+                return Ok(FiscalCharged::Unrecorded);
             };
             if !may_view(client, scope, company_id).await? {
-                return Ok(None);
+                return Ok(FiscalCharged::Hidden);
             }
             let rows = client
                 .query(
                     "SELECT t.rate,t.tariff_code,t.taxable_amount,t.tax_amount,t.functional_tax_amount
                      FROM finance_payables_documents d
-                     LEFT JOIN finance_payables_document_tax_lines t
+                     JOIN finance_payables_document_tax_lines t
                        ON t.document_id=d.id AND t.tenant_id=$1 AND t.company_id=$2
                      WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3 AND d.status='posted'
                        AND d.document_type IN ('bill','debit_note') AND d.opening_batch_id IS NULL
-                       AND d.entry_id IS NOT NULL",
+                       AND d.entry_id IS NOT NULL ORDER BY t.id",
                     &[&scope.tenant(), &company_id, &id],
                 )
                 .await?;
-            if rows.is_empty() {
-                return Ok(None);
-            }
-            Ok(Some(
-                rows.iter()
-                    .filter_map(|row| {
-                        Some(FiscalTax {
-                            tax_rate: row.get::<_, Option<_>>(0)?,
-                            tariff_code: row.get(1),
-                            taxable_amount: row.get(2),
-                            tax_amount: row.get(3),
-                            functional_tax_amount: row.get(4),
-                        })
-                    })
-                    .collect(),
-            ))
+            let lines: Vec<FiscalTax> = rows
+                .iter()
+                .map(|row| FiscalTax {
+                    tax_rate: row.get(0),
+                    tariff_code: row.get(1),
+                    taxable_amount: row.get(2),
+                    tax_amount: row.get(3),
+                    functional_tax_amount: row.get(4),
+                })
+                .collect();
+            Ok(lines.into())
         })
     }
 

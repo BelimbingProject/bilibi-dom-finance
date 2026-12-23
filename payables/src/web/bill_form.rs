@@ -93,12 +93,12 @@ impl Worked {
         let of_code = self.taxes.iter().filter(|g| g.tax_code_id == code);
         of_code.map(|g| g.tax).sum()
     }
-    /// The tax codes of the lines, in the order they first use them.
     /// The amount before tax and the tax of the lines with `code`.
     fn of_code(&self, code: i64) -> (Decimal, Decimal) {
         let of_code = self.taxes.iter().filter(|g| g.tax_code_id == code);
         (of_code.map(|g| g.taxable).sum(), self.tax_of(code))
     }
+    /// The tax codes of the lines, in the order they first use them.
     fn codes(&self) -> Vec<i64> {
         let mut codes: Vec<i64> = self.taxes.iter().map(|g| g.tax_code_id).collect();
         codes.dedup();
@@ -372,19 +372,10 @@ impl BillForm {
             for tax in &d.tax_lines {
                 *saved.entry(tax.tax_code_id).or_default() += tax.tax_amount.amount();
             }
-            // Only a figure a person typed is carried: not what the lines
-            // come to, nor what a code's total was once taxed at in one go.
+            // Opening a draft never changes its tax: a saved figure the lines
+            // do not come to stays until a line changes.
             if let Some(lines) = self.worked(&BTreeMap::new()) {
-                saved.retain(|code, tax| {
-                    let (taxable, own) = lines.of_code(*code);
-                    self.taxes.iter().find(|t| t.id == *code).is_some_and(|c| {
-                        d.tax_lines
-                            .iter()
-                            .all(|t| t.tax_code_id != *code || t.rate == c.rate)
-                            && own != *tax
-                            && units.places().tax(taxable, c.rate) != Some(*tax)
-                    })
-                });
+                saved.retain(|code, tax| lines.tax_of(*code) != *tax);
             }
             for (code, tax) in saved {
                 let tax = Money::new(tax, units).map_err(|_| Error::Internal)?;

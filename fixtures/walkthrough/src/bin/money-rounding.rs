@@ -659,7 +659,44 @@ impl Proof<'_> {
         Ok(())
     }
 
-    /// A self-billed e-invoice of `bill` with `lines` of (amount, rate, tax).
+    /// An e-invoice of `source` with `lines` of (amount, rate, tax): a sale
+    /// (`01`) or a self-billed purchase (`11`).
+    async fn issue_source(
+        &self,
+        db: &mut Db,
+        kind: &str,
+        source: Value,
+        foreign: Option<(&str, Decimal)>,
+        code: &str,
+        lines: &[(&str, &str, &str)],
+    ) -> Outcome<Result<bilibi_finance_einvoice::Document, String>> {
+        let mut draft: Draft = serde_json::from_value(json!({
+            "document_type": kind,
+            "code_number": code,
+            "currency_code": foreign.map_or("MYR", |(currency, _)| currency),
+            "exchange_rate": foreign.map(|(_, rate)| rate.normalize().to_string()),
+            "lines": lines.iter().map(|(amount, rate, tax)| json!({
+                "description": "Printing", "classification_code": "022", "quantity": "1",
+                "unit_price": amount, "tax_type": "02", "tax_rate": rate, "tax_amount": tax,
+            })).collect::<Vec<_>>(),
+            "source": source,
+        }))?;
+        let mut party = buyer();
+        if kind == "11" {
+            party.industry_code = Some("47111".into());
+            party.business_activity = Some("Retail".into());
+            draft.supplier = Some(party);
+        } else {
+            draft.buyer = Some(party);
+        }
+        Ok(self
+            .einvoice
+            .issue_document(db, &self.manager, COMPANY, &draft)
+            .await
+            .map(|view| view.document)
+            .map_err(|refusal| format!("{refusal:?}")))
+    }
+
     async fn self_billed(
         &self,
         db: &mut Db,
@@ -667,28 +704,12 @@ impl Proof<'_> {
         code: &str,
         lines: &[(&str, &str, &str)],
     ) -> Outcome<Result<bilibi_finance_einvoice::Document, String>> {
-        let mut supplier = buyer();
-        supplier.industry_code = Some("47111".into());
-        supplier.business_activity = Some("Retail".into());
-        let mut draft: Draft = serde_json::from_value(json!({
-            "document_type": "11",
-            "code_number": code,
-            "currency_code": bill.currency_code,
-            "exchange_rate": (bill.currency_code != "MYR").then(|| bill.exchange_rate.normalize().to_string()),
-            "lines": lines.iter().map(|(amount, rate, tax)| json!({
-                "description": "Printing", "classification_code": "022", "quantity": "1",
-                "unit_price": amount, "tax_type": "02", "tax_rate": rate, "tax_amount": tax,
-            })).collect::<Vec<_>>(),
-            "source": {"module": "finance/payables", "record": format!("document:{}", bill.id),
-                "ledger_entry_id": bill.entry_id},
-        }))?;
-        draft.supplier = Some(supplier);
-        Ok(self
-            .einvoice
-            .issue_document(db, &self.manager, COMPANY, &draft)
+        let source = json!({"module": "finance/payables",
+            "record": format!("document:{}", bill.id), "ledger_entry_id": bill.entry_id});
+        let foreign = (bill.currency_code != "MYR")
+            .then_some((bill.currency_code.as_str(), bill.exchange_rate));
+        self.issue_source(db, "11", source, foreign, code, lines)
             .await
-            .map(|view| view.document)
-            .map_err(|refusal| format!("{refusal:?}")))
     }
 
     async fn posted(
@@ -781,6 +802,108 @@ impl Proof<'_> {
         Ok(())
     }
 
+    /// A record without tax lines is held to its total, and the tax the
+    /// e-invoice states is still converted once at each rate.
+    async fn untaxed_sources(&self, db: &mut Db, checks: &mut Checks) -> Outcome<()> {
+        println!("\n== E-invoices of records without tax lines: held to the total");
+        let day = date(2026, 4, 8);
+        let mut plain = self.bill("PLAIN-1", day, &[("1.08", self.bill_eight); 3], None);
+        for line in &mut plain.lines {
+            line.tax_code_id = None;
+        }
+        plain.currency_code = Some("USD".into());
+        plain.exchange_rate = Some(d("4.72"));
+        let bill = self.posted(db, &plain).await?;
+        checks.same("USD bill of 3 x 1.08, no tax code", bill.tax_lines.len(), 0);
+        let refusal = self
+            .self_billed(db, &bill, "PLAIN-BAD", &[("1.01", "8", "0.08"); 3])
+            .await?
+            .map_or_else(|refusal| refusal, |_| "issued".into());
+        checks.same(
+            "another total is refused",
+            refusal.contains("recognises 3.24 USD"),
+            true,
+        );
+        match self
+            .self_billed(db, &bill, "PLAIN-GOOD", &[("1.00", "8", "0.08"); 3])
+            .await?
+        {
+            Ok(sent) => {
+                let (total, lines) = Self::myr_tax(&sent)?;
+                checks.same("its self-billed tax of 3 x USD 0.08, in MYR", total, "1.13");
+                checks.same("the same, over the lines", lines, "1.13");
+            }
+            Err(refusal) => checks.same("its self-billed e-invoice", refusal, "issued"),
+        }
+
+        let invoice = self
+            .issue(
+                db,
+                self.invoice("2026-04-08", &[("Consulting", "1", "54.00", None)]),
+            )
+            .await?;
+        let payment = self
+            .ar
+            .record_payment(
+                db,
+                &self.manager,
+                COMPANY,
+                &json!({"series_id":self.receipts,"customer_id":self.customer,
+                    "payment_date":day.to_string(),"amount":"54.00","deposit_account_id":self.bank,
+                    "allocations":[{"document_id":invoice.id,"amount":"54.00"}]}),
+            )
+            .await?;
+        let source = json!({"module": "finance/receivables",
+            "record": format!("payment:{}", payment.id), "ledger_entry_id": payment.ledger_entry_id});
+        let sent = self
+            .issue_source(db, "01", source, None, "PAID-1", &[("50.00", "8", "4.00")])
+            .await?;
+        checks.same(
+            "a receipt of 54.00 is issued with its tax",
+            sent.map_or_else(|refusal| refusal, |sent| sent.tax_amount.to_string()),
+            "4.00",
+        );
+
+        // Only a bill the person may not view asks for access.
+        let bill = self
+            .posted(
+                db,
+                &self.bill("HIDDEN-1", day, &[("100", self.bill_eight)], None),
+            )
+            .await?;
+        let grants = self.services.get::<Grants>("base/authz.grants")?;
+        for (label, given, access) in [
+            ("a bill the person may not view", Direct::Deny, true),
+            (
+                "the same bill once they may",
+                Direct::Allow(Reach::All),
+                false,
+            ),
+        ] {
+            grants
+                .set_direct(
+                    db,
+                    &self.approver,
+                    1,
+                    bilibi_finance_payables::VIEW,
+                    Some(given),
+                )
+                .await?;
+            let answer = self
+                .self_billed(db, &bill, "HIDDEN-1", &[("100", "8", "8")])
+                .await?
+                .map_or_else(|refusal| refusal, |_| "issued".into());
+            println!("  {label}: {answer}");
+            checks.same(
+                &format!("{label}: asks for access"),
+                answer.contains("ask for access"),
+                access,
+            );
+            checks.same(&format!("{label}: issued"), answer == "issued", !access);
+        }
+        Ok(())
+    }
+
     /// What the Tax field of the Bills dialog holds.
     fn tax_field(html: &str, code: i64) -> String {
         let id = format!("id=\"payables-record-tax-{code}\"");
@@ -798,7 +921,7 @@ impl Proof<'_> {
         let pages = self
             .services
             .get::<PageService<Scope, bilibi_database::Error>>("finance/payables.pages")?;
-        for (number, saved, shown) in [("FORM-1", "2.42", "2.43"), ("FORM-2", "2.40", "2.40")] {
+        for (number, saved) in [("FORM-1", "2.42"), ("FORM-2", "2.40")] {
             let draft = self
                 .ap
                 .create_bill(
@@ -826,7 +949,7 @@ impl Proof<'_> {
             checks.same(
                 &format!("a draft saved with {saved} opens with"),
                 Self::tax_field(&html, self.bill_eight),
-                shown,
+                saved,
             );
             let mut page = pages
                 .0
@@ -849,28 +972,40 @@ impl Proof<'_> {
             })
             .await?;
             let tax = self.bill_eight;
-            let edit = |first: &str, typed: &str, filled: &str| {
-                let mut event = json!({"type":"edit",
+            let account = self.expense.to_string();
+            let edit = |kind: &str, first: &str, typed: &str, filled: &str| {
+                let mut event = json!({"type":kind,
+                    "bill[description]": "April printing",
                     format!("bill[tax_{tax}]"): typed,
                     format!("bill[tax_{tax}_shown]"): filled});
                 for (line, amount) in [(1, first), (2, "10.10"), (3, "10.10")] {
+                    event[format!("bill[line_{line}_description]")] = json!("Printing");
+                    event[format!("bill[line_{line}_account]")] = json!(account);
                     event[format!("bill[line_{line}_amount]")] = json!(amount);
                     event[format!("bill[line_{line}_tax]")] = json!(tax.to_string());
                 }
                 event
             };
-            for (label, event, must) in [
-                (
+            let mut steps = vec![(
+                "then its description changes",
+                edit("edit", "10.10", saved, "2.43"),
+                saved,
+            )];
+            let mut carried = saved;
+            if number == "FORM-2" {
+                carried = "2.41";
+                steps.push((
                     "then a person types 2.41",
-                    edit("10.10", "2.41", "2.43"),
-                    "2.41",
-                ),
-                (
-                    "then a line becomes 1000",
-                    edit("1000", "2.41", "2.43"),
-                    "81.62",
-                ),
-            ] {
+                    edit("edit", "10.10", carried, "2.43"),
+                    carried,
+                ));
+            }
+            steps.push((
+                "then a line becomes 1000",
+                edit("edit", "1000", carried, "2.43"),
+                "81.62",
+            ));
+            for (label, event, must) in steps {
                 let updated = page
                     .update(LiveRequest {
                         db,
@@ -881,6 +1016,60 @@ impl Proof<'_> {
                     .await?;
                 checks.same(label, Self::tax_field(&updated.html, tax), must);
             }
+
+            // Another copy of the draft, saved with only its description changed.
+            let mut page = pages
+                .0
+                .mount(PageRequest {
+                    db,
+                    scope: Some(&self.manager),
+                    operation: "bills",
+                    path: &HashMap::new(),
+                    query: &query,
+                    body: &[],
+                    framed: false,
+                })
+                .await?
+                .ok_or("bills live page")?;
+            page.update(LiveRequest {
+                db,
+                scope: &self.manager,
+                credential: "",
+                input: LiveInput::Refresh,
+            })
+            .await?;
+            let event = edit("save", "10.10", saved, "2.43");
+            page.update(LiveRequest {
+                db,
+                scope: &self.manager,
+                // The session `sign_in` opened for the manager.
+                credential: "walkthrough-1-1",
+                input: LiveInput::Event(&event),
+            })
+            .await?;
+            let replaced = db
+                .get()
+                .await?
+                .query_one(
+                    "SELECT id FROM finance_payables_documents WHERE company_id=$1 AND party_document_number=$2 AND status='draft'",
+                    &[&COMPANY, &number],
+                )
+                .await?
+                .get::<_, i64>(0);
+            let kept = self
+                .ap
+                .get_document(db, &self.manager, COMPANY, replaced)
+                .await?;
+            checks.same(
+                "another copy saved with only its description changed",
+                format!(
+                    "{} {}",
+                    replaced != draft.id,
+                    kept.description.unwrap_or_default()
+                ),
+                "true April printing",
+            );
+            checks.same("its saved tax", kept.total_tax.amount(), saved);
         }
         Ok(())
     }
@@ -1218,6 +1407,7 @@ async fn main() -> Outcome<()> {
     proof.fiscal(db, &mut checks).await?;
     proof.tax_in_myr(db, &mut checks).await?;
     proof.self_billing(db, &mut checks).await?;
+    proof.untaxed_sources(db, &mut checks).await?;
     proof.bill_form(db, &mut checks).await?;
     proof.payment_basis(db, &mut checks).await?;
     if !checks.wrong.is_empty() {
