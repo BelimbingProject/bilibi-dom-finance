@@ -1145,10 +1145,8 @@ impl Payables {
             .await?
             .ok_or(PayablesError::DocumentNotFound)
     }
-    /// The quantity billed against each of the order lines, by ID: posted
-    /// bill lines naming it less posted debit note lines, in the company. An
-    /// order line nothing posted names is absent. This is this module's own
-    /// record, the figure the match takes off what was received.
+    /// Pre-entry billing plus posted bills less posted debit notes per order line.
+    /// Lines with neither billing history nor posted documents are absent.
     pub async fn billed_quantities(
         &self,
         db: &Db,
@@ -1161,7 +1159,7 @@ impl Payables {
         if order_line_ids.iter().any(|id| *id < 1) || order_line_ids.len() > 500 {
             return Err(PayablesError::InvalidOption);
         }
-        matching::billed_quantities(&**c, s.tenant(), company, order_line_ids, None).await
+        Ok(matching::billed_quantities(&**c, s.tenant(), company, order_line_ids, None).await?)
     }
     pub async fn get_document(
         &self,

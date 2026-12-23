@@ -1,6 +1,6 @@
 //! Bilimbi.Finance.Payables.Matching: the three-way match. Each bill line
 //! naming an order line is compared with what Payables' copy of the order
-//! source says was ordered and received, less what this module already billed
+//! source says was ordered and received, less what was already billed
 //! against that line, within the company's tolerances. The result is the
 //! figures compared and the exceptions found, which the facade records as a
 //! match event. Callers authorize first.
@@ -23,7 +23,8 @@ pub const MATCH_EXCEPTION_CODES: [&str; 8] = [
 /// `pending` until first posted, `held` with unapproved exceptions,
 /// `exception_approved` once approved, `matched` when it posted within
 /// tolerance, `posted_with_exceptions` when it posted over approved ones, and
-/// `review_needed` when a posted bill exceeds a later net received quantity.
+/// `review_needed` when total billed exceeds net received quantity after
+/// posting.
 pub const MATCH_STATUSES: [&str; 6] = [
     "pending",
     "held",
@@ -268,21 +269,31 @@ fn price_gap(line: &MatchLine) -> Decimal {
     (line.billed_unit_price - line.ordered_unit_price.unwrap_or_default()).abs()
 }
 
-/// The quantity billed against each order line, by ID: the quantities of
-/// posted bill lines naming it, less those of posted debit note lines, in the
-/// company. `except` leaves out the document being matched.
+/// The quantity billed against each order line, by ID. Count the order's pre-entry
+/// quantity once, even with no local bills or several posted lines.
+/// Posted bills add to it and posted debit notes take away from it. `except` leaves out the document being matched.
 pub(crate) async fn billed_quantities(
     c: &dyn OperationClient,
     tenant: i64,
     company: i64,
     ids: &[i64],
     except: Option<i64>,
-) -> Result<BTreeMap<i64, Decimal>> {
+) -> bilibi_database::Result<BTreeMap<i64, Decimal>> {
     if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
     Ok(c.query(
-        "SELECT l.order_line_id,sum(CASE WHEN d.document_type='bill' THEN l.quantity ELSE -l.quantity END) FROM finance_payables_document_lines l JOIN finance_payables_documents d ON d.id=l.document_id AND d.tenant_id=l.tenant_id WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.order_line_id=ANY($3) AND d.status='posted' AND ($4::bigint IS NULL OR l.document_id<>$4) GROUP BY l.order_line_id",
+        "SELECT order_line_id, sum(billed) FROM (
+            SELECT order_line_id, already_billed_quantity AS billed
+            FROM finance_payables_order_lines
+            WHERE tenant_id=$1 AND company_id=$2 AND order_line_id=ANY($3) AND already_billed_quantity>0
+            UNION ALL
+            SELECT l.order_line_id, CASE WHEN d.document_type='bill' THEN l.quantity ELSE -l.quantity END
+            FROM finance_payables_document_lines l
+            JOIN finance_payables_documents d ON d.id=l.document_id AND d.tenant_id=l.tenant_id
+            WHERE l.tenant_id=$1 AND l.company_id=$2 AND l.order_line_id=ANY($3)
+              AND d.status='posted' AND ($4::bigint IS NULL OR l.document_id<>$4)
+         ) quantities GROUP BY order_line_id",
         &[&tenant, &company, &ids, &except],
     )
     .await?

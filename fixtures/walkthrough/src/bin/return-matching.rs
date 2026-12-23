@@ -1,6 +1,9 @@
 //! End-to-end Supply Chain PO + Goods Receipt + Purchase Return -> Base Events ->
 //! Finance Payables 3-way match walkthrough. Mount Supply Chain for the full proof;
 //! `absent` proves Finance alone boots without Supply Chain.
+#[path = "return-matching/history.rs"]
+mod history;
+
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
     Registry,
@@ -743,6 +746,7 @@ async fn main() -> Result<()> {
         "{held:?}"
     );
     println!("PASS 1.5 at 0.33 billed 0.50 matches; 0.51 is held: {held:?}");
+    w.billing_history(supplier_id, vendor_id).await?;
 
     Ok(())
 }

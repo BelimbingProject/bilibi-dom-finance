@@ -305,6 +305,7 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "superseded_by_amendment_id",
             "order_event_key",
             "received_quantity",
+            "already_billed_quantity",
         ],
     ),
     (

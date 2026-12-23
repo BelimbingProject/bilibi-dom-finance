@@ -128,6 +128,7 @@ inventory::submit! { Module {
             ("finance-payables-018-order-line-received-quantity", include_str!("../migrations/018-order-line-received-quantity.sql")),
             ("finance-payables-019-tariff-code", include_str!("../migrations/019-tariff-code.sql")),
             ("finance-payables-020-document-sort-indexes", include_str!("../migrations/020-document-sort-indexes.sql")),
+            ("finance-payables-021-already-billed-quantity", include_str!("../migrations/021-already-billed-quantity.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
@@ -459,14 +460,14 @@ pub struct Document {
     pub match_status: Option<String>,
     /// Every match attempt, oldest first.
     pub match_events: Vec<MatchEvent>,
-    /// Post-posting review flags when received quantities drop below billed quantities.
+    /// Post-posting review flags when total billed exceeds net received quantity.
     #[serde(default)]
     pub match_reviews: Vec<MatchReview>,
     #[serde(default)]
     pub contra_settlements: Vec<ContraSettlement>,
 }
-/// Flag recorded when an order line's received quantity drops below what was
-/// already billed on a posted bill.
+/// Flag recorded on a posted bill when an order line's total billed quantity
+/// (including pre-entry billing) exceeds net received quantity plus tolerance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchReview {
     pub id: i64,

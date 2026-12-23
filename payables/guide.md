@@ -26,4 +26,4 @@ Use `prepayment.record` (`vendor_id`, `payment_date`, `amount`, `paid_from_accou
 
 Use `opening.context`, `opening.stage` and `opening.import` ([opening-guide.md](opening-guide.md)). Use `credit.context`, `credit.apply`, `credit.refund` and `settlement.reverse` for opening credits (same-control application posts no entry; cross-control, refund or entry-backed reversal posts).
 
-Order-line matching uses Payables' domain-event projection; when unmounted, `order_line_id` is refused. Reviews expose bounded `match_context` (at most two events) and `match_reviews` (`match_status: review_needed` when a return drops received quantity below billed; pinned `document.get` reads omit live match state). `external_order_line_id` is opaque.
+Order-line matching uses Payables' event projection; when unmounted, `order_line_id` is refused. Reviews expose bounded `match_context` (at most 2 events) and `match_reviews` (`match_status: review_needed` when returns or pre-entry billing leave billed above net received; pinned `document.get` omits live match state). `external_order_line_id` is opaque.
