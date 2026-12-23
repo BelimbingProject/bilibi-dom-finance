@@ -1202,6 +1202,62 @@ impl Proof<'_> {
         }
         checks.same("value declared over three returns", declared.0, "200");
         checks.same("tax declared over three returns", declared.1, "16");
+
+        let invoice = self
+            .issue(
+                db,
+                self.invoice(
+                    "2026-10-01",
+                    &[("Consulting", "1", "100", Some(self.eight))],
+                ),
+            )
+            .await?;
+        let receipt = json!({"series_id":self.receipts,"customer_id":self.customer,
+            "payment_date":"2026-10-10","amount":"108","deposit_account_id":self.bank,
+            "allocations":[{"document_id":invoice.id,"amount":"108"}]});
+        let wrong = self
+            .ar
+            .record_payment(db, &self.manager, COMPANY, &receipt)
+            .await?;
+        self.ar
+            .reverse_payment(
+                db,
+                &self.manager,
+                COMPANY,
+                wrong.id,
+                &json!({"reversal_date":"2026-11-10","reason":"Entered wrongly"}),
+            )
+            .await?;
+        self.ar
+            .record_payment(db, &self.manager, COMPANY, &receipt)
+            .await?;
+        let mut together = Decimal::ZERO;
+        for (month, must) in [(10, "8"), (11, "0")] {
+            let tax = self
+                .sst
+                .preview_return(
+                    db,
+                    &self.manager,
+                    COMPANY,
+                    TaxType::ServiceTax,
+                    date(2026, month, 1),
+                    Pins::default(),
+                )
+                .await?
+                .boxes
+                .iter()
+                .find(|b| b.key == "11d")
+                .ok_or("box 11d")?
+                .tax_amount
+                .unwrap_or_default();
+            checks.same(
+                &format!("2026-{month:02}: receipt reversed and entered again, tax"),
+                tax,
+                must,
+            );
+            together += tax;
+        }
+        checks.same("the same, both months together", together, "8");
         Ok(())
     }
 }

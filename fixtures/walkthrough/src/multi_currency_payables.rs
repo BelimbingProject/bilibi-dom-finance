@@ -509,6 +509,12 @@ pub async fn prove_fx_bill_and_debit_note_forms(
     let pages = services.get::<PageService<Scope, Error>>("finance/payables.pages")?;
 
     // 1. Open Record debit note dialog on posted USD Bill #1 (1 USD = 4.5 MYR).
+    let supplier = payables
+        .get_document(db, manager, company, usd_bill1_id)
+        .await?
+        .party;
+    assert!(!supplier.code.is_empty(), "the supplier has a code");
+    let supplier_fact = format!("{} · {}", supplier.name, supplier.code);
     let mut bill_page = pages
         .0
         .mount(PageRequest {
@@ -539,6 +545,10 @@ pub async fn prove_fx_bill_and_debit_note_forms(
         })
         .await?;
     assert!(opened_dn.html.contains("payables-record-bill-facts"));
+    assert!(
+        opened_dn.html.contains(&supplier_fact),
+        "expected the supplier's name and code in the debit note form"
+    );
     assert!(
         opened_dn.html.contains("1 USD = 4.5 MYR"),
         "expected read-only bill exchange rate fact in debit note form"
@@ -651,6 +661,7 @@ pub async fn prove_fx_bill_and_debit_note_forms(
     )
     .await?;
     assert!(bills_dn_html.contains("payables-record-bill-facts"));
+    assert!(bills_dn_html.contains(&supplier_fact));
     assert!(bills_dn_html.contains("1 USD = 4.5 MYR"));
     assert!(!bills_dn_html.contains("payables-record-exchange-rate"));
 

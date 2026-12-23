@@ -944,8 +944,13 @@ impl BillForm {
         let party: Vec<Field> = vec![];
         let source_facts = match (&self.source, self.note) {
             (Some(b), true) => {
+                let supplier = if b.party.code.is_empty() {
+                    b.party.name.clone()
+                } else {
+                    format!("{} · {}", b.party.name, b.party.code)
+                };
                 let mut items = vec![
-                    plain("Supplier", &b.party.name),
+                    plain("Supplier", &supplier),
                     plain(
                         "Bill",
                         &format!(
