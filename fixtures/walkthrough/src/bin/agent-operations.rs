@@ -47,6 +47,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     bilibi_finance_walkthrough_fixture::install_platform(db).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
+    for user in [1, 7] {
+        for company in [1, 2] {
+            bilibi_finance_walkthrough_fixture::give_desk(db, 1, user, company).await?;
+        }
+    }
     let admin = sign_in(db, &services, 1, 4).await?;
     // A second real Person/Company affiliation, not an actor passed to a write.
     for key in bilibi_finance_ledger::CAPABILITIES
