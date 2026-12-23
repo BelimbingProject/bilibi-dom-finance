@@ -817,7 +817,7 @@ pub async fn run(
                 &manager,
                 COMPANY,
                 petty_account.id,
-                &file("petty.psv", petty_csv),
+                &file("petty.txt", petty_csv),
             )
             .await,
     );
@@ -847,7 +847,7 @@ pub async fn run(
             &manager,
             COMPANY,
             petty_account.id,
-            &file("batch.psv", big),
+            &file("batch.txt", big),
         )
         .await;
     println!(

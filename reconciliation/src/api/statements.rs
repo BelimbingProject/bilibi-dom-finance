@@ -17,6 +17,8 @@ impl Reconciliation {
     /// The file is stored only once the statement passes every check below,
     /// before the transaction that records both (Base Artifacts stores a file
     /// outside any transaction), and a storage refusal imports nothing.
+    /// Refused as `Invalid` on `file_name` unless the name ends in `.csv` or
+    /// `.txt`, or the given content type is `text/csv` or `text/plain`.
     /// Refused whole with `DuplicateFile` for a file already imported,
     /// `DuplicateLines` naming each line already imported (by this file's row
     /// and the statement and line that hold it), `InvalidLines` for rows the
