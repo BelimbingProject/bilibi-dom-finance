@@ -183,7 +183,8 @@ fn column(dataset: &str, field: &str) -> String {
         let places = if dataset == "document" {
             "r.currency_minor_units"
         } else {
-            "(SELECT d.currency_minor_units FROM finance_einvoice_documents d WHERE d.id=r.document_id)"
+            "(SELECT d.currency_minor_units FROM finance_einvoice_documents d \
+             WHERE d.tenant_id=r.tenant_id AND d.company_id=r.company_id AND d.id=r.document_id)"
         };
         format!("round(r.{field},{places})::text AS {field}")
     } else if field == "exchange_rate" {
