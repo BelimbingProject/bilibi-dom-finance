@@ -1,7 +1,7 @@
 //! Bilimbi.Finance.Einvoice.Evidence: frozen exports of this module's own
 //! tables for the auditor pack. Never a credential: the company's client
 //! secret, certificate and key live in Base Settings, not here.
-use crate::{authorize, Einvoice, EinvoiceError, Result, VIEW};
+use crate::{authorize, myinvois::TAX_PLACES, Einvoice, EinvoiceError, Result, VIEW};
 use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
@@ -170,13 +170,15 @@ pub struct EvidencePage {
 }
 
 /// A field as the export writes it: instants in UTC, exact numbers as text,
-/// at the decimals its document was recorded in, and the submitted payload as
+/// at the decimals of the currency they are in, and the submitted payload as
 /// the text it is.
 fn column(dataset: &str, field: &str) -> String {
     if field.ends_with("_at") {
         format!("to_char(r.{field},'{ISO}') AS {field}")
     } else if field == "payload" {
         "convert_from(r.payload,'UTF8') AS payload".into()
+    } else if field == "tax_currency_amount" {
+        format!("round(r.{field},{TAX_PLACES})::text AS {field}")
     } else if field.ends_with("_amount") || field == "subtotal" {
         let places = if dataset == "document" {
             "r.currency_minor_units"

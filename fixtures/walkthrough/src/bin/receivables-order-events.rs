@@ -1107,15 +1107,12 @@ async fn main() -> Outcome<()> {
     );
 
     // An order of 3 x 1.25 at 6% is 3.75 + 0.23. Billed one at a time, each
-    // third alone would be 1.25 + 0.08, a cent more than was ordered.
-    ar.update_tax_code(
-        db,
-        &manager,
-        COMPANY,
-        standard_tax.id,
-        &json!({"active": true}),
-    )
-    .await?;
+    // third alone would be 1.25 + 0.08, a cent more than was ordered. That holds
+    // after another line of the order is invoiced and its tax code deactivated.
+    for tax_id in [standard_tax.id, upper_sst.id] {
+        ar.update_tax_code(db, &manager, COMPANY, tax_id, &json!({"active": true}))
+            .await?;
+    }
     deliver(
         db,
         orders_sub,
@@ -1133,7 +1130,7 @@ async fn main() -> Outcome<()> {
             "customer_id": customer_party_id,
             "currency_code": "MYR",
             "part_index": 1,
-            "part_count": 1,
+            "part_count": 2,
             "lines": [{
                 "line_number": 1,
                 "product_id": null,
@@ -1144,6 +1141,82 @@ async fn main() -> Outcome<()> {
                 "tax_rate": "6"
             }]
         }),
+    )
+    .await?;
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        23,
+        "commerce/sales.order_confirmed",
+        "so:1011:r1:p2",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1011,
+            "order_number": "SO-PARTS",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 2,
+            "part_count": 2,
+            "lines": [{
+                "line_number": 2,
+                "product_id": null,
+                "description": "Fitting",
+                "quantity": "1",
+                "unit_price": "100.00",
+                "tax_code": "SST",
+                "tax_rate": "6"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        24,
+        "commerce/sales.delivery_delivered",
+        "do:2020:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 2020,
+            "delivery_number": "DO-FITTING",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 1011,
+            "order_number": "SO-PARTS",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 2,
+                "product_id": null,
+                "ordered_quantity": "1",
+                "quantity": "1"
+            }]
+        }),
+    )
+    .await?;
+    let fitting = ar
+        .sales_deliveries(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|d| d.delivery_id == 2020)
+        .expect("copied fitting delivery");
+    ar.invoice_sales_delivery(db, &manager, COMPANY, fitting.id, None)
+        .await?;
+    ar.update_tax_code(
+        db,
+        &manager,
+        COMPANY,
+        upper_sst.id,
+        &json!({"active": false}),
     )
     .await?;
     let mut taxes = Vec::new();

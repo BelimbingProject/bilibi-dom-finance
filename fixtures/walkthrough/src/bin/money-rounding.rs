@@ -539,6 +539,31 @@ impl Proof<'_> {
             self.carries(db, checks, &format!("{currency} {price} at 8%"), &document)
                 .await?;
         }
+        let mut input = self.invoice("2026-02-05", &[("Export", "1", "103", Some(self.eight))]);
+        input["currency_code"] = json!("JPY");
+        input["exchange_rate"] = json!("0.03");
+        let document = self.issue(db, input).await?;
+        let sent = self.einvoice(db, &document, None).await?.document;
+        let page = self
+            .einvoice
+            .evidence_page(db, &self.manager, COMPANY, "line", None, None)
+            .await?;
+        let exported = page
+            .rows
+            .iter()
+            .find(|row| row["document_id"] == sent.id)
+            .and_then(|row| row["tax_currency_amount"].as_str())
+            .ok_or("the line's tax in MYR was not exported")?;
+        checks.same(
+            "JPY 8 of tax at 0.03, line exported in MYR",
+            exported,
+            "0.24",
+        );
+        checks.same(
+            "the same, on its e-invoice's line",
+            sent.lines[0].tax_currency_amount.unwrap_or_default(),
+            "0.24",
+        );
         // Another rate would report another tax than the invoice posted.
         let mut input = self.invoice("2026-02-05", &[("Sample", "1", "10.01", Some(self.eight))]);
         input["currency_code"] = json!("USD");

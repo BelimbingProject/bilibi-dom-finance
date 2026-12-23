@@ -606,7 +606,7 @@ impl Receivables {
                 Some(parts::of_invoice(client, tenant, company, invoice, id).await?)
             }
             (None, Some(order)) => {
-                parts::of_order(client, tenant, company, order, id, txn_units.places()).await?
+                Some(parts::of_order(client, tenant, company, order, id, txn_units.places()).await?)
             }
             (None, None) => None,
         };

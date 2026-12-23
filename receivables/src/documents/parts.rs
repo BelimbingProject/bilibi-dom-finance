@@ -247,8 +247,8 @@ pub(crate) async fn of_invoice(
 }
 
 /// The confirmed sales order `order` with what its deliveries' invoices took,
-/// drafts included and `except` left out. `None` when an order line cannot be
-/// read as an invoice line yet.
+/// drafts included and `except` left out. An order line that cannot be read as
+/// an invoice line is not part of the whole.
 pub(crate) async fn of_order(
     client: &dyn OperationClient,
     tenant: i64,
@@ -256,7 +256,7 @@ pub(crate) async fn of_order(
     order: i64,
     except: Option<i64>,
     places: Places,
-) -> Result<Option<Whole>> {
+) -> Result<Whole> {
     let codes = store::list(client, TAX, tenant, company).await?;
     let mut whole = Vec::new();
     for row in client
@@ -266,11 +266,8 @@ pub(crate) async fn of_order(
         )
         .await?
     {
-        let Some(part) = ordered(&row.get::<_, Option<Value>>(0).unwrap_or_default(), &codes, places)
-        else {
-            return Ok(None);
-        };
-        whole.push(part);
+        let line = row.get::<_, Option<Value>>(0).unwrap_or_default();
+        whole.extend(ordered(&line, &codes, places));
     }
     let taken: Vec<Part> = client
         .query(
@@ -281,7 +278,7 @@ pub(crate) async fn of_order(
         .iter()
         .map(Part::of)
         .collect();
-    Ok(Some(Whole::new("sales_order", &whole, &taken)))
+    Ok(Whole::new("sales_order", &whole, &taken))
 }
 
 /// An order line as the invoice line it becomes. The order's own amount and
@@ -332,17 +329,16 @@ pub(crate) async fn of_document(
             None => Ok(None),
         },
         ("invoice", "draft") => match &document.sales_delivery {
-            Some(delivery) => {
-                of_order(
-                    client,
-                    tenant,
-                    company,
-                    delivery.order_id,
-                    Some(document.id),
-                    places,
-                )
-                .await
-            }
+            Some(delivery) => of_order(
+                client,
+                tenant,
+                company,
+                delivery.order_id,
+                Some(document.id),
+                places,
+            )
+            .await
+            .map(Some),
             None => Ok(None),
         },
         _ => Ok(None),
