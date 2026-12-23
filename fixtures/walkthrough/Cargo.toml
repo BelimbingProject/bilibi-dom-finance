@@ -182,7 +182,7 @@ path = "src/bin/direct-expenses.rs"
 name = "attachments-ai-attach"
 path = "src/bin/attachments-ai-attach.rs"
 
-# AI Connect statement import (tabular rows, CSV, OFX, PDF) and single-line additions.
+# AI Connect statement uploads (CSV, OFX, PDF).
 [[bin]]
 name = "reconciliation-statement-import"
 path = "src/bin/reconciliation-statement-import.rs"

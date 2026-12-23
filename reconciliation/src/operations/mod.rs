@@ -552,7 +552,7 @@ inventory::submit! { Contribution::new(
         guides: &[Guide {
             key: "finance.reconciliation",
             title: "Bank reconciliation statements, matching and closing",
-            summary: "Import bank statements (tabular rows, CSV, OFX, PDF), add edge-case statement lines, match ledger entries, post bank charges or interest, and finalise reconciliations.",
+            summary: "Upload bank statements, match ledger entries, post bank charges or interest, and finalise reconciliations.",
             keywords: &["bank", "reconciliation", "statement", "import", "matching"],
             capability: VIEW,
             body: include_str!("../../guide.md"),

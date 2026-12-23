@@ -427,7 +427,11 @@ async fn main() -> Outcome<()> {
             assert_eq!(result["valid"], false);
             result.to_string()
         }
-        Err(error) => error.to_string(),
+        Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
+            assert!(fields.contains_key("rows"), "{fields:?}");
+            format!("{fields:?}")
+        }
+        Err(error) => return Err(error.into()),
     };
     assert!(refusal.contains("rows"), "{refusal}");
 
