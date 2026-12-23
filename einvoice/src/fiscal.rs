@@ -537,10 +537,16 @@ impl Einvoice {
             "lines": lines,
             "source": {"module": module, "record": record, "ledger_entry_id": source.ledger_entry_id},
         });
-        if source.currency_code != authority.tax_currency() {
-            let suggested = if source.functional_currency_code == authority.tax_currency() {
-                // The document reports the tax the record posted.
-                source.exchange_rate
+        let foreign = source.currency_code != authority.tax_currency();
+        // The document reports the tax the record posted, so it has no other
+        // rate than the record's.
+        let posted_rate = source
+            .exchange_rate
+            .filter(|_| foreign && source.functional_currency_code == authority.tax_currency())
+            .map(crate::currency::document_rate);
+        if foreign {
+            let suggested = if posted_rate.is_some() {
+                posted_rate
             } else if let Ok(date) = source.issue_date.parse::<jiff::civil::Date>() {
                 self.ledger
                     .lookup_exchange_rate_on(
@@ -582,6 +588,7 @@ impl Einvoice {
                 "party_name": source.party.name, "issue_date": source.issue_date,
                 "total": source.total.to_string(), "currency_code": source.currency_code,
                 "currency_minor_units": places.get(),
+                "exchange_rate": posted_rate.map(|rate| rate.to_string()),
                 "corrects": source.corrects,
             },
             "document": existing,

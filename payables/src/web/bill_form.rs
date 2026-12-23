@@ -924,7 +924,7 @@ impl BillForm {
         let source_facts = match (&self.source, self.note) {
             (Some(b), true) => {
                 let mut items = vec![
-                    plain("Supplier", &format!("{} · {}", b.party.key, b.party.name)),
+                    plain("Supplier", &b.party.name),
                     plain(
                         "Bill",
                         &format!(
@@ -1158,6 +1158,7 @@ impl BillForm {
                         Field::in_form(PREFIX, &format!("tax_{code}_shown"))
                             .id(format!("payables-record-tax-{code}-shown"))
                             .kind(InputKind::Hidden)
+                            .attr("data-filled-value", "")
                             .value(&own_text),
                     );
                 }

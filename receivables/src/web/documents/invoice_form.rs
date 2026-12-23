@@ -461,7 +461,7 @@ impl Documents {
             .iter()
             .find(|c| c.id.to_string() == form.customer);
         let mut customer_box = Combobox::new(at("customer_id"), format!("{FORM}[customer_id]"))
-            .label("Customer *")
+            .label("Customer")
             .aria_label("Customer")
             .placeholder("Choose a customer")
             .options(

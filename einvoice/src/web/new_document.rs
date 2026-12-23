@@ -533,7 +533,9 @@ impl NewDocument {
             let message = messages.join(", ");
             let own = match path.as_str() {
                 "code_number" => Some("code_number".to_owned()),
-                "exchange_rate" => Some("exchange_rate".to_owned()),
+                "exchange_rate" if self.source["exchange_rate"].is_null() => {
+                    Some("exchange_rate".to_owned())
+                }
                 p => p
                     .strip_prefix("buyer.")
                     .map(|rest| rest.rsplit('.').next().unwrap_or(rest))
@@ -661,6 +663,14 @@ impl NewDocument {
         }
         let ready = !self.refused && !self.draft.is_null();
         if ready {
+            let currency = text(&self.draft["currency_code"]);
+            let tax_currency = Einvoice::authority().tax_currency();
+            // The record's own rate is a fact; only a record posted without
+            // one asks for it.
+            let posted_rate = self.source["exchange_rate"]
+                .as_str()
+                .map(|rate| format!(" · 1\u{a0}{currency}\u{a0}=\u{a0}{rate}\u{a0}{tax_currency}"))
+                .unwrap_or_default();
             body.push(&render(SourceLine {
                 text: format!(
                     "{} · {} · {} · {} {}",
@@ -672,7 +682,7 @@ impl NewDocument {
                         |d| bilibi_locale::money_in_full(d, self.places())
                     ),
                     text(&self.source["currency_code"]),
-                ),
+                ) + &posted_rate,
             })?);
             body.push(&render(
                 Field::in_form(FORM, "code_number")
@@ -683,9 +693,7 @@ impl NewDocument {
                     .attr("maxlength", "50")
                     .errors(self.errors("code_number", "E-invoice number")),
             )?);
-            let currency = text(&self.draft["currency_code"]);
-            let tax_currency = Einvoice::authority().tax_currency();
-            if !currency.is_empty() && currency != tax_currency {
+            if !currency.is_empty() && currency != tax_currency && posted_rate.is_empty() {
                 body.push(&render(
                     Field::in_form(FORM, "exchange_rate")
                         .id(at("exchange_rate"))
