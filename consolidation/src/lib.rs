@@ -88,7 +88,7 @@ pub type Result<T> = std::result::Result<T, ConsolidationError>;
 /// A refusal in the words a person reads, never a database error or a key.
 #[derive(Debug, thiserror::Error)]
 pub enum ConsolidationError {
-    #[error("You do not have permission to do that.")]
+    #[error("{}", bilibi_ui::forbidden("do that"))]
     Unauthorized,
     #[error("That consolidation group could not be found.")]
     NotFound,

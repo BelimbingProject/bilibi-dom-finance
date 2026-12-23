@@ -782,7 +782,7 @@ pub async fn run() -> Outcome<()> {
         .await?;
     has(
         &event(db, &mut setup, &manager, choose("4000")).await?,
-        "Nothing was changed: you do not have permission to manage e-invoice settings.",
+        &bilibi_ui::forbidden("manage e-invoice settings"),
     );
     let test_payload = json!({"type":"test_connection"});
     let token = crate::session_token(&manager);
@@ -806,7 +806,7 @@ pub async fn run() -> Outcome<()> {
     let test_body = test_answer?;
     has(
         &test_body,
-        "you do not have permission to manage e-invoice settings.",
+        &bilibi_ui::forbidden("manage e-invoice settings"),
     );
     let Some((bilibi_ui::StatusKind::Error, test_reason)) = &test_body.notice else {
         return Err("expected Error LiveBody.notice on refused test_connection".into());

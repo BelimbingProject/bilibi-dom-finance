@@ -14,7 +14,7 @@ use self::dialogs::{
     rate_history_modal, rate_type_modal, record_rate_modal, supersede_rate_modal, CurrencyOptions,
     HistoryDialog, RateDraft, RateRow, RateTypeRow, SupersedeDraft, TypeDraft,
 };
-use super::{event_type, no_company, render, shell, unavailable, view, Flash, Pages, Read, DENIED};
+use super::{denied, event_type, no_company, render, shell, unavailable, view, Flash, Pages, Read};
 use crate::MANAGE_EXCHANGE_RATES;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -555,7 +555,7 @@ impl ExchangeRates {
                             self.type_draft = None;
                         }
                     }
-                    Read::Denied => self.flash.error(DENIED),
+                    Read::Denied => self.flash.error(denied()),
                     Read::Refused(msg) => self.flash.error(msg),
                     _ => self.flash.error("Could not load rate history. Try again."),
                 }

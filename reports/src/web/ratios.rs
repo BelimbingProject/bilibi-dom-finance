@@ -270,10 +270,9 @@ impl View {
                     },
                 )))
             }
-            Err(bilibi_agent_api::Error::Forbidden) => Ok(Some((
-                StatusKind::Error,
-                "You do not have permission to do that.".into(),
-            ))),
+            Err(bilibi_agent_api::Error::Forbidden) => {
+                Ok(Some((StatusKind::Error, bilibi_ui::forbidden("do that"))))
+            }
             Err(_) => {
                 self.errors.insert(
                     field.into(),

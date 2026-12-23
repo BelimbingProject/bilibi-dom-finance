@@ -415,8 +415,7 @@ impl BatchDialogs {
             }
             "preview_confirmation" => {
                 if !can_batch {
-                    self.dialog_error =
-                        Some("You do not have permission to confirm payment batches.".into());
+                    self.dialog_error = Some(bilibi_ui::forbidden("confirm payment batches"));
                     return Ok(DialogOutcome::Stay);
                 }
                 if self.uploads.in_progress(CONFIRM_UPLOAD) {
@@ -520,13 +519,11 @@ impl BatchDialogs {
                 Ok(DialogOutcome::Completed(success.to_owned()))
             }
             Written::Forbidden => {
-                self.dialog_error = Some("You do not have permission to do that.".into());
+                self.dialog_error = Some(bilibi_ui::forbidden("do that"));
                 Ok(DialogOutcome::Stay)
             }
             Written::Changed => {
-                self.dialog_error = Some(format!(
-                    "{doing} did not go through because the batch changed. Reload the page and try again."
-                ));
+                self.dialog_error = Some(bilibi_ui::stale_record().into());
                 Ok(DialogOutcome::Changed)
             }
             Written::Fields(fields) => {
@@ -543,7 +540,7 @@ fn batch_error_message(doing: &str, err: PayablesError) -> Result<String> {
         | PayablesError::Ledger(bilibi_finance_ledger::LedgerError::Failed(e)) => Err(e),
         PayablesError::Unauthorized
         | PayablesError::Ledger(bilibi_finance_ledger::LedgerError::Unauthorized) => {
-            Ok("You do not have permission to do that.".into())
+            Ok(bilibi_ui::forbidden("do that"))
         }
         PayablesError::CompanyArchived
         | PayablesError::Ledger(bilibi_finance_ledger::LedgerError::CompanyArchived) => {

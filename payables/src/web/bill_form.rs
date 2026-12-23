@@ -681,21 +681,17 @@ impl BillForm {
                 Ok(id.map(|id| format!("{INDEX}/{id}")))
             }
             Written::Forbidden => {
-                self.notice = Some(
-                    if self.correcting.is_some() {
-                        "You do not have permission to replace this draft."
-                    } else if self.note {
-                        "You do not have permission to record debit notes."
-                    } else {
-                        "You do not have permission to record bills."
-                    }
-                    .into(),
-                );
+                self.notice = Some(bilibi_ui::forbidden(if self.correcting.is_some() {
+                    "replace this draft"
+                } else if self.note {
+                    "record debit notes"
+                } else {
+                    "record bills"
+                }));
                 Ok(None)
             }
             Written::Changed => {
-                self.notice =
-                    Some("Not saved because details changed, so check and save again.".into());
+                self.notice = Some(bilibi_ui::stale_record().into());
                 Ok(None)
             }
             Written::Fields(fields) => {
@@ -1153,8 +1149,7 @@ impl BillForm {
                     allowed &= self.pages.allowed(db, scope, capability).await?;
                 }
                 if !allowed {
-                    self.notice =
-                        Some("You do not have permission to record this document.".into());
+                    self.notice = Some(bilibi_ui::forbidden("record this document"));
                 } else {
                     return self.save(db, scope, credential).await;
                 }

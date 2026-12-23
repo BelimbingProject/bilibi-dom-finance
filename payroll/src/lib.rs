@@ -72,7 +72,7 @@ pub struct Payroll {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PayrollError {
-    #[error("You do not have permission to do that.")]
+    #[error("{}", bilibi_ui::forbidden("do that"))]
     Unauthorized,
     #[error("The company could not be found.")]
     CompanyNotFound,

@@ -157,7 +157,10 @@ impl Receivables {
             bilibi_authz::authorize_system(tx.sql(), &system, capability)
                 .await
                 .map_err(|_| {
-                    invalid("base", "Ask an administrator to enable receivables email.")
+                    invalid(
+                        "base",
+                        "Ask your administrator to enable receivables email.",
+                    )
                 })?;
         }
         let row = tx

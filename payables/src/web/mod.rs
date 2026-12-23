@@ -126,7 +126,7 @@ menu!(
 );
 menu!(
     "finance.payables.aged",
-    "Aging",
+    "Ageing",
     AGED,
     "iconoir-send-dollars",
     3,
@@ -334,7 +334,7 @@ impl Page<Scope, Error> for Pages {
             "payment" => Some("Payment"),
             "advance" => Some("Supplier advance"),
             "payment_batch" => Some("Payment batch"),
-            "aged" => Some("Payables aging"),
+            "aged" => Some("Payables ageing"),
             "setup" => Some("Payables settings"),
             _ => None,
         }

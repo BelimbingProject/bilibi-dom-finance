@@ -481,7 +481,7 @@ impl Credits {
         if !pages.allowed(db, s, POST_PAYMENTS).await? {
             self.message = Some((
                 StatusKind::Error,
-                "You do not have permission to settle this credit.".into(),
+                bilibi_ui::forbidden("settle this credit"),
             ));
             return Ok(());
         }

@@ -318,7 +318,7 @@ impl AdvancesTab {
         render(Modal {
             id: "advance-modal",
             title: "Record supplier advance",
-            description: "Post a prepayment before bills arrive and allocate it later.",
+            description: "Pay a supplier in advance. Match it to bills later.",
             cancel_event: "close_advance_form",
             width: ModalWidth::Wide,
             body: Form {
@@ -495,13 +495,13 @@ impl AdvancesTab {
             }
             Written::Forbidden => {
                 if let Some(d) = &mut self.draft {
-                    d.notice = Some("You do not have permission to do that.".into());
+                    d.notice = Some(bilibi_ui::forbidden("do that"));
                 }
                 Ok(AdvanceOutcome::Stay)
             }
             Written::Changed => {
                 if let Some(d) = &mut self.draft {
-                    d.notice = Some("Nothing was changed. Reload the page and try again.".into());
+                    d.notice = Some(bilibi_ui::stale_record().into());
                 }
                 Ok(AdvanceOutcome::Stay)
             }

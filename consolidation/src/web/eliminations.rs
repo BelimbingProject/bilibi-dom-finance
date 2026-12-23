@@ -729,9 +729,7 @@ impl Screen {
                     self.alert = "Nothing was changed. Reload the page and try again.".into();
                 }
             }
-            ConsolidationError::Unauthorized => {
-                self.alert = "You do not have permission to do that.".into()
-            }
+            ConsolidationError::Unauthorized => self.alert = bilibi_ui::forbidden("do that"),
             ConsolidationError::NotFound => {
                 self.alert = "That consolidation record could not be found. Reload the page.".into()
             }

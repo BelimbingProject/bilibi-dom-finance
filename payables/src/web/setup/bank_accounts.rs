@@ -282,9 +282,7 @@ impl Setup {
         if !self.can_manage {
             self.statuses.put(
                 key,
-                CommitStatus::Error(
-                    "You do not have permission to change the payables setup.".into(),
-                ),
+                CommitStatus::Error(bilibi_ui::forbidden("change the payables setup")),
             );
             return Ok(());
         }
@@ -360,11 +358,10 @@ impl Setup {
                 self.bank_account = None;
             }
             Written::Forbidden => {
-                d.notice = Some("You do not have permission to change the payables setup.".into());
+                d.notice = Some(bilibi_ui::forbidden("change the payables setup"));
             }
             Written::Changed => {
-                d.notice =
-                    Some("Not saved because details changed, so check and save again.".into());
+                d.notice = Some(bilibi_ui::stale_record().into());
             }
             Written::Fields(fields) => {
                 let mut loose = Vec::new();

@@ -337,7 +337,7 @@ impl Reports {
             let stages = evidence[module]["opening_stage"]["rows"]
                 .as_array()
                 .ok_or(Error::Internal)?;
-            register_coverage.insert(module.into(),json!({"state":if batches.is_empty(){"no_opening_register_retained"}else{"opening_register_retained"},"retained_batches":batches.len(),"retained_source_rows":items.len(),"note":"Retained rows include superseded sources; the dated control report selects the effective register. Absence is not an accountant decision that the register is unnecessary."}));
+            register_coverage.insert(module.into(),json!({"state":if batches.is_empty(){"no_opening_register_retained"}else{"opening_register_retained"},"retained_batches":batches.len(),"retained_source_rows":items.len(),"note":"Includes replaced entries. An empty list does not mean no register is needed."}));
             let mut pending = std::collections::BTreeSet::new();
             for stage in stages {
                 let reference = stage["source_reference"].as_str().unwrap_or("");

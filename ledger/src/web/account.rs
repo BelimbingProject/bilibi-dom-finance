@@ -433,11 +433,8 @@ impl Account {
                 let reasons: Vec<&str> = reasons.iter().map(String::as_str).collect();
                 CommitStatus::refusal(label, submitted, &reasons)
             }
-            Err(Failure::Denied) => CommitStatus::Error(super::DENIED.into()),
-            Err(Failure::Changed) => CommitStatus::Error(
-                "The account changed while you were editing it. Reload the page and try again."
-                    .into(),
-            ),
+            Err(Failure::Denied) => CommitStatus::Error(super::denied()),
+            Err(Failure::Changed) => CommitStatus::Error(bilibi_ui::stale_record().into()),
             Err(Failure::Failed) => CommitStatus::failure(),
         };
         self.statuses.put(field, status);

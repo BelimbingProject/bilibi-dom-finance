@@ -346,7 +346,7 @@ impl State {
                     Some(combined.join("; "))
                 }
             }
-            Written::Forbidden => Some(DENIED.into()),
+            Written::Forbidden => Some(bilibi_ui::forbidden("do that")),
             Written::NotFound => Some(not_found.into()),
             Written::Refused(msg) => Some(msg),
         };
@@ -604,9 +604,6 @@ fn default_mapping() -> HashMap<String, String> {
         ("direction".into(), "earning".into()),
     ])
 }
-
-/// Bilimbi LiveAuthorization's denied message.
-const DENIED: &str = "You do not have permission to do that.";
 
 /// The key an in-place value keeps its outcome under: `settings-<field>`
 /// or `mapping-<id>-<field>`.

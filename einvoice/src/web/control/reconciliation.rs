@@ -189,7 +189,7 @@ impl State {
 pub(crate) fn retry_error(error: &EinvoiceError) -> String {
     match error {
         EinvoiceError::LedgerFollowUpFailed(reason) => format!("It failed again: {reason}."),
-        EinvoiceError::Unauthorized => "You do not have permission to post to the ledger.".into(),
+        EinvoiceError::Unauthorized => bilibi_ui::forbidden("post to the ledger"),
         EinvoiceError::NotPostable => "Only a valid document can be posted.".into(),
         EinvoiceError::NotReversible => "Only a cancelled document can be reversed.".into(),
         EinvoiceError::CompanyArchived => "The company is archived.".into(),
@@ -208,9 +208,7 @@ fn retry_contract_error(error: bilibi_agent_api::Error) -> Result<String> {
             Ok(retry_error(&EinvoiceError::Unauthorized))
         }
         E::NotFound => Ok(retry_error(&EinvoiceError::DocumentNotFound)),
-        E::Backend(Error::Conflict) => {
-            Ok("Nothing was changed. Reload the page and try again.".into())
-        }
+        E::Backend(Error::Conflict) => Ok(bilibi_ui::stale_record().into()),
         E::Backend(e) => Err(e),
         E::InvalidInput(fields) => Ok(fields
             .get("base")

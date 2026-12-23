@@ -655,7 +655,7 @@ impl Entry {
 
     async fn open_reverse(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         if !self.pages.allowed(db, scope, POST_ENTRIES).await? {
-            self.flash.error(super::DENIED);
+            self.flash.error(super::denied());
             return Ok(());
         }
         let Read::Found(value) = self

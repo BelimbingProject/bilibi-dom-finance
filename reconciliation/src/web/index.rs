@@ -5,8 +5,8 @@
 //! buttons and its Active is a toggle; the row's Non-local actions menu holds
 //! only what opens another module (its ledger account).
 use super::{
-    clear_flash, company, event_type, flash_map, fx, index_dialogs as dialogs, record_id, render,
-    Pages, DENIED,
+    clear_flash, company, denied, event_type, flash_map, fx, index_dialogs as dialogs, record_id,
+    render, Pages,
 };
 use crate::{BankAccount, FieldError, MANAGE_BANK_ACCOUNTS};
 use askama::Template;
@@ -545,7 +545,7 @@ impl Index {
         if matches!(event, "new" | "edit" | "create" | "save" | "toggle_active")
             && !self.pages.allowed(db, scope, MANAGE_BANK_ACCOUNTS).await?
         {
-            self.flash = Some((StatusKind::Error, DENIED.into()));
+            self.flash = Some((StatusKind::Error, denied()));
             return Ok(());
         }
         match event {

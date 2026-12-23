@@ -24,10 +24,7 @@ impl Documents {
         }
         if !self.can_add_customer {
             if let Some(form) = &mut self.create {
-                form.refuse(
-                    "customer_id",
-                    "You do not have permission to add a customer.",
-                );
+                form.refuse("customer_id", &bilibi_ui::forbidden("add a customer"));
             }
             return Ok(());
         }

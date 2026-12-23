@@ -5,8 +5,8 @@
 //! unmatched with a reason through the shared operations. The dialog holds
 //! the match ID so the browser only has to send the reason.
 use super::{
-    clear_flash, company, event_type, flash_map, format::told, fx, record_id, render, Follow,
-    Pages, DENIED,
+    clear_flash, company, denied, event_type, flash_map, format::told, fx, record_id, render,
+    Follow, Pages,
 };
 use crate::{
     BankAccount, CurrencyMismatchItem, LedgerItem, Match, MatchStatus, NewMatch, OpeningItem,
@@ -34,11 +34,9 @@ fn unmatch_message(error: bilibi_agent_api::Error) -> Result<String> {
         C::Backend(
             error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
         ) => Err(error),
-        C::Forbidden | C::Backend(Error::Forbidden) => Ok(DENIED.into()),
+        C::Forbidden | C::Backend(Error::Forbidden) => Ok(denied()),
         C::NotFound | C::Backend(Error::NotFound) => Ok("The company could not be found.".into()),
-        C::Backend(Error::Conflict) => {
-            Ok("Something went wrong. Reload the page and try again.".into())
-        }
+        C::Backend(Error::Conflict) => Ok(bilibi_ui::stale_record().into()),
         C::Backend(error) => Err(error),
         C::InvalidInput(fields) => {
             if let Some(messages) = fields.get("reason") {
@@ -489,7 +487,7 @@ impl Matching {
     async fn may_match(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<bool> {
         let allowed = self.pages.allowed(db, scope, MANAGE_MATCHES).await?;
         if !allowed {
-            self.flash = Some((StatusKind::Error, DENIED.into()));
+            self.flash = Some((StatusKind::Error, denied()));
         }
         Ok(allowed)
     }

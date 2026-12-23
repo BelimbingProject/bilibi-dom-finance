@@ -186,7 +186,7 @@ impl Reconciliation {
         if locked.currency_code != account.currency_code {
             return Err(ReconciliationError::Invalid(vec![FieldError::new(
                 "bank_account_id",
-                "currency changed while importing; reload the page and try again",
+                bilibi_ui::stale_record(),
             )]));
         }
         // Someone may have mapped the columns meanwhile: replacing theirs is

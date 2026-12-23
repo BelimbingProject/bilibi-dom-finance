@@ -644,7 +644,7 @@ impl Customer {
             self.statuses.clear_saved();
             self.statuses.put(
                 key,
-                CommitStatus::Error("You do not have permission to change customers.".into()),
+                CommitStatus::Error(bilibi_ui::forbidden("change customers")),
             );
             return Ok(());
         }
@@ -716,7 +716,7 @@ impl Customer {
                         };
                         self.flash.set(kind, message);
                     }
-                    _ => self.flash.set(StatusKind::Error, super::DENIED),
+                    _ => self.flash.set(StatusKind::Error, super::denied()),
                 }
             }
             _ => return Err(Error::Invalid),

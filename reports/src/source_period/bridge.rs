@@ -220,7 +220,7 @@ async fn bridge(
         "repeated_months": repeated,
         "differences": differences,
         "agrees": missing == 0 && repeated == 0 && differences == 0 && other_cut_off.is_empty(),
-        "notice": "Amounts are debit-positive. Agreement is arithmetic, not a review: the accountant explains every difference and signs off the conversion.",
+        "notice": "Debits are positive. Your accountant explains each difference and signs off.",
     }))
 }
 

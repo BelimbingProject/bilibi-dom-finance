@@ -131,20 +131,16 @@ impl Opening {
             ContractError::Forbidden => {
                 self.message = Some((
                     StatusKind::Error,
-                    "You do not have permission to import opening records in the current company."
-                        .into(),
+                    bilibi_ui::forbidden("import opening records in the current company"),
                 ))
             }
             ContractError::Backend(Error::Conflict) => {
-                self.message = Some((
-                    StatusKind::Error,
-                    "The reviewed figures changed. Preview the source again.".into(),
-                ))
+                self.message = Some((StatusKind::Error, bilibi_ui::stale_record().into()))
             }
             e => {
                 self.message = Some((StatusKind::Error, {
                     let _ = e;
-                    "The import could not be completed. Preview the source again or contact an administrator.".into()
+                    "The import could not be completed. Preview the source again or ask your administrator.".into()
                 }))
             }
         }

@@ -132,7 +132,7 @@ impl BatchForm {
     ) -> Result<()> {
         self.unavailable = None;
         if !pages.allowed(db, scope, POST_PAYMENTS).await? {
-            self.unavailable = Some("You do not have permission to create payment batches.".into());
+            self.unavailable = Some(bilibi_ui::forbidden("create payment batches"));
             return Ok(());
         }
         let Some(company) = company(scope) else {
@@ -432,7 +432,7 @@ impl BatchForm {
                     Written::Forbidden => {
                         self.notice = Some((
                             StatusKind::Error,
-                            "You do not have permission to create payment batches.".into(),
+                            bilibi_ui::forbidden("create payment batches"),
                         ));
                         Ok(Outcome::Stay)
                     }

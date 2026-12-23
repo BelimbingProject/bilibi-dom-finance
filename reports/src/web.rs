@@ -444,10 +444,7 @@ impl State {
         }
         if kind == "open_issue_snapshot" {
             if self.view() == "overview" || !self.may(db, scope, crate::ISSUE).await? {
-                self.flash = Some((
-                    StatusKind::Error,
-                    "You do not have permission to do that.".into(),
-                ));
+                self.flash = Some((StatusKind::Error, bilibi_ui::forbidden("do that")));
                 return Ok(());
             }
             if let (Some(through), Some(fp)) = (

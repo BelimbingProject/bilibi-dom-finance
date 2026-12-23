@@ -2,7 +2,7 @@
 //! history for `/finance/ledger/inventory?tab=mappings`.
 use super::{load_more_bar, role_pair_label, InventoryPage, MappingDraft, RemoveConfirm};
 use crate::inventory_accounting::{InventoryAccountRole, InventoryCounterpartRole};
-use crate::web::{dialog_actions, error_text, render, view, Failure, Refusal, DENIED};
+use crate::web::{denied, dialog_actions, error_text, render, view, Failure, Refusal};
 use crate::{AccountName, MANAGE_ACCOUNTS};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -439,7 +439,7 @@ impl InventoryPage {
         prefill_counterpart_role: Option<&str>,
     ) -> Result<()> {
         if !self.pages.allowed(db, scope, MANAGE_ACCOUNTS).await? {
-            self.flash.error(DENIED);
+            self.flash.error(denied());
             return Ok(());
         }
         let (acc_role, cp_role) = match (prefill_account_role, prefill_counterpart_role) {
@@ -489,7 +489,7 @@ impl InventoryPage {
         r: &mut bilibi_ui::page::LiveRequest<'_, Scope>,
     ) -> Result<()> {
         if !self.pages.allowed(r.db, r.scope, MANAGE_ACCOUNTS).await? {
-            self.flash.error(DENIED);
+            self.flash.error(denied());
             self.mapping_draft = None;
             return Ok(());
         }
@@ -554,7 +554,7 @@ impl InventoryPage {
             "Counterpart account"
         };
         if !self.pages.allowed(r.db, r.scope, MANAGE_ACCOUNTS).await? {
-            self.statuses.put(key, CommitStatus::Error(DENIED.into()));
+            self.statuses.put(key, CommitStatus::Error(denied()));
             return Ok(());
         }
         let Some(existing) = self.mappings.iter().find(|m| m.id == id).cloned() else {
@@ -623,7 +623,7 @@ impl InventoryPage {
         v: &Value,
     ) -> Result<()> {
         if !self.pages.allowed(db, scope, MANAGE_ACCOUNTS).await? {
-            self.flash.error(DENIED);
+            self.flash.error(denied());
             return Ok(());
         }
         let id = v["mapping_id"]

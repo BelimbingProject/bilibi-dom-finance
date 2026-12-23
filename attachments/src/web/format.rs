@@ -8,7 +8,7 @@ use bilibi_database::Error;
 pub(crate) fn refusal(error: AttachmentError) -> Result<String, Error> {
     use AttachmentError as E;
     Ok(match error {
-        E::Unauthorized => "You do not have permission to do that.".into(),
+        E::Unauthorized => bilibi_ui::forbidden("do that"),
         E::CompanyNotFound => "This company cannot be read with your current access.".into(),
         E::CompanyArchived => "This company is archived; nothing more is recorded.".into(),
         E::NotFound => "There is no such record for this company.".into(),

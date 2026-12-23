@@ -5,8 +5,8 @@
 //! and every return on record. Preparing is a facade call that re-asks its
 //! capability.
 use super::{
-    clear_flash, columns, company, dialog_actions, flash, format as f, nav_button, render, table,
-    table_with, Pages, DENIED, INDEX, SETUP,
+    clear_flash, columns, company, denied, dialog_actions, flash, format as f, nav_button, render,
+    table, table_with, Pages, INDEX, SETUP,
 };
 use crate::{
     Registration, SstError, TaxReturn, TaxType, TaxablePeriod, MANAGE_SETTINGS, PREPARE_RETURNS,
@@ -471,7 +471,7 @@ impl Returns {
             Ok(t) => t,
             Err(e) => {
                 if !self.pages.allowed(db, scope, PREPARE_RETURNS).await? {
-                    self.flash = Some((StatusKind::Error, DENIED.into()));
+                    self.flash = Some((StatusKind::Error, denied()));
                     return self.live(db, false, scope).await;
                 }
                 let msg = f::refusal(&e);
@@ -487,7 +487,7 @@ impl Returns {
             Ok(d) => d,
             Err(_) => {
                 if !self.pages.allowed(db, scope, PREPARE_RETURNS).await? {
-                    self.flash = Some((StatusKind::Error, DENIED.into()));
+                    self.flash = Some((StatusKind::Error, denied()));
                     return self.live(db, false, scope).await;
                 }
                 let msg = f::refusal(&crate::SstError::NotATaxablePeriod);
@@ -526,7 +526,7 @@ impl Returns {
                 })
             }
             super::Written::Forbidden => {
-                self.flash = Some((StatusKind::Error, DENIED.into()));
+                self.flash = Some((StatusKind::Error, denied()));
                 self.live(db, false, scope).await
             }
             super::Written::Invalid { fields, rest } => {

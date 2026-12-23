@@ -20,7 +20,7 @@ mod dialogs;
 use self::dialogs::Dialog;
 use super::{
     format::{self as f, Errors},
-    render, Account, Flash, Pages, Written, DENIED, READ_LIMIT,
+    render, Account, Flash, Pages, Written, READ_LIMIT,
 };
 use crate::{Payment, Prepayment, Series, Setup, TaxCode, MANAGE_SETUP};
 use bilibi_database::{Error, Result};
@@ -820,7 +820,7 @@ impl Settings {
         if !self.can_manage {
             self.statuses.put(
                 key,
-                CommitStatus::Error("You do not have permission to change the setup.".into()),
+                CommitStatus::Error(bilibi_ui::forbidden("change the setup")),
             );
             return Ok(());
         }
@@ -924,7 +924,7 @@ impl Settings {
         if !self.can_manage {
             self.statuses.put(
                 key,
-                CommitStatus::Error("You do not have permission to change the setup.".into()),
+                CommitStatus::Error(bilibi_ui::forbidden("change the setup")),
             );
             return Ok(());
         }
@@ -981,7 +981,7 @@ impl Settings {
         let key = format!("{}-{id}-{field}", if series { "series" } else { "tax" });
         let submitted = v["value"].as_str().ok_or(Error::Invalid)?.trim().to_owned();
         if !self.can_manage {
-            self.statuses.put(key, CommitStatus::Error(DENIED.into()));
+            self.statuses.put(key, CommitStatus::Error(super::denied()));
             return Ok(());
         }
         let (contract, id_field) = if series {
@@ -1082,7 +1082,7 @@ impl Settings {
                 }
                 if !self.can_manage {
                     self.statuses
-                        .put(key.to_owned(), CommitStatus::Error(DENIED.into()));
+                        .put(key.to_owned(), CommitStatus::Error(super::denied()));
                     return Ok(());
                 }
                 let value = v["value"].as_str().ok_or(Error::Invalid)?;
@@ -1127,7 +1127,7 @@ impl Settings {
             "create_default_series" => self.create_default_series(db, scope, credential).await?,
             "show_series" | "show_tax" => {
                 if !self.can_manage {
-                    self.flash.set(StatusKind::Error, DENIED);
+                    self.flash.set(StatusKind::Error, super::denied());
                 } else {
                     self.dialog = Some(if v["type"] == "show_series" {
                         self.new_series_dialog()

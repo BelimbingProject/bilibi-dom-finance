@@ -820,7 +820,7 @@ impl Refusal {
                 );
             }
         } else if result["error"]["code"].as_str() == Some("missing_capability") {
-            fields.insert("base".into(), vec![DENIED.into()]);
+            fields.insert("base".into(), vec![denied()]);
         }
         Self { fields }
     }
@@ -876,7 +876,9 @@ impl Refusal {
     }
 }
 
-pub(crate) const DENIED: &str = "You do not have permission to do that.";
+pub(crate) fn denied() -> String {
+    bilibi_ui::forbidden("do that")
+}
 
 /// One field's refusal as a sentence: "Code has already been taken."
 pub(crate) fn error_text(field: &str, message: &str) -> String {
@@ -953,11 +955,9 @@ impl Failure {
     /// The one sentence a page shows for it.
     pub(crate) fn text(&self, what: &str) -> String {
         match self {
-            Self::Denied => DENIED.into(),
+            Self::Denied => denied(),
             Self::Refused(refusal) => refusal.message(),
-            Self::Changed => format!(
-                "{what} changed while you were looking at it. Reload the page and try again."
-            ),
+            Self::Changed => bilibi_ui::stale_record().into(),
             Self::Failed => format!("{what} was not saved. Try again."),
         }
     }
@@ -1051,7 +1051,7 @@ pub(crate) fn no_company(id: &str) -> Result<Html> {
     render(
         EmptyState::missing(
             "No current company",
-            "Choose a current company in the top bar, or ask an administrator for access.",
+            "Choose a current company in the top bar, or ask your administrator for access.",
         )
         .id(id),
     )

@@ -438,7 +438,7 @@ impl Accounts {
                 body.push(&render(
                     EmptyState::missing(
                         format!("{}: no accounts yet", company.name),
-                        "You do not have permission to set up this chart.",
+                        bilibi_ui::forbidden("set up this chart"),
                     )
                     .id(format!("ledger-chart-empty-{}", company.id)),
                 )?);
@@ -1029,7 +1029,7 @@ impl Accounts {
             text: "The chart is empty. Preview a starter chart and apply it, or start empty and add account groups and accounts yourself. Nothing is added until you apply.",
         })?);
         if proposed.is_some() && !listed.iter().any(|t| Some(t.key.as_str()) == proposed) {
-            body.push(&render(Alert {id:"ledger-starter-unavailable",kind:StatusKind::Warning,body:Html::text("The proposed starter chart is unavailable. Choose another template or ask an administrator to change the proposal."),..Alert::default()})?);
+            body.push(&render(Alert {id:"ledger-starter-unavailable",kind:StatusKind::Warning,body:Html::text("The proposed starter chart is unavailable. Choose another template or ask your administrator to change the proposal."),..Alert::default()})?);
         }
         let mut html = render(Card {
             id: "ledger-starters-card",

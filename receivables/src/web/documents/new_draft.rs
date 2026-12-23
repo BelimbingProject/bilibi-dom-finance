@@ -21,7 +21,7 @@ impl Documents {
         kind: &'static str,
     ) -> Result<bool> {
         if !self.pages.allowed(db, scope, MANAGE_DOCUMENTS).await? {
-            self.flash.set(StatusKind::Error, crate::web::DENIED);
+            self.flash.set(StatusKind::Error, crate::web::denied());
             return Ok(false);
         }
         self.opening = None;

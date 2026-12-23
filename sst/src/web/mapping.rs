@@ -2,7 +2,7 @@
 //! and on a return that the missing choice keeps from finalising. Both pages
 //! draw the same searchable choice and save through the same facade call, so
 //! a person fixes the blocker where they meet it.
-use super::{format as f, render, Pages, Written, DENIED};
+use super::{denied, format as f, render, Pages, Written};
 use crate::{Sst, TaxSource, TaxType};
 use askama::Template;
 use bilibi_database::{Error, Result};
@@ -149,7 +149,7 @@ pub(super) async fn save(
             Ok(false)
         }
         Written::Forbidden => {
-            statuses.put(key, CommitStatus::Error(DENIED.into()));
+            statuses.put(key, CommitStatus::Error(denied()));
             Ok(false)
         }
         Written::NotFound => {

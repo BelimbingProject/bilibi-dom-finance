@@ -79,7 +79,7 @@ fn currency_control(
                 .label("Currency code")
                 .value(value)
                 .required()
-                .hint("The currency list is not installed, so Bilibi cannot check this code. Enter three letters, like USD. Fixed once statements or postings exist.")
+                .hint("Enter three letters, like USD. Fixed once statements or postings exist.")
                 .errors(field_errors)
                 .attr("maxlength", "3"),
         )

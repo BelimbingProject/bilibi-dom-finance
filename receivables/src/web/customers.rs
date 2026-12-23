@@ -144,7 +144,7 @@ impl Customers {
             .allowed(db, scope, crate::MANAGE_CUSTOMERS)
             .await?
         {
-            self.flash.set(StatusKind::Error, super::DENIED);
+            self.flash.set(StatusKind::Error, super::denied());
             return Ok(false);
         }
         let (customers, _) = self
@@ -194,7 +194,7 @@ impl Customers {
             .allowed(db, scope, crate::MANAGE_CUSTOMERS)
             .await?
         {
-            self.flash.set(StatusKind::Error, super::DENIED);
+            self.flash.set(StatusKind::Error, super::denied());
             return Ok(());
         }
         let dropped = match self

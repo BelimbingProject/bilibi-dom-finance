@@ -401,7 +401,7 @@ impl Book {
                     .label("Currency code")
                     .value(&self.currency)
                     .required()
-                    .hint("Unchecked without the currency list: enter three letters like MYR (cannot be changed later).")
+                    .hint("Enter three letters, like MYR. It cannot be changed later.")
                     .errors(errors("currency_code"))
                     .attr("maxlength", "3")
                     .attr("data-debounce", "300"),
@@ -508,9 +508,7 @@ impl Book {
                 ));
             }
             if currency["reference"].as_str() == Some("unchecked") {
-                detail.push_str(&format!(
-                    "The currency list is not installed, so Bilibi cannot check {code}. "
-                ));
+                detail.push_str(&format!("{code} was not checked. Make sure it is right. "));
             }
             let separation_required = saved_approval.unwrap_or(self.approver != "one_person");
             detail.push_str(if separation_required { "The currency and decimal places are permanent. Bills, payments and other Finance records need someone else's approval. Manual journals follow their own approval rules." } else { "The currency and decimal places are permanent. The preparer may approve their own bills, payments and other Finance records; each such approval is listed in Approval exceptions. Manual journals follow their own approval rules." });

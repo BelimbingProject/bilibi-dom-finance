@@ -34,7 +34,9 @@ pub(crate) const PANELS: &str = "finance/attachments.panels";
 pub const EMBED: &str = "finance.attachments-panel";
 
 /// Bilimbi `LiveAuthorization`'s denied message.
-pub(crate) const DENIED: &str = "You do not have permission to do that.";
+pub(crate) fn denied() -> String {
+    bilibi_ui::forbidden("do that")
+}
 
 /// A contract refusal in the words the pages already use. A lost sign-in, a
 /// step-up or an internal failure stays an `Err`.
@@ -49,10 +51,8 @@ pub(crate) fn contract_message(
         E::Backend(
             error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
         ) => Err(error),
-        E::Forbidden | E::Backend(Error::Forbidden) => Ok(DENIED.into()),
-        E::Backend(Error::Conflict) => {
-            Ok("Something went wrong. Reload the page and try again.".into())
-        }
+        E::Forbidden | E::Backend(Error::Forbidden) => Ok(denied()),
+        E::Backend(Error::Conflict) => Ok(bilibi_ui::stale_record().into()),
         E::Backend(error) => Err(error),
         E::InvalidInput(fields) => {
             let mut errors = Vec::new();

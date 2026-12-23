@@ -493,9 +493,7 @@ impl Screen {
                     self.alert = "Nothing was changed. Reload the page and try again.".into();
                 }
             }
-            RevaluationError::Unauthorized => {
-                self.alert = "You do not have permission to do that.".into()
-            }
+            RevaluationError::Unauthorized => self.alert = bilibi_ui::forbidden("do that"),
             RevaluationError::NotFound => {
                 self.alert = "That revaluation could not be found.".into()
             }

@@ -5,7 +5,7 @@
 //! once a statement is in, "Reconcile" (a dialog for the statement's end
 //! date and balance).
 use super::{
-    clear_flash, company, event_type, flash_map, format::told, fx, import, render, Pages, DENIED,
+    clear_flash, company, denied, event_type, flash_map, format::told, fx, import, render, Pages,
 };
 use crate::{
     BankAccount, BankReconciliation, PageOptions, ReconciliationStatus, Statement,
@@ -636,7 +636,7 @@ impl Account {
                     self.reconciling = false;
                     self.import = Some(import::Import::new());
                 } else {
-                    self.flash = Some((StatusKind::Error, DENIED.into()));
+                    self.flash = Some((StatusKind::Error, denied()));
                 }
             }
             "close_import" => self.import = None,
@@ -691,7 +691,7 @@ impl Account {
             }
             "activate" => {
                 if !self.pages.allowed(db, scope, MANAGE_BANK_ACCOUNTS).await? {
-                    self.flash = Some((StatusKind::Error, DENIED.into()));
+                    self.flash = Some((StatusKind::Error, denied()));
                     return Ok(None);
                 }
                 let result = self
@@ -735,7 +735,7 @@ impl Account {
                     self.reconciling = true;
                     self.reconcile_errors.clear();
                 } else {
-                    self.flash = Some((StatusKind::Error, DENIED.into()));
+                    self.flash = Some((StatusKind::Error, denied()));
                 }
             }
             "close_reconcile" => self.reconciling = false,

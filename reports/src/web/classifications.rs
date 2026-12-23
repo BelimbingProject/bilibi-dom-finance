@@ -135,7 +135,7 @@ impl View {
                 Ok(Some((StatusKind::Error, err)))
             }
             Err(bilibi_agent_api::Error::Forbidden) => {
-                let msg = "You do not have permission to do that.".to_owned();
+                let msg = bilibi_ui::forbidden("do that");
                 self.statuses.put(key, CommitStatus::Error(msg.clone()));
                 Ok(Some((StatusKind::Error, msg)))
             }

@@ -409,10 +409,9 @@ impl LiveState<Scope, Error> for State {
                                         self.errors = fields.into_iter().collect();
                                         (StatusKind::Error, text)
                                     }
-                                    Err(bilibi_agent_api::Error::Forbidden) => (
-                                        StatusKind::Error,
-                                        "You do not have permission to arrange reports.".into(),
-                                    ),
+                                    Err(bilibi_agent_api::Error::Forbidden) => {
+                                        (StatusKind::Error, bilibi_ui::forbidden("arrange reports"))
+                                    }
                                     Err(_) => (
                                         StatusKind::Error,
                                         "Sections were not saved. Reload and try again.".into(),

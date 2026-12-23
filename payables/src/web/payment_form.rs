@@ -493,12 +493,11 @@ impl PaymentForm {
                 Ok(back.or_else(|| record_id(&result).map(|id| format!("{PAYMENTS}/{id}"))))
             }
             Written::Forbidden => {
-                self.notice = Some("You do not have permission to request payments.".into());
+                self.notice = Some(bilibi_ui::forbidden("request payments"));
                 Ok(None)
             }
             Written::Changed => {
-                self.notice =
-                    Some("Not saved because details changed, so check and save again.".into());
+                self.notice = Some(bilibi_ui::stale_record().into());
                 Ok(None)
             }
             Written::Fields(fields) => {
@@ -864,7 +863,7 @@ impl PaymentForm {
                 if self.pages.allowed(db, scope, SUBMIT_PAYMENTS).await? {
                     redirect = self.save(db, scope, credential).await?;
                 } else {
-                    self.notice = Some("You do not have permission to request payments.".into());
+                    self.notice = Some(bilibi_ui::forbidden("request payments"));
                 }
             }
             _ => return Err(Error::Invalid),

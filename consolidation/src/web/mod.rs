@@ -157,9 +157,7 @@ fn contract_error(error: bilibi_agent_api::Error) -> ConsolidationError {
                 })
                 .collect(),
         ),
-        AgentError::Backend(Error::Conflict) => {
-            crate::invalid("base", "The record changed. Reload the page and try again.")
-        }
+        AgentError::Backend(Error::Conflict) => crate::invalid("base", bilibi_ui::stale_record()),
         AgentError::Backend(error) => ConsolidationError::Failed(error),
         _ => crate::invalid(
             "base",
@@ -545,9 +543,7 @@ impl Screen {
                     self.alert = "Nothing was changed. Reload the page and try again.".into();
                 }
             }
-            ConsolidationError::Unauthorized => {
-                self.alert = "You do not have permission to do that.".into()
-            }
+            ConsolidationError::Unauthorized => self.alert = bilibi_ui::forbidden("do that"),
             ConsolidationError::NotFound => {
                 self.alert = "That consolidation record could not be found.".into()
             }
@@ -562,7 +558,7 @@ impl Screen {
                 .map(|field| CommitStatus::Error(field.message.clone()))
                 .unwrap_or_else(CommitStatus::failure),
             ConsolidationError::Unauthorized => {
-                CommitStatus::Error("You do not have permission to do that.".into())
+                CommitStatus::Error(bilibi_ui::forbidden("do that"))
             }
             ConsolidationError::NotFound => {
                 CommitStatus::Error("That member could not be found. Reload the page.".into())

@@ -207,7 +207,7 @@ impl Einvoice {
                     will_stage: false,
                     skip_reason: already
                         .is_none()
-                        .then(|| "You do not have permission to issue e-invoices".into()),
+                        .then(|| bilibi_ui::forbidden("issue e-invoices")),
                     already_staged: already,
                 });
                 continue;
@@ -313,7 +313,7 @@ impl Einvoice {
                 outcome.skipped.push(SkippedFiscalNote {
                     record: adj.record.clone(),
                     kind: adj.kind,
-                    reason: "You do not have permission to issue e-invoices".into(),
+                    reason: bilibi_ui::forbidden("issue e-invoices"),
                 });
             }
             return Ok(outcome);

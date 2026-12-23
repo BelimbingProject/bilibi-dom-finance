@@ -30,10 +30,7 @@ impl Vendors {
                 | bilibi_records::DROP_EVENT
         ) && !self.pages.allowed(db, s, MANAGE_SETTINGS).await?
         {
-            self.notice = Some((
-                StatusKind::Error,
-                "You do not have permission to manage suppliers.".into(),
-            ));
+            self.notice = Some((StatusKind::Error, bilibi_ui::forbidden("manage suppliers")));
             self.reload(db, s).await?;
             return Ok(LiveBody {
                 html: self.body(db, s).await?,

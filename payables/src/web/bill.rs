@@ -263,7 +263,7 @@ impl Bill {
         if !self.pages.allowed(db, scope, CREATE_DOCUMENTS).await? {
             self.flash = Some((
                 StatusKind::Error,
-                "You do not have permission to record debit notes.".into(),
+                bilibi_ui::forbidden("record debit notes"),
             ));
             return Ok(());
         }

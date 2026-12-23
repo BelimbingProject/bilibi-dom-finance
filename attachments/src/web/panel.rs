@@ -19,7 +19,7 @@
 //! Whether the record is final is the source's own answer on every render
 //! (Bilimbi passes `final?` from the page), so a page cannot show replace or
 //! remove for a record that has just become final.
-use super::{download::company_of, format, time_html, DENIED};
+use super::{denied, download::company_of, format, time_html};
 use crate::{Attachment, Attachments, NewFile, SourceClient, CREATE, DELETE, MAX_FILE_BYTES};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -311,7 +311,7 @@ impl Panel {
     /// handed to the facade, which keeps them as a records-grade document.
     async fn attach(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         if !self.allowed(db, scope, CREATE).await? {
-            self.notice(true, DENIED);
+            self.notice(true, denied());
             return Ok(());
         }
         let mut files = self.uploads.consume(UPLOAD);
@@ -369,7 +369,7 @@ impl Panel {
         credential: &str,
     ) -> Result<()> {
         if !self.allowed(db, scope, DELETE).await? {
-            self.notice(true, DENIED);
+            self.notice(true, denied());
             return Ok(());
         }
         let Action::Remove(id) = self.action else {
@@ -409,10 +409,7 @@ impl Panel {
                     .unwrap_or("The file");
                 self.action = Action::None;
                 self.reason.clear();
-                self.notice(
-                    false,
-                    format!("{name} was removed; its bytes stay retained."),
-                );
+                self.notice(false, format!("{name} removed. The file is kept."));
             }
             Err(error) => self.notice(
                 true,

@@ -166,10 +166,10 @@ pub(super) fn refusal(action: &str, error: PayablesError) -> String {
     match (action, &error) {
         ("approve", NotDraft) => "Only a draft can be approved.".into(),
         ("approve", Ledger(LedgerError::SamePerson)) => "Someone else must approve this because the company requires separation of duties. For a one-person company, change the approval setting on Bookkeeping controls.".into(),
-        ("approve", Unauthorized) => "You do not have permission to approve documents.".into(),
+        ("approve", Unauthorized) => bilibi_ui::forbidden("approve documents"),
         ("post", NotApproved) => "Only an approved or held document can be posted.".into(),
         ("post", AlreadyPosted) => "This bill is already posted.".into(),
-        ("post", Unauthorized) => "You do not have permission to post documents.".into(),
+        ("post", Unauthorized) => bilibi_ui::forbidden("post documents"),
         ("approve" | "post", CompanyArchived) => "This company is archived.".into(),
         ("post", PayablesNotConfigured) => "Set the payable account in the payables settings first.".into(),
         ("post", ExceedsOutstanding) => "The debit note exceeds what is still owed on its bill.".into(),
@@ -179,9 +179,9 @@ pub(super) fn refusal(action: &str, error: PayablesError) -> String {
         ("approve_exception", AlreadyApproved) => "These exceptions are already approved.".into(),
         ("approve_exception", StaleHold) => "The bill was matched again since this page loaded. Review the new figures and approve again.".into(),
         ("approve_exception", Ledger(LedgerError::SamePerson)) => "Someone else must approve these exceptions because the company requires separation of duties. For a one-person company, change the approval setting on Bookkeeping controls.".into(),
-        ("approve_exception", Unauthorized) => "You do not have permission to approve match exceptions.".into(),
+        ("approve_exception", Unauthorized) => bilibi_ui::forbidden("approve match exceptions"),
         ("void", NotVoidable) => "Only a draft, approved, or held document can be voided.".into(),
-        ("void", Unauthorized) => "You do not have permission to void documents.".into(),
+        ("void", Unauthorized) => bilibi_ui::forbidden("void documents"),
         ("approve_exception" | "void", Invalid(_)) => "Give a reason of 1 to 500 characters.".into(),
         _ => {
             let verb = match action {

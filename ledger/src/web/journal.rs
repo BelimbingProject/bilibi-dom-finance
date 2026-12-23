@@ -203,7 +203,9 @@ impl Journal {
                 id: "ledger-journal-review-note",
                 kind: StatusKind::Info,
                 class: "mb-3",
-                body: Html::text("Nothing posts until the journal is approved. To ask for a change, reject it with a reason: the submitter can then start a corrected journal from it, which needs its own approval."),
+                body: Html::text(
+                    "Nothing posts until approved. Reject with a reason to ask for a change.",
+                ),
             })?);
         } else if journal.replaced_by_journal_id.is_some() {
             content.push(&render(Alert {

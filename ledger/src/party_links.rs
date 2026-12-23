@@ -525,7 +525,7 @@ impl<'a> PartyLinks<'a> {
             return Err(invalid(
                 field,
                 if seen {
-                    format!("the {who}'s {label} is restricted for you, so it cannot be copied onto the document; ask an administrator to lift the restriction")
+                    format!("the {who}'s {label} is restricted for you, so it cannot be copied onto the document; ask your administrator to lift the restriction")
                 } else {
                     format!("needs {view} view permission to copy the {who}'s {label} onto the document")
                 },

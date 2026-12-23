@@ -685,9 +685,7 @@ impl Setup {
         if !self.can_manage {
             self.statuses.put(
                 key,
-                CommitStatus::Error(
-                    "You do not have permission to change the payables setup.".into(),
-                ),
+                CommitStatus::Error(bilibi_ui::forbidden("change the payables setup")),
             );
             return Ok(());
         }
@@ -786,7 +784,7 @@ impl Setup {
         if !self.can_manage {
             self.statuses.put(
                 key,
-                CommitStatus::Error("You do not have permission to change tax codes.".into()),
+                CommitStatus::Error(bilibi_ui::forbidden("change tax codes")),
             );
             return Ok(());
         }
@@ -874,11 +872,10 @@ impl Setup {
                 self.tax = None;
             }
             Written::Forbidden => {
-                t.notice = Some("You do not have permission to add tax codes.".into());
+                t.notice = Some(bilibi_ui::forbidden("add tax codes"));
             }
             Written::Changed => {
-                t.notice =
-                    Some("Not saved because details changed, so check and save again.".into());
+                t.notice = Some(bilibi_ui::stale_record().into());
             }
             Written::Fields(fields) => {
                 let mut loose = Vec::new();
@@ -948,7 +945,7 @@ impl Setup {
                 } else {
                     self.flash = Some((
                         StatusKind::Error,
-                        "You do not have permission to change the payables setup.".into(),
+                        bilibi_ui::forbidden("change the payables setup"),
                     ));
                 }
                 Ok(false)
@@ -977,10 +974,7 @@ impl Setup {
                 if self.can_manage {
                     self.tax = Some(TaxDraft::default());
                 } else {
-                    self.flash = Some((
-                        StatusKind::Error,
-                        "You do not have permission to add tax codes.".into(),
-                    ));
+                    self.flash = Some((StatusKind::Error, bilibi_ui::forbidden("add tax codes")));
                 }
                 Ok(false)
             }
@@ -1033,14 +1027,10 @@ impl Setup {
                     .await?;
                 self.flash = match written {
                     Written::Done(_) => None,
-                    Written::Forbidden => Some((
-                        StatusKind::Error,
-                        "You do not have permission to change tax codes.".into(),
-                    )),
-                    Written::Changed => Some((
-                        StatusKind::Error,
-                        "The tax code changed before this went through. Try again.".into(),
-                    )),
+                    Written::Forbidden => {
+                        Some((StatusKind::Error, bilibi_ui::forbidden("change tax codes")))
+                    }
+                    Written::Changed => Some((StatusKind::Error, bilibi_ui::stale_record().into())),
                     Written::Fields(fields) => {
                         Some((StatusKind::Error, f::refused("The change", &fields)))
                     }
@@ -1061,11 +1051,9 @@ fn commit_status(written: Written, label: &str, shown: &str) -> CommitStatus {
             CommitStatus::Saved
         }
         Written::Forbidden => {
-            CommitStatus::Error("You do not have permission to change the payables setup.".into())
+            CommitStatus::Error(bilibi_ui::forbidden("change the payables setup"))
         }
-        Written::Changed => {
-            CommitStatus::Error("It changed before this went through. Reload and try again.".into())
-        }
+        Written::Changed => CommitStatus::Error(bilibi_ui::stale_record().into()),
         Written::Fields(fields) => {
             let messages: Vec<&str> = fields.values().flatten().map(String::as_str).collect();
             CommitStatus::refusal(label, shown, &messages)

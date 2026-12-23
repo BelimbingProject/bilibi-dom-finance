@@ -117,7 +117,8 @@ impl State {
                 }
             }
             Written::Forbidden => {
-                self.statuses.put(key, CommitStatus::Error(DENIED.into()));
+                self.statuses
+                    .put(key, CommitStatus::Error(bilibi_ui::forbidden("do that")));
             }
             Written::NotFound => {
                 self.statuses.put(

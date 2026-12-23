@@ -499,14 +499,13 @@ impl AdvancePage {
                     }
                     Written::Forbidden => {
                         if let Some(Dialog::Allocate { notice, .. }) = &mut self.dialog {
-                            *notice = Some("You do not have permission to do that.".into());
+                            *notice = Some(bilibi_ui::forbidden("do that"));
                         }
                         Ok(false)
                     }
                     Written::Changed => {
                         if let Some(Dialog::Allocate { notice, .. }) = &mut self.dialog {
-                            *notice =
-                                Some("Nothing was changed. Reload the page and try again.".into());
+                            *notice = Some(bilibi_ui::stale_record().into());
                         }
                         Ok(false)
                     }
@@ -567,14 +566,13 @@ impl AdvancePage {
                     }
                     Written::Forbidden => {
                         if let Some(Dialog::ReverseAdvance { notice, .. }) = &mut self.dialog {
-                            *notice = Some("You do not have permission to do that.".into());
+                            *notice = Some(bilibi_ui::forbidden("do that"));
                         }
                         Ok(false)
                     }
                     Written::Changed => {
                         if let Some(Dialog::ReverseAdvance { notice, .. }) = &mut self.dialog {
-                            *notice =
-                                Some("Nothing was changed. Reload the page and try again.".into());
+                            *notice = Some(bilibi_ui::stale_record().into());
                         }
                         Ok(false)
                     }
@@ -639,14 +637,13 @@ impl AdvancePage {
                     }
                     Written::Forbidden => {
                         if let Some(Dialog::ReverseAllocation { notice, .. }) = &mut self.dialog {
-                            *notice = Some("You do not have permission to do that.".into());
+                            *notice = Some(bilibi_ui::forbidden("do that"));
                         }
                         Ok(false)
                     }
                     Written::Changed => {
                         if let Some(Dialog::ReverseAllocation { notice, .. }) = &mut self.dialog {
-                            *notice =
-                                Some("Nothing was changed. Reload the page and try again.".into());
+                            *notice = Some(bilibi_ui::stale_record().into());
                         }
                         Ok(false)
                     }

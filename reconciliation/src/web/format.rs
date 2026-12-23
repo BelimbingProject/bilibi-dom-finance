@@ -5,14 +5,14 @@ use bilibi_database::{Error, Result};
 pub(super) fn told<T>(result: crate::Result<T>) -> Result<std::result::Result<T, String>> {
     match result {
         Ok(value) => Ok(Ok(value)),
-        Err(E::Failed(Error::Forbidden | Error::Unauthorized)) => Ok(Err(super::DENIED.into())),
+        Err(E::Failed(Error::Forbidden | Error::Unauthorized)) => Ok(Err(super::denied())),
         Err(E::Failed(error)) => Err(error),
         Err(error) => Ok(Err(refusal(&error))),
     }
 }
 pub(super) fn refusal(error: &E) -> String {
     match error {
-        E::Unauthorized => super::DENIED.into(),
+        E::Unauthorized => super::denied(),
         E::CompanyArchived => "The company is archived; nothing can be changed.".into(),
         E::CompanyNotFound => "The company could not be found.".into(),
         E::MappingNotSet => {

@@ -694,18 +694,11 @@ impl Request {
             Written::Forbidden => (
                 StatusKind::Error,
                 match event {
-                    "approve_payment" | "reject_payment" => {
-                        "You do not have permission to decide payments.".to_owned()
-                    }
-                    _ => "You do not have permission to reverse payments.".to_owned(),
+                    "approve_payment" | "reject_payment" => bilibi_ui::forbidden("decide payments"),
+                    _ => bilibi_ui::forbidden("reverse payments"),
                 },
             ),
-            Written::Changed => (
-                StatusKind::Error,
-                format!(
-                    "{doing} did not go through because the request changed. Review it and try again."
-                ),
-            ),
+            Written::Changed => (StatusKind::Error, bilibi_ui::stale_record().into()),
             // The ledger refused the requester's own approval (a second tab).
             Written::Fields(_)
                 if event == "approve_payment"

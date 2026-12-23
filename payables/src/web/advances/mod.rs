@@ -421,10 +421,7 @@ impl AdvancesTab {
                 "Change the filters to see more supplier advances.",
             )
         } else {
-            EmptyState::missing(
-                "No supplier advances yet",
-                "Record a prepayment paid to a supplier before bills arrive, then allocate it when bills are posted.",
-            )
+            EmptyState::missing("No supplier advances yet", "")
         };
         if !filtered && can_post {
             empty.action = render(CreateButton {

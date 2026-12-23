@@ -294,7 +294,7 @@ pub(crate) fn issue_error(error: &EinvoiceError) -> String {
             "No document of this month can be consolidated.".into()
         }
         EinvoiceError::CodeNumberTaken => "That number is already used in this environment.".into(),
-        EinvoiceError::Unauthorized => "You do not have permission to issue documents.".into(),
+        EinvoiceError::Unauthorized => bilibi_ui::forbidden("issue documents"),
         EinvoiceError::CompanyArchived => "The company is archived.".into(),
         EinvoiceError::NotConsolidatable(id) => {
             format!("Document #{id} can no longer be consolidated; reload the page.")
@@ -341,9 +341,7 @@ fn issue_contract_error(error: bilibi_agent_api::Error) -> Result<String> {
         E::Forbidden | E::Backend(Error::Forbidden) => {
             Ok(issue_error(&EinvoiceError::Unauthorized))
         }
-        E::Backend(Error::Conflict) => {
-            Ok("Nothing was changed. Reload the page and try again.".into())
-        }
+        E::Backend(Error::Conflict) => Ok(bilibi_ui::stale_record().into()),
         E::Backend(e) => Err(e),
         E::InvalidInput(fields) => {
             if let Some(base) = fields.get("base").and_then(|v| v.first()) {

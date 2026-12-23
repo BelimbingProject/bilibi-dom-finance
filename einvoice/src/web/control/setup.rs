@@ -39,8 +39,7 @@ impl State {
                 } else {
                     self.flash = Some((
                         StatusKind::Error,
-                        "Nothing was changed: you do not have permission to manage e-invoice settings."
-                            .into(),
+                        bilibi_ui::forbidden("manage e-invoice settings"),
                     ));
                 }
                 self.load(db, scope).await?;
@@ -54,7 +53,7 @@ impl State {
                 self.flash = Some(if !self.allowed(db, scope, SETTINGS).await? {
                     (
                         StatusKind::Error,
-                        connection_error(&EinvoiceError::Unauthorized).into(),
+                        connection_error(&EinvoiceError::Unauthorized),
                     )
                 } else {
                     match self
@@ -70,7 +69,7 @@ impl State {
                             ),
                         ),
                         Ok(outcome) => (StatusKind::Error, connection_outcome(outcome)),
-                        Err(error) => (StatusKind::Error, connection_error(&error).into()),
+                        Err(error) => (StatusKind::Error, connection_error(&error)),
                     }
                 });
                 self.load(db, scope).await?;
@@ -257,23 +256,20 @@ impl State {
     }
 }
 
-fn connection_error(error: &EinvoiceError) -> &'static str {
+fn connection_error(error: &EinvoiceError) -> String {
     match error {
         EinvoiceError::MissingCredentials => {
             "Connection not tested: set the client ID and client secret for this environment first."
+                .into()
         }
-        EinvoiceError::Unauthorized => {
-            "Connection not tested: you do not have permission to manage e-invoice settings."
-        }
-        _ => "The connection test failed.",
+        EinvoiceError::Unauthorized => bilibi_ui::forbidden("manage e-invoice settings"),
+        _ => "The connection test failed.".into(),
     }
 }
 
 fn connection_outcome(outcome: LoginOutcome) -> String {
     match outcome {
-        LoginOutcome::MissingCredentials => {
-            connection_error(&EinvoiceError::MissingCredentials).into()
-        }
+        LoginOutcome::MissingCredentials => connection_error(&EinvoiceError::MissingCredentials),
         LoginOutcome::Refused(status) => {
             // The HTTP status is for the log, never for a person.
             let _ = status;

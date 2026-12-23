@@ -467,7 +467,7 @@ impl Detail {
         if !self.pages.allowed(db, s, act.cap()).await? {
             self.pending_void = None;
             self.dialog = None;
-            self.flash = Some((StatusKind::Error, DENIED.into()));
+            self.flash = Some((StatusKind::Error, denied()));
             return Ok(());
         }
         if event == "confirm_void" {
