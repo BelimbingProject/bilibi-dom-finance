@@ -16,14 +16,13 @@ use bilibi_artifacts::pdf::{self, Block, Document, Metadata};
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
 use bilibi_finance_attachments::Attachments;
-use bilibi_finance_ledger::{AccountType, Ledger, NewAccount, NewFiscalYear};
+use bilibi_finance_ledger::{AccountType, Ledger, NewAccount};
 use bilibi_finance_reconciliation::{NewBankAccount, Reconciliation};
 use bilibi_finance_walkthrough_fixture::{
     attachments::configure_storage, install, sign_in, without_step_up, COMPANY,
 };
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
 use flate2::{write::ZlibEncoder, Compression};
-use jiff::civil::date;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::{io::Write as _, os::unix::fs::PermissionsExt, sync::Arc};
@@ -143,28 +142,7 @@ async fn main() -> Outcome<()> {
     let services = &app.services;
     let _installed = install(db, services).await?;
 
-    // Ensure staff & viewer have desks and affiliations on Company 1.
-    db.get()
-        .await?
-        .batch_execute(
-            "INSERT INTO persons(id,tenant_id,code,name,kind,email) VALUES \
-               (4,1,'person_4','Alex Admin','human','admin@example.test'), \
-               (5,1,'person_5','Lee Viewer','human','viewer@example.test') ON CONFLICT DO NOTHING; \
-             INSERT INTO person_affiliations(id,tenant_id,person_id,organisation_id,title,work_email) VALUES \
-               (3,1,4,1,'Admin','admin@example.test'), \
-               (4,1,5,1,'Viewer','viewer@example.test') ON CONFLICT DO NOTHING; \
-             UPDATE users SET person_id=4 WHERE tenant_id=1 AND id=4 AND person_id IS NULL; \
-             UPDATE users SET person_id=5 WHERE tenant_id=1 AND id=2 AND person_id IS NULL; \
-             INSERT INTO user_desks(tenant_id,person_id,company_id) \
-               SELECT tenant_id,person_id,1 FROM users WHERE tenant_id=1 AND id IN (1,2,3,4) AND person_id IS NOT NULL \
-               ON CONFLICT DO NOTHING; \
-             SELECT setval(pg_get_serial_sequence('persons','id'),(SELECT max(id) FROM persons)); \
-             SELECT setval(pg_get_serial_sequence('person_affiliations','id'),(SELECT max(id) FROM person_affiliations));",
-        )
-        .await?;
-
     let manager = sign_in(db, services, 1, 1).await?;
-    let _viewer = sign_in(db, services, 1, 2).await?;
     let admin = sign_in(db, services, 1, 4).await?;
     let foreign = sign_in(db, services, 2, 5).await?;
 
@@ -228,19 +206,7 @@ async fn main() -> Outcome<()> {
     assert!(guide_body.len() < 8192, "guide must stay under 8192 bytes");
     println!("ok  discovery + guide ({} bytes)", guide_body.len());
 
-    // Open fiscal year 2026 on Company 1 and create GL accounts + bank accounts.
-    ledger
-        .open_fiscal_year(
-            db,
-            &manager,
-            COMPANY,
-            &NewFiscalYear {
-                start_date: Some(date(2026, 1, 1)),
-                end_date: Some(date(2026, 12, 31)),
-            },
-        )
-        .await
-        .ok();
+    // Give each import scenario its own bank account.
     let mut next_code = 1090;
     let mut make_gl = |name: &str, kind: AccountType| {
         next_code += 1;
@@ -421,19 +387,12 @@ async fn main() -> Outcome<()> {
 
     let mut extra_input = csv_op.clone();
     extra_input.input["rows"] = json!([]);
-    let rows_result = plan_preview(db, &plans, &mgr_auth, &[extra_input]).await;
-    let refusal = match rows_result {
-        Ok(result) => {
-            assert_eq!(result["valid"], false);
-            result.to_string()
-        }
-        Err(bilibi_agent_api::Error::InvalidInput(fields)) => {
-            assert!(fields.contains_key("rows"), "{fields:?}");
-            format!("{fields:?}")
-        }
-        Err(error) => return Err(error.into()),
-    };
-    assert!(refusal.contains("rows"), "{refusal}");
+    let rows_result = plan_preview(db, &plans, &mgr_auth, &[extra_input]).await?;
+    assert_eq!(rows_result["valid"], false);
+    assert_eq!(
+        rows_result["results"][0]["error"]["fields"]["rows"][0],
+        "is not a field of this operation"
+    );
 
     // Dry-run must scrub writeOnly content and write 0 bytes and 0 artifact rows.
     let csv_prev = plan_preview(db, &plans, &mgr_auth, std::slice::from_ref(&csv_op)).await?;
