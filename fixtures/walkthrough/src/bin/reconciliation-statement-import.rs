@@ -854,6 +854,10 @@ async fn main() -> Outcome<()> {
     let pdf_stmt_id = pdf_done["results"][0]["result"]["result"]["record"]["id"]
         .as_i64()
         .expect("pdf statement id");
+    assert_eq!(
+        pdf_done["results"][0]["result"]["result"]["attachment"]["document_id"],
+        pdf_stmt_id
+    );
     let pdf_att_id = pdf_done["results"][0]["result"]["result"]["attachment"]["id"]
         .as_i64()
         .expect("pdf attachment id");
