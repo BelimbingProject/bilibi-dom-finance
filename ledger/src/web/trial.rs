@@ -14,9 +14,9 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     list_state::FILTERS_FORM,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Badge, BadgeKind, BuiltinColumn, Button, Card, Cell, EmptyState, FilterToolbar,
-    FlexRow, FlexTable, Header, Html, ListColumns, PageVariant, RecordLink, TableEmpty,
-    ToolbarControl,
+    params, Badge, BadgeKind, BuiltinColumn, Button, Card, Cell, Cluster, EmptyState,
+    FilterToolbar, FlexRow, FlexTable, Fold, Header, Html, ListColumns, PageVariant, RecordLink,
+    TableEmpty, ToolbarControl,
 };
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -82,6 +82,8 @@ impl Trial {
 
     async fn view(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<LiveBody> {
         let mut body = Html::EMPTY;
+        let mut title_actions = Html::EMPTY;
+        let mut subtitle = String::new();
         let mut shown = 0;
         let mut query = HashMap::new();
         if Pages::company(scope).is_none() {
@@ -122,6 +124,8 @@ impl Trial {
                                 query.insert("pin".to_owned(), trial.through_entry_number.to_string());
                                 self.dims.write_query(&mut query);
                                 shown = trial.rows.len();
+                                title_actions = Self::status_badge(&trial)?;
+                                subtitle = format!("Amounts in {}.", trial.currency_code);
                                 self.table(&trial, &mut body)?;
                             }
                             None => {
@@ -145,7 +149,8 @@ impl Trial {
         }
         let mut page = render(Header {
             title: Html::text("Trial balance"),
-            title_actions: bilibi_ui::Html::EMPTY,
+            subtitle: &subtitle,
+            title_actions,
             ..Header::default()
         })?;
         page.push(&body);
@@ -171,36 +176,7 @@ impl Trial {
         render(FilterToolbar::new("ledger-trial-filters", controls))
     }
 
-    /// Print, save and spreadsheet links for the figures on the page, through
-    /// the Reports export, which reads them the way the page did.
-    fn export_links(&self, trial: &view::TrialBalance) -> Result<Html> {
-        let mut query = HashMap::from([
-            ("view".to_owned(), "trial-balance".to_owned()),
-            ("to".to_owned(), trial.as_of.clone()),
-            ("through".to_owned(), trial.through_entry_number.to_string()),
-        ]);
-        self.dims.write_query(&mut query);
-        let mut links = Html::EMPTY;
-        for (format, label, id) in [
-            ("pdf", "Print", "ledger-trial-pdf"),
-            ("save", "Save a copy", "ledger-trial-save"),
-            ("csv", "Export spreadsheet", "ledger-trial-csv"),
-        ] {
-            query.insert("format".into(), format.into());
-            links.push(&render(Button {
-                id,
-                href: &params::address("/finance/reports/export", &query),
-                class: "ml-3",
-                body: Html::text(label),
-                ..Button::default()
-            })?);
-        }
-        Ok(links)
-    }
-
-    fn table(&mut self, trial: &view::TrialBalance, body: &mut Html) -> Result<()> {
-        let units = trial.minor_units;
-        body.push(&self.as_of_control(&trial.as_of)?);
+    fn status_badge(trial: &view::TrialBalance) -> Result<Html> {
         let narrowed = !trial.view.filters.is_empty();
         let balanced = view::decimal(&trial.total_debit) == view::decimal(&trial.total_credit);
         let (kind, words) = if narrowed {
@@ -215,21 +191,52 @@ impl Trial {
         } else {
             (BadgeKind::Danger, "Debits and credits differ")
         };
-        let mut status = render(Badge::status(kind, words))?;
-        status.push(&render(Pinned {
-            currency: &trial.currency_code,
-        })?);
-        status.push(&render(Button {
+        render(Badge::status(kind, words))
+    }
+
+    /// Refresh and export actions for the figures on the page, through the
+    /// Reports export, tucked below the table so the figures sit above the
+    /// fold on narrow screens.
+    fn actions_fold(&self, trial: &view::TrialBalance) -> Result<Html> {
+        let mut query = HashMap::from([
+            ("view".to_owned(), "trial-balance".to_owned()),
+            ("to".to_owned(), trial.as_of.clone()),
+            ("through".to_owned(), trial.through_entry_number.to_string()),
+        ]);
+        self.dims.write_query(&mut query);
+        let mut parts = vec![render(Button {
             id: "ledger-trial-latest",
             button_type: "button",
             event: "latest",
-            class: "ml-3",
             body: Html::text("Show latest"),
             ..Button::default()
-        })?);
-        status.push(&self.export_links(trial)?);
-        body.push(&render(StatusRow { body: status })?);
-        if narrowed {
+        })?];
+        for (format, label, id) in [
+            ("pdf", "Print", "ledger-trial-pdf"),
+            ("save", "Save a copy", "ledger-trial-save"),
+            ("csv", "Export spreadsheet", "ledger-trial-csv"),
+        ] {
+            query.insert("format".into(), format.into());
+            parts.push(render(Button {
+                id,
+                href: &params::address("/finance/reports/export", &query),
+                body: Html::text(label),
+                ..Button::default()
+            })?);
+        }
+        render(Fold {
+            id: "ledger-trial-actions",
+            title: "Export and refresh",
+            summary: "Print, PDF, CSV, Show latest",
+            open: false,
+            body: render(Cluster { parts })?,
+        })
+    }
+
+    fn table(&mut self, trial: &view::TrialBalance, body: &mut Html) -> Result<()> {
+        let units = trial.minor_units;
+        body.push(&self.as_of_control(&trial.as_of)?);
+        if !trial.view.filters.is_empty() {
             let text = trial
                 .view
                 .filters
@@ -447,17 +454,9 @@ impl Trial {
             body: render(table)?,
             ..Card::default()
         })?);
+        body.push(&self.actions_fold(trial)?);
         Ok(())
     }
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"<span id="ledger-trial-pin" class="ml-3 text-sm text-ink-muted">Amounts in {{ currency }}.</span>"#,
-    ext = "html"
-)]
-struct Pinned<'a> {
-    currency: &'a str,
 }
 
 #[derive(Template)]
@@ -467,15 +466,6 @@ struct Pinned<'a> {
 )]
 struct Narrowing<'a> {
     text: &'a str,
-}
-
-#[derive(Template)]
-#[template(
-    source = r#"<div id="ledger-trial-status" class="mb-3 flex flex-wrap items-center">{{ body|safe }}</div>"#,
-    ext = "html"
-)]
-struct StatusRow {
-    body: Html,
 }
 
 /// A balance that opens the entries behind it.

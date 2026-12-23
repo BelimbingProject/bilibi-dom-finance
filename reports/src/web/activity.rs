@@ -8,8 +8,8 @@ use bilibi_datetime::{Clock, DisplayContext, FinancialYears, Format, Period, Pre
 use bilibi_finance_ledger::People;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    params, Alert, Button, Card, Choice, EmptyState, Fact, Facts, FilterToolbar, FlashMap, Html,
-    ListColumns, ListState, StatusKind, ToolbarControl,
+    params, Alert, Button, Card, Choice, EmptyState, FilterToolbar, FlashMap, Html, ListColumns,
+    ListState, StatItem, StatStrip, StatusKind, ToolbarControl,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -62,28 +62,16 @@ pub(super) fn activity(
     cross_company: Option<&str>,
 ) -> Result<Vec<Html>> {
     let units = a.minor_units;
-    let totals = fig_render(Facts {
+    let totals = fig_render(StatStrip {
         id: "activity-totals",
+        title: "Totals",
+        href: "",
         items: vec![
-            Fact {
-                title: "Debits",
-                id: "activity-debits",
-                value: Html::text(&amount(a.debits, units)),
-            },
-            Fact {
-                title: "Credits",
-                id: "activity-credits",
-                value: Html::text(&amount(a.credits, units)),
-            },
-            Fact {
-                title: "Debits less credits",
-                id: "activity-net",
-                value: Html::text(&format!(
-                    "{} {}",
-                    amount(a.debits - a.credits, units),
-                    a.currency_code
-                )),
-            },
+            StatItem::number("Debits", amount(a.debits, units)).detail(&a.currency_code),
+            StatItem::number("Credits", amount(a.credits, units)).detail(&a.currency_code),
+            StatItem::number("Net", amount(a.debits - a.credits, units))
+                .detail(&a.currency_code)
+                .hint("Debits less credits"),
         ],
     })?;
     let compact = columns
@@ -196,7 +184,6 @@ pub(super) fn activity(
     parts.push(totals);
     parts.push(fig_render(Card {
         id: "activity-entries-card",
-        class: "mt-4",
         inner_class: "p-0",
         body: t,
         ..Card::default()
