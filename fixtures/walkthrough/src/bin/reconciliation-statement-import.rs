@@ -14,7 +14,7 @@ use bilibi_agent_api::{
 };
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
-use bilibi_finance_attachments::Attachments;
+use bilibi_finance_attachments::{Attachments, NewFile};
 use bilibi_finance_ledger::{AccountType, Ledger, NewAccount};
 use bilibi_finance_reconciliation::{NewBankAccount, Reconciliation};
 use bilibi_finance_walkthrough_fixture::{
@@ -616,11 +616,53 @@ async fn main() -> Outcome<()> {
             }),
         }],
     )
-    .await;
+    .await?;
+    assert_eq!(oversized_res["valid"], false);
     assert!(
-        oversized_res.is_err() || oversized_res.as_ref().is_ok_and(|v| v["valid"] == false),
-        "payload above 5 MiB must be refused"
+        oversized_res
+            .to_string()
+            .contains("The file is larger than 5 MB"),
+        "{oversized_res}"
     );
+
+    // A file type the upload screen does not take is refused at both doors.
+    let may_csv = b"Date,Details,Ref,Amount,Balance\n2026-05-01,Test,T1,10.00,510.00\n";
+    let wrong_type = plan_preview(
+        db,
+        &plans,
+        &mgr_auth,
+        &[PlannedOperation {
+            key: "finance.reconciliation.statement.import".into(),
+            input: json!({
+                "company_id": COMPANY,
+                "bank_account_id": files_bank.id,
+                "file_name": "may.pdf",
+                "content": BASE64.encode(may_csv),
+            }),
+        }],
+    )
+    .await?;
+    assert_eq!(wrong_type["valid"], false);
+    assert!(
+        wrong_type.to_string().contains("must end in .csv or .txt"),
+        "{wrong_type}"
+    );
+    let screen = reconciliation
+        .import_statement(
+            db,
+            &manager,
+            COMPANY,
+            files_bank.id,
+            &NewFile {
+                file_name: "may.pdf".into(),
+                content: may_csv.to_vec(),
+                content_type: Some("application/pdf".into()),
+            },
+        )
+        .await;
+    assert!(screen
+        .err()
+        .is_some_and(|e| format!("{e:?}").contains("must end in .csv or .txt")));
 
     // Viewer lacks IMPORT_STATEMENTS.
     let viewer_prev = plan_preview(

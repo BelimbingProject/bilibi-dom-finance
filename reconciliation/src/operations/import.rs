@@ -36,7 +36,7 @@ pub(super) fn statement_import_schema() -> Value {
             "company_id": { "type": "integer", "minimum": 1 },
             "bank_account_id": { "type": "integer", "minimum": 1 },
             "file_name": { "type": "string", "maxLength": 255, "description": "Source statement file name." },
-            "content": { "type": "string", "writeOnly": true, "maxLength": csv::MAX_BYTES.div_ceil(3) * 4, "description": "Base64-encoded CSV or text bank statement file (at most 5 MiB decoded). Retained as source evidence on commit." },
+            "content": { "type": "string", "writeOnly": true, "maxLength": csv::MAX_BYTES.div_ceil(3) * 4, "description": "Base64-encoded CSV bank statement file, named .csv or .txt (at most 5 MiB decoded). Retained as source evidence on commit." },
             "import_mapping": import_mapping_schema(),
             "request_key": { "type": "string", "maxLength": 128, "nullable": true, "description": "Caller idempotency key for staging uploaded files across retries." }
         }

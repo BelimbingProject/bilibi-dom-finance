@@ -124,12 +124,9 @@ impl Account {
                 ]),
             )
             .map_err(|_| Error::Internal)?,
-            uploads: Uploads::new([UploadSpec::new(UPLOAD, MAX_BYTES).accept([
-                ".csv",
-                ".txt",
-                "text/csv",
-                "text/plain",
-            ])]),
+            uploads: Uploads::new([
+                UploadSpec::new(UPLOAD, MAX_BYTES).accept(crate::import::FILE_TYPES)
+            ]),
             draft: HashMap::new(),
             // `?do=import` lands on the import dialog (an empty matching page
             // links here); the page drops it for a reader who may not import.

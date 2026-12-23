@@ -6,7 +6,7 @@ Import bank statements, match statement lines to ledger entries, post bank charg
 
 1. **Bank accounts:** Inspect accounts with `finance.reconciliation.bank_account.list` or `.get`. Create one with `bank_account.create` (asset ledger account, optional currency and `import_mapping`) or update counter accounts, match window, and `import_mapping` with `bank_account.update`.
 2. **Import a statement (`finance.reconciliation.statement.import`):**
-   - Upload the statement with `file_name` and base64 `content`: a CSV or text file of at most 5 MiB, as the upload screen takes. The original file is retained with the statement.
+   - Upload the statement with `file_name` and base64 `content`: a CSV file named `.csv` or `.txt`, of at most 5 MiB. The original file is retained with the statement.
    - It is read through the bank account's `import_mapping`, or the one you give. A given mapping is saved with the account in the same commit; replacing a different saved one also needs `finance.reconciliation.bank-accounts.manage`.
    - Zero-amount lines are skipped and counted.
    - Dry-run (`plan`) previews line counts, total debits, total credits, net amount, opening/closing balance, prior statement closing balance, duplicate warnings, and sample lines without storing any file bytes or database rows.

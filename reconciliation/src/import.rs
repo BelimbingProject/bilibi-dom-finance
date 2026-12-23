@@ -21,6 +21,7 @@ use tokio_postgres::GenericClient;
 /// The most lines one statement may hold.
 pub const MAX_LINES: usize = 10_000;
 const DEFAULT_CONTENT_TYPE: &str = "text/csv";
+pub(crate) const FILE_TYPES: [&str; 4] = [".csv", ".txt", "text/csv", "text/plain"];
 const FILE_NAME_LIMIT: usize = 255;
 const DESCRIPTION_LIMIT: usize = 500;
 const REFERENCE_LIMIT: usize = 100;
@@ -70,6 +71,20 @@ pub(crate) async fn prepare(
     let name = file.file_name.trim();
     if name.is_empty() || name.chars().count() > FILE_NAME_LIMIT {
         return Err(ReconciliationError::InvalidFileName);
+    }
+    let lower = name.to_ascii_lowercase();
+    let content_type = file.content_type.as_deref().map(str::trim);
+    if !FILE_TYPES.iter().any(|accepted| {
+        if accepted.starts_with('.') {
+            lower.ends_with(accepted)
+        } else {
+            content_type.is_some_and(|given| given.eq_ignore_ascii_case(accepted))
+        }
+    }) {
+        return Err(ReconciliationError::Invalid(vec![crate::FieldError::new(
+            "file_name",
+            "must end in .csv or .txt",
+        )]));
     }
     let sha256 = hash(&file.content);
     fresh_file(client, tenant, company_id, &sha256).await?;
