@@ -1244,8 +1244,23 @@ impl Proof<'_> {
                 &json!({"reversal_date":"2026-11-10","reason":"Entered wrongly"}),
             )
             .await?;
-        self.ar
+        // The invoice stays paid until the reversal's date, so the receipt can
+        // only be entered again from that date.
+        let early = self
+            .ar
             .record_payment(db, &self.manager, COMPANY, &receipt)
+            .await;
+        checks.same(
+            "entered again before its reversal is refused",
+            early.is_err_and(|refusal| {
+                format!("{refusal:?}").contains("owes less than the allocated amount")
+            }),
+            true,
+        );
+        let mut again = receipt.clone();
+        again["payment_date"] = json!("2026-11-10");
+        self.ar
+            .record_payment(db, &self.manager, COMPANY, &again)
             .await?;
         let mut together = Decimal::ZERO;
         for (month, must) in [(10, "8"), (11, "0")] {
