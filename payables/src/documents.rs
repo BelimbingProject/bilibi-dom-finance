@@ -1,6 +1,7 @@
 //! Bilimbi.Finance.Payables document recording, approval, void and owned post.
 use crate::*;
 use crate::{
+    document_tax,
     settings::{account, optional, string},
     store::Table,
 };
@@ -8,46 +9,10 @@ use bilibi_database::Db;
 use bilibi_finance_ledger::{
     AccountType, Approval, EntryOwner, MinorUnits, NewEntry, PostOptions, Preparer,
 };
-use rust_decimal::RoundingStrategy;
 use serde_json::json;
 
 /// Why a corrected draft's predecessor is voided.
 pub(super) const REPLACED: &str = "Replaced by a corrected draft.";
-
-/// Splits one tax code's amount over its tariff-code groups by each group's
-/// taxable base, at the currency's minor units: each part is rounded down and
-/// the units left go to the largest remainders, so the parts add up to
-/// `total` and none is negative.
-fn split_by_base(total: Money, bases: &[Money], units: MinorUnits) -> Result<Vec<Money>> {
-    let sum: Decimal = bases.iter().map(|b| b.amount()).sum();
-    if sum <= Decimal::ZERO {
-        return Err(invalid("tax_lines", "has no taxable base to split"));
-    }
-    let places = u32::from(units.get());
-    let exact: Vec<Decimal> = bases
-        .iter()
-        .map(|base| total.amount() * base.amount() / sum)
-        .collect();
-    let mut parts: Vec<Decimal> = exact
-        .iter()
-        .map(|v| v.round_dp_with_strategy(places, RoundingStrategy::ToZero))
-        .collect();
-    let mut order: Vec<usize> = (0..parts.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(exact[i] - parts[i]));
-    let step = Decimal::new(1, places);
-    let mut left = total.amount() - parts.iter().copied().sum::<Decimal>();
-    for i in order {
-        if left <= Decimal::ZERO {
-            break;
-        }
-        parts[i] += step;
-        left -= step;
-    }
-    parts
-        .into_iter()
-        .map(|part| Money::new(part, units).map_err(|e| invalid("tax_lines", e.to_string())))
-        .collect()
-}
 
 /// Why approving a document did not also post it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -363,8 +328,12 @@ impl Payables {
         if input.lines.len() > 500 {
             return Err(invalid("lines", "should have at most 500 item(s)"));
         }
+        let billed = match bill {
+            Some(id) => document_tax::of_bill(c, tenant, company, id).await?,
+            None => Vec::new(),
+        };
         let mut lines = Vec::new();
-        let mut taxable: Vec<(i64, String, Money)> = Vec::new();
+        let mut taxed = Vec::new();
         let mut net = Money::ZERO;
         for (i, line) in input.lines.iter().enumerate() {
             let validation = (|| -> Result<(String, Money, Money, Option<String>, String)> {
@@ -447,14 +416,16 @@ impl Payables {
                 })?;
             net = net + amount;
             if let Some(id) = line.tax_code_id {
-                if let Some((_, _, sum)) = taxable
-                    .iter_mut()
-                    .find(|(k, t, _)| *k == id && *t == tariff)
-                {
-                    *sum = *sum + amount;
-                } else {
-                    taxable.push((id, tariff.clone(), amount));
-                }
+                let code = codes
+                    .iter()
+                    .find(|c| c.id == id)
+                    .ok_or(PayablesError::TaxCodeNotFound)?;
+                taxed.push(document_tax::TaxedLine {
+                    tax_code_id: id,
+                    tariff_code: tariff.clone(),
+                    rate: document_tax::rate(&billed, id, code.rate),
+                    amount: amount.amount(),
+                });
             }
             lines.push(json!({"tenant_id":tenant,"company_id":company,"line_number":i+1,"description":description,"account_id":line.account_id,"amount":amount,"functional_amount":functional_amount,"tax_code_id":line.tax_code_id,"external_order_line_id":external,"order_line_id":line.order_line_id,"quantity":line.quantity,"tariff_code":tariff,"dimensions":line.dimensions}));
         }
@@ -489,11 +460,11 @@ impl Payables {
         let mut stated = std::collections::BTreeMap::new();
         if let Some(taxes) = &input.tax_lines {
             for tax in taxes {
-                if !taxable.iter().any(|(id, _, _)| *id == tax.tax_code_id) {
+                if !taxed.iter().any(|line| line.tax_code_id == tax.tax_code_id) {
                     return Err(invalid("tax_lines", "names a tax code no line uses"));
                 }
                 let amount = checked(tax.tax_amount, txn_units, "tax_lines", false)?;
-                if stated.insert(tax.tax_code_id, amount).is_some() {
+                if stated.insert(tax.tax_code_id, amount.amount()).is_some() {
                     return Err(invalid("tax_lines", "names a tax code twice"));
                 }
             }
@@ -501,63 +472,42 @@ impl Payables {
         let mut taxes = Vec::new();
         let mut tax_total = Money::ZERO;
         let mut functional_tax_total = Money::ZERO;
-        let mut codes_in_order: Vec<i64> = Vec::new();
-        for (id, _, _) in &taxable {
-            if !codes_in_order.contains(id) {
-                codes_in_order.push(*id);
-            }
-        }
-        for id in codes_in_order {
+        let groups = document_tax::groups(&taxed, &stated, &billed, txn_units.places())
+            .ok_or_else(|| invalid("tax_lines", "must be less than 1E+16"))?;
+        for group in groups {
+            let id = group.tax_code_id;
             let code = codes
                 .iter()
                 .find(|c| c.id == id)
                 .ok_or(PayablesError::TaxCodeNotFound)?;
-            let bases: Vec<Money> = taxable
-                .iter()
-                .filter(|(k, _, _)| *k == id)
-                .map(|(_, _, amount)| *amount)
-                .collect();
-            let code_tax = match stated.get(&id) {
-                Some(total) => *total,
-                None => {
-                    let base: Decimal = bases.iter().map(|b| b.amount()).sum();
-                    let computed = (base * code.rate / Decimal::from(100)).round_dp_with_strategy(
-                        u32::from(txn_units.get()),
-                        RoundingStrategy::MidpointAwayFromZero,
-                    );
-                    Money::new(computed, txn_units)
-                        .map_err(|e| invalid("tax_lines", e.to_string()))?
-                }
+            let money = |value| {
+                Money::new(value, txn_units).map_err(|e| invalid("tax_lines", e.to_string()))
             };
-            let amounts = split_by_base(code_tax, &bases, txn_units)?;
-            for ((_, tariff, base), amount) in
-                taxable.iter().filter(|(k, _, _)| *k == id).zip(amounts)
-            {
-                let func_base = if currency_spec.is_foreign {
-                    currency::convert_to_functional(
-                        base.amount(),
-                        exchange_rate,
-                        book.minor_units,
-                        "tax_lines",
-                    )?
-                } else {
-                    *base
-                };
-                let func_tax = if currency_spec.is_foreign {
-                    currency::convert_to_functional(
-                        amount.amount(),
-                        exchange_rate,
-                        book.minor_units,
-                        "tax_lines",
-                    )?
-                } else {
-                    amount
-                };
-                tax_total = tax_total + amount;
-                functional_tax_total = functional_tax_total + func_tax;
-                let line_number = taxes.len() + 1;
-                taxes.push(json!({"tenant_id":tenant,"company_id":company,"line_number":line_number,"tax_code_id":id,"tax_code":code.code,"rate":code.rate,"account_id":code.account_id,"taxable_amount":base,"tax_amount":amount,"functional_taxable_amount":func_base,"functional_tax_amount":func_tax,"tariff_code":tariff}));
-            }
+            let (base, amount) = (money(group.taxable)?, money(group.tax)?);
+            let func_base = if currency_spec.is_foreign {
+                currency::convert_to_functional(
+                    base.amount(),
+                    exchange_rate,
+                    book.minor_units,
+                    "tax_lines",
+                )?
+            } else {
+                base
+            };
+            let func_tax = if currency_spec.is_foreign {
+                currency::convert_to_functional(
+                    amount.amount(),
+                    exchange_rate,
+                    book.minor_units,
+                    "tax_lines",
+                )?
+            } else {
+                amount
+            };
+            tax_total = tax_total + amount;
+            functional_tax_total = functional_tax_total + func_tax;
+            let line_number = taxes.len() + 1;
+            taxes.push(json!({"tenant_id":tenant,"company_id":company,"line_number":line_number,"tax_code_id":id,"tax_code":code.code,"rate":document_tax::rate(&billed, id, code.rate),"account_id":code.account_id,"taxable_amount":base,"tax_amount":amount,"functional_taxable_amount":func_base,"functional_tax_amount":func_tax,"tariff_code":group.tariff_code}));
         }
         let total = checked(net + tax_total, txn_units, "total", true)?;
         let (functional_total_net, functional_total_tax, functional_total) =

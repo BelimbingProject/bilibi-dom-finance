@@ -8,6 +8,7 @@ use bilibi_finance_receivables::Receivables;
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{download::*, page::*};
+use rust_decimal::Decimal;
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -63,6 +64,7 @@ pub(super) async fn prove(
     let invoice = ar.issue_document(db, admin, 1, invoice.id).await?;
     assert_eq!(invoice.document_reference.as_deref(), Some(SOURCE));
     let mut fiscal = draft(FISCAL, None);
+    untaxed_source(&mut fiscal)?;
     fiscal.billing_period_start = Some("2026-09-01".parse()?);
     fiscal.billing_period_end = Some("2026-09-30".parse()?);
     fiscal.source = Some(DraftSource {
@@ -150,6 +152,7 @@ pub(super) async fn prove_payables(
         crate::payables::approve_then_post(db, &payables, admin, manager, 1, bill.id).await?;
     assert_eq!(bill.document_number, Some(1));
     let mut fiscal = draft("NE5-LINKED-SELF", None);
+    untaxed_source(&mut fiscal)?;
     fiscal.document_type = Some("11".into());
     let mut supplier = fiscal.buyer.take().ok_or("missing fixture supplier")?;
     supplier.name = Some("Distinct Supplier".into());
@@ -173,6 +176,23 @@ pub(super) async fn prove_payables(
         bilibi_finance_payables::VIEW,
     )
     .await
+}
+
+/// One untaxed line of the 275.60 both source records posted.
+fn untaxed_source(fiscal: &mut Draft) -> Outcome<()> {
+    let mut line = fiscal
+        .lines
+        .first()
+        .cloned()
+        .ok_or("missing fixture line")?;
+    line.quantity = Some(Decimal::ONE);
+    line.unit_price = Some("275.60".parse()?);
+    line.discount_amount = None;
+    line.charge_amount = None;
+    line.tax_type = Some("06".into());
+    line.tax_rate = Some(Decimal::ZERO);
+    fiscal.lines = vec![line];
+    Ok(())
 }
 
 async fn prove_link(

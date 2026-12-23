@@ -19,6 +19,7 @@ use crate::document::Document;
 use crate::draft::Draft;
 use crate::myinvois::signer::SigningKey;
 use crate::FieldError;
+use bilibi_currency::Places;
 use bilibi_integration::Integration;
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -212,6 +213,8 @@ pub struct ValidationContext<'a> {
     pub original: Option<&'a Original>,
     /// Whether the draft is a consolidated document built by consolidation.
     pub consolidated: bool,
+    /// The decimals of the draft's currency, which its amounts are kept in.
+    pub places: Places,
 }
 
 /// What draft validation needs of the original document a note corrects.
@@ -454,6 +457,9 @@ pub trait Authority {
     /// The ISO 4217 currency code in which the authority requires tax amounts
     /// and monthly consolidated invoices to be reported.
     fn tax_currency(&self) -> &'static str;
+
+    /// The most characters the authority takes in an exchange rate.
+    fn exchange_rate_characters(&self) -> usize;
 
     /// The document types a company may issue.
     fn issuable_document_types(&self) -> Vec<&'static str>;

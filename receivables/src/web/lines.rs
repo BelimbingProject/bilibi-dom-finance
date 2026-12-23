@@ -2,7 +2,7 @@
 //! for the New invoice dialog (`documents/invoice_form.rs`) and a draft's
 //! Edit lines dialog (`document.rs`). Each line shows its amount and the
 //! dialog its totals while the person types, worked out as `draft.create`
-//! will (quantity times unit price, rounded half up; tax per line). Rows
+//! will (`Places`, and the invoice or order it takes part of). Rows
 //! pasted from a spreadsheet are read with `bilibi_finance_ledger::columns`
 //! and land in the same fields, where the person checks them before saving.
 //! The fields sit inside the owner's change-tracking `Form`; the editor reads
@@ -11,14 +11,15 @@ use super::{
     format::{self as f, Errors},
     render, Account,
 };
-use crate::{DocumentLine, TaxCode};
+use crate::{documents::parts::Part, DocumentLine, TaxCode, Whole};
 use askama::Template;
+use bilibi_currency::Places;
 use bilibi_database::Result;
 use bilibi_finance_ledger::{columns, Money};
 use bilibi_ui::{
     Alert, Button, Choice, Combobox, Field, Html, IconButton, IconContext, InputKind, StatusKind,
 };
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -102,6 +103,8 @@ pub(super) struct Lines {
     paste: String,
     note: Option<(StatusKind, String)>,
     offers: Vec<DimensionOffer>,
+    /// The invoice or order these lines take part of.
+    whole: Option<Whole>,
 }
 
 /// A typed figure: plain or with thousands commas, never negative.
@@ -122,6 +125,7 @@ impl Lines {
             paste: String::new(),
             note: None,
             offers: Vec::new(),
+            whole: None,
         };
         lines.add();
         lines
@@ -155,6 +159,11 @@ impl Lines {
     /// The active dimensions the line comboboxes offer.
     pub(super) fn set_offers(&mut self, offers: Vec<DimensionOffer>) {
         self.offers = offers;
+    }
+
+    /// The invoice or order the lines take part of, from `document.get`.
+    pub(super) fn set_whole(&mut self, whole: Option<Whole>) {
+        self.whole = whole;
     }
 
     fn add(&mut self) {
@@ -426,27 +435,49 @@ impl Lines {
         });
     }
 
-    /// The amount and tax of one row as the contract will work them out, or
+    /// Each row's amount and tax as the contract will work them out, or
     /// nothing while its quantity or price is not a number yet.
-    fn amounts(
-        row: &Row,
-        taxes: &[TaxCode],
-        places: u32,
-    ) -> Option<(Decimal, Decimal, Option<i64>)> {
-        let round = |value: Decimal| {
-            value.round_dp_with_strategy(places, RoundingStrategy::MidpointAwayFromZero)
-        };
-        let amount = round(typed(&row.quantity)?.checked_mul(typed(&row.unit_price)?)?);
+    fn amounts(&self, taxes: &[TaxCode], places: Places) -> Vec<Option<Part>> {
+        let mut parts = Vec::new();
+        let read: Vec<bool> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let part = Self::part(row, taxes, places);
+                let read = part.is_some();
+                parts.extend(part);
+                read
+            })
+            .collect();
+        if let Some(whole) = &self.whole {
+            whole.share(places, &mut parts);
+        }
+        let mut parts = parts.into_iter();
+        read.into_iter()
+            .map(|read| read.then(|| parts.next()).flatten())
+            .collect()
+    }
+
+    /// One row on its own, before it is read as a part of the whole.
+    fn part(row: &Row, taxes: &[TaxCode], places: Places) -> Option<Part> {
+        let (quantity, unit_price) = (typed(&row.quantity)?, typed(&row.unit_price)?);
+        let amount = places.line(quantity, unit_price)?;
         let code = row
             .tax
             .parse::<i64>()
             .ok()
             .and_then(|id| taxes.iter().find(|t| t.id == id));
-        let tax = match code {
-            Some(code) => round(amount.checked_mul(code.rate)? / Decimal::from(100)),
-            None => Decimal::ZERO,
-        };
-        Some((amount, tax, code.map(|code| code.id)))
+        Some(Part {
+            description: row.description.trim().to_owned(),
+            unit_price,
+            tax_code_id: code.map(|code| code.id),
+            quantity,
+            amount,
+            tax: match code {
+                Some(code) => places.tax(amount, code.rate)?,
+                None => Decimal::ZERO,
+            },
+        })
     }
 
     /// The line fields, the add and paste controls and the totals, to place
@@ -460,7 +491,9 @@ impl Lines {
         exchange_rate: Option<Decimal>,
         book_figures: &f::Figures,
     ) -> Result<Html> {
-        let places = figures.units().map(|units| u32::from(units.get()));
+        let amounts = figures
+            .units()
+            .map(|units| self.amounts(taxes, units.places()));
         let account_choices: Vec<Choice> = accounts
             .iter()
             .filter(|a| a.postable() && a.account_type == "income")
@@ -523,14 +556,14 @@ impl Lines {
                     .errors(under("dimensions", &offer.name)),
                 )?);
             }
-            let amounts = places.and_then(|places| Self::amounts(row, taxes, places));
-            match amounts {
-                Some((amount, tax, code)) => {
-                    subtotal += amount;
-                    if let Some(code) = code {
+            let part = amounts.as_ref().and_then(|amounts| amounts[n].as_ref());
+            match part {
+                Some(part) => {
+                    subtotal += part.amount;
+                    if let Some(code) = part.tax_code_id {
                         match tax_totals.iter_mut().find(|(id, _)| *id == code) {
-                            Some((_, total)) => *total += tax,
-                            None => tax_totals.push((code, tax)),
+                            Some((_, total)) => *total += part.tax,
+                            None => tax_totals.push((code, part.tax)),
                         }
                     }
                 }
@@ -568,7 +601,7 @@ impl Lines {
                     field("tariff_code", "Tariff code", &row.tariff).attr("maxlength", "32"),
                 )?,
                 dimensions,
-                amount: amounts.map_or_else(|| "—".into(), |(amount, ..)| figures.decimal(amount)),
+                amount: part.map_or_else(|| "—".into(), |part| figures.decimal(part.amount)),
                 remove: render(IconButton {
                     title: "Remove line",
                     context: IconContext::Inline,
@@ -643,7 +676,7 @@ impl Lines {
             buttons: controls,
         })?);
         body.push(&paste);
-        if places.is_some() {
+        if amounts.is_some() {
             let tax = tax_totals
                 .iter()
                 .map(|(id, total)| {

@@ -591,11 +591,12 @@ impl Receivables {
             if d.disc_txn.is_positive() {
                 let note_taxes = taxes
                     .iter()
-                    .map(|t| bilibi_finance_ledger::FiscalAdjustmentTax {
+                    .map(|t| bilibi_finance_ledger::FiscalTax {
                         tax_rate: t.rate,
                         tariff_code: t.tariff_code.clone(),
                         taxable_amount: t.taxable_txn.amount(),
                         tax_amount: t.tax_txn.amount(),
+                        functional_tax_amount: t.tax_func.amount(),
                     })
                     .collect();
                 fiscal_items.push((invoice, d.disc_txn, d.func_disc, note_taxes));

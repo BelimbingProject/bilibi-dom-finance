@@ -11,7 +11,7 @@ use super::{company, render, Pages, ADDRESS, PAGES};
 use crate::{Authority, Einvoice};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{dates, Money};
+use bilibi_finance_ledger::dates;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     Alert, Attrs, Button, ButtonVariant, Choice, Combobox, Field, Form, Html, InputKind, Modal,
@@ -252,6 +252,7 @@ impl NewDocument {
                 (*key, value)
             })
             .collect();
+        let places = self.places();
         self.lines = self.draft["lines"]
             .as_array()
             .into_iter()
@@ -262,9 +263,10 @@ impl NewDocument {
                     .parse::<rust_decimal::Decimal>()
                     .is_ok_and(|r| !r.is_zero());
                 let amount = |key: &str| {
-                    text(&line[key])
-                        .parse()
-                        .map_or_else(|_| text(&line[key]), |d| Money::display_decimal(d, None))
+                    text(&line[key]).parse().map_or_else(
+                        |_| text(&line[key]),
+                        |d| bilibi_locale::money_in_full(d, places),
+                    )
                 };
                 Line {
                     description: text(&line["description"]),
@@ -366,6 +368,14 @@ impl NewDocument {
                 line.exemption_reason = reason;
             }
         }
+    }
+
+    /// The decimals of the source's currency.
+    fn places(&self) -> u32 {
+        self.source["currency_minor_units"]
+            .as_u64()
+            .and_then(|places| u32::try_from(places).ok())
+            .unwrap_or_default()
     }
 
     /// The `document.issue` input: the prefilled draft with the person's
@@ -523,7 +533,9 @@ impl NewDocument {
             let message = messages.join(", ");
             let own = match path.as_str() {
                 "code_number" => Some("code_number".to_owned()),
-                "exchange_rate" => Some("exchange_rate".to_owned()),
+                "exchange_rate" if self.source["exchange_rate"].is_null() => {
+                    Some("exchange_rate".to_owned())
+                }
                 p => p
                     .strip_prefix("buyer.")
                     .map(|rest| rest.rsplit('.').next().unwrap_or(rest))
@@ -579,6 +591,7 @@ impl NewDocument {
                                 "tariff_code" => "tariff code",
                                 "discount_amount" => "discount",
                                 "charge_amount" => "charge",
+                                "tax_amount" => "tax",
                                 _ => "line",
                             }
                         ),
@@ -651,6 +664,14 @@ impl NewDocument {
         }
         let ready = !self.refused && !self.draft.is_null();
         if ready {
+            let currency = text(&self.draft["currency_code"]);
+            let tax_currency = Einvoice::authority().tax_currency();
+            // The record's own rate is a fact; only a record posted without
+            // one asks for it.
+            let posted_rate = self.source["exchange_rate"]
+                .as_str()
+                .map(|rate| format!(" · 1\u{a0}{currency}\u{a0}=\u{a0}{rate}\u{a0}{tax_currency}"))
+                .unwrap_or_default();
             body.push(&render(SourceLine {
                 text: format!(
                     "{} · {} · {} · {} {}",
@@ -659,10 +680,10 @@ impl NewDocument {
                     dates::display_text(&text(&self.source["issue_date"])),
                     text(&self.source["total"]).parse().map_or_else(
                         |_| text(&self.source["total"]),
-                        |d| { Money::display_decimal(d, None) }
+                        |d| bilibi_locale::money_in_full(d, self.places())
                     ),
                     text(&self.source["currency_code"]),
-                ),
+                ) + &posted_rate,
             })?);
             body.push(&render(
                 Field::in_form(FORM, "code_number")
@@ -673,9 +694,7 @@ impl NewDocument {
                     .attr("maxlength", "50")
                     .errors(self.errors("code_number", "E-invoice number")),
             )?);
-            let currency = text(&self.draft["currency_code"]);
-            let tax_currency = Einvoice::authority().tax_currency();
-            if !currency.is_empty() && currency != tax_currency {
+            if !currency.is_empty() && currency != tax_currency && posted_rate.is_empty() {
                 body.push(&render(
                     Field::in_form(FORM, "exchange_rate")
                         .id(at("exchange_rate"))
@@ -683,7 +702,6 @@ impl NewDocument {
                         .value(&self.exchange_rate)
                         .required()
                         .attr("inputmode", "decimal")
-                        .hint("Positive rate with up to 6 decimal places.")
                         .errors(self.errors("exchange_rate", "Exchange rate")),
                 )?);
             }

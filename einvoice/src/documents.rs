@@ -103,6 +103,8 @@ pub struct DocumentSummary {
     pub code_number: String,
     pub issued_at: Timestamp,
     pub currency_code: String,
+    /// The decimals the document's amounts were recorded in.
+    pub currency_minor_units: u32,
     pub exchange_rate: Option<Decimal>,
     pub line_extension_amount: Decimal,
     pub tax_exclusive_amount: Decimal,
@@ -429,6 +431,22 @@ fn json_into<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|_| Error::Internal)
 }
 
+/// The decimals a document was recorded in.
+fn decimals(row: &tokio_postgres::Row) -> u32 {
+    u32::from(row.get::<_, i16>("currency_minor_units").unsigned_abs())
+}
+
+/// An amount written with the document's decimals, as it was recorded.
+fn amount(row: &tokio_postgres::Row, column: &str, places: u32) -> Decimal {
+    bilibi_locale::round_money(row.get(column), places)
+}
+
+/// The document's exchange rate without the column's trailing zeros.
+fn rate(row: &tokio_postgres::Row) -> Option<Decimal> {
+    row.get::<_, Option<Decimal>>("exchange_rate")
+        .map(|rate| rate.normalize())
+}
+
 /// A document with its ordered lines and events, or `None`.
 pub(crate) async fn fetch(
     client: &dyn OperationClient,
@@ -438,7 +456,8 @@ pub(crate) async fn fetch(
 ) -> Result<Option<Recorded>> {
     let sql = format!(
         "SELECT id, authority, environment, document_type, code_number, \
-         to_char(issued_at, {STAMP}) AS issued_at, currency_code, exchange_rate, supplier, buyer, \
+         to_char(issued_at, {STAMP}) AS issued_at, currency_code, currency_minor_units, \
+         exchange_rate, supplier, buyer, \
          details, original_document_id, line_extension_amount, tax_exclusive_amount, tax_amount, \
          tax_inclusive_amount, payable_amount, issued_by_user_id, issued_by_impersonator_id, \
          to_char(recorded_at, {STAMP}) AS recorded_at \
@@ -450,12 +469,13 @@ pub(crate) async fn fetch(
     else {
         return Ok(None);
     };
+    let places = decimals(&row);
     let lines = client
         .query(
             "SELECT line_number, description, classification_code, tariff_code, \
              origin_country_code, quantity, unit_code, unit_price, subtotal, discount_amount, \
              charge_amount, line_extension_amount, tax_type, tax_rate, tax_amount, \
-             tax_exemption_reason FROM finance_einvoice_document_lines \
+             tax_currency_amount, tax_exemption_reason FROM finance_einvoice_document_lines \
              WHERE tenant_id = $1 AND company_id = $2 AND document_id = $3 ORDER BY line_number",
             &[&tenant, &company_id, &document_id],
         )
@@ -470,13 +490,16 @@ pub(crate) async fn fetch(
             quantity: line.get("quantity"),
             unit_code: line.get("unit_code"),
             unit_price: line.get("unit_price"),
-            subtotal: line.get("subtotal"),
-            discount_amount: line.get("discount_amount"),
-            charge_amount: line.get("charge_amount"),
-            line_extension_amount: line.get("line_extension_amount"),
+            subtotal: amount(line, "subtotal", places),
+            discount_amount: amount(line, "discount_amount", places),
+            charge_amount: amount(line, "charge_amount", places),
+            line_extension_amount: amount(line, "line_extension_amount", places),
             tax_type: line.get("tax_type"),
             tax_rate: line.get("tax_rate"),
-            tax_amount: line.get("tax_amount"),
+            tax_amount: amount(line, "tax_amount", places),
+            tax_currency_amount: line
+                .get::<_, Option<Decimal>>("tax_currency_amount")
+                .map(|tax| bilibi_locale::round_money(tax, crate::myinvois::TAX_PLACES)),
             tax_exemption_reason: line.get("tax_exemption_reason"),
         })
         .collect();
@@ -487,16 +510,17 @@ pub(crate) async fn fetch(
         code_number: row.get("code_number"),
         issued_at: stamp(&row, "issued_at")?,
         currency_code: row.get("currency_code"),
-        exchange_rate: row.get("exchange_rate"),
+        currency_minor_units: places,
+        exchange_rate: rate(&row),
         supplier: json_into::<PartySnapshot>(row.get("supplier"))?,
         buyer: json_into::<PartySnapshot>(row.get("buyer"))?,
         details: json_into::<Details>(row.get("details"))?,
         original_document_id: row.get("original_document_id"),
-        line_extension_amount: row.get("line_extension_amount"),
-        tax_exclusive_amount: row.get("tax_exclusive_amount"),
-        tax_amount: row.get("tax_amount"),
-        tax_inclusive_amount: row.get("tax_inclusive_amount"),
-        payable_amount: row.get("payable_amount"),
+        line_extension_amount: amount(&row, "line_extension_amount", places),
+        tax_exclusive_amount: amount(&row, "tax_exclusive_amount", places),
+        tax_amount: amount(&row, "tax_amount", places),
+        tax_inclusive_amount: amount(&row, "tax_inclusive_amount", places),
+        payable_amount: amount(&row, "payable_amount", places),
         lines,
     };
     Ok(Some(Recorded {
@@ -626,7 +650,8 @@ pub(crate) async fn summaries(
     }
     let sql = format!(
         "SELECT d.id, d.authority, d.environment, d.document_type, d.code_number, \
-         to_char(d.issued_at, {STAMP}) AS issued_at, d.currency_code, d.exchange_rate, \
+         to_char(d.issued_at, {STAMP}) AS issued_at, d.currency_code, d.currency_minor_units, \
+         d.exchange_rate, \
          d.line_extension_amount, d.tax_exclusive_amount, d.tax_amount, d.tax_inclusive_amount, \
          d.payable_amount, d.original_document_id, d.issued_by_user_id, \
          d.issued_by_impersonator_id, to_char(d.recorded_at, {STAMP}) AS recorded_at, \
@@ -652,6 +677,7 @@ pub(crate) async fn summaries(
         let document_type: String = row.get("document_type");
         let is_self_billed = self_billed.contains(&document_type.as_str());
         let buyer_name: Option<String> = row.get("buyer_name");
+        let places = decimals(row);
         summaries.push(DocumentSummary {
             id: *id,
             authority: row.get("authority"),
@@ -659,12 +685,13 @@ pub(crate) async fn summaries(
             code_number: row.get("code_number"),
             issued_at: stamp(row, "issued_at")?,
             currency_code: row.get("currency_code"),
-            exchange_rate: row.get("exchange_rate"),
-            line_extension_amount: row.get("line_extension_amount"),
-            tax_exclusive_amount: row.get("tax_exclusive_amount"),
-            tax_amount: row.get("tax_amount"),
-            tax_inclusive_amount: row.get("tax_inclusive_amount"),
-            payable_amount: row.get("payable_amount"),
+            currency_minor_units: places,
+            exchange_rate: rate(row),
+            line_extension_amount: amount(row, "line_extension_amount", places),
+            tax_exclusive_amount: amount(row, "tax_exclusive_amount", places),
+            tax_amount: amount(row, "tax_amount", places),
+            tax_inclusive_amount: amount(row, "tax_inclusive_amount", places),
+            payable_amount: amount(row, "payable_amount", places),
             original_document_id: row.get("original_document_id"),
             issued_by_user_id: row.get("issued_by_user_id"),
             issued_by_impersonator_id: row.get("issued_by_impersonator_id"),
@@ -1203,10 +1230,10 @@ pub(crate) async fn insert_document(
                          currency_code, exchange_rate, supplier, buyer, details, \
                          original_document_id, line_extension_amount, tax_exclusive_amount, \
                          tax_amount, tax_inclusive_amount, payable_amount, issued_by_user_id, \
-                         issued_by_impersonator_id) \
+                         issued_by_impersonator_id, currency_minor_units) \
                          VALUES ($1, $2, $3, $4, $5, $6, \
                          ($7::text::timestamptz AT TIME ZONE 'UTC')::timestamp(0), \
-                         $8, $9, $10, $11, $12, $13, $14, $14, $15, $16, $16, $17, $18) \
+                         $8, $9, $10, $11, $12, $13, $14, $14, $15, $16, $16, $17, $18, $19) \
                          RETURNING id",
                         &[
                             &tenant,
@@ -1227,6 +1254,8 @@ pub(crate) async fn insert_document(
                             &total,
                             &user,
                             &impersonator,
+                            &i16::try_from(draft.currency_minor_units)
+                                .map_err(|_| Error::Internal)?,
                         ],
                     )
                     .await?;
@@ -1253,9 +1282,10 @@ pub(crate) async fn insert_document(
                              document_id, line_number, description, classification_code, \
                              tariff_code, origin_country_code, quantity, unit_code, unit_price, \
                              subtotal, discount_amount, charge_amount, line_extension_amount, \
-                             tax_type, tax_rate, tax_amount, tax_exemption_reason) \
+                             tax_type, tax_rate, tax_amount, tax_exemption_reason, \
+                             tax_currency_amount) \
                              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
-                             $14, $15, $16, $17, $18, $19) RETURNING id",
+                             $14, $15, $16, $17, $18, $19, $20) RETURNING id",
                             &[
                                 &tenant,
                                 &company_id,
@@ -1276,6 +1306,7 @@ pub(crate) async fn insert_document(
                                 &line.tax_rate,
                                 &line.tax_amount,
                                 &line.tax_exemption_reason,
+                                &line.tax_currency_amount,
                             ],
                         )
                         .await?;

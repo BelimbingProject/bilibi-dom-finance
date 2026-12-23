@@ -13,6 +13,7 @@
 //! - Money/tax safety refusals: `tax_code: null` with positive `tax_rate: "6"` is
 //!   refused on both delivery invoicing and return credit notes; an explicit
 //!   missing 0% `tax_code: "MISSING"` is also refused rather than silently dropped.
+//! - An order billed over three deliveries: their invoices add up to the order.
 use bilibi_agent_api::Registry;
 use bilibi_authz::{grants::Grants, SystemScope};
 use bilibi_base::events::{Event, Subscriber, SUBSCRIBERS};
@@ -1104,6 +1105,240 @@ async fn main() -> Outcome<()> {
         "NONE or blank is only valid when the tax rate is 0",
         "delivery NONE with 6%",
     );
+
+    // An order of 3 x 1.25 at 6% is 3.75 + 0.23. Billed one at a time, each
+    // third alone would be 1.25 + 0.08, a cent more than was ordered. That holds
+    // after another line of the order is invoiced and its tax code deactivated.
+    for tax_id in [standard_tax.id, upper_sst.id] {
+        ar.update_tax_code(db, &manager, COMPANY, tax_id, &json!({"active": true}))
+            .await?;
+    }
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        19,
+        "commerce/sales.order_confirmed",
+        "so:1011:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1011,
+            "order_number": "SO-PARTS",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 2,
+            "lines": [{
+                "line_number": 1,
+                "product_id": null,
+                "description": "Bracket",
+                "quantity": "3",
+                "unit_price": "1.25",
+                "tax_code": "STANDARD",
+                "tax_rate": "6"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        23,
+        "commerce/sales.order_confirmed",
+        "so:1011:r1:p2",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1011,
+            "order_number": "SO-PARTS",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 2,
+            "part_count": 2,
+            "lines": [{
+                "line_number": 2,
+                "product_id": null,
+                "description": "Fitting",
+                "quantity": "1",
+                "unit_price": "100.00",
+                "tax_code": "SST",
+                "tax_rate": "6"
+            }]
+        }),
+    )
+    .await?;
+    deliver(
+        db,
+        deliveries_sub,
+        &sys,
+        24,
+        "commerce/sales.delivery_delivered",
+        "do:2020:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "delivery_id": 2020,
+            "delivery_number": "DO-FITTING",
+            "revision": 1,
+            "status": "delivered",
+            "order_id": 1011,
+            "order_number": "SO-PARTS",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 2,
+                "product_id": null,
+                "ordered_quantity": "1",
+                "quantity": "1"
+            }]
+        }),
+    )
+    .await?;
+    let fitting = ar
+        .sales_deliveries(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|d| d.delivery_id == 2020)
+        .expect("copied fitting delivery");
+    ar.invoice_sales_delivery(db, &manager, COMPANY, fitting.id, None)
+        .await?;
+    ar.update_tax_code(
+        db,
+        &manager,
+        COMPANY,
+        upper_sst.id,
+        &json!({"active": false}),
+    )
+    .await?;
+    let mut taxes = Vec::new();
+    for part in 1..=3_i64 {
+        deliver(
+            db,
+            deliveries_sub,
+            &sys,
+            19 + part,
+            "commerce/sales.delivery_delivered",
+            &format!("do:{}:r1:p1", 2010 + part),
+            json!({
+                "company_id": COMPANY,
+                "delivery_id": 2010 + part,
+                "delivery_number": format!("DO-PART-{part}"),
+                "revision": 1,
+                "status": "delivered",
+                "order_id": 1011,
+                "order_number": "SO-PARTS",
+                "order_revision": 1,
+                "customer_kind": "company",
+                "customer_id": customer_party_id,
+                "part_index": 1,
+                "part_count": 1,
+                "lines": [{
+                    "line_number": 1,
+                    "order_line_number": 1,
+                    "product_id": null,
+                    "ordered_quantity": "3",
+                    "quantity": "1"
+                }]
+            }),
+        )
+        .await?;
+        let delivery = ar
+            .sales_deliveries(db, &manager, COMPANY, 0, 100)
+            .await?
+            .into_iter()
+            .find(|d| d.delivery_id == 2010 + part)
+            .expect("copied part delivery");
+        let draft = ar
+            .invoice_sales_delivery(db, &manager, COMPANY, delivery.id, None)
+            .await?;
+        assert_eq!(draft.subtotal.shown(installed.book.minor_units), "1.25");
+        taxes.push(draft.tax_total.shown(installed.book.minor_units));
+    }
+    assert_eq!(taxes, ["0.08", "0.07", "0.08"]);
+    println!("order of 3.75 + 0.23 billed in three deliveries: tax {taxes:?}");
+
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        30,
+        "commerce/sales.order_confirmed",
+        "so:1012:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1012,
+            "order_number": "SO-STATED",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "product_id": null,
+                "description": "Panel",
+                "quantity": "3",
+                "unit_price": "10.00",
+                "subtotal": "27.00",
+                "tax_code": null,
+                "tax_rate": "0"
+            }]
+        }),
+    )
+    .await?;
+    for part in 1..=3_i64 {
+        deliver(
+            db,
+            deliveries_sub,
+            &sys,
+            30 + part,
+            "commerce/sales.delivery_delivered",
+            &format!("do:{}:r1:p1", 2030 + part),
+            json!({
+                "company_id": COMPANY,
+                "delivery_id": 2030 + part,
+                "delivery_number": format!("DO-STATED-{part}"),
+                "revision": 1,
+                "status": "delivered",
+                "order_id": 1012,
+                "order_number": "SO-STATED",
+                "order_revision": 1,
+                "customer_kind": "company",
+                "customer_id": customer_party_id,
+                "part_index": 1,
+                "part_count": 1,
+                "lines": [{
+                    "line_number": 1,
+                    "order_line_number": 1,
+                    "product_id": null,
+                    "ordered_quantity": "3",
+                    "quantity": "1"
+                }]
+            }),
+        )
+        .await?;
+        let delivery = ar
+            .sales_deliveries(db, &manager, COMPANY, 0, 100)
+            .await?
+            .into_iter()
+            .find(|d| d.delivery_id == 2030 + part)
+            .expect("copied stated-subtotal delivery");
+        let draft = ar
+            .invoice_sales_delivery(db, &manager, COMPANY, delivery.id, None)
+            .await?;
+        assert_eq!(draft.subtotal.shown(installed.book.minor_units), "10.00");
+    }
 
     println!("PASS Commerce v1 order/delivery/return events with nullable/NONE tax_code ingested, drafted, issued, and unsafe tax combinations refused");
     Ok(())

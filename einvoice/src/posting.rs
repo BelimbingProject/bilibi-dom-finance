@@ -849,7 +849,7 @@ fn posting_description(current: &Recorded, converted: bool) -> String {
     match document.exchange_rate {
         Some(rate) => format!(
             "{base} [{} {} @ {}]",
-            bilibi_finance_ledger::Money::display_decimal(document.payable_amount, None),
+            crate::currency::shown(document.payable_amount),
             document.currency_code,
             rate.normalize()
         ),

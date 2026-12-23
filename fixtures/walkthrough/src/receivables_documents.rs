@@ -1512,17 +1512,13 @@ pub async fn run(
     let fraction = fractions
         .iter()
         .find(|r| r.tax_code_id == tax.id && r.measure == "received")
-        .expect("unrounded fraction");
-    assert!(fraction
-        .taxable_amount
-        .to_string()
-        .starts_with("0.00909090909090909"));
-    assert!(fraction
-        .tax_amount
-        .to_string()
-        .starts_with("0.000909090909090909"));
+        .expect("received share");
+    // A cent of 1.00 + 0.10 is 0.0091 of value and 0.0009 of tax, in the
+    // book's decimals.
+    assert_eq!(fraction.taxable_amount, money("0.01").amount());
+    assert_eq!(fraction.tax_amount, money("0").amount());
     println!(
-        "boundaries: due-today bucket zero; tax entry pins; competing settlements/reversals serialize; received-tax fractions stay unrounded"
+        "boundaries: due-today bucket zero; tax entry pins; competing settlements/reversals serialize; received-tax shares are in the book's decimals"
     );
     let datasets = Receivables::evidence_datasets();
     assert_eq!(datasets.len(), 34);

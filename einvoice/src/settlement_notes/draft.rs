@@ -6,12 +6,11 @@ use crate::document::{Details, PartySnapshot};
 use crate::documents::{self, SourceLink, STATUS_EVENTS, VALID_STATUSES};
 use crate::draft::{Draft, DraftAddress, DraftLine, DraftParty};
 use crate::fiscal::{replaceable, standing};
-use crate::Einvoice;
+use crate::{Einvoice, EinvoiceError};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Error;
 use bilibi_finance_ledger::{
-    FiscalAdjustment, FiscalAdjustmentKind, FiscalAdjustmentTax, FiscalStanding,
-    FISCAL_ADJUSTMENT_PAGE,
+    FiscalAdjustment, FiscalAdjustmentKind, FiscalStanding, FiscalTax, FISCAL_ADJUSTMENT_PAGE,
 };
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -164,7 +163,7 @@ fn choose_tax(
 /// of its tariff code. A zero rate falls back to the untaxed choice.
 fn taxed_type(
     original: &OriginalDocument,
-    tax: &FiscalAdjustmentTax,
+    tax: &FiscalTax,
     codes: &BTreeMap<String, Codes>,
     authority: &impl Authority,
 ) -> Option<(String, Option<String>)> {
@@ -515,7 +514,7 @@ impl Einvoice {
                 adjustment.currency_code
             )));
         };
-        let rounded = crate::currency::round_money(rate, 6);
+        let rounded = crate::currency::document_rate(rate);
         if rounded <= Decimal::ZERO {
             return Ok(Err(format!(
                 "Exchange rate from {} to {tax_currency} rounds to zero",
@@ -606,10 +605,20 @@ impl Einvoice {
                 reason: "Adjustment amount must be greater than zero".into(),
             });
         }
-        if adjustment.amount.round_dp(2) != adjustment.amount {
+        let places = self
+            .draft_places(client, scope, Some(&adjustment.currency_code))
+            .await
+            .map_err(|error| match error {
+                EinvoiceError::Failed(error) => error,
+                _ => Error::Internal,
+            })?;
+        if places.check(adjustment.amount).is_err() {
             return Ok(Evaluated::Skipped {
                 original: Some(orig_pair),
-                reason: "Adjustment amount has more than 2 decimal places".into(),
+                reason: format!(
+                    "Adjustment amount has more than {} decimal places",
+                    places.get()
+                ),
             });
         }
         let exchange_rate = match self
@@ -662,8 +671,9 @@ impl Einvoice {
             codes,
             original: Some(&original_rules),
             consolidated: false,
+            places,
         };
-        let valid = match draft.validate_taxed(issued_at, &authority, &context, true) {
+        let mut valid = match draft.validate_taxed(issued_at, &authority, &context, true) {
             Ok(valid) => valid,
             Err(errors) => {
                 let message = errors
@@ -677,6 +687,9 @@ impl Einvoice {
                 });
             }
         };
+        let posted = (adjustment.functional_currency_code == authority.tax_currency())
+            .then_some(adjustment.taxes.as_slice());
+        crate::currency::share_tax(&mut valid, posted).ok_or(Error::Internal)?;
         let counterparty = valid.buyer.as_ref().ok_or(Error::Internal)?;
         let supplier = PartySnapshot::of_profile(profile);
         let buyer = PartySnapshot::of_party(counterparty, false);

@@ -59,6 +59,10 @@ pub struct FiscalSource {
     pub issue_date: String,
     pub currency_code: String,
     pub total: Decimal,
+    /// The company's book currency, and what one unit of `currency_code` was
+    /// worth in it when the record posted.
+    pub functional_currency_code: String,
+    pub exchange_rate: Option<Decimal>,
     /// The entry the record posted.
     pub ledger_entry_id: i64,
     /// For a credit note, the record of the invoice it corrects.
@@ -95,6 +99,10 @@ pub struct FiscalLine {
     pub unit_price: Decimal,
     /// A percentage; `None` for a line with no tax.
     pub tax_rate: Option<Decimal>,
+    /// The line's amount and tax as posted. A line that completes a part of
+    /// another document may differ by a cent from quantity times price.
+    pub amount: Decimal,
+    pub tax_amount: Decimal,
 }
 
 /// A posted record offered as a choice: enough to name it.
@@ -132,15 +140,38 @@ impl FiscalAdjustmentKind {
     }
 }
 
-/// The tax one rate and tariff code of the original invoice gives up (or, on a
-/// debit note, takes back) in a settlement adjustment, in its currency. What
-/// the adjustment's `amount` holds beyond these is untaxed.
+/// The tax of one rate and tariff code as a record posted it, in its currency
+/// and, as `functional_tax_amount`, in the book's. On a settlement adjustment
+/// it is what the original invoice gives up (or, on a debit note, takes back),
+/// and what the adjustment's `amount` holds beyond these is untaxed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FiscalAdjustmentTax {
+pub struct FiscalTax {
     pub tax_rate: Decimal,
     pub tariff_code: String,
     pub taxable_amount: Decimal,
     pub tax_amount: Decimal,
+    pub functional_tax_amount: Decimal,
+}
+
+/// The tax a posted record put in the ledger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FiscalCharged {
+    /// Its tax lines, at least one.
+    Lines(Vec<FiscalTax>),
+    /// It records none, as a payment or a document without tax codes does.
+    Unrecorded,
+    /// The person may not view the record.
+    Hidden,
+}
+
+impl From<Vec<FiscalTax>> for FiscalCharged {
+    fn from(lines: Vec<FiscalTax>) -> Self {
+        if lines.is_empty() {
+            Self::Unrecorded
+        } else {
+            Self::Lines(lines)
+        }
+    }
 }
 
 /// One posted settlement adjustment (such as an early-payment cash discount or
@@ -167,7 +198,7 @@ pub struct FiscalAdjustment {
     pub adjustment_date: String,
     pub currency_code: String,
     pub amount: Decimal,
-    pub taxes: Vec<FiscalAdjustmentTax>,
+    pub taxes: Vec<FiscalTax>,
     pub exchange_rate: Decimal,
     pub functional_amount: Decimal,
     pub functional_currency_code: String,
@@ -243,6 +274,15 @@ pub trait FiscalSources: Send + Sync {
         company_id: i64,
         record: &'a str,
     ) -> FiscalFuture<'a, Option<FiscalSource>>;
+
+    /// The tax a posted record put in the ledger.
+    fn charged<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        company_id: i64,
+        record: &'a str,
+    ) -> FiscalFuture<'a, FiscalCharged>;
 
     /// References for the requested posted records the reader may view.
     fn references<'a>(
@@ -575,6 +615,21 @@ pub(crate) async fn source(
         }
     }
     Ok(None)
+}
+
+pub(crate) async fn charged(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+    module: &str,
+    record: &str,
+) -> Result<FiscalCharged, bilibi_database::Error> {
+    for (owner, reader) in SOURCES.get().into_iter().flatten() {
+        if *owner == module {
+            return reader.charged(client, scope, company_id, record).await;
+        }
+    }
+    Ok(FiscalCharged::Unrecorded)
 }
 
 pub(crate) async fn references(

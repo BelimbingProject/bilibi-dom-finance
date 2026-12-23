@@ -115,6 +115,12 @@ pub struct Document {
     pub sales_delivery: Option<crate::SalesDelivery>,
     #[serde(default)]
     pub sales_return: Option<crate::SalesReturn>,
+    /// What this document takes part of, and what the others took: a draft
+    /// credit note's invoice, a draft delivery invoice's sales order, or an
+    /// issued invoice as its next credit note finds it. Only `document.get`
+    /// reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<crate::Whole>,
     #[serde(default)]
     pub settlements: Vec<serde_json::Value>,
     #[serde(default)]

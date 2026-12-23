@@ -18,6 +18,7 @@ mod direct_expense;
 mod direct_expense_operations;
 pub use direct_expense::{DirectExpense, NewDirectExpense};
 mod document_page;
+mod document_tax;
 mod documents;
 mod fiscal;
 mod fx_posting;

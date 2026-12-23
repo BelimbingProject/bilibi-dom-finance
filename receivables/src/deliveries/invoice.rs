@@ -543,7 +543,14 @@ impl Receivables {
             draft_attrs["customer_id"] = json!(c.id);
         }
         let draft = self
-            .save_draft_on(tx, scope, company, None, &draft_attrs)
+            .save_part_on(
+                tx,
+                scope,
+                company,
+                None,
+                &draft_attrs,
+                old["order_id"].as_i64(),
+            )
             .await?;
         let tenant = scope.tenant();
         let document_id = draft.id;

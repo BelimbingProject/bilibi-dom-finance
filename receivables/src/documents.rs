@@ -1,6 +1,7 @@
 //! Bilimbi Receivables.Documents, NR1: unnumbered drafts with whole-line
-//! replacement, per-line half-up tax, and a kept discard (never deletion).
+//! replacement, tax rounded per line, and a kept discard (never deletion).
 mod calculation;
+pub(crate) mod parts;
 
 use self::calculation::{apply_functional_taxes, calculate, stored_money};
 use crate::{
@@ -222,6 +223,21 @@ impl Receivables {
         company: i64,
         id: Option<i64>,
         attrs: &Value,
+    ) -> Result<Prepared> {
+        self.prepare_part(client, scope, company, id, attrs, None)
+            .await
+    }
+
+    /// Prepares a draft; `order` names the sales order whose delivery a new
+    /// invoice bills, so that it takes its share of that order.
+    async fn prepare_part(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company: i64,
+        id: Option<i64>,
+        attrs: &Value,
+        order: Option<i64>,
     ) -> Result<Prepared> {
         self.join(client, scope, company, MANAGE_DOCUMENTS).await?;
         let tenant = scope.tenant();
@@ -583,14 +599,31 @@ impl Receivables {
         } else {
             None
         };
+        let credited = credited_doc.as_ref().and_then(|d| d["id"].as_i64());
+        let order = order.or_else(|| Some(before.as_ref()?.sales_delivery.as_ref()?.order_id));
+        let whole = match (credited, order) {
+            (Some(invoice), _) => {
+                Some(parts::of_invoice(client, tenant, company, invoice, id).await?)
+            }
+            (None, Some(order)) => {
+                Some(parts::of_order(client, tenant, company, order, id, txn_units.places()).await?)
+            }
+            (None, None) => None,
+        };
         let mut tax_updates = Vec::new();
         let mut computed_func_tax = Money::ZERO;
         // None preserves the stored lines AND their frozen tax/account snapshots.
         let replacement = if !attrs["lines"].is_null() || id.is_none() {
             let tax_codes = store::list(client, TAX, tenant, company).await?;
             let lines_in = map_tax(&attrs["lines"], &tax_codes)?;
-            let (lines, mut taxes, subtotal, tax_total, total) =
-                calculate(&lines_in, &setup, &chart, &tax_codes, txn_units)?;
+            let (lines, mut taxes, subtotal, tax_total, total) = calculate(
+                &lines_in,
+                &setup,
+                &chart,
+                &tax_codes,
+                txn_units,
+                whole.as_ref(),
+            )?;
             computed_func_tax = apply_functional_taxes(
                 &mut taxes,
                 &resolved_currency.code,
@@ -627,6 +660,7 @@ impl Receivables {
                 &chart,
                 &tax_codes,
                 txn_units,
+                whole.as_ref(),
             )?;
             computed_func_tax = apply_functional_taxes(
                 &mut taxes,
@@ -729,6 +763,19 @@ impl Receivables {
         id: Option<i64>,
         attrs: &Value,
     ) -> Result<Document> {
+        self.save_part_on(tx, scope, company, id, attrs, None).await
+    }
+
+    /// Saves a draft; `order` as for [`Self::prepare_part`].
+    pub(super) async fn save_part_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: Option<i64>,
+        attrs: &Value,
+        order: Option<i64>,
+    ) -> Result<Document> {
         let mut attrs = attrs.clone();
         if id.is_none() && attrs.get("customer_id").and_then(Value::as_i64).is_none() {
             if let (Some(kind), Some(record_id)) = (
@@ -769,7 +816,7 @@ impl Receivables {
             tax_updates,
             ..
         } = self
-            .prepare_draft(tx.sql(), scope, company, id, &attrs)
+            .prepare_part(tx.sql(), scope, company, id, &attrs, order)
             .await?;
         let currency_code = data["currency_code"].as_str().unwrap_or("").to_owned();
         let book_currency = data["functional_currency_code"]

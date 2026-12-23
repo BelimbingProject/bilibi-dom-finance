@@ -4,6 +4,7 @@ use crate::authority::{
     Authority, FormatKind, Original, Supplier, SupplierField, ValidationContext,
 };
 use crate::code_lists::Codes;
+use crate::myinvois::TAX_PLACES;
 use crate::readiness::{MissingField, PrefillReadiness};
 use crate::{
     configuration, documents, Draft, DraftLine, DraftParty, Einvoice, EinvoiceError, FieldError,
@@ -201,6 +202,7 @@ pub(crate) fn validate_buyer_only(
         codes,
         original: None,
         consolidated: false,
+        places: bilibi_currency::Places::new(TAX_PLACES),
     };
     let errors = match draft.validate(now, authority, &context) {
         Ok(_) => Vec::new(),
@@ -273,6 +275,9 @@ impl Einvoice {
             codes: &snap.codes,
             original: original_rules.as_ref(),
             consolidated: false,
+            places: self
+                .draft_places(client, scope, parsed.currency_code.as_deref())
+                .await?,
         };
         let validation_errors: Vec<FieldError> = match parsed.validate(now, &authority, &context) {
             Ok(_) => Vec::new(),

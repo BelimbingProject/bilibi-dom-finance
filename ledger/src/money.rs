@@ -4,6 +4,8 @@
 //! has at most sixteen digits before the point, and one finer than the book's
 //! minor units is refused, never rounded, because PostgreSQL would otherwise
 //! round it silently.
+use bilibi_currency::Places;
+use bilibi_locale::round_money;
 use rust_decimal::Decimal;
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use std::{
@@ -32,6 +34,11 @@ impl MinorUnits {
     }
     pub fn get(self) -> u8 {
         self.0
+    }
+    /// The Platform's one rounding (ADR 48) at these units: lines, taxes,
+    /// splits, parts of a whole and conversions are worked out through it.
+    pub const fn places(self) -> Places {
+        Places::new(self.0 as u32)
     }
 }
 impl fmt::Display for MinorUnits {
@@ -97,11 +104,7 @@ impl Money {
         let product = transaction_amount
             .checked_mul(exchange_rate)
             .ok_or(MoneyError::TooLarge)?;
-        let rounded = product.round_dp_with_strategy(
-            u32::from(units.get()),
-            rust_decimal::RoundingStrategy::MidpointAwayFromZero,
-        );
-        Self::new(rounded, units)
+        Self::new(round_money(product, u32::from(units.get())), units)
     }
     /// An amount as a person types or pastes it: decimal notation (`"12.50"`,
     /// `"-3"`), with or without thousands commas (`"1,250.00"`, the way

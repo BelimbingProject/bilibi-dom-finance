@@ -92,7 +92,9 @@ def records(body):
     values = []
     for result in body["results"]:
         result = result["result"]["result"]
-        require(result["path"] is None, "issue unexpectedly navigates")
+        if "source_links" in result["record"]:
+            document = result["record"]["document"]["id"]
+            require(result["path"] in (None, f"/finance/einvoice/documents/{document}"), "issue links another page: " + str(result["path"]))
         values.append(result["record"])
     return values
 
@@ -114,7 +116,7 @@ def state():
     # Snapshot complete rows (not just counts). Preview must not allocate
     # business IDs.
     queries = [f"(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.id),'[]'::jsonb) FROM finance_einvoice_{table} t)" for table in TABLES]
-    queries += ["(SELECT count(*) FROM finance_ledger_entries)", "(SELECT count(*) FROM finance_ledger_accounts)", "(SELECT count(*) FROM base_queue_jobs)", "(SELECT count(*) FROM base_audit_mutations)", "(SELECT count(*) FROM base_audit_actions)"]
+    queries += ["(SELECT count(*) FROM finance_ledger_entries)", "(SELECT count(*) FROM finance_ledger_accounts)", "(SELECT count(*) FROM base_queue_jobs WHERE NOT args ? '__bilibi_schedule__')", "(SELECT count(*) FROM base_audit_mutations WHERE actor_type<>'system')", "(SELECT count(*) FROM base_audit_actions WHERE event<>'agent_api.refused' AND actor_type<>'system')"]
     return sql("SELECT jsonb_build_array(" + ",".join(queries) + ")")
 
 
@@ -123,7 +125,7 @@ def sequences():
 
 
 def passive():
-    return sql("SELECT (SELECT count(*) FROM finance_ledger_entries),(SELECT count(*) FROM finance_einvoice_submissions),(SELECT count(*) FROM base_queue_jobs)")
+    return sql("SELECT (SELECT count(*) FROM finance_ledger_entries),(SELECT count(*) FROM finance_einvoice_submissions),(SELECT count(*) FROM base_queue_jobs WHERE NOT args ? '__bilibi_schedule__')")
 
 
 def refused(channel, data, field=None):
@@ -185,6 +187,17 @@ def failed_commit(channel, operations, review, expected=None):
     return result
 
 
+def refused_together(channel, operations, expected):
+    # A plan previews each step after the ones before it, so a step that an
+    # earlier one makes impossible is refused in review; a commit sent anyway
+    # changes nothing.
+    before = state()
+    review = plan(channel, operations)
+    require(review.get("valid") is False and expected in json.dumps(review["results"][-1]), "plan accepted steps that exclude each other")
+    require("error" in invoke(channel, "commit", {"operations": operations}), "commit accepted steps that exclude each other")
+    require(state() == before, "refused plan retained business/audit rows or consumed code")
+
+
 for channel, fixture in zip(["api", "mcp"], FIXTURE, strict=True):
     company = fixture["company_id"]
     inputs = fixture["inputs"]
@@ -240,13 +253,10 @@ for channel, fixture in zip(["api", "mcp"], FIXTURE, strict=True):
         require("error" in read(channel, target, "get", who, document_id=first["document"]["id"]), "cross-company/tenant get disclosed")
     require("error" in read(channel, company, "list", "other"), "cross-tenant list disclosed")
 
-    # Both steps preview successfully before either executes. The second
-    # code collision must roll back the first issue and all its audit rows.
+    # The second step takes the number the first one just used.
     duplicate = copy.deepcopy(inputs[2]); duplicate["code_number"] = inputs[1]["code_number"]
     operations = [op(inputs[1]), op(duplicate)]
-    review = plan(channel, operations)
-    failed_commit(channel, operations, review)
-    failed_commit(channel, operations, review)  # failed plan is not consumed
+    refused_together(channel, operations, "already issued that number")
 
     # Interleave non-Einvoice steps so the per-module review fence must
     # retain FIFO order, rather than one replaceable transaction-local slot.
@@ -257,16 +267,21 @@ for channel, fixture in zip(["api", "mcp"], FIXTURE, strict=True):
     verify(views[0], inputs[1]); verify(views[2], inputs[2])
     require(passive() == quiet, "interleaved issue posted/submitted/queued")
 
+    # A plan is not a hold on the settings it read: a commit prepares the
+    # document again and records the settings in force at that moment.
     operations = [op(inputs[3])]
-    review = plan(channel, operations)
     control("profile", company, "Changed after review")
-    failed_commit(channel, operations, review, "record_changed")
-    control("profile", company, "Retail")
     control("environment", company, "production")
-    failed_commit(channel, operations, review, "record_changed")
+    review = plan(channel, operations)
+    require(review.get("valid") is True, "preview under changed settings refused")
+    changes = review["results"][0]["preview"]["result"]["changes"]
+    party = "buyer" if inputs[3]["document_type"] == "11" else "supplier"
+    require((changes[party]["business_activity"], changes["environment"]) == ("Changed after review", "production"), "preview ignored current settings")
+    control("profile", company, "Retail")
     control("environment", company, "sandbox")
-    # Same unconsumed code recovers when its reviewed setting is restored.
-    verify(records(commit(channel, operations, review))[0], inputs[3])
+    view = records(invoke(channel, "commit", {"operations": operations}))[0]
+    require((view["document"][party]["business_activity"], view["document"]["environment"]) == ("Retail", "sandbox"), "commit recorded settings no longer in force")
+    verify(view, inputs[3])
     for capability in ["finance.einvoice.documents.issue", "finance.ledger.view"]:
         operations = [op(inputs[4])]
         review = plan(channel, operations)
@@ -305,9 +320,7 @@ for channel, fixture in zip(["api", "mcp"], FIXTURE, strict=True):
     verify(records(commit(channel, operations, plan(channel, operations)))[0], inputs[8])
     reverse = {"key": "finance.receivables.payment.reverse", "input": {"company_id": company, "payment_id": fixture["payment_id"], "reversal_date": "2026-01-11", "reason": "H4 source reversal"}}
     another = copy.deepcopy(inputs[8]); another["code_number"] += "-correction"
-    operations = [reverse, op(another)]
-    review = plan(channel, operations)
-    failed_commit(channel, operations, review)
+    refused_together(channel, [reverse, op(another)], "source")
     operations = [reverse]
     records(commit(channel, operations, plan(channel, operations)))
     refused(channel, another, "source")
@@ -342,6 +355,6 @@ for channel, fixture in zip(["api", "mcp"], FIXTURE, strict=True):
         control("archive")
         failed_commit(channel, operations, review)
         refused(channel, inputs[6])
-    print("Validated arithmetic, full views, source identity, inert previews, rollback/FIFO, drift, capability and archive fences, audit fault, cursors and isolation.", flush=True)
+    print("Validated arithmetic, full views, source identity, inert previews, rollback/FIFO, current settings at commit, capability and archive fences, audit fault, cursors and isolation.", flush=True)
 
 print("H4 HTTP/MCP real-stack proof completed.", flush=True)

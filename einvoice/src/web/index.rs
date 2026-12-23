@@ -345,16 +345,18 @@ impl Index {
                         Cell::text(
                             crate::currency::foreign_rate(&d.currency_code, d.exchange_rate)
                                 .and_then(|rate| {
-                                    crate::currency::convert(d.payable_amount, rate, 2)
+                                    crate::currency::convert(
+                                        d.payable_amount,
+                                        rate,
+                                        crate::myinvois::TAX_PLACES,
+                                    )
                                 })
                                 .map_or_else(
                                     || "—".into(),
                                     |amount| {
                                         format!(
                                             "{} {}",
-                                            bilibi_finance_ledger::Money::display_decimal(
-                                                amount, None
-                                            ),
+                                            crate::currency::shown(amount),
                                             crate::Einvoice::authority().tax_currency()
                                         )
                                     },

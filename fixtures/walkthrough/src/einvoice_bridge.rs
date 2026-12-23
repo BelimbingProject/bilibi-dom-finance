@@ -1121,10 +1121,12 @@ pub(crate) async fn run(
                 .map(|view| view.document.code_number),
         );
     }
-    let linked_sale = Draft {
+    let mut linked_sale = Draft {
         source: source(&ar.module, &ar.record, receivable.id),
-        ..untaxed("NE4-AR-1", "01", total)
+        ..untaxed("NE4-AR-1", "01", d("1.00"))
     };
+    linked_sale.lines[0].tax_type = text("01");
+    linked_sale.lines[0].tax_rate = Some(d("10"));
     let view = shown(
         "manager issues NE4-AR-1 for Receivables' document",
         einvoice

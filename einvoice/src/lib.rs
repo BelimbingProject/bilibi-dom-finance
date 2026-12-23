@@ -125,6 +125,7 @@ inventory::submit! {
             ("finance-einvoice-001-documents", include_str!("../migrations/001-documents.sql")),
             ("finance-einvoice-002-consolidation", include_str!("../migrations/002-consolidation.sql")),
             ("finance-einvoice-003-source-links", include_str!("../migrations/003-source-links.sql")),
+            ("finance-einvoice-004-currency-decimals", include_str!("../migrations/004-currency-decimals.sql")),
         ],
         services: &[
             Service { id: SERVICE, factory: |services| {

@@ -541,11 +541,13 @@ pub async fn run(
     let note = p.post_document(db, &manager, COMPANY, note.id).await?;
     assert_eq!(note.payable_account_id, Some(payable));
     assert_eq!(note.document_number, Some(1));
+    // The note takes the bill's own tax back, at 6%, not the code's rate now.
+    assert_eq!(note.tax_lines[0].rate, Decimal::from(6));
     assert_eq!(
         p.get_document(db, &manager, COMPANY, bill.id)
             .await?
             .outstanding,
-        Some(money("95.20"))
+        Some(money("95.40"))
     );
     let mut excessive = draft(vendor, "EXCESS", expense, code.id, units);
     refused(

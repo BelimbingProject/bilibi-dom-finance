@@ -1,8 +1,9 @@
 //! Mirrors Bilimbi Receivables.{Balances,Aging,TaxReport,TieOut}.
 use crate::{authorize, store, ReceivableError, Receivables, Result, MODULE, VIEW};
+use bilibi_currency::{Places, Share};
 use bilibi_database::Db;
 use bilibi_database::Error;
-use bilibi_finance_ledger::{MinorUnits, TotalsQuery};
+use bilibi_finance_ledger::{LedgerError, MinorUnits, TotalsQuery};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -10,19 +11,28 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio_postgres::GenericClient;
 
-type TaxShare = (
-    String,
-    i64,
-    Decimal,
-    Decimal,
-    i64,
-    String,
-    Decimal,
-    i64,
-    Decimal,
-    Decimal,
-    String,
-);
+/// One document's receipts as parts of its `total`: what came in `before` the
+/// window and in it (`None` when nothing did).
+struct Received {
+    before: Decimal,
+    window: Option<Decimal>,
+    total: Decimal,
+}
+impl Received {
+    /// The window's part of a tax or taxable amount, rounded so that the
+    /// windows of a fully received document add up to it.
+    fn part(&self, whole: Decimal, places: Places) -> Option<Decimal> {
+        let due = |done| {
+            let share = Share {
+                done,
+                of: self.total,
+            };
+            places.rest(whole, Decimal::ZERO, share)
+        };
+        due(self.before + self.window?)?.checked_sub(due(self.before)?)
+    }
+}
+/// Measure, tax code, its name and rate, its account and the tariff code.
 type TaxGroupKey = (String, i64, String, Decimal, i64, String);
 type TaxGroups = BTreeMap<TaxGroupKey, (ReceivedTaxTotal, BTreeSet<i64>)>;
 
@@ -542,6 +552,9 @@ impl Receivables {
     }
 
     /// Authorized payment-basis received tax totals on the caller's snapshot or write transaction.
+    /// Each document's part is in the book's decimals: what is due so far less
+    /// what the receipts before `from` came to, so an invoice received over
+    /// several windows declares exactly its own tax.
     pub async fn received_tax_totals_on(
         &self,
         client: &dyn bilibi_agent_api::OperationClient,
@@ -554,6 +567,7 @@ impl Receivables {
             scope: &Scope,
             company: i64,
             options: &ReceivedTaxOptions,
+            places: Places,
         ) -> Result<Vec<ReceivedTaxTotal>> {
             authorize(client, scope, company, VIEW).await?;
             window(
@@ -565,24 +579,24 @@ impl Receivables {
                 return Err(ReceivableError::InvalidOption);
             }
             let pin = options.through_entry_number.unwrap_or(i64::MAX);
-            // Fetch individual shares: division and multiplication stay Decimal, not
-            // rounded PostgreSQL numeric or Money. UNION ALL preserves zero-net groups.
+            // Each document's receipts before and in the window, for those that
+            // moved or fell due in it. UNION ALL preserves zero-net groups.
             let sql="WITH docs AS (SELECT d.*,((issue_date+make_interval(months=>$6::integer))::date+1) due FROM finance_receivables_documents d WHERE tenant_id=$1 AND company_id=$2),
  shares AS (
- SELECT 'received'::text measure,d.id,a.cash_received amount,d.total FROM docs d JOIN finance_receivables_allocations a ON a.document_id=d.id AND a.tenant_id=$1 AND a.company_id=$2 JOIN finance_receivables_payments p ON p.id=a.payment_id AND p.tenant_id=$1 AND p.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND p.ledger_entry_number<=$5 AND p.payment_date<d.due AND p.payment_date BETWEEN $3::text::date AND $4::text::date
+ SELECT 'received'::text measure,d.id,a.cash_received amount,d.total,p.payment_date AS day,d.due AS due FROM docs d JOIN finance_receivables_allocations a ON a.document_id=d.id AND a.tenant_id=$1 AND a.company_id=$2 JOIN finance_receivables_payments p ON p.id=a.payment_id AND p.tenant_id=$1 AND p.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND p.ledger_entry_number<=$5 AND p.payment_date<d.due AND p.payment_date<=$4::text::date
  UNION ALL
- SELECT 'received',d.id,-a.cash_received,d.total FROM docs d JOIN finance_receivables_allocations a ON a.document_id=d.id AND a.tenant_id=$1 AND a.company_id=$2 JOIN finance_receivables_payments p ON p.id=a.payment_id AND p.tenant_id=$1 AND p.company_id=$2 JOIN finance_receivables_payment_reversals r ON r.payment_id=p.id AND r.tenant_id=$1 AND r.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND p.ledger_entry_number<=$5 AND r.ledger_entry_number<=$5 AND p.payment_date<d.due AND r.reversal_date<d.due AND r.reversal_date BETWEEN $3::text::date AND $4::text::date
+ SELECT 'received',d.id,-a.cash_received,d.total,r.reversal_date AS day,d.due AS due FROM docs d JOIN finance_receivables_allocations a ON a.document_id=d.id AND a.tenant_id=$1 AND a.company_id=$2 JOIN finance_receivables_payments p ON p.id=a.payment_id AND p.tenant_id=$1 AND p.company_id=$2 JOIN finance_receivables_payment_reversals r ON r.payment_id=p.id AND r.tenant_id=$1 AND r.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND p.ledger_entry_number<=$5 AND r.ledger_entry_number<=$5 AND p.payment_date<d.due AND r.reversal_date<d.due AND r.reversal_date<=$4::text::date
  UNION ALL
- SELECT 'received'::text measure,d.id,l.amount amount,d.total FROM docs d JOIN finance_receivables_prepayment_allocation_lines l ON l.document_id=d.id AND l.tenant_id=$1 AND l.company_id=$2 JOIN finance_receivables_prepayment_allocations a ON a.id=l.allocation_id AND a.tenant_id=$1 AND a.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND a.ledger_entry_number<=$5 AND a.allocation_date<d.due AND a.allocation_date BETWEEN $3::text::date AND $4::text::date
+ SELECT 'received'::text measure,d.id,l.amount amount,d.total,a.allocation_date AS day,d.due AS due FROM docs d JOIN finance_receivables_prepayment_allocation_lines l ON l.document_id=d.id AND l.tenant_id=$1 AND l.company_id=$2 JOIN finance_receivables_prepayment_allocations a ON a.id=l.allocation_id AND a.tenant_id=$1 AND a.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND a.ledger_entry_number<=$5 AND a.allocation_date<d.due AND a.allocation_date<=$4::text::date
  UNION ALL
- SELECT 'received',d.id,-l.amount,d.total FROM docs d JOIN finance_receivables_prepayment_allocation_lines l ON l.document_id=d.id AND l.tenant_id=$1 AND l.company_id=$2 JOIN finance_receivables_prepayment_allocations a ON a.id=l.allocation_id AND a.tenant_id=$1 AND a.company_id=$2 JOIN finance_receivables_prepayment_allocation_reversals r ON r.allocation_id=a.id AND r.tenant_id=$1 AND r.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND a.ledger_entry_number<=$5 AND r.ledger_entry_number<=$5 AND a.allocation_date<d.due AND r.reversal_date<d.due AND r.reversal_date BETWEEN $3::text::date AND $4::text::date
+ SELECT 'received',d.id,-l.amount,d.total,r.reversal_date AS day,d.due AS due FROM docs d JOIN finance_receivables_prepayment_allocation_lines l ON l.document_id=d.id AND l.tenant_id=$1 AND l.company_id=$2 JOIN finance_receivables_prepayment_allocations a ON a.id=l.allocation_id AND a.tenant_id=$1 AND a.company_id=$2 JOIN finance_receivables_prepayment_allocation_reversals r ON r.allocation_id=a.id AND r.tenant_id=$1 AND r.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND a.ledger_entry_number<=$5 AND r.ledger_entry_number<=$5 AND a.allocation_date<d.due AND r.reversal_date<d.due AND r.reversal_date<=$4::text::date
  UNION ALL
- SELECT 'received'::text measure,d.id,cs.amount amount,d.total FROM docs d JOIN finance_receivables_contra_settlements cs ON cs.document_id=d.id AND cs.tenant_id=$1 AND cs.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND cs.ledger_entry_number<=$5 AND cs.contra_date<d.due AND cs.contra_date BETWEEN $3::text::date AND $4::text::date
+ SELECT 'received'::text measure,d.id,cs.amount amount,d.total,cs.contra_date AS day,d.due AS due FROM docs d JOIN finance_receivables_contra_settlements cs ON cs.document_id=d.id AND cs.tenant_id=$1 AND cs.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND cs.ledger_entry_number<=$5 AND cs.contra_date<d.due AND cs.contra_date<=$4::text::date
  UNION ALL
- SELECT 'received',d.id,-cs.amount,d.total FROM docs d JOIN finance_receivables_contra_settlements cs ON cs.document_id=d.id AND cs.tenant_id=$1 AND cs.company_id=$2 JOIN finance_receivables_contra_reversals cr ON cr.contra_settlement_id=cs.id AND cr.tenant_id=$1 AND cr.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND cs.ledger_entry_number<=$5 AND cr.ledger_entry_number<=$5 AND cs.contra_date<d.due AND cr.reversal_date<d.due AND cr.reversal_date BETWEEN $3::text::date AND $4::text::date
+ SELECT 'received',d.id,-cs.amount,d.total,cr.reversal_date AS day,d.due AS due FROM docs d JOIN finance_receivables_contra_settlements cs ON cs.document_id=d.id AND cs.tenant_id=$1 AND cs.company_id=$2 JOIN finance_receivables_contra_reversals cr ON cr.contra_settlement_id=cs.id AND cr.tenant_id=$1 AND cr.company_id=$2 WHERE d.kind='invoice' AND d.status='issued' AND d.ledger_entry_number<=$5 AND cs.ledger_entry_number<=$5 AND cr.ledger_entry_number<=$5 AND cs.contra_date<d.due AND cr.reversal_date<d.due AND cr.reversal_date<=$4::text::date
  UNION ALL
- SELECT 'credited_after_due',c.id,c.total,c.total FROM docs c JOIN docs d ON d.id=c.credited_document_id WHERE c.kind='credit_note' AND c.status='issued' AND c.ledger_entry_number<=$5 AND c.issue_date>=d.due AND c.issue_date BETWEEN $3::text::date AND $4::text::date)
- SELECT s.measure,s.id,s.amount,s.total,l.tax_code_id,l.tax_code,l.tax_rate,l.account_id,l.functional_taxable_amount,l.functional_tax_amount,l.tariff_code FROM shares s JOIN (SELECT document_id,tax_code_id,tax_code,tax_rate,account_id,tariff_code,sum(functional_taxable_amount) functional_taxable_amount,sum(functional_tax_amount) functional_tax_amount FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 GROUP BY document_id,tax_code_id,tax_code,tax_rate,account_id,tariff_code) l ON l.document_id=s.id";
+ SELECT 'credited_after_due',c.id,c.total,c.total,c.issue_date AS day,NULL::date AS due FROM docs c JOIN docs d ON d.id=c.credited_document_id WHERE c.kind='credit_note' AND c.status='issued' AND c.ledger_entry_number<=$5 AND c.issue_date>=d.due AND c.issue_date<=$4::text::date)
+ SELECT measure,id,total,COALESCE(sum(amount) FILTER (WHERE day<$3::text::date),0),sum(amount) FILTER (WHERE day>=$3::text::date) FROM shares GROUP BY measure,id,total HAVING bool_or(day>=$3::text::date OR due BETWEEN $3::text::date AND $4::text::date)";
             let rows = client
                 .query(
                     sql,
@@ -597,22 +611,15 @@ impl Receivables {
                 )
                 .await
                 .map_err(Error::from)?;
-            let mut shares: Vec<TaxShare> = rows
+            let mut received: BTreeMap<(String, i64), Received> = rows
                 .iter()
                 .map(|r| {
-                    (
-                        r.get(0),
-                        r.get(1),
-                        r.get(2),
-                        r.get(3),
-                        r.get(4),
-                        r.get(5),
-                        r.get(6),
-                        r.get(7),
-                        r.get(8),
-                        r.get(9),
-                        r.get(10),
-                    )
+                    let parts = Received {
+                        total: r.get(2),
+                        before: r.get(3),
+                        window: r.get(4),
+                    };
+                    ((r.get(0), r.get(1)), parts)
                 })
                 .collect();
             let due=client.query("SELECT id,((issue_date+make_interval(months=>$6::integer))::date)::text FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2 AND kind='invoice' AND status='issued' AND ledger_entry_number<=$5 AND ((issue_date+make_interval(months=>$6::integer))::date+1) BETWEEN $3::text::date AND $4::text::date",&[&scope.tenant(),&company,&options.from.to_string(),&options.to.to_string(),&pin,&options.unpaid_months]).await.map_err(Error::from)?;
@@ -630,55 +637,65 @@ impl Receivables {
                     if !ids.contains(&id) || amount <= Decimal::ZERO {
                         continue;
                     }
-                    for l in client.query("SELECT tax_code_id,tax_code,tax_rate,account_id,sum(functional_taxable_amount),sum(functional_tax_amount),tariff_code FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=$3 GROUP BY tax_code_id,tax_code,tax_rate,account_id,tariff_code",&[&scope.tenant(),&company,&id]).await.map_err(Error::from)? {
-                        shares.push(("unpaid".into(),id,amount,d.get("total"),l.get(0),l.get(1),l.get(2),l.get(3),l.get(4),l.get(5),l.get(6)));
-                    }
+                    let before = received
+                        .get(&("received".to_owned(), id))
+                        .map_or(Decimal::ZERO, |r| r.before + r.window.unwrap_or_default());
+                    let unpaid = Received {
+                        total: d.get("total"),
+                        before,
+                        window: Some(amount),
+                    };
+                    received.insert(("unpaid".into(), id), unpaid);
                 }
             }
+            received.retain(|_, parts| parts.window.is_some());
+            let ids: Vec<i64> = received.keys().map(|(_, id)| *id).collect();
+            let taxes = client
+                .query(
+                    "SELECT document_id,tax_code_id,tax_code,tax_rate,account_id,tariff_code,sum(functional_taxable_amount),sum(functional_tax_amount) FROM finance_receivables_document_tax_lines WHERE tenant_id=$1 AND company_id=$2 AND document_id=ANY($3) GROUP BY document_id,tax_code_id,tax_code,tax_rate,account_id,tariff_code",
+                    &[&scope.tenant(), &company, &ids],
+                )
+                .await
+                .map_err(Error::from)?;
+            let mut by_document: BTreeMap<i64, Vec<&tokio_postgres::Row>> = BTreeMap::new();
+            for tax in &taxes {
+                by_document.entry(tax.get(0)).or_default().push(tax);
+            }
             let mut groups = TaxGroups::new();
-            for (
-                measure,
-                id,
-                amount,
-                total,
-                tax_code_id,
-                tax_code,
-                tax_rate,
-                account_id,
-                taxable,
-                tax,
-                tariff_code,
-            ) in shares
-            {
-                let (row, ids) = groups
-                    .entry((
-                        measure.clone(),
-                        tax_code_id,
-                        tax_code.clone(),
-                        tax_rate,
-                        account_id,
-                        tariff_code.clone(),
-                    ))
-                    .or_insert_with(|| {
-                        (
-                            ReceivedTaxTotal {
-                                measure,
-                                tax_code_id,
-                                tax_code,
-                                tax_rate,
-                                account_id,
-                                tariff_code,
-                                document_count: 0,
-                                taxable_amount: Decimal::ZERO,
-                                tax_amount: Decimal::ZERO,
-                            },
-                            BTreeSet::new(),
-                        )
-                    });
-                let factor = amount / total;
-                row.taxable_amount += taxable * factor;
-                row.tax_amount += tax * factor;
-                ids.insert(id);
+            for ((measure, id), parts) in &received {
+                for tax in by_document.get(id).into_iter().flatten() {
+                    let (tax_code_id, tax_code, tax_rate): (i64, String, Decimal) =
+                        (tax.get(1), tax.get(2), tax.get(3));
+                    let (account_id, tariff_code): (i64, String) = (tax.get(4), tax.get(5));
+                    let (row, ids) = groups
+                        .entry((
+                            measure.clone(),
+                            tax_code_id,
+                            tax_code.clone(),
+                            tax_rate,
+                            account_id,
+                            tariff_code.clone(),
+                        ))
+                        .or_insert_with(|| {
+                            (
+                                ReceivedTaxTotal {
+                                    measure: measure.clone(),
+                                    tax_code_id,
+                                    tax_code,
+                                    tax_rate,
+                                    account_id,
+                                    tariff_code,
+                                    document_count: 0,
+                                    taxable_amount: Decimal::ZERO,
+                                    tax_amount: Decimal::ZERO,
+                                },
+                                BTreeSet::new(),
+                            )
+                        });
+                    row.taxable_amount += parts.part(tax.get(6), places).ok_or(Error::Internal)?;
+                    row.tax_amount += parts.part(tax.get(7), places).ok_or(Error::Internal)?;
+                    ids.insert(*id);
+                }
             }
             let mut rows: Vec<_> = groups
                 .into_values()
@@ -698,11 +715,20 @@ impl Receivables {
             });
             Ok(rows)
         }
+        let places = match self
+            .ledger
+            .book_figures_on(client, scope, company, VIEW)
+            .await
+        {
+            Ok(book) => book.minor_units.places(),
+            Err(LedgerError::BookNotOpen) => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
         if let Some(tx) = client.transaction() {
-            run(tx, scope, company, options).await
+            run(tx, scope, company, options, places).await
         } else {
             let c = client.sql_client().await?;
-            run(c, scope, company, options).await
+            run(c, scope, company, options, places).await
         }
     }
 

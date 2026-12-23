@@ -2,11 +2,13 @@
 use crate::authority::Authority;
 use crate::clearance::{action, Writer};
 use crate::documents::{self, NewEvent, StatusEvent};
+use crate::myinvois::TAX_PLACES;
 use crate::{
     authorize, print_layouts::CONTRACT, print_values, Einvoice, EinvoiceError, Result, VIEW,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_artifacts::{Operation, Owner, PdfOptions, Reference};
+use bilibi_currency::Places;
 use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_party_ids::OrganisationId;
@@ -336,9 +338,14 @@ impl Einvoice {
         Ok((view, prepared))
     }
 
-    /// A currency's decimal places; a code the list does not hold prints its
-    /// figures as stored.
-    async fn places(&self, client: &dyn OperationClient, scope: &Scope, code: &str) -> Result<u32> {
+    /// A currency's decimal places, or `None` for a code the list does not
+    /// hold.
+    async fn currency_places(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        code: &str,
+    ) -> Result<Option<u32>> {
         let currency = match client.transaction() {
             Some(tx) => self.currencies.get(tx, scope, code).await?,
             None => {
@@ -346,7 +353,31 @@ impl Einvoice {
                 self.currencies.get(sql, scope, code).await?
             }
         };
-        Ok(currency.map_or(0, |currency| currency.minor_units))
+        Ok(currency.map(|currency| currency.minor_units))
+    }
+
+    /// The decimals a printed currency has; a code the list does not hold
+    /// prints its figures as stored.
+    async fn places(&self, client: &dyn OperationClient, scope: &Scope, code: &str) -> Result<u32> {
+        Ok(self
+            .currency_places(client, scope, code)
+            .await?
+            .unwrap_or_default())
+    }
+
+    /// The decimals a draft's amounts are kept in: its currency's, or two for
+    /// a code the list does not hold, which the draft's own check refuses.
+    pub(crate) async fn draft_places(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        code: Option<&str>,
+    ) -> Result<Places> {
+        let places = match code.map(str::trim).filter(|code| !code.is_empty()) {
+            Some(code) => self.currency_places(client, scope, code).await?,
+            None => None,
+        };
+        Ok(Places::new(places.unwrap_or(TAX_PLACES)))
     }
 
     async fn prepare_pdf_on(

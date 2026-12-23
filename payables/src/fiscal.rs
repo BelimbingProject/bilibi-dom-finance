@@ -2,13 +2,25 @@ use crate::{document_label, MODULE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Error;
 use bilibi_finance_ledger::{
-    FiscalChoice, FiscalFuture, FiscalReference, FiscalSource, FiscalSources,
-    FiscalSourcesDefinition, FISCAL_SOURCES,
+    FiscalCharged, FiscalChoice, FiscalFuture, FiscalReference, FiscalSource, FiscalSources,
+    FiscalSourcesDefinition, FiscalTax, FISCAL_SOURCES,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
 
 struct Posted;
+
+async fn may_view(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+) -> Result<bool, Error> {
+    match bilibi_company::authorize_work_target(client, scope, company_id, VIEW).await {
+        Ok(_) => Ok(true),
+        Err(Error::Forbidden | Error::Unauthorized | Error::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 inventory::submit! {
     Contribution::new(FISCAL_SOURCES, "finance/payables/fiscal_sources",
@@ -27,6 +39,49 @@ impl FiscalSources for Posted {
         Box::pin(async { Ok(None) })
     }
 
+    fn charged<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        company_id: i64,
+        record: &'a str,
+    ) -> FiscalFuture<'a, FiscalCharged> {
+        Box::pin(async move {
+            let Some(id) = record
+                .strip_prefix("document:")
+                .and_then(|id| id.parse::<i64>().ok())
+            else {
+                return Ok(FiscalCharged::Unrecorded);
+            };
+            if !may_view(client, scope, company_id).await? {
+                return Ok(FiscalCharged::Hidden);
+            }
+            let rows = client
+                .query(
+                    "SELECT t.rate,t.tariff_code,t.taxable_amount,t.tax_amount,t.functional_tax_amount
+                     FROM finance_payables_documents d
+                     JOIN finance_payables_document_tax_lines t
+                       ON t.document_id=d.id AND t.tenant_id=$1 AND t.company_id=$2
+                     WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.id=$3 AND d.status='posted'
+                       AND d.document_type IN ('bill','debit_note') AND d.opening_batch_id IS NULL
+                       AND d.entry_id IS NOT NULL ORDER BY t.id",
+                    &[&scope.tenant(), &company_id, &id],
+                )
+                .await?;
+            let lines: Vec<FiscalTax> = rows
+                .iter()
+                .map(|row| FiscalTax {
+                    tax_rate: row.get(0),
+                    tariff_code: row.get(1),
+                    taxable_amount: row.get(2),
+                    tax_amount: row.get(3),
+                    functional_tax_amount: row.get(4),
+                })
+                .collect();
+            Ok(lines.into())
+        })
+    }
+
     fn references<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -35,12 +90,8 @@ impl FiscalSources for Posted {
         records: &'a [String],
     ) -> FiscalFuture<'a, Vec<FiscalReference>> {
         Box::pin(async move {
-            match bilibi_company::authorize_work_target(client, scope, company_id, VIEW).await {
-                Ok(_) => {}
-                Err(Error::Forbidden | Error::Unauthorized | Error::NotFound) => {
-                    return Ok(Vec::new());
-                }
-                Err(error) => return Err(error),
+            if !may_view(client, scope, company_id).await? {
+                return Ok(Vec::new());
             }
             let ids: Vec<i64> = records
                 .iter()

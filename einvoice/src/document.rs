@@ -20,6 +20,8 @@ pub struct Document {
     pub code_number: String,
     pub issued_at: Timestamp,
     pub currency_code: String,
+    /// The decimals the document's amounts were recorded in.
+    pub currency_minor_units: u32,
     pub exchange_rate: Option<Decimal>,
     /// The supplier as the issue snapshotted it: the company's profile, or
     /// the counterparty of a self-billed document.
@@ -54,6 +56,9 @@ pub struct DocumentLine {
     pub tax_type: String,
     pub tax_rate: Option<Decimal>,
     pub tax_amount: Decimal,
+    /// The line's share of the tax in the authority's tax currency; `None` on
+    /// a tax-currency document, and on one recorded line by line.
+    pub tax_currency_amount: Option<Decimal>,
     pub tax_exemption_reason: Option<String>,
 }
 
