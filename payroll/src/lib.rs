@@ -32,6 +32,7 @@ inventory::submit! {
         migrations: &[
             ("finance-payroll-001-payroll", include_str!("../migrations/001-payroll.sql")),
             ("finance-payroll-002-people-source", include_str!("../migrations/002-people-source.sql")),
+            ("finance-payroll-003-claim-currency-decimals", include_str!("../migrations/003-claim-currency-decimals.sql")),
         ],
         services: &[
             Service {
