@@ -174,7 +174,8 @@ pub struct DraftLine {
     /// A consolidated document's line (the sum of its sources' tax) and a
     /// settlement note's line (the tax its receipt posted) carry their tax. A
     /// line of a draft that names a `source` may carry the tax the source
-    /// posted; every other line's tax is derived from the rate.
+    /// posted; where the source records no tax lines, that is the line's
+    /// amount times its rate. Every other line's tax is derived from the rate.
     pub tax_amount: Option<Decimal>,
 }
 

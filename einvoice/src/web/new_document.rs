@@ -591,6 +591,7 @@ impl NewDocument {
                                 "tariff_code" => "tariff code",
                                 "discount_amount" => "discount",
                                 "charge_amount" => "charge",
+                                "tax_amount" => "tax",
                                 _ => "line",
                             }
                         ),

@@ -880,6 +880,22 @@ impl Proof<'_> {
             .await?;
         let source = json!({"module": "finance/receivables",
             "record": format!("payment:{}", payment.id), "ledger_entry_id": payment.ledger_entry_id});
+        let refusal = self
+            .issue_source(
+                db,
+                "01",
+                source.clone(),
+                None,
+                "PAID-BAD",
+                &[("36.00", "8", "18.00")],
+            )
+            .await?
+            .map_or_else(|refusal| refusal, |_| "issued".into());
+        checks.same(
+            "another tax than amount times rate is refused at its line",
+            refusal.contains("lines[0].tax_amount") && refusal.contains("must be 2.88"),
+            true,
+        );
         let sent = self
             .issue_source(db, "01", source, None, "PAID-1", &[("50.00", "8", "4.00")])
             .await?;

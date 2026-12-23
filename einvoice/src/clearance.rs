@@ -1595,8 +1595,31 @@ impl Einvoice {
                 }
                 Some(posted)
             }
-            // The total held above is all such a record says about the tax.
-            FiscalCharged::Unrecorded => None,
+            FiscalCharged::Unrecorded => {
+                let rule = bilibi_currency::Places::new(places);
+                let errors: Vec<FieldError> = draft
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, line)| {
+                        let tax = rule.tax(line.line_extension_amount, line.tax_rate)?;
+                        (line.tax_amount != tax).then(|| {
+                            FieldError::new(
+                                format!("lines[{index}].tax_amount"),
+                                format!(
+                                    "must be {}, the line's amount at {}%",
+                                    bilibi_locale::money(tax, places),
+                                    line.tax_rate.normalize()
+                                ),
+                            )
+                        })
+                    })
+                    .collect();
+                if !errors.is_empty() {
+                    return Err(EinvoiceError::Invalid(errors));
+                }
+                None
+            }
             FiscalCharged::Hidden => {
                 return Ok(Err(
                     "cannot be read to check the tax, so ask for access to \
