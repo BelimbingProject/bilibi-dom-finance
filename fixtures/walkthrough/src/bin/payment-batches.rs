@@ -21,6 +21,7 @@ use bilibi_finance_walkthrough_fixture::{
         verify_extension_archive_evidence_and_pages, Browser, Outcome, PipeSummaryFormat,
         TailContext, PIPE_FORMAT_TAG_SETTING,
     },
+    payment_selection::{verify_select_all_matching, SelectionContext},
     sign_in, COMPANY, PASSWORD,
 };
 use bilibi_module_registry::{Contribution, Provenance};
@@ -865,6 +866,22 @@ async fn main() -> Outcome<()> {
             person_pay_id: pay_person.id,
             batch2_id,
             valid_new: &valid_new,
+        },
+    )
+    .await?;
+
+    verify_select_all_matching(
+        db,
+        SelectionContext {
+            services,
+            payables: &payables,
+            manager: &manager,
+            admin: &admin,
+            cash,
+            expense,
+            vendor_a,
+            vendor_b,
+            units,
         },
     )
     .await?;

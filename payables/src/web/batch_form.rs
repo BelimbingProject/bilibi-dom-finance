@@ -2,7 +2,9 @@
 //! Groups eligible approved supplier payments paid from one account into a
 //! batch run through `finance.payables.payment_batch.create`.
 use super::{company, format as f, record_id, render, Pages, Written};
-use crate::{PaymentBatchCandidate, PaymentFileFormatInfo, POST_PAYMENTS};
+use crate::{
+    payment_batches::MAX_BATCH_ITEMS, PaymentBatchCandidate, PaymentFileFormatInfo, POST_PAYMENTS,
+};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{dates, Account, AccountType, MinorUnits, Money};
@@ -25,6 +27,9 @@ pub(super) struct BatchForm {
     reference: String,
     description: String,
     picked: BTreeSet<i64>,
+    /// The requests selected on the list: their payments are candidates even
+    /// when older than the newest ones listed.
+    wanted: BTreeSet<i64>,
     candidates: Vec<PaymentBatchCandidate>,
     formats: Vec<PaymentFileFormatInfo>,
     accounts: Vec<Account>,
@@ -64,8 +69,9 @@ impl BatchForm {
     ) -> Result<()> {
         self.reset();
         self.open = true;
+        self.wanted = request_ids.iter().copied().collect();
         self.load(pages, db, scope, false).await?;
-        let wanted: BTreeSet<i64> = request_ids.iter().copied().collect();
+        let wanted = self.wanted.clone();
         let matching: Vec<&PaymentBatchCandidate> = self
             .candidates
             .iter()
@@ -99,8 +105,9 @@ impl BatchForm {
             self.notice = Some((
                 StatusKind::Info,
                 format!(
-                    "Pre-selected {} eligible payment(s) for this account; {skipped} ticked request(s) were skipped because they are waiting for approval, already batched, reversed or paid from another account.",
-                    self.picked.len()
+                    "Ticked {} of your {} selected requests. The others are not approved, already in a batch, reversed, or in another account or currency.",
+                    self.picked.len(),
+                    wanted.len()
                 ),
             ));
         }
@@ -189,19 +196,28 @@ impl BatchForm {
                 self.format_key = first.format_key.clone();
             }
         }
-        let candidates = pages
-            .contracts
-            .read(
-                db,
-                scope,
-                "finance.payables.payment_batch.candidates",
-                &json!({"company_id": company}),
-            )
-            .await;
-        self.candidates = candidates
-            .ok()
-            .and_then(|v| serde_json::from_value(v["result"]["candidates"].clone()).ok())
-            .unwrap_or_default();
+        let mut inputs = vec![json!({"company_id": company})];
+        if !self.wanted.is_empty() {
+            inputs.push(json!({"company_id": company, "request_ids": self.wanted}));
+        }
+        let mut candidates = BTreeMap::new();
+        for input in inputs {
+            let answer = pages
+                .contracts
+                .read(
+                    db,
+                    scope,
+                    "finance.payables.payment_batch.candidates",
+                    &input,
+                )
+                .await;
+            let found: Vec<PaymentBatchCandidate> = answer
+                .ok()
+                .and_then(|v| serde_json::from_value(v["result"]["candidates"].clone()).ok())
+                .unwrap_or_default();
+            candidates.extend(found.into_iter().map(|c| (c.payment_number, c)));
+        }
+        self.candidates = candidates.into_values().rev().collect();
         if pick_default_account && self.account.is_empty() {
             if let Some(id) = self
                 .candidates
@@ -326,10 +342,12 @@ impl BatchForm {
                     .or_else(|| eligible.first())
                     .map(|c| c.currency_code.clone());
                 if let Some(cur) = target_cur {
+                    let room = MAX_BATCH_ITEMS.saturating_sub(self.picked.len());
                     let ids: Vec<i64> = eligible
                         .into_iter()
-                        .filter(|c| c.currency_code == cur)
+                        .filter(|c| c.currency_code == cur && !self.picked.contains(&c.payment_id))
                         .map(|c| c.payment_id)
+                        .take(room)
                         .collect();
                     self.picked.extend(ids);
                 }
@@ -682,8 +700,13 @@ impl BatchForm {
                     &self.currency,
                     true,
                 );
+                let limit = if selected_count == MAX_BATCH_ITEMS && rows.len() > selected_count {
+                    ", the most one batch can hold"
+                } else {
+                    ""
+                };
                 format!(
-                    "{selected_count} of {} selected · Total {total_label}",
+                    "{selected_count} of {} selected{limit} · Total {total_label}",
                     rows.len()
                 )
             };
@@ -694,6 +717,7 @@ impl BatchForm {
             })?
         };
 
+        let too_many = selected_count > MAX_BATCH_ITEMS;
         let mut buttons = render(Button {
             id: "new-batch-cancel",
             button_type: "button",
@@ -705,13 +729,25 @@ impl BatchForm {
             id: "new-batch-submit",
             button_type: "submit",
             variant: ButtonVariant::Primary,
-            disabled: selected_count == 0,
+            disabled: selected_count == 0 || too_many,
             working: "Creating…",
             body: Html::text("Create batch"),
             ..Button::default()
         })?);
+        let alert = if too_many {
+            render(Alert {
+                kind: StatusKind::Error,
+                id: "new-batch-alert",
+                class: "",
+                body: Html::text(&format!(
+                    "A batch holds at most {MAX_BATCH_ITEMS} payments. Untick some, or search the list to select fewer."
+                )),
+            })?
+        } else {
+            self.dialog_alert()?
+        };
         let body = render(FormBody {
-            alert: self.dialog_alert()?,
+            alert,
             date_field,
             account_combo,
             format_combo,

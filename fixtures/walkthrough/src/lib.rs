@@ -32,6 +32,7 @@ pub mod matching;
 pub mod multi_currency_payables;
 pub mod payables;
 pub mod payment_batches;
+pub mod payment_selection;
 pub mod payments;
 pub mod payroll;
 mod payroll_ui;
