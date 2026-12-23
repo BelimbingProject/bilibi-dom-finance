@@ -1025,7 +1025,7 @@ async fn pagination(
     // Exercise escaping through the shared activity cells as well.
     let mut own = mount(db, services, scope, Some(cash), &q).await?;
     let html = update(db, &mut own, scope, LiveInput::Refresh).await?.html;
-    assert!(html.contains("Current income &lt;escaped&gt;"));
+    assert!(html.contains("Current income &#60;escaped&#62;"));
     assert!(html.contains("report &lt;evidence&gt; &amp; history"));
     println!("NT2: activity 99/100/101 boundary, empty final page, stable 1.01 whole-window total, pinned cursor, no timed reread, escaped labels");
     Ok(())
