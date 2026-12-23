@@ -34,9 +34,10 @@ pub(super) fn header(
             title = format!("{} · {}", a.account.name, a.account.code);
             account_id = Some(a.account.id.to_string());
             subtitle.push(&Html::text(&format!(
-                "{} · {}",
+                "{} · {} · {}",
                 type_label(a.account.account_type),
-                window(a)
+                window(a),
+                a.currency_code
             )));
             if let Some(view) = &a.dimensions {
                 subtitle.push(&text(
