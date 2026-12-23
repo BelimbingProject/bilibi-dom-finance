@@ -60,6 +60,7 @@ fn column(dataset: &str, field: &str) -> String {
             | "billed_quantity"
             | "billed_unit_price"
             | "previously_billed_quantity"
+            | "already_billed_quantity"
             | "ordered_quantity"
             | "ordered_unit_price"
             | "received_quantity"

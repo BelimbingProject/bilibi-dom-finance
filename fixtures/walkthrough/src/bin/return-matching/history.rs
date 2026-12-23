@@ -63,7 +63,7 @@ impl Walkthrough<'_> {
             .await?;
         assert_eq!(totals[&LINE], prior);
 
-        self.snapshot(supplier, 2, "4", Some("3.1251")).await?;
+        self.snapshot(supplier, 2, "4", None).await?;
         let duplicate = self
             .bill(vendor, "BILL-OLD", LINE, "3.1251", "312.51")
             .await?;
@@ -88,9 +88,27 @@ impl Walkthrough<'_> {
         assert_eq!(flagged.match_reviews[0].billed_quantity, Decimal::from(4));
         assert_eq!(flagged.match_reviews[0].received_quantity, Decimal::from(3));
 
-        // Older v1 snapshots replace the history with zero even if receipts stay put.
         self.snapshot(supplier, 4, "3", None).await?;
+        self.assert_match(remainder.id, "review_needed").await?;
+        let evidence = self
+            .payables
+            .evidence_page(self.db, self.manager, COMPANY, "order_line", None, None)
+            .await?;
+        assert_eq!(evidence.fields.last(), Some(&"already_billed_quantity"));
+        let exported = evidence
+            .rows
+            .iter()
+            .find(|r| r["order_line_id"] == json!(LINE))
+            .unwrap();
+        assert_eq!(exported["already_billed_quantity"], json!("3.1251"));
+
+        self.snapshot(supplier, 5, "3", Some("0")).await?;
         self.assert_match(remainder.id, "matched").await?;
+        let cleared = self
+            .payables
+            .billed_quantities(self.db, self.manager, COMPANY, &[LINE])
+            .await?;
+        assert_eq!(cleared[&LINE], Decimal::new(8749, 4));
         println!("PASS 10 ordered, 4 received, 3.1251 billed before entry. Duplicate held, 0.8749 matched and reviewed after return.");
         Ok(())
     }
