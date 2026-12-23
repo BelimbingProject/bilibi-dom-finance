@@ -517,10 +517,8 @@ impl LiveState<Scope, Error> for Index {
                                     });
                                 }
                                 Err(bilibi_agent_api::Error::Forbidden) => {
-                                    self.flash = Some((
-                                        StatusKind::Error,
-                                        "You do not have permission to do that.".into(),
-                                    ));
+                                    self.flash =
+                                        Some((StatusKind::Error, bilibi_ui::forbidden("do that")));
                                 }
                                 Err(bilibi_agent_api::Error::Backend(err)) => return Err(err),
                                 Err(_) => {

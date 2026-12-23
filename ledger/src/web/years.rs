@@ -1028,7 +1028,7 @@ impl Years {
             .allowed(db, scope, capability_for(kind.event()))
             .await?
         {
-            self.flash.error(super::DENIED);
+            self.flash.error(super::denied());
             return Ok(());
         }
         let companies = self.pages.companies(db, scope).await?;

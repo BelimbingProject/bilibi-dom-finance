@@ -183,9 +183,7 @@ impl Screen {
                 .into_iter()
                 .map(|(field, messages)| (field, messages.join(" ")))
                 .collect()),
-            Err(bilibi_agent_api::Error::Forbidden) => {
-                Err(whole("You do not have permission to do that."))
-            }
+            Err(bilibi_agent_api::Error::Forbidden) => Err(whole(&bilibi_ui::forbidden("do that"))),
             Err(bilibi_agent_api::Error::NotFound) => {
                 Err(whole("That record could not be found. Reload the page."))
             }

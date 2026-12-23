@@ -1,6 +1,6 @@
 //! Held and waiting Commerce deliveries section on the Invoices list page.
 use super::Documents;
-use crate::web::{format as f, format::Errors, render, Written, DENIED, INVOICES};
+use crate::web::{format as f, format::Errors, render, Written, INVOICES};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::dates;
 use bilibi_tenancy::Scope;
@@ -95,7 +95,7 @@ impl Documents {
             }
             Written::Refused(message) => self
                 .flash
-                .set(StatusKind::Error, crate::web::worded(message, DENIED)),
+                .set(StatusKind::Error, crate::web::worded(message, "do that")),
         }
         Ok(redirect)
     }

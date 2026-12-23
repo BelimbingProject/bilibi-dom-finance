@@ -1,8 +1,9 @@
 //! Customer prepayment deposits tab on `/finance/receivables/receipts?tab=deposits`
 //! and its Record deposit dialog (`finance.receivables.prepayment.record`).
 use super::{
+    denied,
     format::{self as f, Errors},
-    fx, render, Account, Flash, Pages, Written, DENIED, DEPOSITS,
+    fx, render, Account, Flash, Pages, Written, DEPOSITS,
 };
 use crate::{Customer, OpenPrepaymentSummary, Prepayment, Setup};
 use bilibi_database::{Error, Result};
@@ -123,7 +124,7 @@ impl DepositsTab {
         flash: &mut Flash,
     ) -> Result<()> {
         if !can_record {
-            flash.set(StatusKind::Error, DENIED);
+            flash.set(StatusKind::Error, denied());
             return Ok(());
         }
         *fx_catalog = fx::FxCatalog::load(db, pages, scope, figures).await;
@@ -421,7 +422,7 @@ impl DepositsTab {
         let mut empty = if self.all.is_empty() {
             EmptyState::missing(
                 "No customer deposits yet",
-                "Record a prepayment deposit when a customer pays in advance, then allocate it to invoices later.",
+                "Money a customer pays before the invoice.",
             )
         } else {
             EmptyState::missing(
@@ -766,7 +767,7 @@ impl DepositsTab {
                 if let Some(draft) = &mut self.draft {
                     draft.errors = Errors(BTreeMap::from([(
                         String::from("base"),
-                        vec![super::worded(msg, DENIED)],
+                        vec![super::worded(msg, "do that")],
                     )]));
                 }
                 Ok(None)

@@ -26,7 +26,9 @@ use bilibi_ui::{
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const PAGES: &str = "finance/fixed_assets.pages";
-const DENIED: &str = "You do not have permission to do that.";
+fn denied() -> String {
+    bilibi_ui::forbidden("do that")
+}
 #[derive(Clone)]
 pub(crate) struct Pages {
     pub contracts: Arc<bilibi_agent_api::page::PageContracts>,
@@ -98,7 +100,7 @@ fn refusal_text(e: &FixedAssetsError) -> String {
             .collect::<Vec<_>>()
             .join("; "),
         FixedAssetsError::Failed(_) | FixedAssetsError::Ledger(LedgerError::Failed(_)) => {
-            "The record changed while you were working. Reload the page and check it.".into()
+            bilibi_ui::stale_record().into()
         }
         e => e.to_string(),
     }

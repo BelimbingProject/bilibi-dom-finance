@@ -1,7 +1,7 @@
 //! Write submissions and form-draft handling for `/finance/ledger/dimensions/{id}`.
 use super::detail::DimensionDetail;
 use super::dialogs::ValueDraft;
-use crate::web::{Failure, DENIED};
+use crate::web::{denied, Failure};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{params, CommitStatus};
@@ -46,7 +46,7 @@ impl DimensionDetail {
             .await?
         {
             Ok(_) => CommitStatus::Saved,
-            Err(Failure::Denied) => CommitStatus::Error(DENIED.into()),
+            Err(Failure::Denied) => CommitStatus::Error(denied()),
             Err(Failure::Refused(refusal)) => {
                 let reasons: Vec<String> = refusal.fields.into_values().flatten().collect();
                 let refs: Vec<&str> = reasons.iter().map(String::as_str).collect();
@@ -187,7 +187,7 @@ impl DimensionDetail {
             .await?
         {
             Ok(_) => CommitStatus::Saved,
-            Err(Failure::Denied) => CommitStatus::Error(DENIED.into()),
+            Err(Failure::Denied) => CommitStatus::Error(denied()),
             Err(Failure::Refused(refusal)) => {
                 let reasons: Vec<String> = refusal.fields.into_values().flatten().collect();
                 let refs: Vec<&str> = reasons.iter().map(String::as_str).collect();

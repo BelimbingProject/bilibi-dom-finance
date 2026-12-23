@@ -737,10 +737,7 @@ pub(super) async fn submit_issue_snapshot(
             true,
         ),
         Err(bilibi_agent_api::Error::Forbidden) => (
-            Some((
-                bilibi_ui::StatusKind::Error,
-                "You do not have permission to do that.".into(),
-            )),
+            Some((bilibi_ui::StatusKind::Error, bilibi_ui::forbidden("do that"))),
             false,
         ),
         Err(_) => (
@@ -772,7 +769,7 @@ pub(super) fn issue_snapshot_dialog(
     render(
         ConfirmDialog {
             id: "issue-snapshot-modal",
-            consequence: "Issue an immutable report snapshot?",
+            consequence: "Issue this report? It cannot be changed later.",
             detail: &detail,
             confirm: "Issue snapshot",
             working: "Issuing…",

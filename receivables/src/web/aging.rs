@@ -190,7 +190,7 @@ impl Aging {
             Ok(value) => serde_json::from_value(value).ok(),
             Err(Error::Forbidden | Error::NotFound) => {
                 self.error = Some(
-                    "Aging needs permission to read the ledger as well as receivables.".into(),
+                    "Ageing needs permission to read the ledger as well as receivables.".into(),
                 );
                 None
             }
@@ -238,7 +238,7 @@ impl Aging {
 
     fn body(&self) -> Result<String> {
         let mut body = render(Header {
-            title: Html::text("Receivables aging"),
+            title: Html::text("Receivables ageing"),
             title_actions: bilibi_ui::Html::EMPTY,
             ..Header::default()
         })?;
@@ -256,10 +256,10 @@ impl Aging {
         })?);
         let Some(r) = &self.report else {
             let mut empty = EmptyState::missing(
-                "Aging unavailable",
+                "Ageing unavailable",
                 self.error
                     .as_deref()
-                    .unwrap_or("The aging report could not be read."),
+                    .unwrap_or("The ageing report could not be read."),
             );
             empty.id = "receivables-aging-unavailable".into();
             body.push(&render(empty)?);
@@ -352,7 +352,7 @@ impl Aging {
         });
         let by_customer_desc = if has_foreign {
             format!(
-                "Customer aging buckets and net totals are expressed in {}.",
+                "Customer ageing buckets and net totals are expressed in {}.",
                 r.currency_code
             )
         } else {
@@ -375,7 +375,7 @@ impl Aging {
                     FlexTable::new(&self.customers.id, self.customers.flex_columns(), rows)
                         .phone_table();
                 table.event = "customers_grid";
-                table.caption = "Receivables aging by customer";
+                table.caption = "Receivables ageing by customer";
                 table.framed = false;
                 table.zoom = self.customers.zoom;
                 table.suggestions = self.customers.flex_suggestions();

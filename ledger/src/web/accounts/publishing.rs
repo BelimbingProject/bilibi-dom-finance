@@ -73,7 +73,10 @@ impl Publication {
                 ..SectionHeading::default()
             })?);
             if self.proposal {
-                body.push(&render(Note { id:"ledger-proposal-review-note",text:"This starter chart is offered to every new book. Applying it to a company needs its own preview and confirmation." })?);
+                body.push(&render(Note {
+                    id: "ledger-proposal-review-note",
+                    text: "New books are offered this chart. Nothing changes until you apply it.",
+                })?);
             } else {
                 let rows: Vec<crate::ChartTemplateRow> =
                     view::parse(after["rows"].clone()).unwrap_or_default();
@@ -125,7 +128,10 @@ impl Publication {
                 table.zoom = self.columns.zoom;
                 table.suggestions = self.columns.flex_suggestions();
                 body.push(&render(table)?);
-                body.push(&render(Note {id:"ledger-publication-review-note",text:"Saves a copy of the active accounts and groups for other companies to start from. Balances, currency and report layout are not included. Optional sections start unselected when applying."})?);
+                body.push(&render(Note {
+                    id: "ledger-publication-review-note",
+                    text: "Saves accounts and groups for other companies. Balances are not copied.",
+                })?);
             }
         } else if self.proposal {
             body.push(&render(
@@ -251,7 +257,7 @@ impl Accounts {
     ) -> Result<()> {
         if !self.pages.allowed(db, scope, MANAGE_TEMPLATES).await? {
             self.flash
-                .error("You do not have permission to manage chart templates.");
+                .error(bilibi_ui::forbidden("manage chart templates"));
             return Ok(());
         }
         if matches!(event, "publish_chart" | "propose_chart") {

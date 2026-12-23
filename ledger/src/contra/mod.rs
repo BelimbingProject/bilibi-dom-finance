@@ -282,12 +282,12 @@ fn sides() -> Result<(
         .get()
         .copied()
         .flatten()
-        .ok_or_else(|| invalid("base", "Receivables module is not mounted."))?;
+        .ok_or_else(|| invalid("base", "Receivables is not installed."))?;
     let ap = PAYABLES_SIDE
         .get()
         .copied()
         .flatten()
-        .ok_or_else(|| invalid("base", "Payables module is not mounted."))?;
+        .ok_or_else(|| invalid("base", "Payables is not installed."))?;
     Ok((ar, ap))
 }
 

@@ -848,7 +848,7 @@ impl Journals {
                 }
             },
             Read::Denied => {
-                self.flash.error(super::DENIED);
+                self.flash.error(super::denied());
                 return Ok(());
             }
             _ => {
@@ -916,7 +916,7 @@ impl Journals {
                         .map(|units| (book.currency_code, units))
                 })
                 .ok_or_else(|| BOOK_UNREADABLE.to_owned()),
-            Err(Read::Denied) => Err(super::DENIED.to_owned()),
+            Err(Read::Denied) => Err(super::denied()),
             Err(Read::Refused(text)) => Err(text),
             Err(_) => Err(BOOK_UNREADABLE.to_owned()),
         })

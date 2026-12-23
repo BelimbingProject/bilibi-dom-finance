@@ -386,7 +386,7 @@ impl super::State {
                     ),
                     Err(bilibi_agent_api::Error::Forbidden) => (
                         StatusKind::Error,
-                        "You do not have permission to keep report layouts.".into(),
+                        bilibi_ui::forbidden("keep report layouts"),
                     ),
                     Err(_) => (
                         StatusKind::Error,

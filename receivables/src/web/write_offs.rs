@@ -433,7 +433,11 @@ impl Journals {
             if !pages.allowed(db, scope, cap).await? {
                 flash.set(
                     StatusKind::Error,
-                    "You do not have permission for this bad-debt journal.",
+                    bilibi_ui::forbidden(if action == "submit" {
+                        "submit this bad-debt journal"
+                    } else {
+                        "approve this bad-debt journal"
+                    }),
                 );
                 return Ok(());
             }

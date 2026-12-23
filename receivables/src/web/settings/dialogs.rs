@@ -100,7 +100,7 @@ impl Settings {
         credential: &str,
     ) -> Result<()> {
         if !self.can_manage {
-            self.flash.set(StatusKind::Error, crate::web::DENIED);
+            self.flash.set(StatusKind::Error, crate::web::denied());
             return Ok(());
         }
         match self
@@ -121,10 +121,7 @@ impl Settings {
             Written::Invalid(fields) => self.flash.set(StatusKind::Error, f::sentences(&fields)),
             Written::Refused(message) => self.flash.set(
                 StatusKind::Error,
-                crate::web::worded(
-                    message,
-                    "You do not have permission to change the receivables setup.",
-                ),
+                crate::web::worded(message, "change the receivables setup"),
             ),
         }
         Ok(())
@@ -397,10 +394,7 @@ impl Settings {
                 self.dialog = None;
                 self.flash.set(
                     StatusKind::Error,
-                    crate::web::worded(
-                        message,
-                        "You do not have permission to change the receivables setup.",
-                    ),
+                    crate::web::worded(message, "change the receivables setup"),
                 );
             }
         }

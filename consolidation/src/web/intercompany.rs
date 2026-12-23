@@ -548,9 +548,7 @@ impl LiveState<Scope, Error> for Screen {
             }
             if let Err(error) = self.load(request.db, scope).await {
                 self.alert = match error {
-                    ConsolidationError::Unauthorized => {
-                        "You do not have permission to do that.".into()
-                    }
+                    ConsolidationError::Unauthorized => bilibi_ui::forbidden("do that"),
                     _ => "Nothing was changed. Reload the page and try again.".into(),
                 };
             }

@@ -25,7 +25,7 @@
 {% endif %}
 {% if let Some(posted_since) = r.posted_since %}
 {% call ui::card(id="sst-return-posted-since", inner_class="p-5 sm:p-6", role="region", labelledby="sst-return-posted-since-heading") %}
-{% call ui::section_heading(id="sst-return-posted-since-heading", title="Posted since this return was finalised", description="Documents posted later update this comparison only, so amend the return to report them.") %}{% endcall %}
+{% call ui::section_heading(id="sst-return-posted-since-heading", title="Posted since this return was finalised", description="To report later documents, amend the return.") %}{% endcall %}
 {{ posted_since|safe }}
 {% endcall %}
 {% endif %}

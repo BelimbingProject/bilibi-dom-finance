@@ -153,7 +153,7 @@ menu!(
 );
 menu!(
     "finance.receivables.aging",
-    "Aging",
+    "Ageing",
     AGING,
     "iconoir-receive-dollars",
     40
@@ -473,7 +473,7 @@ impl Pages {
         mut input: Value,
     ) -> Result<Written> {
         let Some(company) = Self::company(scope) else {
-            return Ok(Written::Refused(DENIED.into()));
+            return Ok(Written::Refused(denied()));
         };
         input["company_id"] = json!(company);
         self.write_core(db, scope, credential, event, contract, input)
@@ -507,11 +507,11 @@ impl Pages {
             Ok(mut answer) => Ok(Written::Done(answer["result"]["record"].take())),
             Err(ContractError::InvalidInput(fields)) => Ok(Written::Invalid(fields)),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                Ok(Written::Refused(DENIED.into()))
+                Ok(Written::Refused(denied()))
             }
-            Err(ContractError::Backend(Error::Conflict)) => Ok(Written::Refused(
-                "The details changed. Review them again before saving.".into(),
-            )),
+            Err(ContractError::Backend(Error::Conflict)) => {
+                Ok(Written::Refused(bilibi_ui::stale_record().into()))
+            }
             Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => Ok(
                 Written::Refused("That record no longer exists. Reload the page.".into()),
             ),
@@ -530,15 +530,15 @@ impl Pages {
 }
 
 /// A refusal for a missing permission, worded for what the person was doing.
-pub(super) fn worded(message: String, denied: &str) -> String {
-    if message == DENIED {
-        denied.into()
-    } else {
-        message
+pub(super) fn worded(message: String, action: &str) -> String {
+    if message == denied() {
+        return bilibi_ui::forbidden(action);
     }
+    message
 }
-
-pub(super) const DENIED: &str = "You do not have permission to do that.";
+pub(super) fn denied() -> String {
+    bilibi_ui::forbidden("do that")
+}
 
 /// What a write came to.
 pub(super) enum Written {
@@ -688,7 +688,7 @@ impl Page<Scope, Error> for Pages {
             "receipts" => Some("Receipts"),
             "receipt" => Some("Receipt"),
             "deposit" => Some("Customer deposit"),
-            "aging" => Some("Receivables aging"),
+            "aging" => Some("Receivables ageing"),
             "settings" => Some("Receivables settings"),
             _ => None,
         }

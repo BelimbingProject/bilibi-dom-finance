@@ -6,9 +6,9 @@
 //! place on its row. Both histories fold away under the card they record.
 //! Every write is a facade call that re-asks its capability.
 use super::{
-    clear_flash, columns, company, dialog_actions, flash, format as f,
+    clear_flash, columns, company, denied, dialog_actions, flash, format as f,
     mapping::{self, ItemChoice},
-    nav_button, render, table, Pages, DENIED, INDEX,
+    nav_button, render, table, Pages, INDEX,
 };
 use crate::{Mapping, Registration, TaxCodeMapping, MANAGE_SETTINGS};
 use askama::Template;
@@ -669,7 +669,7 @@ impl Setup {
                 Ok(false)
             }
             super::Written::Forbidden => {
-                self.registration_alert = Some(DENIED.into());
+                self.registration_alert = Some(denied());
                 Ok(false)
             }
             super::Written::NotFound => {

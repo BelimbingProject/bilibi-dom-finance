@@ -262,7 +262,7 @@ async fn review(
     }
     if client.query_opt("SELECT id FROM finance_reports_source_periods WHERE tenant_id=$1 AND company_id=$2 AND kind=$3 AND source_reference=$4", &[&scope.tenant(), &company, &kind, &reference]).await?.is_some() { return Err(bilibi_agent_api::invalid("source_reference", "This source reference has already been recorded for this kind.")); }
     Ok(
-        json!({"company_id":company,"kind":kind,"source_reference":reference,"source_system":system,"currency_code":book.currency_code,"minor_units":book.minor_units,"accounting_timezone":timezone,"conversion_date":opening.entry.entry_date.to_string(),"opening_entry_id":opening.entry.id,"period_start":start.to_string(),"period_end":end.to_string(),"rows":facts,"notice":"Retained source evidence only; this creates no historical transactions or statutory submissions."}),
+        json!({"company_id":company,"kind":kind,"source_reference":reference,"source_system":system,"currency_code":book.currency_code,"minor_units":book.minor_units,"accounting_timezone":timezone,"conversion_date":opening.entry.entry_date.to_string(),"opening_entry_id":opening.entry.id,"period_start":start.to_string(),"period_end":end.to_string(),"rows":facts,"notice":"Kept for reference. Nothing is posted."}),
     )
 }
 

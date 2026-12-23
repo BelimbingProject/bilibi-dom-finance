@@ -887,20 +887,20 @@ impl Download<Scope, Error> for Downloads {
 }
 
 // Bilimbi ReportsLive's refusal copy, including recoverable storage failures.
-pub(crate) fn export_refusal(error: &ReportsError) -> &'static str {
+pub(crate) fn export_refusal(error: &ReportsError) -> String {
     match error {
         ReportsError::SnapshotChanged => {
-            "The company changed while the pack was being generated. Generate it again."
+            "The company changed while the pack was being generated. Generate it again.".into()
         }
-        ReportsError::Unauthorized => "You do not have permission to export this company’s ledger.",
+        ReportsError::Unauthorized => bilibi_ui::forbidden("export this company’s ledger"),
         ReportsError::InvalidSize => {
-            "The archive exceeds the configured download size limit. Ask your administrator to increase it."
+            "The archive exceeds the configured download size limit. Ask your administrator to increase it.".into()
         }
         ReportsError::Artifact("policy") => {
-            "Document retention has not been configured. Ask your administrator to configure downloads."
+            "Document retention has not been configured. Ask your administrator to configure downloads.".into()
         }
         _ => {
-            "The auditor pack could not be generated. Retry or ask your administrator to check document storage."
+            "The auditor pack could not be generated. Retry or ask your administrator to check document storage.".into()
         }
     }
 }

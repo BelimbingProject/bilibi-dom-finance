@@ -249,7 +249,7 @@ impl PartyChooser {
     ) -> Result<PartySubmission> {
         input["company_id"] = json!(match PartyPickerContext::company(scope) {
             Some(id) => id,
-            None => return Ok(PartySubmission::Refused(DENIED.into())),
+            None => return Ok(PartySubmission::Refused(denied())),
         });
         let reviewing = !self.candidates.is_empty() || self.likely;
         if self.mode == Mode::New {
@@ -694,7 +694,7 @@ pub async fn record_relationship(
     target: i64,
 ) -> Result<std::result::Result<(), String>> {
     let Some(company) = PartyPickerContext::company(scope) else {
-        return Ok(Err(DENIED.into()));
+        return Ok(Err(denied()));
     };
     if let Relation::Recorded { .. } = relation(db, pages, scope, target_kind, target).await? {
         return Ok(Ok(()));
@@ -910,7 +910,7 @@ impl PartyPickerContext {
                 if fields.is_empty() {
                     return Ok(Reviewed::Refused(
                         if result["error"]["code"].as_str() == Some("missing_capability") {
-                            DENIED.into()
+                            denied()
                         } else {
                             "That could not be reviewed. Please try again.".into()
                         },
@@ -921,7 +921,7 @@ impl PartyPickerContext {
             Err(error) => Ok(match Self::written(contract, event, Err(error))? {
                 Written::Invalid(fields) => Reviewed::Invalid(fields),
                 Written::Refused(message) => Reviewed::Refused(message),
-                Written::Done(_) => Reviewed::Refused(DENIED.into()),
+                Written::Done(_) => Reviewed::Refused(denied()),
             }),
         }
     }
@@ -955,11 +955,11 @@ impl PartyPickerContext {
             Ok(mut answer) => Ok(Written::Done(answer["result"]["record"].take())),
             Err(ContractError::InvalidInput(fields)) => Ok(Written::Invalid(fields)),
             Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                Ok(Written::Refused(DENIED.into()))
+                Ok(Written::Refused(denied()))
             }
-            Err(ContractError::Backend(Error::Conflict)) => Ok(Written::Refused(
-                "The details changed. Review them again before saving.".into(),
-            )),
+            Err(ContractError::Backend(Error::Conflict)) => {
+                Ok(Written::Refused(bilibi_ui::stale_record().into()))
+            }
             Err(ContractError::NotFound | ContractError::Backend(Error::NotFound)) => Ok(
                 Written::Refused("That record no longer exists. Reload the page.".into()),
             ),
@@ -977,15 +977,15 @@ impl PartyPickerContext {
     }
 }
 /// A refusal for a missing permission, worded for what the person was doing.
-pub fn worded(message: String, denied: &str) -> String {
-    if message == DENIED {
-        denied.into()
-    } else {
-        message
+pub fn worded(message: String, denied_msg: &str) -> String {
+    if message == denied() {
+        return denied_msg.into();
     }
+    message
 }
-
-pub const DENIED: &str = "You do not have permission to do that.";
+fn denied() -> String {
+    bilibi_ui::forbidden("do that")
+}
 
 /// What a write came to.
 pub enum Written {

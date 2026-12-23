@@ -6,8 +6,9 @@ mod dialogs;
 mod view;
 
 use super::{
+    denied,
     format::{self as f, Errors},
-    Account, Flash, Pages, Written, DENIED,
+    Account, Flash, Pages, Written,
 };
 use crate::{Customer, Document, Prepayment as Record, POST_PAYMENTS};
 use bilibi_database::{Error, Result};
@@ -169,9 +170,9 @@ impl Deposit {
             self.flash.set(
                 StatusKind::Error,
                 if !self.can_post {
-                    DENIED
+                    denied()
                 } else {
-                    "This deposit has no remaining balance to allocate."
+                    "This deposit has no remaining balance to allocate.".into()
                 },
             );
             return;
@@ -195,7 +196,7 @@ impl Deposit {
     async fn open_reverse_deposit(&mut self, db: &bilibi_database::Db, scope: &Scope) {
         let Some(p) = &self.record else { return };
         if !self.can_post {
-            self.flash.set(StatusKind::Error, DENIED);
+            self.flash.set(StatusKind::Error, denied());
             return;
         }
         if p.reversal.is_some() {
@@ -230,7 +231,7 @@ impl Deposit {
     ) {
         let Some(p) = &self.record else { return };
         if !self.can_post {
-            self.flash.set(StatusKind::Error, DENIED);
+            self.flash.set(StatusKind::Error, denied());
             return;
         }
         let Some(alloc) = p
@@ -363,7 +364,7 @@ impl Deposit {
                             doc_ids,
                             errors: Errors(BTreeMap::from([(
                                 String::from("base"),
-                                vec![super::worded(msg, DENIED)],
+                                vec![super::worded(msg, "do that")],
                             )])),
                         }));
                     }
@@ -403,7 +404,7 @@ impl Deposit {
                             form,
                             Errors(BTreeMap::from([(
                                 String::from("base"),
-                                vec![super::worded(msg, DENIED)],
+                                vec![super::worded(msg, "do that")],
                             )])),
                         ));
                     }
@@ -464,7 +465,7 @@ impl Deposit {
                             values: form,
                             errors: Errors(BTreeMap::from([(
                                 String::from("base"),
-                                vec![super::worded(msg, DENIED)],
+                                vec![super::worded(msg, "do that")],
                             )])),
                         });
                     }

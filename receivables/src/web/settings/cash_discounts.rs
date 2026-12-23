@@ -4,8 +4,9 @@
 //! (`cash_discount.create`).
 use crate::{
     web::{
+        denied,
         format::{self as f, Errors},
-        render, Account, Flash, Pages, Written, DENIED,
+        render, Account, Flash, Pages, Written,
     },
     CashDiscountTerm,
 };
@@ -323,7 +324,7 @@ impl CashDiscounts {
             }
             "show_cash_discount" => {
                 if !can_manage {
-                    flash.set(StatusKind::Error, DENIED);
+                    flash.set(StatusKind::Error, denied());
                 } else {
                     self.dialog = Some((HashMap::new(), Errors::default()));
                 }
@@ -403,7 +404,7 @@ impl CashDiscounts {
         let key = format!("cash_discount-{id}-{field}");
         let submitted = v["value"].as_str().ok_or(Error::Invalid)?.trim().to_owned();
         if !can_manage {
-            statuses.put(key, CommitStatus::Error(DENIED.into()));
+            statuses.put(key, CommitStatus::Error(denied()));
             return Ok(());
         }
         let mut input = json!({"cash_discount_term_id": id});
@@ -481,7 +482,7 @@ impl CashDiscounts {
     ) -> Result<()> {
         if !can_manage {
             self.dialog = None;
-            flash.set(StatusKind::Error, DENIED);
+            flash.set(StatusKind::Error, denied());
             return Ok(());
         }
         let form = params::form_values_checked(v, "cash_discount", params::FIELD_LIMIT)
@@ -550,10 +551,7 @@ impl CashDiscounts {
                 self.dialog = None;
                 flash.set(
                     StatusKind::Error,
-                    crate::web::worded(
-                        message,
-                        "You do not have permission to change the receivables setup.",
-                    ),
+                    crate::web::worded(message, "change the receivables setup"),
                 );
             }
         }

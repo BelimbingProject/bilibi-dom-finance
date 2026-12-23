@@ -77,10 +77,7 @@ impl State {
     ) -> Result<()> {
         let confirm = self.issue_confirm.take();
         if !self.may(db, scope, crate::ISSUE).await? {
-            self.flash = Some((
-                StatusKind::Error,
-                "You do not have permission to do that.".into(),
-            ));
+            self.flash = Some((StatusKind::Error, bilibi_ui::forbidden("do that")));
             return Ok(());
         }
         let current = crate::Period {
@@ -134,10 +131,7 @@ impl State {
         // and a missing export grant gets Bilimbi's generic denial, not
         // the facade's auditor-access sentence about source modules.
         if !self.may(db, scope, crate::EXPORT).await? {
-            self.flash = Some((
-                StatusKind::Error,
-                "You do not have permission to do that.".into(),
-            ));
+            self.flash = Some((StatusKind::Error, bilibi_ui::forbidden("do that")));
             return Ok(());
         }
         self.reclock(db, scope).await?;
@@ -167,7 +161,7 @@ impl State {
             }
             Err(error) => (
                 StatusKind::Error,
-                crate::auditor_pack::export_refusal(&error).into(),
+                crate::auditor_pack::export_refusal(&error),
             ),
         });
         Ok(())

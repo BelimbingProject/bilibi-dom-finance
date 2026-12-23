@@ -490,7 +490,7 @@ pub async fn run(
     field(
         ar.issue_document(db, &admin, 1, draft.id).await,
         "customer_id",
-        "the company's tax ID is restricted for you, so it cannot be copied onto the document; ask an administrator to lift the restriction",
+        "the company's tax ID is restricted for you, so it cannot be copied onto the document; ask your administrator to lift the restriction",
     );
     assert_eq!(
         ar.get_customer(db, &admin, 1, customer.id)

@@ -176,9 +176,7 @@ impl State {
                 bilibi_agent_api::Error::InvalidInput(fields) => {
                     fields.into_values().flatten().collect::<Vec<_>>().join(" ")
                 }
-                bilibi_agent_api::Error::Forbidden => {
-                    "You do not have permission to do that.".into()
-                }
+                bilibi_agent_api::Error::Forbidden => bilibi_ui::forbidden("do that"),
                 bilibi_agent_api::Error::NotFound => {
                     "That conversion report is not in the current company.".into()
                 }

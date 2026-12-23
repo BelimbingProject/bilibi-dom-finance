@@ -110,7 +110,7 @@ impl Import {
         value: &Value,
     ) -> Result<Outcome> {
         if !pages.allowed(db, scope, IMPORT_STATEMENTS).await? {
-            self.refusal = Some(super::DENIED.into());
+            self.refusal = Some(super::denied());
             return Ok(Outcome::Stay);
         }
         let company = company(scope)?;

@@ -9,8 +9,8 @@
 //! changes. Every write is a facade call that re-asks its capability, and the
 //! dialog holds the adjustment it withdraws, never a value the browser sends.
 use super::{
-    blockers, clear_flash, columns, company, dialog_actions, flash, format as f, mapping, render,
-    table, written_message, Pages, Written, DENIED, INDEX,
+    blockers, clear_flash, columns, company, denied, dialog_actions, flash, format as f, mapping,
+    render, table, written_message, Pages, Written, INDEX,
 };
 use crate::{
     BoxKind, ReturnReport, ReturnStatus, Sst, SstError, TaxType, AMEND_RETURNS, FINALISE_RETURNS,
@@ -957,7 +957,7 @@ impl Return {
                 Ok(true)
             }
             Written::Forbidden => {
-                self.flash = Some((StatusKind::Error, DENIED.into()));
+                self.flash = Some((StatusKind::Error, denied()));
                 Ok(false)
             }
             Written::Invalid { fields, rest } => {
@@ -1007,7 +1007,7 @@ impl Return {
                 ));
             }
             Written::Forbidden => {
-                self.flash = Some((StatusKind::Error, DENIED.into()));
+                self.flash = Some((StatusKind::Error, denied()));
             }
             Written::Invalid { fields, rest } => {
                 self.flash = Some((StatusKind::Error, written_message(&fields, &rest)));
@@ -1079,7 +1079,7 @@ impl Return {
                 Ok(false)
             }
             Written::Forbidden => {
-                self.adjustment_alert = Some(DENIED.into());
+                self.adjustment_alert = Some(denied());
                 Ok(false)
             }
             Written::NotFound => {

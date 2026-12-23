@@ -116,7 +116,7 @@ impl Contras {
         {
             Read::Found(v) => Ok(serde_json::from_value(v)
                 .map_err(|_| "Contra context could not be read.".to_owned())),
-            Read::Denied => Ok(Err(super::DENIED.to_owned())),
+            Read::Denied => Ok(Err(super::denied())),
             Read::Refused(msg) => Ok(Err(msg)),
             _ => Ok(Err("Contra context could not be loaded.".to_owned())),
         }
@@ -208,7 +208,7 @@ impl Contras {
         requested_label: Option<&str>,
     ) -> Result<()> {
         if !self.can_post {
-            self.flash.error(super::DENIED);
+            self.flash.error(super::denied());
             return Ok(());
         }
         if self.accounts.is_empty() {

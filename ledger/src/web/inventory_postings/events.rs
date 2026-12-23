@@ -3,7 +3,7 @@ use super::{
     format_signed_decimal, load_more_bar, month_label_from_ym, role_pair_label, InventoryPage,
     PostReview, SummaryView,
 };
-use crate::web::{figure, render, DENIED};
+use crate::web::{denied, figure, render};
 use crate::{dates, POST_ENTRIES};
 use bilibi_database::{Db, Result};
 use bilibi_tenancy::Scope;
@@ -282,7 +282,7 @@ impl InventoryPage {
         credential: &str,
     ) -> Result<()> {
         if !self.pages.allowed(db, scope, POST_ENTRIES).await? {
-            self.flash.error(DENIED);
+            self.flash.error(denied());
             return Ok(());
         }
         let period = {

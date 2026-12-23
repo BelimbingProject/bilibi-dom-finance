@@ -33,7 +33,9 @@ use std::sync::{
 use tokio::{sync::broadcast, task::JoinHandle};
 
 pub(crate) const PAGES: &str = "finance/reconciliation.pages";
-const DENIED: &str = "You do not have permission to do that.";
+fn denied() -> String {
+    bilibi_ui::forbidden("do that")
+}
 
 #[derive(Clone)]
 pub(crate) struct Pages {
@@ -122,7 +124,7 @@ impl Pages {
             Err(
                 bilibi_agent_api::Error::Forbidden
                 | bilibi_agent_api::Error::Backend(Error::Forbidden),
-            ) => Ok(Err(DENIED.into())),
+            ) => Ok(Err(denied())),
             Err(
                 bilibi_agent_api::Error::NotFound
                 | bilibi_agent_api::Error::Backend(Error::NotFound),
@@ -255,7 +257,7 @@ impl Pages {
             Err(
                 bilibi_agent_api::Error::Forbidden
                 | bilibi_agent_api::Error::Backend(Error::Forbidden),
-            ) => Ok(Written::Refused(DENIED.into())),
+            ) => Ok(Written::Refused(denied())),
             Err(
                 bilibi_agent_api::Error::NotFound
                 | bilibi_agent_api::Error::Backend(Error::NotFound),

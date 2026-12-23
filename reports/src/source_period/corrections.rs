@@ -91,7 +91,7 @@ async fn review_replace(
     .await?;
     result["replaces"] = replaces;
     result["reason"] = json!(reason(input)?);
-    result["notice"] = json!("The schedule it replaces stays as evidence, marked replaced. This creates no historical transactions or statutory submissions.");
+    result["notice"] = json!("The old schedule is kept, marked replaced. Nothing is posted.");
     Ok(result)
 }
 
@@ -121,7 +121,7 @@ async fn review_withdraw(
     }
     let schedule = target(client, scope, company, kind, "id", input["id"].as_i64()).await?;
     Ok(
-        json!({"company_id":company,"kind":kind,"schedule":schedule,"reason":reason(input)?,"notice":"The schedule stays as evidence, marked withdrawn, and no longer counts in the year-to-date bridge."}),
+        json!({"company_id":company,"kind":kind,"schedule":schedule,"reason":reason(input)?,"notice":"The schedule is kept but no longer counts."}),
     )
 }
 

@@ -195,7 +195,7 @@ impl OpeningMatch {
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(" "),
-            ContractError::Forbidden => "You do not have permission to match these items.".into(),
+            ContractError::Forbidden => bilibi_ui::forbidden("match these items"),
             _ => "The match could not be completed. Review the items again.".into(),
         });
     }

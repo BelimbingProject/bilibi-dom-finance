@@ -374,10 +374,7 @@ impl Documents {
                 return Ok(None);
             }
             Written::Refused(message) => {
-                form.notice = Some(crate::web::worded(
-                    message,
-                    "You do not have permission to start documents.",
-                ));
+                form.notice = Some(crate::web::worded(message, "start documents"));
                 return Ok(None);
             }
         };

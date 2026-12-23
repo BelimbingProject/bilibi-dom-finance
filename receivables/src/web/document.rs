@@ -660,20 +660,16 @@ impl Document {
                         Asked::Refused(message) => self.issue_block = Some(message),
                     }
                 } else {
-                    self.flash.set(
-                        StatusKind::Error,
-                        "You do not have permission to issue documents.",
-                    );
+                    self.flash
+                        .set(StatusKind::Error, bilibi_ui::forbidden("issue documents"));
                 }
             }
             "ask_discard" => {
                 if self.editable() {
                     self.discarding = true;
                 } else {
-                    self.flash.set(
-                        StatusKind::Error,
-                        "You do not have permission to discard drafts.",
-                    );
+                    self.flash
+                        .set(StatusKind::Error, bilibi_ui::forbidden("discard drafts"));
                 }
             }
             "issue" | "discard" => {
@@ -728,9 +724,9 @@ impl Document {
                         super::worded(
                             message,
                             if issue {
-                                "You do not have permission to issue documents."
+                                "issue documents"
                             } else {
-                                "You do not have permission to discard drafts."
+                                "discard drafts"
                             },
                         ),
                     ),
@@ -747,10 +743,8 @@ impl Document {
                         errors: Errors::default(),
                     });
                 } else {
-                    self.flash.set(
-                        StatusKind::Error,
-                        "You do not have permission to change this draft.",
-                    );
+                    self.flash
+                        .set(StatusKind::Error, bilibi_ui::forbidden("change this draft"));
                 }
             }
             "lines_change" => {
@@ -790,10 +784,7 @@ impl Document {
                             self.editing = None;
                             self.flash.set(
                                 StatusKind::Error,
-                                super::worded(
-                                    message,
-                                    "You do not have permission to change this draft.",
-                                ),
+                                super::worded(message, "change this draft"),
                             );
                         }
                     }

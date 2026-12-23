@@ -60,7 +60,7 @@ pub type Result<T> = std::result::Result<T, RevaluationError>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RevaluationError {
-    #[error("You do not have permission to do that.")]
+    #[error("{}", bilibi_ui::forbidden("do that"))]
     Unauthorized,
     #[error("The company could not be found.")]
     CompanyNotFound,

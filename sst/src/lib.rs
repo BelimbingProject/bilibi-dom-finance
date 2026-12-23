@@ -87,7 +87,7 @@ pub type Result<T> = std::result::Result<T, SstError>;
 /// A refusal in the words Bilimbi's SST pages show it.
 #[derive(Debug, thiserror::Error)]
 pub enum SstError {
-    #[error("You do not have permission to do that.")]
+    #[error("{}", bilibi_ui::forbidden("do that"))]
     Unauthorized,
     #[error("The company could not be found.")]
     CompanyNotFound,

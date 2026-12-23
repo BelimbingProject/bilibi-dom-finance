@@ -180,9 +180,7 @@ impl NewDocument {
     fn refuse(&mut self, error: Error) -> Result<()> {
         self.refused = true;
         self.notice = Some(match error {
-            Error::Forbidden | Error::Unauthorized => {
-                "You do not have permission to do that.".into()
-            }
+            Error::Forbidden | Error::Unauthorized => bilibi_ui::forbidden("do that"),
             Error::Invalid | Error::NotFound => {
                 "This is not an issued invoice or credit note that you can read.".into()
             }
@@ -482,7 +480,7 @@ impl NewDocument {
                         .collect::<Vec<_>>()
                         .join(" "),
                     ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-                        "You do not have permission to submit documents.".into()
+                        bilibi_ui::forbidden("submit documents")
                     }
                     ContractError::Backend(
                         error @ (Error::Unauthorized | Error::StepUpRequired { .. }),
@@ -504,11 +502,11 @@ impl NewDocument {
         let fields = match error {
             ContractError::InvalidInput(fields) => fields,
             ContractError::Forbidden | ContractError::Backend(Error::Forbidden) => {
-                self.notice = Some("You do not have permission to do that.".into());
+                self.notice = Some(bilibi_ui::forbidden("do that"));
                 return Ok(());
             }
             ContractError::Backend(Error::Conflict) => {
-                self.notice = Some("Details changed, so check them and submit again.".into());
+                self.notice = Some(bilibi_ui::stale_record().into());
                 return Ok(());
             }
             ContractError::Backend(

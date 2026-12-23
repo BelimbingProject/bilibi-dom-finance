@@ -378,7 +378,7 @@ impl Screen {
                         .into_iter()
                         .collect(),
                 )
-                .hint("Full consolidation uses 100%, while equity accounting brings in associates by share of results."),
+                .hint("Full: 100%. Equity: your share of results."),
         )?);
         fields.push(&render(
             Field::in_form("member", "share")

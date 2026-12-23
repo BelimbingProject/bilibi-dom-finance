@@ -269,7 +269,7 @@ impl Detail {
     ) -> Result<bool> {
         for capability in capabilities {
             if !self.pages.allowed(db, scope, capability).await? {
-                self.flash = Some((StatusKind::Error, super::DENIED.into()));
+                self.flash = Some((StatusKind::Error, super::denied()));
                 return Ok(false);
             }
         }

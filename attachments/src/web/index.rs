@@ -9,7 +9,7 @@
 //! Attaching a file happens on the record's own page through the panel
 //! (`panel.rs`).
 mod tables;
-use super::{download::company_of, format, DENIED};
+use super::{denied, download::company_of, format};
 use crate::{
     AttachmentError, AttachmentQuery, Attachments, FieldError, Retention, RetentionChange,
     MANAGE_RETENTION,
@@ -441,7 +441,7 @@ impl Index {
         credential: &str,
     ) -> Result<()> {
         if !self.can_manage(db, scope).await? {
-            self.dialog_alert = Some(DENIED.into());
+            self.dialog_alert = Some(denied());
             return Ok(());
         }
         let Some(company) = company_of(scope) else {

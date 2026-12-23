@@ -5,7 +5,7 @@
 use super::{
     documents::reference,
     format::{self as f, Errors},
-    fx, render, Account, Flash, Pages, Written, CUSTOMERS, DENIED, INVOICES, RECEIPTS,
+    fx, render, Account, Flash, Pages, Written, CUSTOMERS, INVOICES, RECEIPTS,
 };
 use crate::{CashDiscountTerm, Customer, Document, Payment as Record, POST_PAYMENTS};
 use bilibi_database::{Error, Result};
@@ -108,10 +108,8 @@ impl Payment {
                 Errors::default(),
             ));
         } else {
-            self.flash.set(
-                StatusKind::Error,
-                "You do not have permission to reverse receipts.",
-            );
+            self.flash
+                .set(StatusKind::Error, bilibi_ui::forbidden("reverse receipts"));
         }
     }
 
@@ -681,11 +679,7 @@ impl LiveState<Scope, Error> for Payment {
                                 self.reversing = None;
                                 self.flash.set(
                                     StatusKind::Error,
-                                    if message == DENIED {
-                                        "You do not have permission to reverse receipts.".into()
-                                    } else {
-                                        message
-                                    },
+                                    super::worded(message, "reverse receipts"),
                                 );
                             }
                         }

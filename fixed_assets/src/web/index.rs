@@ -224,7 +224,7 @@ impl Index {
     }
     async fn open_new(&mut self, db: &mut bilibi_database::Db, s: &Scope) -> Result<()> {
         if !self.pages.allowed(db, s, self.kind.cap()).await? {
-            self.flash = Some((StatusKind::Error, DENIED.into()));
+            self.flash = Some((StatusKind::Error, denied()));
             return Ok(());
         }
         match self.kind {
@@ -802,7 +802,7 @@ impl Index {
             "create_category" if self.kind == Kind::Categories => {
                 self.categories.change(v);
                 if !self.pages.allowed(db, s, CONFIGURE).await? {
-                    self.flash = Some((StatusKind::Error, DENIED.into()));
+                    self.flash = Some((StatusKind::Error, denied()));
                     return Ok(());
                 }
                 match self.categories.create(db, &self.pages, s, credential).await {
@@ -825,7 +825,7 @@ impl Index {
             }
             "save_category" if self.kind == Kind::Categories => {
                 if !self.pages.allowed(db, s, CONFIGURE).await? {
-                    self.flash = Some((StatusKind::Error, DENIED.into()));
+                    self.flash = Some((StatusKind::Error, denied()));
                     return Ok(());
                 }
                 let (_, accounts) = self.pages.account_context(db, s).await?;
@@ -842,7 +842,7 @@ impl Index {
                     *d = Draft::posted(v);
                 }
                 if !self.pages.allowed(db, s, DEPRECIATE).await? {
-                    self.flash = Some((StatusKind::Error, DENIED.into()));
+                    self.flash = Some((StatusKind::Error, denied()));
                     return Ok(());
                 }
                 match self.runs.run(db, &self.pages, s, credential).await {
@@ -885,7 +885,7 @@ impl Index {
                     *d = Draft::posted(v);
                 }
                 if !self.pages.allowed(db, s, REVERSE).await? {
-                    self.flash = Some((StatusKind::Error, DENIED.into()));
+                    self.flash = Some((StatusKind::Error, denied()));
                     return Ok(());
                 }
                 match self.runs.reverse(db, &self.pages, s, credential).await {

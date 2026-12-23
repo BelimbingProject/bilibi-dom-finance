@@ -71,10 +71,7 @@ impl Vendors {
         text: &str,
     ) -> Result<()> {
         if !self.pages.allowed(db, s, MANAGE_SETTINGS).await? {
-            self.notice = Some((
-                StatusKind::Error,
-                "You do not have permission to manage suppliers.".into(),
-            ));
+            self.notice = Some((StatusKind::Error, bilibi_ui::forbidden("manage suppliers")));
             return Ok(());
         }
         let dropped = match self

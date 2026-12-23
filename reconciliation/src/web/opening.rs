@@ -72,13 +72,12 @@ impl Opening {
         match error {
             ContractError::InvalidInput(fields) => self.fields = fields,
             ContractError::Forbidden => {
-                self.message = Some(
-                    "You do not have permission to record opening items for the current company."
-                        .into(),
-                )
+                self.message = Some(bilibi_ui::forbidden(
+                    "record opening items for the current company",
+                ))
             }
             ContractError::Backend(Error::Conflict) => {
-                self.message = Some("Figures changed, so preview the source again.".into())
+                self.message = Some(bilibi_ui::stale_record().into())
             }
             _ => {
                 self.message = Some(

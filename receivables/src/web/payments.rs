@@ -4,9 +4,10 @@
 //! issued invoices of one customer, so the dialog lists that customer's open
 //! invoices and asks how much of the receipt goes to each.
 use super::{
+    denied,
     deposits::DepositsTab,
     format::{self as f, Errors},
-    fx, render, Account, Flash, Pages, Written, DENIED, RECEIPTS,
+    fx, render, Account, Flash, Pages, Written, RECEIPTS,
 };
 use crate::{CashDiscountTerm, Customer, Document, Payment, Series, Setup, POST_PAYMENTS};
 use bilibi_database::{Error, Result};
@@ -248,7 +249,7 @@ impl Payments {
         invoice: Option<i64>,
     ) -> Result<()> {
         if !self.can_record {
-            self.flash.set(StatusKind::Error, DENIED);
+            self.flash.set(StatusKind::Error, denied());
             return Ok(());
         }
         self.fx_catalog = fx::FxCatalog::load(db, &self.pages, scope, &self.figures).await;
@@ -1028,13 +1029,9 @@ impl Payments {
                                 draft.errors = Errors(fields);
                                 self.draft = Some(draft);
                             }
-                            Written::Refused(message) => self.flash.set(
-                                StatusKind::Error,
-                                super::worded(
-                                    message,
-                                    "You do not have permission to record receipts.",
-                                ),
-                            ),
+                            Written::Refused(message) => self
+                                .flash
+                                .set(StatusKind::Error, super::worded(message, "record receipts")),
                         }
                     }
                 }

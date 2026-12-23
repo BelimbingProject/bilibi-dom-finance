@@ -1117,7 +1117,7 @@ impl State {
         for _ in 0..20 {
             let envelope=match self.pages.contracts.read(db, scope, "base.workflow.approvals.exceptions", &json!({"company":company,"case":"finance.ledger.manual_journal","after":after,"page_size":100,"unreviewed":self.filter("review")=="pending"})).await {
                 Ok(value)=>value,
-                Err(error)=>{parts.push(html(Alert {id:"journal-exceptions-refused",kind:StatusKind::Error,body:Html::text(match error {bilibi_agent_api::Error::Forbidden=>"You do not have permission to read approval exceptions.",_=>"The journal approval exceptions could not be read. Reload the page and try again."}),..Alert::default()})?);return Ok(parts);}
+                Err(error)=>{parts.push(html(Alert {id:"journal-exceptions-refused",kind:StatusKind::Error,body:Html::text(&match error {bilibi_agent_api::Error::Forbidden=>bilibi_ui::forbidden("read approval exceptions"),_=>"The journal approval exceptions could not be read. Reload the page and try again.".into()}),..Alert::default()})?);return Ok(parts);}
             };
             let result = &envelope["result"];
             for e in result["entries"].as_array().ok_or(Error::Internal)? {
@@ -1577,7 +1577,7 @@ fn control_error(
 }
 fn refusal(error: &LedgerError) -> String {
     match error {
-        LedgerError::Unauthorized => "You do not have permission to do that.",
+        LedgerError::Unauthorized => return bilibi_ui::forbidden("do that"),
         LedgerError::CompanyArchived => "The company is archived; nothing can be changed.",
         LedgerError::BookNotOpen => "The ledger's book is not open yet.",
         LedgerError::EntryNotFound => "That entry no longer exists.",

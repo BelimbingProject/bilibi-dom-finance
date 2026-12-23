@@ -90,7 +90,7 @@ impl State {
                 }
                 CommitStatus::refusal(label, &submitted, &reasons)
             }
-            Written::Forbidden => CommitStatus::Error(DENIED.into()),
+            Written::Forbidden => CommitStatus::Error(bilibi_ui::forbidden("do that")),
             Written::NotFound => CommitStatus::Error("This mapping is no longer here.".into()),
             Written::Refused(msg) => CommitStatus::Error(msg),
         };

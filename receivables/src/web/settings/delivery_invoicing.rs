@@ -1,5 +1,5 @@
 //! Delivery invoicing preference card on Receivables settings.
-use crate::web::{format as f, render, Flash, Pages, Written, DENIED};
+use crate::web::{denied, format as f, render, Flash, Pages, Written};
 use crate::Setup;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
@@ -65,7 +65,7 @@ pub(super) async fn toggle(
         _ => return Err(Error::Invalid),
     };
     if !can_manage {
-        flash.set(StatusKind::Error, DENIED);
+        flash.set(StatusKind::Error, denied());
         return Ok(());
     }
     if setup.is_none() {
@@ -101,10 +101,10 @@ pub(super) async fn toggle(
                 .cloned()
                 .collect::<Vec<_>>()
                 .join("; ");
-            flash.set(StatusKind::Error, crate::web::worded(msg, DENIED));
+            flash.set(StatusKind::Error, crate::web::worded(msg, "do that"));
         }
         Written::Refused(message) => {
-            flash.set(StatusKind::Error, crate::web::worded(message, DENIED));
+            flash.set(StatusKind::Error, crate::web::worded(message, "do that"));
         }
     }
     Ok(())

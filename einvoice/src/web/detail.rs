@@ -1007,10 +1007,7 @@ async fn queue_submission(
         }
         Err(
             bilibi_agent_api::Error::Forbidden | bilibi_agent_api::Error::Backend(Error::Forbidden),
-        ) => Ok((
-            StatusKind::Error,
-            "You do not have permission to submit documents.".into(),
-        )),
+        ) => Ok((StatusKind::Error, bilibi_ui::forbidden("submit documents"))),
         Err(bilibi_agent_api::Error::Backend(
             error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
         )) => Err(error),

@@ -17,8 +17,6 @@ pub(crate) const ANCHOR: &str = "einvoice-posting";
 /// The live event one choice raises.
 pub(super) const SAVE: &str = "save_posting_account";
 
-const DENIED: &str = "You do not have permission to do that.";
-
 /// What the section holds between events.
 #[derive(Default)]
 pub(super) struct PostingAccounts {
@@ -84,11 +82,11 @@ impl PostingAccounts {
                     error @ (Error::Unauthorized | Error::StepUpRequired { .. } | Error::Internal),
                 )) => return Err(error),
                 Err(ContractError::Forbidden | ContractError::Backend(Error::Forbidden)) => {
-                    CommitStatus::Error(DENIED.into())
+                    CommitStatus::Error(bilibi_ui::forbidden("do that"))
                 }
-                Err(ContractError::Backend(Error::Conflict)) => CommitStatus::Error(
-                    "Nothing was changed. Reload the page and try again.".into(),
-                ),
+                Err(ContractError::Backend(Error::Conflict)) => {
+                    CommitStatus::Error(bilibi_ui::stale_record().into())
+                }
                 Err(ContractError::Backend(error)) => return Err(error),
                 Err(ContractError::InvalidInput(fields)) => {
                     if let Some(messages) = fields.get(field) {

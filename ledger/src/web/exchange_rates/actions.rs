@@ -3,7 +3,7 @@
 use super::dialogs::{RateDraft, TypeDraft};
 use super::ExchangeRates;
 use crate::dates;
-use crate::web::{Failure, DENIED};
+use crate::web::{denied, Failure};
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{params, CommitStatus, StatusKind};
@@ -241,9 +241,9 @@ impl ExchangeRates {
         {
             Ok(_) => CommitStatus::Saved,
             Err(Failure::Denied) => {
-                self.notice = Some((StatusKind::Error, DENIED.into()));
+                self.notice = Some((StatusKind::Error, denied()));
                 self.statuses.clear_saved();
-                CommitStatus::Error(DENIED.into())
+                CommitStatus::Error(denied())
             }
             Err(Failure::Refused(refusal)) => {
                 let reasons: Vec<String> = refusal.fields.into_values().flatten().collect();

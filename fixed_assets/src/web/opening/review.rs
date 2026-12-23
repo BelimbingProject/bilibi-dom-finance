@@ -253,7 +253,14 @@ impl Opening {
                 ..Alert::default()
             })?);
         }
-        body.push(&render(Alert{id:"conversion-final",kind:StatusKind::Warning,body:Html::text("Source batches and reconciled registers are permanent evidence. A correction retains the prior register and requires dependent activity to be reversed first. The opening journal remains protected against reversal."),..Alert::default()})?);
+        body.push(&render(Alert {
+            id: "conversion-final",
+            kind: StatusKind::Warning,
+            body: Html::text(
+                "This cannot be deleted. To correct it, first reverse what was posted from it.",
+            ),
+            ..Alert::default()
+        })?);
         let mut buttons = render(Button {
             button_type: "button",
             event: "cancel_opening",
