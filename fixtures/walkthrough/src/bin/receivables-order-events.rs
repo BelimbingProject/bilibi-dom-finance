@@ -1266,6 +1266,80 @@ async fn main() -> Outcome<()> {
     assert_eq!(taxes, ["0.08", "0.07", "0.08"]);
     println!("order of 3.75 + 0.23 billed in three deliveries: tax {taxes:?}");
 
+    deliver(
+        db,
+        orders_sub,
+        &sys,
+        30,
+        "commerce/sales.order_confirmed",
+        "so:1012:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1012,
+            "order_number": "SO-STATED",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "product_id": null,
+                "description": "Panel",
+                "quantity": "3",
+                "unit_price": "10.00",
+                "subtotal": "27.00",
+                "tax_code": null,
+                "tax_rate": "0"
+            }]
+        }),
+    )
+    .await?;
+    for part in 1..=3_i64 {
+        deliver(
+            db,
+            deliveries_sub,
+            &sys,
+            30 + part,
+            "commerce/sales.delivery_delivered",
+            &format!("do:{}:r1:p1", 2030 + part),
+            json!({
+                "company_id": COMPANY,
+                "delivery_id": 2030 + part,
+                "delivery_number": format!("DO-STATED-{part}"),
+                "revision": 1,
+                "status": "delivered",
+                "order_id": 1012,
+                "order_number": "SO-STATED",
+                "order_revision": 1,
+                "customer_kind": "company",
+                "customer_id": customer_party_id,
+                "part_index": 1,
+                "part_count": 1,
+                "lines": [{
+                    "line_number": 1,
+                    "order_line_number": 1,
+                    "product_id": null,
+                    "ordered_quantity": "3",
+                    "quantity": "1"
+                }]
+            }),
+        )
+        .await?;
+        let delivery = ar
+            .sales_deliveries(db, &manager, COMPANY, 0, 100)
+            .await?
+            .into_iter()
+            .find(|d| d.delivery_id == 2030 + part)
+            .expect("copied stated-subtotal delivery");
+        let draft = ar
+            .invoice_sales_delivery(db, &manager, COMPANY, delivery.id, None)
+            .await?;
+        assert_eq!(draft.subtotal.shown(installed.book.minor_units), "10.00");
+    }
+
     println!("PASS Commerce v1 order/delivery/return events with nullable/NONE tax_code ingested, drafted, issued, and unsafe tax combinations refused");
     Ok(())
 }

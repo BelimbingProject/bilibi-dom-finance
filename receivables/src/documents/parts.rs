@@ -281,8 +281,8 @@ pub(crate) async fn of_order(
     Ok(Whole::new("sales_order", &whole, &taken))
 }
 
-/// An order line as the invoice line it becomes. The order's own amount and
-/// tax win where it states them.
+/// An order line as the invoice line it becomes, its amount and tax worked
+/// out from its quantity, price and rate.
 fn ordered(line: &Value, codes: &[Value], places: Places) -> Option<Part> {
     let decimal = |key: &str| line[key].as_str()?.parse::<Decimal>().ok();
     let (quantity, unit_price, rate) = (
@@ -290,7 +290,7 @@ fn ordered(line: &Value, codes: &[Value], places: Places) -> Option<Part> {
         decimal("unit_price")?,
         decimal("tax_rate")?,
     );
-    let amount = decimal("subtotal").or_else(|| places.line(quantity, unit_price))?;
+    let amount = places.line(quantity, unit_price)?;
     Some(Part {
         description: line["description"].as_str()?.to_owned(),
         unit_price,
@@ -303,7 +303,7 @@ fn ordered(line: &Value, codes: &[Value], places: Places) -> Option<Part> {
         .ok()?,
         quantity,
         amount,
-        tax: decimal("tax_total").or_else(|| places.tax(amount, rate))?,
+        tax: places.tax(amount, rate)?,
     })
 }
 
