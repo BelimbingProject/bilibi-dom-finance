@@ -10,8 +10,7 @@ use crate::{Einvoice, EinvoiceError};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::Error;
 use bilibi_finance_ledger::{
-    FiscalAdjustment, FiscalAdjustmentKind, FiscalAdjustmentTax, FiscalStanding,
-    FISCAL_ADJUSTMENT_PAGE,
+    FiscalAdjustment, FiscalAdjustmentKind, FiscalStanding, FiscalTax, FISCAL_ADJUSTMENT_PAGE,
 };
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -164,7 +163,7 @@ fn choose_tax(
 /// of its tariff code. A zero rate falls back to the untaxed choice.
 fn taxed_type(
     original: &OriginalDocument,
-    tax: &FiscalAdjustmentTax,
+    tax: &FiscalTax,
     codes: &BTreeMap<String, Codes>,
     authority: &impl Authority,
 ) -> Option<(String, Option<String>)> {
@@ -674,7 +673,7 @@ impl Einvoice {
             consolidated: false,
             places,
         };
-        let valid = match draft.validate_taxed(issued_at, &authority, &context, true) {
+        let mut valid = match draft.validate_taxed(issued_at, &authority, &context, true) {
             Ok(valid) => valid,
             Err(errors) => {
                 let message = errors
@@ -688,6 +687,9 @@ impl Einvoice {
                 });
             }
         };
+        let posted = (adjustment.functional_currency_code == authority.tax_currency())
+            .then_some(adjustment.taxes.as_slice());
+        crate::currency::share_tax(&mut valid, posted).ok_or(Error::Internal)?;
         let counterparty = valid.buyer.as_ref().ok_or(Error::Internal)?;
         let supplier = PartySnapshot::of_profile(profile);
         let buyer = PartySnapshot::of_party(counterparty, false);

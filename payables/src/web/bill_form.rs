@@ -94,6 +94,11 @@ impl Worked {
         of_code.map(|g| g.tax).sum()
     }
     /// The tax codes of the lines, in the order they first use them.
+    /// The amount before tax and the tax of the lines with `code`.
+    fn of_code(&self, code: i64) -> (Decimal, Decimal) {
+        let of_code = self.taxes.iter().filter(|g| g.tax_code_id == code);
+        (of_code.map(|g| g.taxable).sum(), self.tax_of(code))
+    }
     fn codes(&self) -> Vec<i64> {
         let mut codes: Vec<i64> = self.taxes.iter().map(|g| g.tax_code_id).collect();
         codes.dedup();
@@ -367,8 +372,19 @@ impl BillForm {
             for tax in &d.tax_lines {
                 *saved.entry(tax.tax_code_id).or_default() += tax.tax_amount.amount();
             }
+            // Only a figure a person typed is carried: not what the lines
+            // come to, nor what a code's total was once taxed at in one go.
             if let Some(lines) = self.worked(&BTreeMap::new()) {
-                saved.retain(|code, tax| lines.tax_of(*code) != *tax);
+                saved.retain(|code, tax| {
+                    let (taxable, own) = lines.of_code(*code);
+                    self.taxes.iter().find(|t| t.id == *code).is_some_and(|c| {
+                        d.tax_lines
+                            .iter()
+                            .all(|t| t.tax_code_id != *code || t.rate == c.rate)
+                            && own != *tax
+                            && units.places().tax(taxable, c.rate) != Some(*tax)
+                    })
+                });
             }
             for (code, tax) in saved {
                 let tax = Money::new(tax, units).map_err(|_| Error::Internal)?;
@@ -384,6 +400,8 @@ impl BillForm {
         let mut fields: HashMap<&str, &str> = HashMap::new();
         let mut lines: BTreeMap<u32, Line> = BTreeMap::new();
         let mut any_line = false;
+        let worked_before = self.worked(&BTreeMap::new());
+        let typed_before = self.draft.taxes.clone();
         for (name, value) in v.as_object().into_iter().flatten() {
             let Some(key) = name
                 .strip_prefix(PREFIX)
@@ -516,9 +534,21 @@ impl BillForm {
         let lines = &d.lines;
         d.taxes
             .retain(|code, _| lines.iter().any(|l| l.tax.trim() == code.to_string()));
+        self.follow_lines(worked_before, &typed_before);
         let currency_changed = prev_currency != self.draft.currency;
         let date_changed = prev_date != self.draft.date;
         (currency_changed, date_changed)
+    }
+
+    /// Drops each tax typed before a change to the lines of its code, so the
+    /// field follows the lines again.
+    fn follow_lines(&mut self, before: Option<Worked>, typed: &BTreeMap<i64, String>) {
+        let (Some(before), Some(after)) = (before, self.worked(&BTreeMap::new())) else {
+            return;
+        };
+        self.draft.taxes.retain(|code, text| {
+            typed.get(code) != Some(text) || before.of_code(*code) == after.of_code(*code)
+        });
     }
 
     async fn refresh_spot_rate(
@@ -1300,7 +1330,10 @@ impl BillForm {
                 self.errors.clear();
                 if let Some(id) = v["line"].as_str().and_then(|s| s.parse::<u32>().ok()) {
                     if self.draft.lines.len() > 1 {
+                        let before = self.worked(&BTreeMap::new());
+                        let typed = self.draft.taxes.clone();
                         self.draft.lines.retain(|l| l.id != id);
+                        self.follow_lines(before, &typed);
                     }
                 }
             }

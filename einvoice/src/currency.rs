@@ -7,11 +7,14 @@
 
 use crate::authority::Authority;
 use crate::document::{Document, DocumentLine};
+use crate::draft::{ValidDraft, ValidLine};
 use crate::myinvois::TAX_PLACES;
 use crate::Einvoice;
-use bilibi_finance_ledger::EXCHANGE_RATE_PLACES;
+use bilibi_currency::Places;
+use bilibi_finance_ledger::{FiscalTax, EXCHANGE_RATE_PLACES};
 use bilibi_locale::round_money;
 use rust_decimal::Decimal;
+use std::collections::BTreeMap;
 
 /// Functional-currency posting amounts with exact balance equality
 /// (`payable == net + tax`).
@@ -57,6 +60,97 @@ pub(crate) fn foreign_rate(currency_code: &str, exchange_rate: Option<Decimal>) 
         .filter(|rate| *rate > Decimal::ZERO)
 }
 
+/// The amount before tax and the tax at each rate.
+type ByRate = BTreeMap<Decimal, (Decimal, Decimal)>;
+
+fn by_rate(rows: impl Iterator<Item = (Decimal, Decimal, Decimal)>) -> ByRate {
+    let mut totals = ByRate::new();
+    for (rate, taxable, tax) in rows.filter(|(rate, _, tax)| !rate.is_zero() || !tax.is_zero()) {
+        let total = totals.entry(rate).or_default();
+        total.0 += taxable;
+        total.1 += tax;
+    }
+    totals
+}
+
+fn lines_by_rate(lines: &[ValidLine]) -> ByRate {
+    by_rate(
+        lines
+            .iter()
+            .map(|l| (l.tax_rate, l.line_extension_amount, l.tax_amount)),
+    )
+}
+
+/// Why a draft's amounts and taxes are not those its source record posted.
+pub(crate) fn tax_mismatch(draft: &ValidDraft, posted: &[FiscalTax]) -> Option<String> {
+    let posted = by_rate(
+        posted
+            .iter()
+            .map(|t| (t.tax_rate, t.taxable_amount, t.tax_amount)),
+    );
+    let given = lines_by_rate(&draft.lines);
+    if let Some((rate, (taxable, tax))) = posted
+        .iter()
+        .find(|(rate, totals)| given.get(rate) != Some(totals))
+    {
+        let places = draft.currency_minor_units;
+        return Some(format!(
+            "Tax at {}% must be {} on {} before tax, as the source record posted it.",
+            rate.normalize(),
+            bilibi_locale::money(*tax, places),
+            bilibi_locale::money(*taxable, places),
+        ));
+    }
+    given
+        .keys()
+        .find(|rate| !posted.contains_key(rate))
+        .map(|rate| {
+            format!(
+                "The source record has no tax at {}%, so use its tax rates.",
+                rate.normalize()
+            )
+        })
+}
+
+/// Gives each line of a foreign-currency draft its share of the tax in the tax
+/// currency: at each rate, what the source record `posted`, or else the rate's
+/// tax converted once, as the books convert a tax line. `None` when a figure
+/// is too large to hold.
+pub(crate) fn share_tax(draft: &mut ValidDraft, posted: Option<&[FiscalTax]>) -> Option<()> {
+    let Some(exchange) = foreign_rate(&draft.currency_code, draft.exchange_rate) else {
+        return Some(());
+    };
+    for (rate, (_, tax)) in lines_by_rate(&draft.lines) {
+        let due = match posted {
+            Some(posted) => posted
+                .iter()
+                .filter(|t| t.tax_rate == rate)
+                .map(|t| t.functional_tax_amount)
+                .sum(),
+            None => convert(tax, exchange, TAX_PLACES)?,
+        };
+        let mut lines: Vec<&mut ValidLine> = draft
+            .lines
+            .iter_mut()
+            .filter(|l| l.tax_rate == rate)
+            .collect();
+        let parts = if tax.is_zero() {
+            vec![Decimal::new(0, TAX_PLACES); lines.len()]
+        } else {
+            let weights: Vec<Decimal> = lines.iter().map(|l| l.tax_amount).collect();
+            Places::new(TAX_PLACES).split(due, &weights)?
+        };
+        for (line, part) in lines.iter_mut().zip(parts) {
+            line.tax_currency_amount = Some(part);
+        }
+    }
+    for line in &mut draft.lines {
+        line.tax_currency_amount
+            .get_or_insert(Decimal::new(0, TAX_PLACES));
+    }
+    Some(())
+}
+
 /// One line's tax amount in the authority's tax currency.
 /// Unchanged when the document is already in the tax currency.
 pub(crate) fn line_tax_in_tax_currency(
@@ -64,13 +158,15 @@ pub(crate) fn line_tax_in_tax_currency(
     rate: Option<Decimal>,
 ) -> Option<Decimal> {
     match rate {
-        Some(rate) => convert(line.tax_amount, rate, TAX_PLACES),
+        Some(rate) => line
+            .tax_currency_amount
+            .or_else(|| convert(line.tax_amount, rate, TAX_PLACES)),
         None => Some(line.tax_amount),
     }
 }
 
 /// A document's total tax in the authority's tax currency (the sum of its
-/// lines' converted tax amounts), matching UBL JSON `TaxTotal.TaxAmount`.
+/// lines' tax-currency amounts), matching UBL JSON `TaxTotal.TaxAmount`.
 pub(crate) fn document_tax_in_tax_currency(
     document: &Document,
     rate: Option<Decimal>,

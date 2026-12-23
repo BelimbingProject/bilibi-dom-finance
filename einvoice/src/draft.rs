@@ -249,6 +249,9 @@ pub struct ValidLine {
     pub subtotal: Decimal,
     pub line_extension_amount: Decimal,
     pub tax_amount: Decimal,
+    /// A foreign-currency line's share of the tax in the tax currency, set
+    /// when the document is recorded.
+    pub tax_currency_amount: Option<Decimal>,
 }
 
 /// Whether a line gives its own tax or has it worked out from the rate.
@@ -811,6 +814,7 @@ impl DraftLine {
             subtotal,
             line_extension_amount,
             tax_amount,
+            tax_currency_amount: None,
         })
     }
 }

@@ -15,11 +15,12 @@ use bilibi_finance_payables::{
     DocumentLineInput, NewDocument, NewTaxCode, Payables, Settings, SettingsInput, TaxAmountInput,
     TaxCodeDetails,
 };
-use bilibi_finance_receivables::Receivables;
+use bilibi_finance_receivables::{Receivables, TaxOptions};
 use bilibi_finance_sst::{MappingInput, Pins, RegistrationInput, Sst, TaxType};
 use bilibi_finance_walkthrough_fixture::{
     clearance::{buyer, save},
     install,
+    multi_currency_payables::render_page,
     payables::approve_then_post,
     sign_in, vendors, without_step_up, COMPANY,
 };
@@ -27,9 +28,11 @@ use bilibi_module_registry::Services;
 use bilibi_party_ids::OrganisationId;
 use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use jiff::civil::{date, Date};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::Arc;
 
@@ -570,6 +573,318 @@ impl Proof<'_> {
         Ok(())
     }
 
+    /// The tax of `sent` in MYR as the authority reads it: the document's,
+    /// then its lines' added up.
+    fn myr_tax(sent: &bilibi_finance_einvoice::Document) -> Outcome<(Decimal, Decimal)> {
+        let payload = Einvoice::authority()
+            .payload(
+                sent,
+                &PayloadOptions {
+                    version: "1.0",
+                    signing_key: None,
+                },
+                sent.issued_at,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        let payload: Value = serde_json::from_slice(&payload.bytes)?;
+        let tax = |of: &Value| -> Outcome<Decimal> {
+            Ok(of["TaxTotal"][0]["TaxAmount"][0]["_"].to_string().parse()?)
+        };
+        let invoice = &payload["Invoice"][0];
+        let mut lines = Decimal::ZERO;
+        for line in invoice["InvoiceLine"].as_array().ok_or("no lines")? {
+            lines += tax(line)?;
+        }
+        Ok((tax(invoice)?, lines))
+    }
+
+    async fn tax_in_myr(&self, db: &mut Db, checks: &mut Checks) -> Outcome<()> {
+        println!("\n== Tax in MYR: converted as the books convert it, not line by line");
+        let day = date(2026, 4, 7);
+        let mut input = self.invoice(
+            "2026-04-07",
+            &[("Sticker", "1", "1.00", Some(self.eight)); 3],
+        );
+        input["currency_code"] = json!("USD");
+        input["exchange_rate"] = json!("4.72");
+        let document = self.issue(db, input).await?;
+        checks.same(
+            "3 lines of USD 0.08 at 4.72, books",
+            document.functional_tax_total.amount(),
+            "1.13",
+        );
+        let declared: Decimal = self
+            .ar
+            .tax_totals(
+                db,
+                &self.manager,
+                COMPANY,
+                &TaxOptions {
+                    from: Some(day),
+                    to: Some(day),
+                    ..Default::default()
+                },
+            )
+            .await?
+            .iter()
+            .map(|total| total.tax_amount)
+            .sum();
+        checks.same("the same, as SST reads it", declared, "1.13");
+        let sent = self.einvoice(db, &document, None).await?.document;
+        let (total, lines) = Self::myr_tax(&sent)?;
+        checks.same("the same, on its e-invoice", total, "1.13");
+        checks.same("the same, over the e-invoice's lines", lines, "1.13");
+
+        let mut alone = self.started(db, &document).await?;
+        alone["source"] = Value::Null;
+        alone["code_number"] = json!("ALONE-1");
+        alone["issued_at"] =
+            json!(jiff::Timestamp::from_second(jiff::Timestamp::now().as_second())?.to_string());
+        for line in alone["lines"].as_array_mut().into_iter().flatten() {
+            line["classification_code"] = json!("022");
+            line["tax_type"] = json!("02");
+        }
+        let mut alone: Draft = serde_json::from_value(alone)?;
+        alone.buyer = Some(buyer());
+        let sent = self
+            .einvoice
+            .issue_document(db, &self.manager, COMPANY, &alone)
+            .await?
+            .document;
+        checks.same(
+            "the same lines with no source record",
+            Self::myr_tax(&sent)?.0,
+            "1.13",
+        );
+        Ok(())
+    }
+
+    /// A self-billed e-invoice of `bill` with `lines` of (amount, rate, tax).
+    async fn self_billed(
+        &self,
+        db: &mut Db,
+        bill: &bilibi_finance_payables::Document,
+        code: &str,
+        lines: &[(&str, &str, &str)],
+    ) -> Outcome<Result<bilibi_finance_einvoice::Document, String>> {
+        let mut supplier = buyer();
+        supplier.industry_code = Some("47111".into());
+        supplier.business_activity = Some("Retail".into());
+        let mut draft: Draft = serde_json::from_value(json!({
+            "document_type": "11",
+            "code_number": code,
+            "currency_code": bill.currency_code,
+            "exchange_rate": (bill.currency_code != "MYR").then(|| bill.exchange_rate.normalize().to_string()),
+            "lines": lines.iter().map(|(amount, rate, tax)| json!({
+                "description": "Printing", "classification_code": "022", "quantity": "1",
+                "unit_price": amount, "tax_type": "02", "tax_rate": rate, "tax_amount": tax,
+            })).collect::<Vec<_>>(),
+            "source": {"module": "finance/payables", "record": format!("document:{}", bill.id),
+                "ledger_entry_id": bill.entry_id},
+        }))?;
+        draft.supplier = Some(supplier);
+        Ok(self
+            .einvoice
+            .issue_document(db, &self.manager, COMPANY, &draft)
+            .await
+            .map(|view| view.document)
+            .map_err(|refusal| format!("{refusal:?}")))
+    }
+
+    async fn posted(
+        &self,
+        db: &mut Db,
+        input: &NewDocument,
+    ) -> Outcome<bilibi_finance_payables::Document> {
+        let bill = self
+            .ap
+            .create_bill(db, &self.manager, COMPANY, input)
+            .await?;
+        Ok(approve_then_post(
+            db,
+            &self.ap,
+            &self.approver,
+            &self.manager,
+            COMPANY,
+            bill.id,
+        )
+        .await?)
+    }
+
+    async fn self_billing(&self, db: &mut Db, checks: &mut Checks) -> Outcome<()> {
+        println!("\n== Self-billed e-invoices: the bill's own tax at each rate");
+        let day = date(2026, 4, 8);
+        let bill = self
+            .posted(
+                db,
+                &self.bill(
+                    "SELF-1",
+                    day,
+                    &[("100", self.bill_eight), ("100", self.bill_six)],
+                    None,
+                ),
+            )
+            .await?;
+        for (label, code, lines) in [
+            (
+                "tax taken out of the amount",
+                "SELF-BAD-1",
+                [("90", "8", "18"), ("100", "6", "6")],
+            ),
+            (
+                "tax moved between rates",
+                "SELF-BAD-2",
+                [("100", "8", "6"), ("100", "6", "8")],
+            ),
+        ] {
+            let refusal = match self.self_billed(db, &bill, code, &lines).await? {
+                Ok(_) => "issued".into(),
+                Err(refusal) => refusal,
+            };
+            println!("  {label}: {refusal}");
+            checks.same(
+                &format!("{label} is refused at the lines"),
+                refusal.contains("\"lines\"") && refusal.contains("Tax at "),
+                true,
+            );
+        }
+        let sent = self
+            .self_billed(
+                db,
+                &bill,
+                "SELF-GOOD-1",
+                &[("100", "8", "8"), ("100", "6", "6")],
+            )
+            .await?;
+        checks.same(
+            "the bill's own split is issued with its tax",
+            sent.map_or_else(|refusal| refusal, |sent| sent.tax_amount.to_string()),
+            "14.00",
+        );
+        let mut foreign = self.bill("SELF-2", day, &[("1.00", self.bill_eight); 3], None);
+        foreign.currency_code = Some("USD".into());
+        foreign.exchange_rate = Some(d("4.72"));
+        let bill = self.posted(db, &foreign).await?;
+        let books: Decimal = bill
+            .tax_lines
+            .iter()
+            .map(|tax| tax.functional_tax_amount.amount())
+            .sum();
+        checks.same("USD bill of 3 x 0.08 tax, books", books, "1.13");
+        match self
+            .self_billed(db, &bill, "SELF-GOOD-2", &[("1.00", "8", "0.08"); 3])
+            .await?
+        {
+            Ok(sent) => checks.same("the same, self-billed", Self::myr_tax(&sent)?.0, "1.13"),
+            Err(refusal) => checks.same("the same, self-billed", refusal, "issued"),
+        }
+        Ok(())
+    }
+
+    /// What the Tax field of the Bills dialog holds.
+    fn tax_field(html: &str, code: i64) -> String {
+        let id = format!("id=\"payables-record-tax-{code}\"");
+        html.split('<')
+            .find(|tag| tag.contains(&id))
+            .and_then(|tag| tag.split("value=\"").nth(1))
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("missing")
+            .to_owned()
+    }
+
+    async fn bill_form(&self, db: &mut Db, checks: &mut Checks) -> Outcome<()> {
+        println!("\n== The bill form's Tax field: a typed figure until its lines change");
+        let day = date(2026, 4, 9);
+        let pages = self
+            .services
+            .get::<PageService<Scope, bilibi_database::Error>>("finance/payables.pages")?;
+        for (number, saved, shown) in [("FORM-1", "2.42", "2.43"), ("FORM-2", "2.40", "2.40")] {
+            let draft = self
+                .ap
+                .create_bill(
+                    db,
+                    &self.manager,
+                    COMPANY,
+                    &self.bill(
+                        number,
+                        day,
+                        &[("10.10", self.bill_eight); 3],
+                        Some((self.bill_eight, saved)),
+                    ),
+                )
+                .await?;
+            let query = HashMap::from([("correct".to_owned(), draft.id.to_string())]);
+            let html = render_page(
+                db,
+                self.services,
+                &self.manager,
+                "bills",
+                HashMap::new(),
+                query.clone(),
+            )
+            .await?;
+            checks.same(
+                &format!("a draft saved with {saved} opens with"),
+                Self::tax_field(&html, self.bill_eight),
+                shown,
+            );
+            let mut page = pages
+                .0
+                .mount(PageRequest {
+                    db,
+                    scope: Some(&self.manager),
+                    operation: "bills",
+                    path: &HashMap::new(),
+                    query: &query,
+                    body: &[],
+                    framed: false,
+                })
+                .await?
+                .ok_or("bills live page")?;
+            page.update(LiveRequest {
+                db,
+                scope: &self.manager,
+                credential: "",
+                input: LiveInput::Refresh,
+            })
+            .await?;
+            let tax = self.bill_eight;
+            let edit = |first: &str, typed: &str, filled: &str| {
+                let mut event = json!({"type":"edit",
+                    format!("bill[tax_{tax}]"): typed,
+                    format!("bill[tax_{tax}_shown]"): filled});
+                for (line, amount) in [(1, first), (2, "10.10"), (3, "10.10")] {
+                    event[format!("bill[line_{line}_amount]")] = json!(amount);
+                    event[format!("bill[line_{line}_tax]")] = json!(tax.to_string());
+                }
+                event
+            };
+            for (label, event, must) in [
+                (
+                    "then a person types 2.41",
+                    edit("10.10", "2.41", "2.43"),
+                    "2.41",
+                ),
+                (
+                    "then a line becomes 1000",
+                    edit("1000", "2.41", "2.43"),
+                    "81.62",
+                ),
+            ] {
+                let updated = page
+                    .update(LiveRequest {
+                        db,
+                        scope: &self.manager,
+                        credential: "",
+                        input: LiveInput::Event(&event),
+                    })
+                    .await?;
+                checks.same(label, Self::tax_field(&updated.html, tax), must);
+            }
+        }
+        Ok(())
+    }
+
     async fn payment_basis(&self, db: &mut Db, checks: &mut Checks) -> Outcome<()> {
         println!("\n== SST on the payment basis: receipts declare the tax charged, no more");
         self.sst
@@ -901,6 +1216,9 @@ async fn main() -> Outcome<()> {
     proof.purchases(db, &mut checks).await?;
     proof.credits(db, &mut checks).await?;
     proof.fiscal(db, &mut checks).await?;
+    proof.tax_in_myr(db, &mut checks).await?;
+    proof.self_billing(db, &mut checks).await?;
+    proof.bill_form(db, &mut checks).await?;
     proof.payment_basis(db, &mut checks).await?;
     if !checks.wrong.is_empty() {
         return Err(format!(

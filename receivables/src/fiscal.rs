@@ -8,9 +8,9 @@
 use crate::{documents, Document, Payment, ReceivableError, Receivables, Result, MODULE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_finance_ledger::{
-    FiscalAdjustment, FiscalAdjustmentKind, FiscalAdjustmentTax, FiscalChoice, FiscalFuture,
-    FiscalLine, FiscalParty, FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources,
-    FiscalSourcesDefinition, FiscalStanding, FiscalStart, FISCAL_ADJUSTMENT_PAGE, FISCAL_SOURCES,
+    FiscalAdjustment, FiscalAdjustmentKind, FiscalChoice, FiscalFuture, FiscalLine, FiscalParty,
+    FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources, FiscalSourcesDefinition,
+    FiscalStanding, FiscalStart, FiscalTax, FISCAL_ADJUSTMENT_PAGE, FISCAL_SOURCES,
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
@@ -76,26 +76,27 @@ async fn discount_note_taxes(
     tenant: i64,
     company: i64,
     payments: &[i64],
-) -> std::result::Result<HashMap<(i64, i64), Vec<FiscalAdjustmentTax>>, bilibi_database::Error> {
+) -> std::result::Result<HashMap<(i64, i64), Vec<FiscalTax>>, bilibi_database::Error> {
     let rows = client
         .query(
-            "SELECT payment_id,document_id,tax_rate,tariff_code,txn_taxable_amount,txn_tax_amount \
+            "SELECT payment_id,document_id,tax_rate,tariff_code,txn_taxable_amount,txn_tax_amount,tax_amount \
              FROM finance_receivables_cash_discount_tax_lines \
              WHERE tenant_id=$1 AND company_id=$2 AND payment_id=ANY($3) AND direction='reversal' \
              ORDER BY id",
             &[&tenant, &company, &payments],
         )
         .await?;
-    let mut taxes: HashMap<(i64, i64), Vec<FiscalAdjustmentTax>> = HashMap::new();
+    let mut taxes: HashMap<(i64, i64), Vec<FiscalTax>> = HashMap::new();
     for row in rows {
         taxes
             .entry((row.get(0), row.get(1)))
             .or_default()
-            .push(FiscalAdjustmentTax {
+            .push(FiscalTax {
                 tax_rate: row.get(2),
                 tariff_code: row.get(3),
                 taxable_amount: row.get(4),
                 tax_amount: row.get(5),
+                functional_tax_amount: row.get(6),
             });
     }
     Ok(taxes)
@@ -305,7 +306,7 @@ impl Receivables {
             &Document,
             bilibi_finance_ledger::Money,
             bilibi_finance_ledger::Money,
-            Vec<FiscalAdjustmentTax>,
+            Vec<FiscalTax>,
         )],
     ) -> Result<Vec<bilibi_finance_ledger::FiscalAdjustmentPreview>> {
         let mut adjustments = Vec::new();
@@ -389,7 +390,6 @@ fn describe(d: Document, linked: Option<(String, i64)>) -> Option<FiscalSource> 
         issue_date: d.issue_date?,
         currency_code: d.currency_code,
         total: d.total.amount(),
-        tax_total: d.tax_total.amount(),
         functional_currency_code: d.functional_currency_code,
         exchange_rate: d.exchange_rate,
         ledger_entry_id: d.ledger_entry_id?,
@@ -467,6 +467,43 @@ impl FiscalSources for Issued {
                 }
                 Err(ReceivableError::Failed(error)) => Err(error),
                 Err(_) => Ok(None),
+            }
+        })
+    }
+
+    fn charged<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        company_id: i64,
+        record: &'a str,
+    ) -> FiscalFuture<'a, Option<Vec<FiscalTax>>> {
+        Box::pin(async move {
+            let Some(id) = record
+                .strip_prefix("document:")
+                .and_then(|id| id.parse::<i64>().ok())
+                .filter(|id| *id > 0)
+            else {
+                return Ok(None);
+            };
+            if !may_view(client, scope, company_id).await? {
+                return Ok(None);
+            }
+            match documents::read(client, scope.tenant(), company_id, id).await {
+                Ok(d) if eligible(&d.kind, &d.status, d.opening.is_some()) => Ok(Some(
+                    d.tax_lines
+                        .into_iter()
+                        .map(|tax| FiscalTax {
+                            tax_rate: tax.tax_rate,
+                            tariff_code: tax.tariff_code,
+                            taxable_amount: tax.taxable_amount.amount(),
+                            tax_amount: tax.tax_amount.amount(),
+                            functional_tax_amount: tax.functional_tax_amount.amount(),
+                        })
+                        .collect(),
+                )),
+                Err(ReceivableError::Failed(error)) => Err(error),
+                _ => Ok(None),
             }
         })
     }

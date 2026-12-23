@@ -154,12 +154,12 @@ pub use exchange_rates::{
     FEED_SCHEDULE_KEY as EXCHANGE_RATE_FEED_SCHEDULE_KEY, RATE_FEEDS,
 };
 pub use fiscal::{
-    sst_numbers_on, FiscalAdjustment, FiscalAdjustmentKind, FiscalAdjustmentPreview,
-    FiscalAdjustmentTax, FiscalChoice, FiscalDocuments, FiscalDocumentsDefinition, FiscalFuture,
-    FiscalLine, FiscalParty, FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources,
-    FiscalSourcesDefinition, FiscalStagingResult, FiscalStanding, FiscalStandings, FiscalStart,
-    FiscalTone, SkippedFiscalNote, SstNumbers, SstRegistration, SstRegistrationDefinition,
-    StagedFiscalNote, FISCAL_ADJUSTMENT_PAGE, FISCAL_DOCUMENTS, FISCAL_SOURCES, SST_REGISTRATION,
+    sst_numbers_on, FiscalAdjustment, FiscalAdjustmentKind, FiscalAdjustmentPreview, FiscalChoice,
+    FiscalDocuments, FiscalDocumentsDefinition, FiscalFuture, FiscalLine, FiscalParty,
+    FiscalReference, FiscalSource, FiscalSourceKind, FiscalSources, FiscalSourcesDefinition,
+    FiscalStagingResult, FiscalStanding, FiscalStandings, FiscalStart, FiscalTax, FiscalTone,
+    SkippedFiscalNote, SstNumbers, SstRegistration, SstRegistrationDefinition, StagedFiscalNote,
+    FISCAL_ADJUSTMENT_PAGE, FISCAL_DOCUMENTS, FISCAL_SOURCES, SST_REGISTRATION,
 };
 pub use money::{MinorUnits, Money, MoneyError};
 pub use opening::{OpeningBalances, OpeningImport, OpeningProgress};
@@ -1665,6 +1665,19 @@ impl Ledger {
         record: &str,
     ) -> Result<Option<FiscalSource>> {
         Ok(fiscal::source(client, scope, company_id, module, record).await?)
+    }
+
+    /// The tax lines a posted record put in the ledger, as
+    /// [`Ledger::fiscal_source_on`] answers for it.
+    pub async fn fiscal_charged_on(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &Scope,
+        company_id: i64,
+        module: &str,
+        record: &str,
+    ) -> Result<Option<Vec<FiscalTax>>> {
+        Ok(fiscal::charged(client, scope, company_id, module, record).await?)
     }
 
     /// The authorized references of a module's requested posted documents.

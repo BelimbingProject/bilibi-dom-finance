@@ -1411,6 +1411,7 @@ async fn drafts_and_payloads(
                 tax_type: line.tax_type.clone(),
                 tax_rate: Some(line.tax_rate),
                 tax_amount: line.tax_amount,
+                tax_currency_amount: None,
                 tax_exemption_reason: line.tax_exemption_reason.clone(),
             })
             .collect(),
@@ -1577,6 +1578,7 @@ async fn drafts_and_payloads(
                 tax_type: line.tax_type.clone(),
                 tax_rate: Some(line.tax_rate),
                 tax_amount: line.tax_amount,
+                tax_currency_amount: None,
                 tax_exemption_reason: line.tax_exemption_reason.clone(),
             })
             .collect(),

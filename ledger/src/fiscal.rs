@@ -59,8 +59,6 @@ pub struct FiscalSource {
     pub issue_date: String,
     pub currency_code: String,
     pub total: Decimal,
-    /// The tax within `total`: the sum of the lines' tax.
-    pub tax_total: Decimal,
     /// The company's book currency, and what one unit of `currency_code` was
     /// worth in it when the record posted.
     pub functional_currency_code: String,
@@ -142,15 +140,17 @@ impl FiscalAdjustmentKind {
     }
 }
 
-/// The tax one rate and tariff code of the original invoice gives up (or, on a
-/// debit note, takes back) in a settlement adjustment, in its currency. What
-/// the adjustment's `amount` holds beyond these is untaxed.
+/// The tax of one rate and tariff code as a record posted it, in its currency
+/// and, as `functional_tax_amount`, in the book's. On a settlement adjustment
+/// it is what the original invoice gives up (or, on a debit note, takes back),
+/// and what the adjustment's `amount` holds beyond these is untaxed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FiscalAdjustmentTax {
+pub struct FiscalTax {
     pub tax_rate: Decimal,
     pub tariff_code: String,
     pub taxable_amount: Decimal,
     pub tax_amount: Decimal,
+    pub functional_tax_amount: Decimal,
 }
 
 /// One posted settlement adjustment (such as an early-payment cash discount or
@@ -177,7 +177,7 @@ pub struct FiscalAdjustment {
     pub adjustment_date: String,
     pub currency_code: String,
     pub amount: Decimal,
-    pub taxes: Vec<FiscalAdjustmentTax>,
+    pub taxes: Vec<FiscalTax>,
     pub exchange_rate: Decimal,
     pub functional_amount: Decimal,
     pub functional_currency_code: String,
@@ -253,6 +253,17 @@ pub trait FiscalSources: Send + Sync {
         company_id: i64,
         record: &'a str,
     ) -> FiscalFuture<'a, Option<FiscalSource>>;
+
+    /// The tax lines a posted record put in the ledger, or `None` when the
+    /// company has none by that name, it is not posted, or the person may not
+    /// view it.
+    fn charged<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        company_id: i64,
+        record: &'a str,
+    ) -> FiscalFuture<'a, Option<Vec<FiscalTax>>>;
 
     /// References for the requested posted records the reader may view.
     fn references<'a>(
@@ -582,6 +593,21 @@ pub(crate) async fn source(
     for (owner, reader) in SOURCES.get().into_iter().flatten() {
         if *owner == module {
             return reader.read(client, scope, company_id, record).await;
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) async fn charged(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+    module: &str,
+    record: &str,
+) -> Result<Option<Vec<FiscalTax>>, bilibi_database::Error> {
+    for (owner, reader) in SOURCES.get().into_iter().flatten() {
+        if *owner == module {
+            return reader.charged(client, scope, company_id, record).await;
         }
     }
     Ok(None)

@@ -475,7 +475,7 @@ pub(crate) async fn fetch(
             "SELECT line_number, description, classification_code, tariff_code, \
              origin_country_code, quantity, unit_code, unit_price, subtotal, discount_amount, \
              charge_amount, line_extension_amount, tax_type, tax_rate, tax_amount, \
-             tax_exemption_reason FROM finance_einvoice_document_lines \
+             tax_currency_amount, tax_exemption_reason FROM finance_einvoice_document_lines \
              WHERE tenant_id = $1 AND company_id = $2 AND document_id = $3 ORDER BY line_number",
             &[&tenant, &company_id, &document_id],
         )
@@ -497,6 +497,9 @@ pub(crate) async fn fetch(
             tax_type: line.get("tax_type"),
             tax_rate: line.get("tax_rate"),
             tax_amount: amount(line, "tax_amount", places),
+            tax_currency_amount: line
+                .get::<_, Option<Decimal>>("tax_currency_amount")
+                .map(|tax| bilibi_locale::round_money(tax, crate::myinvois::TAX_PLACES)),
             tax_exemption_reason: line.get("tax_exemption_reason"),
         })
         .collect();
@@ -1279,9 +1282,10 @@ pub(crate) async fn insert_document(
                              document_id, line_number, description, classification_code, \
                              tariff_code, origin_country_code, quantity, unit_code, unit_price, \
                              subtotal, discount_amount, charge_amount, line_extension_amount, \
-                             tax_type, tax_rate, tax_amount, tax_exemption_reason) \
+                             tax_type, tax_rate, tax_amount, tax_exemption_reason, \
+                             tax_currency_amount) \
                              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
-                             $14, $15, $16, $17, $18, $19) RETURNING id",
+                             $14, $15, $16, $17, $18, $19, $20) RETURNING id",
                             &[
                                 &tenant,
                                 &company_id,
@@ -1302,6 +1306,7 @@ pub(crate) async fn insert_document(
                                 &line.tax_rate,
                                 &line.tax_amount,
                                 &line.tax_exemption_reason,
+                                &line.tax_currency_amount,
                             ],
                         )
                         .await?;
