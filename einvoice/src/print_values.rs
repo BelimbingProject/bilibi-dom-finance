@@ -128,10 +128,15 @@ pub(super) fn document(
     compiled: &CompiledPrint<'_>,
     malay: bool,
     accent: bilibi_ui::Accent,
+    (places, tax_places): (u32, u32),
 ) -> Result<bilibi_artifacts::InlineDocument> {
     let document = &view.document;
     let currency = document.currency_code.as_str();
-    let money = |amount: Decimal| PrintValue::Money { amount, currency };
+    let money = |amount: Decimal| PrintValue::Money {
+        amount,
+        currency,
+        places,
+    };
     let columns: Vec<_> = document
         .lines
         .iter()
@@ -160,7 +165,10 @@ pub(super) fn document(
                 };
                 format!(
                     "{}: {currency} {}\n{}: {currency} {}",
-                    labels[0], line.discount_amount, labels[1], line.charge_amount
+                    labels[0],
+                    bilibi_locale::money_in_full(line.discount_amount, places),
+                    labels[1],
+                    bilibi_locale::money_in_full(line.charge_amount, places)
                 )
             };
             let rate = line.tax_rate.map(|d| format!("{}%", d.normalize()));
@@ -231,6 +239,7 @@ pub(super) fn document(
                 PrintValue::Money {
                     amount: tax_myr,
                     currency: tax_currency,
+                    places: tax_places,
                 },
             ));
         }
@@ -240,6 +249,7 @@ pub(super) fn document(
                 PrintValue::Money {
                     amount: payable_myr,
                     currency: tax_currency,
+                    places: tax_places,
                 },
             ));
         }

@@ -218,13 +218,11 @@ fn check_long_pdf(bytes: &[u8], malay: bool, expected: (f64, f64)) -> Outcome<()
         "{text}"
     );
     assert!(!words.contains("99 Jalan Baru"), "{text}");
-    for (label, amount) in [(tax_label, 408.0), (total_label, 7208.0)] {
+    for (label, amount) in [(tax_label, "MYR 408.00"), (total_label, "MYR 7,208.00")] {
         assert_eq!(
-            printed_field(&text, label)
-                .strip_prefix("MYR ")
-                .and_then(|value| value.parse::<f64>().ok()),
-            Some(amount),
-            "85 lines at MYR 80 plus 6% tax should print {label} as MYR {amount}"
+            printed_field(&text, label),
+            amount,
+            "85 lines at MYR 80 plus 6% tax should print {label} as {amount}"
         );
     }
     let info = pdf_command(
@@ -1070,8 +1068,7 @@ pub async fn run(
         "1 USD = 4.72 MYR"
     );
     assert!(
-        usd_pdf_text.contains("283.20") && usd_pdf_text.contains("5,003.20")
-            || (usd_pdf_text.contains("283.20") && usd_pdf_text.contains("5003.20")),
+        usd_pdf_text.contains("MYR 283.20") && usd_pdf_text.contains("MYR 5,003.20"),
         "missing MYR equivalents in foreign-currency PDF: {usd_pdf_text}"
     );
     let mut usd_detail = mount(db, services, &manager, Some(usd_doc.document.id)).await?;

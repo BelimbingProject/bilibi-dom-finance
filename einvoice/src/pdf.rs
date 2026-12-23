@@ -1,4 +1,5 @@
 //! Private visual copies from the frozen fiscal document and its clearance evidence.
+use crate::authority::Authority;
 use crate::clearance::{action, Writer};
 use crate::documents::{self, NewEvent, StatusEvent};
 use crate::{
@@ -335,6 +336,19 @@ impl Einvoice {
         Ok((view, prepared))
     }
 
+    /// A currency's decimal places; a code the list does not hold prints its
+    /// figures as stored.
+    async fn places(&self, client: &dyn OperationClient, scope: &Scope, code: &str) -> Result<u32> {
+        let currency = match client.transaction() {
+            Some(tx) => self.currencies.get(tx, scope, code).await?,
+            None => {
+                let sql = client.sql_client().await?;
+                self.currencies.get(sql, scope, code).await?
+            }
+        };
+        Ok(currency.map_or(0, |currency| currency.minor_units))
+    }
+
     async fn prepare_pdf_on(
         &self,
         client: &dyn OperationClient,
@@ -377,6 +391,15 @@ impl Einvoice {
             Some(tx) => self.branding.accent(tx).await?,
             None => self.branding.accent(client.sql_client().await?).await?,
         };
+        let tax_currency = Self::authority().tax_currency();
+        let tax_places = self.places(client, scope, tax_currency).await?;
+        let places = if view.document.currency_code == tax_currency {
+            tax_places
+        } else {
+            self.places(client, scope, &view.document.currency_code)
+                .await?
+        };
+        let places = (places, tax_places);
         let as_of = source_sequence(&view.events);
         let records = self
             .source_records_on(client, scope, company_id, &view.source_links)
@@ -397,6 +420,7 @@ impl Einvoice {
             &compiled,
             resolved.language.split('-').next() == Some("ms"),
             accent,
+            places,
         )?;
         let mut digest = Sha256::new();
         digest.update(format!("{:?}:", inline.paper()));
