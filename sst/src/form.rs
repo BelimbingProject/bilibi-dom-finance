@@ -10,7 +10,8 @@
 //! Part B1's per-item lines, item 15's penalty, Part F's declaration) are left
 //! to the filing.
 use crate::{TaxSource, TaxType};
-use rust_decimal::{Decimal, RoundingStrategy};
+use bilibi_locale::round_money;
+use rust_decimal::Decimal;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -490,13 +491,8 @@ pub struct BoxFigure {
     pub tax_amount: Option<Decimal>,
 }
 
-/// Half up, as Bilimbi's `Decimal.round/3` with `:half_up` rounds.
-pub(crate) fn round(amount: Decimal, places: u32) -> Decimal {
-    amount.round_dp_with_strategy(places, RoundingStrategy::MidpointAwayFromZero)
-}
-
-/// The form's figures from each box's summed `(taxable, tax)`, rounded half
-/// up to `minor_units` per box; the totals are computed from the rounded
+/// The form's figures from each box's summed `(taxable, tax)`, rounded to
+/// `minor_units` per box; the totals are computed from the rounded
 /// boxes.
 pub(crate) fn figures(
     tax_type: TaxType,
@@ -510,7 +506,10 @@ pub(crate) fn figures(
             let (taxable, tax) = sums.get(b.key).copied().unwrap_or_default();
             (
                 b.key,
-                (round(taxable, minor_units), round(tax, minor_units)),
+                (
+                    round_money(taxable, minor_units),
+                    round_money(tax, minor_units),
+                ),
             )
         })
         .collect();

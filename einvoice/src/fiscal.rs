@@ -18,6 +18,7 @@ use bilibi_finance_ledger::{
 };
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
 /// The page that starts an e-invoice (`FiscalStart::href`) and lists them.
@@ -445,6 +446,9 @@ impl Einvoice {
                 &[&tenant, &company_id, &descriptions],
             )
             .await?;
+        let places = self
+            .draft_places(client, scope, Some(&source.currency_code))
+            .await?;
         let lines: Vec<Value> = source
             .lines
             .iter()
@@ -462,14 +466,32 @@ impl Einvoice {
                             .map(|row| row.get::<_, String>(2))
                             .filter(|code| !(taxed && authority.untaxed(code)))
                     });
-                json!({
+                let mut item = json!({
                     "description": line.description,
                     "quantity": line.quantity.normalize().to_string(),
                     "unit_price": line.unit_price.normalize().to_string(),
                     "tax_rate": line.tax_rate.unwrap_or_default().normalize().to_string(),
                     "tax_type": tax_type,
                     "classification_code": memory.map(|row| row.get::<_, String>(1)),
-                })
+                });
+                // A line that completed a part of another document was posted
+                // at what was left: the document bills those same cents.
+                let left = places
+                    .line(line.quantity, line.unit_price)
+                    .map_or(Decimal::ZERO, |amount| line.amount - amount);
+                if !left.is_zero() {
+                    let key = if left.is_sign_negative() {
+                        "discount_amount"
+                    } else {
+                        "charge_amount"
+                    };
+                    item[key] = json!(left.abs().normalize().to_string());
+                }
+                let rate = line.tax_rate.unwrap_or_default();
+                if places.tax(line.amount, rate) != Some(line.tax_amount) {
+                    item["tax_amount"] = json!(line.tax_amount.normalize().to_string());
+                }
+                item
             })
             .collect();
         // A number this company already used, in either environment, cannot
@@ -516,7 +538,10 @@ impl Einvoice {
             "source": {"module": module, "record": record, "ledger_entry_id": source.ledger_entry_id},
         });
         if source.currency_code != authority.tax_currency() {
-            let suggested = if let Ok(date) = source.issue_date.parse::<jiff::civil::Date>() {
+            let suggested = if source.functional_currency_code == authority.tax_currency() {
+                // The document reports the tax the record posted.
+                source.exchange_rate
+            } else if let Ok(date) = source.issue_date.parse::<jiff::civil::Date>() {
                 self.ledger
                     .lookup_exchange_rate_on(
                         client,
@@ -530,16 +555,13 @@ impl Einvoice {
                     )
                     .await
                     .ok()
-                    .filter(|found| found.rate > rust_decimal::Decimal::ZERO)
-                    .map(|found| {
-                        crate::currency::round_money(found.rate, 6)
-                            .normalize()
-                            .to_string()
-                    })
+                    .map(|found| found.rate)
+                    .filter(|rate| *rate > Decimal::ZERO)
             } else {
                 None
             };
-            draft["exchange_rate"] = json!(suggested);
+            draft["exchange_rate"] =
+                json!(suggested.map(|rate| crate::currency::document_rate(rate).to_string()));
         }
         if let Some((_, id, _, _)) = &original {
             draft["original_document_id"] = json!(id);
@@ -559,6 +581,7 @@ impl Einvoice {
                 "href": source.href,
                 "party_name": source.party.name, "issue_date": source.issue_date,
                 "total": source.total.to_string(), "currency_code": source.currency_code,
+                "currency_minor_units": places.get(),
                 "corrects": source.corrects,
             },
             "document": existing,

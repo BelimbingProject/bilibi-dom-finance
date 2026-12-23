@@ -52,6 +52,7 @@ pub use contributions::{
     POST_PAYMENTS, SUBMIT_WRITE_OFFS, VIEW,
 };
 pub use deliveries::SalesDelivery;
+pub use documents::parts::{Whole, WholeLine, WholeTax};
 pub use evidence::EvidencePage;
 pub use fiscal::Fiscal;
 pub use orders::SalesOrder;

@@ -1,0 +1,916 @@
+//! Money is rounded one way everywhere (Bilibi ADR 48), proved through the
+//! facades and contracts on an empty disposable database:
+//! `DATABASE_URL=… cargo run -p bilibi-finance-walkthrough-fixture --bin money-rounding`.
+//! Every figure is printed with the one it must be, and all the differences
+//! are listed at the end instead of stopping at the first.
+use bilibi_agent_api::{plans::PlannedOperation, Handler, Registry};
+use bilibi_authz::grants::{Direct, Grants};
+use bilibi_authz::Reach;
+use bilibi_database::Db;
+use bilibi_finance_einvoice::{Authority, Draft, Einvoice, PayloadOptions};
+use bilibi_finance_ledger::{
+    AccountType, Ledger, Money, NewAccount, NewExchangeRate, NewExchangeRateType,
+};
+use bilibi_finance_payables::{
+    DocumentLineInput, NewDocument, NewTaxCode, Payables, Settings, SettingsInput, TaxAmountInput,
+    TaxCodeDetails,
+};
+use bilibi_finance_receivables::Receivables;
+use bilibi_finance_sst::{MappingInput, Pins, RegistrationInput, Sst, TaxType};
+use bilibi_finance_walkthrough_fixture::{
+    clearance::{buyer, save},
+    install,
+    payables::approve_then_post,
+    sign_in, vendors, without_step_up, COMPANY,
+};
+use bilibi_module_registry::Services;
+use bilibi_party_ids::OrganisationId;
+use bilibi_settings::Target;
+use bilibi_tenancy::Scope;
+use jiff::civil::{date, Date};
+use rust_decimal::Decimal;
+use serde_json::{json, Value};
+use std::fmt::Display;
+use std::sync::Arc;
+
+bilibi_walkthrough_fixture::walkthrough_vocabulary!();
+bilibi_walkthrough_fixture::walkthrough_module_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_ledger_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_receivables_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_payables_roles!();
+bilibi_finance_walkthrough_fixture::walkthrough_einvoice_roles!();
+
+type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn d(text: &str) -> Decimal {
+    Decimal::from_str_exact(text).expect("fixture decimal")
+}
+
+/// The figures seen so far, and those that were not what they must be.
+#[derive(Default)]
+struct Checks {
+    seen: usize,
+    wrong: Vec<String>,
+}
+impl Checks {
+    /// Compared as written, so `103` is not `103.00`.
+    fn text(&mut self, label: &str, got: &str, must: &str) {
+        self.record(label, got.to_owned(), must.to_owned(), got == must);
+    }
+    fn same(&mut self, label: &str, got: impl Display, must: impl Display) {
+        let (got, must) = (got.to_string(), must.to_string());
+        let equal = match (got.parse::<Decimal>(), must.parse::<Decimal>()) {
+            (Ok(got), Ok(must)) => got == must,
+            _ => got == must,
+        };
+        self.record(label, got, must, equal);
+    }
+    fn record(&mut self, label: &str, got: String, must: String, equal: bool) {
+        self.seen += 1;
+        println!("  {} {label}: {got}", if equal { "ok   " } else { "WRONG" });
+        if !equal {
+            self.wrong.push(format!("{label}: {got}, must be {must}"));
+        }
+    }
+}
+
+struct Proof<'a> {
+    services: &'a Services,
+    manager: Scope,
+    approver: Scope,
+    ar: Arc<Receivables>,
+    ap: Arc<Payables>,
+    einvoice: Arc<Einvoice>,
+    sst: Arc<Sst>,
+    invoices: i64,
+    notes: i64,
+    receipts: i64,
+    customer: i64,
+    vendor: i64,
+    bank: i64,
+    expense: i64,
+    /// Sales tax codes by rate.
+    six: i64,
+    eight: i64,
+    /// Purchase tax codes by rate.
+    bill_six: i64,
+    bill_eight: i64,
+}
+
+type Issued = bilibi_finance_receivables::Document;
+
+impl Proof<'_> {
+    async fn issue(&self, db: &mut Db, input: Value) -> Outcome<Issued> {
+        let draft = self
+            .ar
+            .create_draft(db, &self.manager, COMPANY, &input)
+            .await?;
+        Ok(self
+            .ar
+            .issue_document(db, &self.manager, COMPANY, draft.id)
+            .await?)
+    }
+
+    fn invoice(&self, day: &str, lines: &[(&str, &str, &str, Option<i64>)]) -> Value {
+        json!({"kind":"invoice","series_id":self.invoices,"customer_id":self.customer,"issue_date":day,
+            "lines":lines.iter().map(|(name, quantity, price, tax)| json!({
+                "description":name,"quantity":quantity,"unit_price":price,"tax_code_id":tax})).collect::<Vec<_>>()})
+    }
+
+    async fn credit(
+        &self,
+        db: &mut Db,
+        invoice: i64,
+        day: &str,
+        (name, quantity, price, tax): (&str, &str, &str, Option<i64>),
+    ) -> Outcome<Issued> {
+        self.issue(
+            db,
+            json!({"kind":"credit_note","series_id":self.notes,"customer_id":self.customer,
+                "credited_document_id":invoice,"issue_date":day,"description":"Returned goods",
+                "lines":[{"description":name,"quantity":quantity,"unit_price":price,"tax_code_id":tax}]}),
+        )
+        .await
+    }
+
+    async fn owed(&self, db: &Db, id: i64) -> Outcome<Decimal> {
+        Ok(self
+            .ar
+            .get_document(db, &self.manager, COMPANY, id)
+            .await?
+            .outstanding
+            .map(Money::amount)
+            .unwrap_or_default())
+    }
+
+    fn bill(
+        &self,
+        number: &str,
+        day: Date,
+        lines: &[(&str, i64)],
+        stated: Option<(i64, &str)>,
+    ) -> NewDocument {
+        let money = |text: &str| {
+            Money::parse(
+                text,
+                bilibi_finance_ledger::MinorUnits::new(2).expect("two"),
+            )
+            .expect("fixture money")
+        };
+        NewDocument {
+            vendor_id: Some(self.vendor),
+            party_document_number: Some(number.into()),
+            document_date: day,
+            due_date: None,
+            currency_code: None,
+            exchange_rate: None,
+            description: None,
+            lines: lines
+                .iter()
+                .map(|(amount, tax)| DocumentLineInput {
+                    tariff_code: None,
+                    description: "Printing".into(),
+                    account_id: self.expense,
+                    amount: money(amount),
+                    tax_code_id: Some(*tax),
+                    external_order_line_id: None,
+                    order_line_id: None,
+                    quantity: None,
+                    dimensions: Vec::new(),
+                })
+                .collect(),
+            tax_lines: stated.map(|(tax_code_id, amount)| {
+                vec![TaxAmountInput {
+                    tax_code_id,
+                    tax_amount: money(amount),
+                }]
+            }),
+        }
+    }
+
+    async fn read(&self, db: &Db, key: &str, input: Value) -> Outcome<Value> {
+        let registry = self.services.get::<Registry>("base/agent_api.registry")?;
+        let operation = PlannedOperation {
+            key: key.into(),
+            input,
+        };
+        let Handler::Read(handler) = registry
+            .operations
+            .get(key)
+            .ok_or_else(|| format!("no operation {key}"))?
+            .definition
+            .handler
+        else {
+            return Err(format!("{key} is not a read").into());
+        };
+        let client = db.get().await?;
+        Ok(handler
+            .call(&**client, &self.manager, &operation.input)
+            .await?
+            .envelope(key)["result"]
+            .clone())
+    }
+
+    async fn started(&self, db: &Db, document: &Issued) -> Outcome<Value> {
+        Ok(self
+            .read(
+                db,
+                "finance.einvoice.document.prefill",
+                json!({"company_id":COMPANY,"source":{"module":"finance/receivables","record":format!("document:{}", document.id)}}),
+            )
+            .await?["draft"]
+            .clone())
+    }
+
+    /// The e-invoice a person gets by starting one from `document` and only
+    /// filling in what the record does not hold, at `rate` when they change it.
+    async fn einvoice(
+        &self,
+        db: &mut Db,
+        document: &Issued,
+        rate: Option<&str>,
+    ) -> Outcome<bilibi_finance_einvoice::DocumentView> {
+        let mut draft = self.started(db, document).await?;
+        if let Some(rate) = rate {
+            draft["exchange_rate"] = json!(rate);
+        }
+        for line in draft["lines"].as_array_mut().into_iter().flatten() {
+            line["classification_code"] = json!("022");
+            if line["tax_type"].is_null() {
+                line["tax_type"] = json!("02");
+            }
+        }
+        draft["issued_at"] =
+            json!(jiff::Timestamp::from_second(jiff::Timestamp::now().as_second())?.to_string());
+        let mut draft: Draft = serde_json::from_value(draft)?;
+        draft.buyer = Some(buyer());
+        Ok(self
+            .einvoice
+            .issue_document(db, &self.manager, COMPANY, &draft)
+            .await?)
+    }
+
+    /// Issues an e-invoice for `document` and checks it carries its figures.
+    async fn carries(
+        &self,
+        db: &mut Db,
+        checks: &mut Checks,
+        label: &str,
+        document: &Issued,
+    ) -> Outcome<()> {
+        println!(
+            "  {label}: invoiced {} + tax {} = {} at {}",
+            document.subtotal.amount(),
+            document.tax_total.amount(),
+            document.total.amount(),
+            document.exchange_rate.unwrap_or_default().normalize()
+        );
+        match self.einvoice(db, document, None).await {
+            Ok(sent) => {
+                let sent = sent.document;
+                checks.same(
+                    &format!("{label}: e-invoice amount before tax"),
+                    sent.tax_exclusive_amount,
+                    document.subtotal.amount(),
+                );
+                checks.same(
+                    &format!("{label}: e-invoice tax"),
+                    sent.tax_amount,
+                    document.tax_total.amount(),
+                );
+                checks.same(
+                    &format!("{label}: e-invoice total"),
+                    sent.payable_amount,
+                    document.total.amount(),
+                );
+                let payload = Einvoice::authority()
+                    .payload(
+                        &sent,
+                        &PayloadOptions {
+                            version: "1.0",
+                            signing_key: None,
+                        },
+                        sent.issued_at,
+                    )
+                    .map_err(|e| format!("{e:?}"))?;
+                let payload = String::from_utf8(payload.bytes)?;
+                let payable = payload
+                    .split("\"PayableAmount\":[{\"_\":")
+                    .nth(1)
+                    .and_then(|rest| rest.split(',').next())
+                    .unwrap_or("missing");
+                checks.text(
+                    &format!("{label}: total as the authority reads it"),
+                    payable,
+                    &sent.payable_amount.to_string(),
+                );
+                if let Some(rate) = sent.exchange_rate {
+                    checks.same(
+                        &format!("{label}: e-invoice rate"),
+                        rate,
+                        document.exchange_rate.unwrap_or_default().normalize(),
+                    );
+                }
+            }
+            Err(refusal) => checks.same(
+                &format!("{label}: e-invoice"),
+                format!("refused, {refusal:?}"),
+                "issued",
+            ),
+        }
+        Ok(())
+    }
+
+    async fn purchases(&self, db: &mut Db, checks: &mut Checks) -> Outcome<()> {
+        println!("\n== Purchases: tax on each rounded line, or as the supplier printed it");
+        let day = date(2026, 2, 2);
+        let three = [
+            ("10.10", self.bill_eight),
+            ("10.10", self.bill_eight),
+            ("10.10", self.bill_eight),
+        ];
+        let sold = self
+            .issue(
+                db,
+                self.invoice(
+                    "2026-02-02",
+                    &[("Printing", "1", "10.10", Some(self.eight)); 3],
+                ),
+            )
+            .await?;
+        let bought = self
+            .ap
+            .create_bill(
+                db,
+                &self.manager,
+                COMPANY,
+                &self.bill("LINES-1", day, &three, None),
+            )
+            .await?;
+        checks.same("3 x 10.10 at 8% sold, tax", sold.tax_total.amount(), "2.43");
+        checks.same(
+            "3 x 10.10 at 8% bought, tax",
+            bought.total_tax.amount(),
+            "2.43",
+        );
+        let printed = self
+            .ap
+            .create_bill(
+                db,
+                &self.manager,
+                COMPANY,
+                &self.bill("LINES-2", day, &three, Some((self.bill_eight, "2.42"))),
+            )
+            .await?;
+        checks.same(
+            "the same bill with 2.42 printed on it, tax",
+            printed.total_tax.amount(),
+            "2.42",
+        );
+
+        println!("\n== Debit notes: the last one takes what is left of the bill");
+        for (number, stated) in [
+            ("PARTS-1", None),
+            ("PARTS-2", Some((self.bill_six, "0.22"))),
+        ] {
+            let bill = self
+                .ap
+                .create_bill(
+                    db,
+                    &self.manager,
+                    COMPANY,
+                    &self.bill(number, day, &[("3.75", self.bill_six)], stated),
+                )
+                .await?;
+            let bill = approve_then_post(
+                db,
+                &self.ap,
+                &self.approver,
+                &self.manager,
+                COMPANY,
+                bill.id,
+            )
+            .await?;
+            let mut taken = Decimal::ZERO;
+            for part in 1..=3 {
+                let mut input = self.bill(
+                    &format!("{number}-DN{part}"),
+                    day,
+                    &[("1.25", self.bill_six)],
+                    None,
+                );
+                input.vendor_id = None;
+                match self
+                    .ap
+                    .create_debit_note(db, &self.manager, COMPANY, bill.id, &input)
+                    .await
+                {
+                    Ok(note) => {
+                        let note = approve_then_post(
+                            db,
+                            &self.ap,
+                            &self.approver,
+                            &self.manager,
+                            COMPANY,
+                            note.id,
+                        )
+                        .await?;
+                        println!(
+                            "  {number} note {part}: {} + {}",
+                            note.total_net.amount(),
+                            note.total_tax.amount()
+                        );
+                        taken += note.total.amount();
+                    }
+                    Err(refusal) => println!("  {number} note {part}: refused, {refusal}"),
+                }
+            }
+            checks.same(
+                &format!("three notes of a third of a {} bill", bill.total.amount()),
+                taken,
+                bill.total.amount(),
+            );
+        }
+        Ok(())
+    }
+
+    async fn credits(&self, db: &mut Db, checks: &mut Checks) -> Outcome<()> {
+        println!("\n== Credit notes: the last one takes what is left of the invoice");
+        let one = ("Bracket", "1", "1.25", Some(self.six));
+        let invoice = self
+            .issue(
+                db,
+                self.invoice("2026-02-03", &[("Bracket", "3", "1.25", Some(self.six))]),
+            )
+            .await?;
+        let mut taken = Decimal::ZERO;
+        for part in 1..=3 {
+            match self.credit(db, invoice.id, "2026-02-04", one).await {
+                Ok(note) => {
+                    let started = self.started(db, &note).await?;
+                    checks.same(
+                        &format!("note {part}: tax its e-invoice starts with"),
+                        started["lines"][0]["tax_amount"].as_str().unwrap_or("0.08"),
+                        note.tax_total.amount(),
+                    );
+                    println!(
+                        "  note {part}: {} + {}",
+                        note.subtotal.amount(),
+                        note.tax_total.amount()
+                    );
+                    taken += note.total.amount();
+                }
+                Err(refusal) => println!("  note {part}: refused, {refusal}"),
+            }
+        }
+        checks.same(
+            "three returns of one, on 3 x 1.25 at 6%",
+            taken,
+            invoice.total.amount(),
+        );
+        checks.same(
+            "still owed after all is returned",
+            self.owed(db, invoice.id).await?,
+            "0",
+        );
+        // The line's own amount rounds too: 3 x 0.335 is 1.01 (1.005), and one is 0.34.
+        let invoice = self
+            .issue(
+                db,
+                self.invoice("2026-02-03", &[("Washer", "3", "0.335", None)]),
+            )
+            .await?;
+        let mut taken = Decimal::ZERO;
+        for part in 1..=3 {
+            match self
+                .credit(db, invoice.id, "2026-02-04", ("Washer", "1", "0.335", None))
+                .await
+            {
+                Ok(note) => taken += note.total.amount(),
+                Err(refusal) => println!("  washer note {part}: refused, {refusal}"),
+            }
+        }
+        checks.same(
+            "three returns of one, on 3 x 0.335",
+            taken,
+            invoice.total.amount(),
+        );
+        // A credit note that is not a return keeps plain arithmetic.
+        let invoice = self
+            .issue(
+                db,
+                self.invoice("2026-02-03", &[("Bracket", "3", "1.25", Some(self.six))]),
+            )
+            .await?;
+        let note = self
+            .credit(
+                db,
+                invoice.id,
+                "2026-02-04",
+                ("Goodwill", "1", "1.00", Some(self.six)),
+            )
+            .await?;
+        checks.same("goodwill of 1.00 at 6%", note.total.amount(), "1.06");
+        Ok(())
+    }
+
+    async fn fiscal(&self, db: &mut Db, checks: &mut Checks) -> Outcome<()> {
+        println!("\n== E-invoices: the invoice's own figures, rate and decimals");
+        for (currency, price, rate) in [
+            ("JPY", "103", "0.03"),
+            ("JPY", "102", "0.03"),
+            ("KWD", "1.235", "15.2"),
+            ("USD", "10.01", "4.72"),
+            ("USD", "100000", "4.723456789"),
+            ("MYR", "10.10", "1"),
+        ] {
+            let mut input = self.invoice(
+                "2026-02-05",
+                &[("Consulting", "1", price, Some(self.eight))],
+            );
+            input["currency_code"] = json!(currency);
+            if currency != "MYR" {
+                input["exchange_rate"] = json!(rate);
+            }
+            let document = self.issue(db, input).await?;
+            self.carries(db, checks, &format!("{currency} {price} at 8%"), &document)
+                .await?;
+        }
+        // Another rate would report another tax than the invoice posted.
+        let mut input = self.invoice("2026-02-05", &[("Sample", "1", "10.01", Some(self.eight))]);
+        input["currency_code"] = json!("USD");
+        input["exchange_rate"] = json!("4.72");
+        let document = self.issue(db, input).await?;
+        let refusal = match self.einvoice(db, &document, Some("4.7201")).await {
+            Ok(_) => "issued".into(),
+            Err(refusal) => format!("{refusal:?}"),
+        };
+        println!("  at 4.7201 instead of 4.72: {refusal}");
+        checks.same(
+            "another rate names the one to use",
+            refusal.contains("exchange_rate") && refusal.contains("4.72,"),
+            true,
+        );
+        // Every one-line price from 0.01 to 1.50 at a rate that rounds badly.
+        let (mut sent, mut refused) = (0, 0);
+        for cents in 1..=150 {
+            let price = Decimal::new(cents, 2).to_string();
+            let mut input =
+                self.invoice("2026-02-05", &[("Sample", "1", &price, Some(self.eight))]);
+            input["currency_code"] = json!("USD");
+            input["exchange_rate"] = json!("4.72");
+            let document = self.issue(db, input).await?;
+            match self.einvoice(db, &document, None).await {
+                Ok(_) => sent += 1,
+                Err(_) => refused += 1,
+            }
+        }
+        println!("  USD 0.01 to 1.50 at 4.72: {sent} issued, {refused} refused");
+        checks.same("USD 0.01 to 1.50, e-invoices refused", refused, "0");
+        Ok(())
+    }
+
+    async fn payment_basis(&self, db: &mut Db, checks: &mut Checks) -> Outcome<()> {
+        println!("\n== SST on the payment basis: receipts declare the tax charged, no more");
+        self.sst
+            .register(
+                db,
+                &self.manager,
+                COMPANY,
+                &RegistrationInput {
+                    service_tax_number: Some("W10-2601-00000002".into()),
+                    period_start: Some(date(2026, 1, 1)),
+                    period_months: Some(1),
+                    reason: Some("Registered".into()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        self.sst
+            .map_tax_code(
+                db,
+                &self.manager,
+                COMPANY,
+                &MappingInput {
+                    source: "receivables".into(),
+                    tax_code_id: self.eight,
+                    box_key: Some("11d".into()),
+                    reason: Some("Service tax at 8%".into()),
+                },
+            )
+            .await?;
+        self.sst
+            .map_tax_code(
+                db,
+                &self.manager,
+                COMPANY,
+                &MappingInput {
+                    source: "receivables".into(),
+                    tax_code_id: self.six,
+                    box_key: None,
+                    reason: Some("Not reported here".into()),
+                },
+            )
+            .await?;
+        let mut invoices = Vec::new();
+        for _ in 0..2 {
+            invoices.push(
+                self.issue(
+                    db,
+                    self.invoice(
+                        "2026-06-01",
+                        &[("Consulting", "1", "100", Some(self.eight))],
+                    ),
+                )
+                .await?,
+            );
+        }
+        let mut declared = (Decimal::ZERO, Decimal::ZERO);
+        for month in [7, 8, 9] {
+            for invoice in &invoices {
+                self.ar
+                    .record_payment(
+                        db,
+                        &self.manager,
+                        COMPANY,
+                        &json!({"series_id":self.receipts,"customer_id":self.customer,
+                            "payment_date":date(2026, month, 10).to_string(),"amount":"36",
+                            "deposit_account_id":self.bank,
+                            "allocations":[{"document_id":invoice.id,"amount":"36"}]}),
+                    )
+                    .await?;
+            }
+            let figures = self
+                .sst
+                .preview_return(
+                    db,
+                    &self.manager,
+                    COMPANY,
+                    TaxType::ServiceTax,
+                    date(2026, month, 1),
+                    Pins::default(),
+                )
+                .await?;
+            let shown = figures
+                .boxes
+                .iter()
+                .find(|b| b.key == "11d")
+                .ok_or("box 11d")?;
+            let (value, tax) = (
+                shown.taxable_amount.unwrap_or_default(),
+                shown.tax_amount.unwrap_or_default(),
+            );
+            let rows: Decimal = figures
+                .sources
+                .iter()
+                .filter(|s| s.box_key.as_deref() == Some("11d"))
+                .map(|s| s.tax_amount)
+                .sum();
+            println!("  2026-{month:02}: value {value}, tax {tax}, rows under it {rows}");
+            checks.same(&format!("2026-{month:02}: rows under the box"), rows, tax);
+            declared.0 += value;
+            declared.1 += tax;
+        }
+        checks.same("value declared over three returns", declared.0, "200");
+        checks.same("tax declared over three returns", declared.1, "16");
+        Ok(())
+    }
+}
+
+async fn setup<'a>(db: &mut Db, services: &'a Services) -> Outcome<Proof<'a>> {
+    without_step_up(services)?;
+    let installed = install(db, services).await?;
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    let admin = sign_in(db, services, 1, 4).await?;
+    for user in [1, 4] {
+        for capability in bilibi_finance_ledger::CAPABILITIES
+            .into_iter()
+            .chain(bilibi_finance_receivables::CAPABILITIES)
+            .chain(bilibi_finance_payables::CAPABILITIES)
+            .chain(bilibi_finance_einvoice::CAPABILITIES)
+            .chain(bilibi_finance_sst::CAPABILITIES)
+            .chain([
+                bilibi_company::VIEW,
+                "admin.person.view",
+                "admin.address.view",
+            ])
+        {
+            grants
+                .set_direct(
+                    db,
+                    &admin,
+                    user,
+                    capability,
+                    Some(Direct::Allow(Reach::All)),
+                )
+                .await?;
+        }
+    }
+    let manager = sign_in(db, services, 1, 1).await?;
+    let approver = sign_in(db, services, 1, 4).await?;
+    let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
+    let ar = services.get::<Receivables>(bilibi_finance_receivables::SERVICE)?;
+    let ap = services.get::<Payables>(bilibi_finance_payables::SERVICE)?;
+    let account = |code: &str| {
+        installed
+            .accounts
+            .iter()
+            .find(|a| a.code == code)
+            .map(|a| a.id)
+            .ok_or_else(|| format!("account {code}"))
+    };
+    let mut fx = Vec::new();
+    for (code, name, kind) in [
+        ("4900", "Realized FX gain", AccountType::Income),
+        ("6900", "Realized FX loss", AccountType::Expense),
+    ] {
+        fx.push(
+            ledger
+                .create_account(db, &manager, COMPANY, &NewAccount::new(code, name, kind))
+                .await?
+                .id,
+        );
+    }
+    ledger
+        .create_exchange_rate_type(
+            db,
+            &manager,
+            COMPANY,
+            &NewExchangeRateType::new("spot", "Spot"),
+        )
+        .await?;
+    // Rates of the day, which no invoice below was billed at.
+    for (currency, rate) in [("USD", "4.7"), ("JPY", "0.0305"), ("KWD", "15.1")] {
+        ledger
+            .record_exchange_rate(
+                db,
+                &manager,
+                COMPANY,
+                &NewExchangeRate {
+                    rate_type: "spot".into(),
+                    from_currency: currency.into(),
+                    to_currency: "MYR".into(),
+                    effective_date: date(2026, 1, 1),
+                    rate: d(rate),
+                    source: Some("walkthrough".into()),
+                    note: None,
+                },
+            )
+            .await?;
+    }
+    ar.configure(
+        db,
+        &manager,
+        COMPANY,
+        &json!({"receivable_account_id":account("1100")?,"income_account_id":account("4000")?,
+            "realized_fx_gain_account_id":fx[0],"realized_fx_loss_account_id":fx[1],
+            "invoice_layout":{"address":"12 Market Way, Kuala Lumpur"}}),
+    )
+    .await?;
+    let mut series = Vec::new();
+    for (code, kind) in [("RI", "invoice"), ("RC", "credit_note"), ("RP", "payment")] {
+        series.push(
+            ar.create_series(
+                db,
+                &manager,
+                COMPANY,
+                &json!({"code":code,"name":code,"kind":kind,"prefix":format!("{code}-"),"number_width":4}),
+            )
+            .await?
+            .id,
+        );
+    }
+    let customer = ar
+        .create_customer(
+            db,
+            &manager,
+            COMPANY,
+            &json!({"record_kind":"company","record_id":22,"payment_terms_days":30}),
+        )
+        .await?
+        .id;
+    ap.put_settings(
+        db,
+        &manager,
+        COMPANY,
+        &SettingsInput {
+            settings: Settings {
+                payable_account_id: account("2000")?,
+                quantity_tolerance: None,
+                price_tolerance: None,
+                realized_fx_gain_account_id: Some(fx[0]),
+                realized_fx_loss_account_id: Some(fx[1]),
+                supplier_advance_account_id: None,
+            },
+            reason: Some("Rounding walkthrough".into()),
+        },
+    )
+    .await?;
+    let tax = account("2100")?;
+    let (mut sold, mut bought) = (Vec::new(), Vec::new());
+    for rate in ["6", "8"] {
+        sold.push(
+            ar.create_tax_code(
+                db,
+                &manager,
+                COMPANY,
+                &json!({"code":format!("S{rate}"),"name":format!("Tax {rate}%"),"rate":rate,"account_id":tax}),
+            )
+            .await?
+            .id,
+        );
+        bought.push(
+            ap.create_tax_code(
+                db,
+                &manager,
+                COMPANY,
+                &NewTaxCode {
+                    code: format!("P{rate}"),
+                    details: TaxCodeDetails {
+                        name: format!("Tax {rate}%"),
+                        rate: rate.into(),
+                        account_id: tax,
+                        active: true,
+                        reason: None,
+                    },
+                },
+            )
+            .await?
+            .id,
+        );
+    }
+    let vendor = vendors::vendor(db, services, &manager, COMPANY, "round-sup", "Printer").await?;
+    let target = Target::Company(OrganisationId::new(COMPANY)?);
+    for (key, value) in [
+        ("environment", "sandbox"),
+        ("supplier.name", "Walkthrough One Sdn Bhd"),
+        ("supplier.tax_id", "C2584563222"),
+        ("supplier.registration_type", "BRN"),
+        ("supplier.registration_number", "201901234567"),
+        ("supplier.industry_code", "46510"),
+        ("supplier.business_activity", "Wholesale trade"),
+        ("supplier.phone", "+60355550101"),
+        ("supplier.address_line1", "10 Jalan Utama"),
+        ("supplier.city", "Kuala Lumpur"),
+        ("supplier.state_code", "14"),
+        ("supplier.country_code", "MYS"),
+    ] {
+        let key = format!("finance.einvoice.{key}");
+        let saved = save(db, services, &approver, target, &key, json!(value)).await?;
+        if saved != "stored" {
+            return Err(format!("{key}: {saved}").into());
+        }
+    }
+    Ok(Proof {
+        services,
+        einvoice: services.get::<Einvoice>(bilibi_finance_einvoice::SERVICE)?,
+        sst: services.get::<Sst>(bilibi_finance_sst::SERVICE)?,
+        invoices: series[0],
+        notes: series[1],
+        receipts: series[2],
+        customer,
+        vendor,
+        bank: account("1000")?,
+        expense: account("5000")?,
+        six: sold[0],
+        eight: sold[1],
+        bill_six: bought[0],
+        bill_eight: bought[1],
+        manager,
+        approver,
+        ar,
+        ap,
+    })
+}
+
+#[tokio::main]
+async fn main() -> Outcome<()> {
+    bilibi_base::link();
+    bilibi_core::link();
+    bilibi_domains::link();
+    bilibi_extensions::link();
+    let pool = bilibi_database_pool::pool(&std::env::var("DATABASE_URL")?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let modules = bilibi_module_registry::discover()?;
+    bilibi_database::migrate(db, &modules).await?;
+    let services = bilibi_finance_walkthrough_fixture::services(&pool, &modules)?;
+    bilibi_database::seeds::run(db, &modules, services.catalog()?, &services).await?;
+    let proof = setup(db, &services).await?;
+    let mut checks = Checks::default();
+    proof.purchases(db, &mut checks).await?;
+    proof.credits(db, &mut checks).await?;
+    proof.fiscal(db, &mut checks).await?;
+    proof.payment_basis(db, &mut checks).await?;
+    if !checks.wrong.is_empty() {
+        return Err(format!(
+            "{} of {} figures are wrong:\n  {}",
+            checks.wrong.len(),
+            checks.seen,
+            checks.wrong.join("\n  ")
+        )
+        .into());
+    }
+    println!("\nmoney-rounding: all {} figures are right", checks.seen);
+    Ok(())
+}

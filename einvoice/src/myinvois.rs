@@ -78,6 +78,8 @@ const CONSOLIDATED_CLASSIFICATION: &str = "004";
 const REFERABLE: [&str; 2] = ["valid", "rejected"];
 // The authority reports tax in ringgit, whatever the document currency.
 const TAX_CURRENCY: &str = "MYR";
+/// The decimals of [`TAX_CURRENCY`].
+pub(crate) const TAX_PLACES: u32 = 2;
 const REGISTRATION_TYPES: [&str; 4] = ["BRN", "NRIC", "PASSPORT", "ARMY"];
 const EXEMPT: &str = "E";
 // Tax types that charge tax, so a rate above zero; and those that take none.
@@ -188,6 +190,11 @@ impl Authority for MyInvois {
 
     fn tax_currency(&self) -> &'static str {
         TAX_CURRENCY
+    }
+
+    // SDK, "Currency Exchange Rate": 15 characters.
+    fn exchange_rate_characters(&self) -> usize {
+        15
     }
 
     fn issuable_document_types(&self) -> Vec<&'static str> {
@@ -633,6 +640,17 @@ impl Rules<'_> {
                 &format!("is required when currency is not {TAX_CURRENCY}"),
             );
         }
+        let characters = MyInvois.exchange_rate_characters();
+        if self
+            .draft
+            .exchange_rate
+            .is_some_and(|rate| rate.normalize().to_string().len() > characters)
+        {
+            self.add(
+                "exchange_rate",
+                &format!("can have at most {characters} characters"),
+            );
+        }
     }
 
     // A note references the validated original it corrects (Guideline
@@ -910,10 +928,13 @@ pub(crate) fn ubl(document: &Document, version: &str) -> ubl::Document {
     let details = &document.details;
     let foreign = document.currency_code != TAX_CURRENCY;
     let tax_rate = foreign.then(|| document.exchange_rate.unwrap_or(Decimal::ONE));
-    let subtotals = tax_subtotals(&document.lines, tax_rate);
+    let places = document.currency_minor_units;
+    let subtotals = tax_subtotals(&document.lines, tax_rate, places);
     let total_tax = subtotals
         .iter()
-        .fold(Decimal::new(0, 2), |total, sub| total + sub.tax_amount);
+        .fold(Decimal::new(0, TAX_PLACES), |total, sub| {
+            total + sub.tax_amount
+        });
     ubl::Document {
         id: document.code_number.clone(),
         issue_date: issued_at.strftime("%Y-%m-%d").to_string(),
@@ -1052,7 +1073,11 @@ fn line_tax(line: &DocumentLine, tax_rate: Option<Decimal>) -> Decimal {
     crate::currency::line_tax_in_tax_currency(line, tax_rate).unwrap_or(line.tax_amount)
 }
 
-fn tax_subtotals(lines: &[DocumentLine], tax_rate: Option<Decimal>) -> Vec<ubl::TaxSubtotal> {
+fn tax_subtotals(
+    lines: &[DocumentLine],
+    tax_rate: Option<Decimal>,
+    places: u32,
+) -> Vec<ubl::TaxSubtotal> {
     let mut by_type: BTreeMap<&str, Vec<&DocumentLine>> = BTreeMap::new();
     for line in lines {
         by_type
@@ -1063,8 +1088,8 @@ fn tax_subtotals(lines: &[DocumentLine], tax_rate: Option<Decimal>) -> Vec<ubl::
     by_type
         .into_iter()
         .map(|(tax_type, lines)| ubl::TaxSubtotal {
-            taxable_amount: sum(&lines, |l| l.line_extension_amount),
-            tax_amount: sum(&lines, |l| line_tax(l, tax_rate)),
+            taxable_amount: sum(&lines, places, |l| l.line_extension_amount),
+            tax_amount: sum(&lines, TAX_PLACES, |l| line_tax(l, tax_rate)),
             percent: None,
             per_unit: None,
             tax_type: tax_type.to_owned(),
@@ -1124,10 +1149,10 @@ fn line(line: &DocumentLine, tax_rate: Option<Decimal>) -> ubl::Line {
     }
 }
 
-fn sum(lines: &[&DocumentLine], f: impl Fn(&DocumentLine) -> Decimal) -> Decimal {
+fn sum(lines: &[&DocumentLine], places: u32, f: impl Fn(&DocumentLine) -> Decimal) -> Decimal {
     lines
         .iter()
-        .fold(Decimal::new(0, 2), |total, line| total + f(line))
+        .fold(Decimal::new(0, places), |total, line| total + f(line))
 }
 
 fn last_of_month_plus_one(month: Date) -> Date {

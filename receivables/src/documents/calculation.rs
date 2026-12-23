@@ -1,9 +1,11 @@
-//! Per-line half-up rounding, tax aggregation, and functional-currency tax
-//! conversion for Receivables drafts.
+//! Line amounts and taxes (rounded once each through `Places`, as a share of
+//! the invoice or order they take part of), tax aggregation, and
+//! functional-currency tax conversion for Receivables drafts.
+use super::parts::{Part, Whole};
 use crate::{invalid, store, validation as v, ReceivableError as R, Result};
 use bilibi_database::Error;
 use bilibi_finance_ledger::{Account, AccountType, MinorUnits, Money};
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -48,6 +50,7 @@ pub(super) fn calculate(
     chart: &[Account],
     codes: &[Value],
     units: MinorUnits,
+    whole: Option<&Whole>,
 ) -> Result<Calculation> {
     let inputs = match input {
         Value::Null => Vec::new(),
@@ -55,11 +58,8 @@ pub(super) fn calculate(
         other => vec![other.clone()],
     };
     let mut lines = Vec::new();
-    let mut taxes: BTreeMap<(String, String), Value> = BTreeMap::new();
-    let mut subtotal = Money::ZERO;
-    let mut tax_total = Money::ZERO;
     for (index, input) in inputs.iter().enumerate() {
-        let line =
+        lines.push(
             calculate_line(input, setup, chart, codes, units, index + 1).map_err(|e| match e {
                 R::Invalid(mut errors) => {
                     for error in &mut errors {
@@ -68,7 +68,16 @@ pub(super) fn calculate(
                     R::Invalid(errors)
                 }
                 other => other,
-            })?;
+            })?,
+        );
+    }
+    if let Some(whole) = whole {
+        share(&mut lines, units, whole)?;
+    }
+    let mut taxes: BTreeMap<(String, String), Value> = BTreeMap::new();
+    let mut subtotal = Money::ZERO;
+    let mut tax_total = Money::ZERO;
+    for line in &lines {
         let amount = stored_money(&line["amount"], units)?;
         let tax = stored_money(&line["tax_amount"], units)?;
         subtotal = add(subtotal, amount, units)?;
@@ -103,7 +112,6 @@ pub(super) fn calculate(
             group["tax_amount"] =
                 json!(add(stored_money(&group["tax_amount"], units)?, tax, units)?);
         }
-        lines.push(line);
     }
     let total = add(subtotal, tax_total, units)?;
     Ok((
@@ -113,6 +121,29 @@ pub(super) fn calculate(
         tax_total,
         total,
     ))
+}
+
+/// Turns each line's own amount and tax into its share of the whole.
+fn share(lines: &mut [Value], units: MinorUnits, whole: &Whole) -> Result<()> {
+    let mut parts = lines
+        .iter()
+        .map(|line| {
+            Ok(Part {
+                description: line["description"].as_str().unwrap_or_default().to_owned(),
+                unit_price: store::decode(line["unit_price"].clone())?,
+                tax_code_id: line["tax_code_id"].as_i64(),
+                quantity: store::decode(line["quantity"].clone())?,
+                amount: stored_money(&line["amount"], units)?.amount(),
+                tax: stored_money(&line["tax_amount"], units)?.amount(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    whole.share(units.places(), &mut parts);
+    for (line, part) in lines.iter_mut().zip(parts) {
+        line["amount"] = json!(money(part.amount, units, "amount")?);
+        line["tax_amount"] = json!(money(part.tax, units, "total")?);
+    }
+    Ok(())
 }
 
 fn calculate_line(
@@ -161,20 +192,16 @@ fn calculate_line(
     } else {
         None
     };
-    let product = quantity
-        .checked_mul(price)
+    let places = units.places();
+    let amount = places
+        .line(quantity, price)
         .ok_or_else(|| invalid("amount", "must be less than 1E+16"))?;
-    let amount = rounded(product, units, "amount")?;
+    let amount = money(amount, units, "amount")?;
     let tax = if let Some(rate) = rate {
-        rounded(
-            amount
-                .amount()
-                .checked_mul(rate)
-                .and_then(|v| v.checked_div(Decimal::from(100)))
-                .ok_or_else(|| invalid("total", "must be less than 1E+16"))?,
-            units,
-            "total",
-        )?
+        let tax = places
+            .tax(amount.amount(), rate)
+            .ok_or_else(|| invalid("total", "must be less than 1E+16"))?;
+        money(tax, units, "total")?
     } else {
         Money::ZERO
     };
@@ -188,15 +215,8 @@ fn calculate_line(
     Ok(line)
 }
 
-fn rounded(value: Decimal, units: MinorUnits, field: &str) -> Result<Money> {
-    Money::new(
-        value.round_dp_with_strategy(
-            u32::from(units.get()),
-            RoundingStrategy::MidpointAwayFromZero,
-        ),
-        units,
-    )
-    .map_err(|e| invalid(field, e.to_string()))
+fn money(value: Decimal, units: MinorUnits, field: &str) -> Result<Money> {
+    Money::new(value, units).map_err(|e| invalid(field, e.to_string()))
 }
 
 pub(super) fn stored_money(value: &Value, units: MinorUnits) -> Result<Money> {

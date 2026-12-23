@@ -389,6 +389,9 @@ fn describe(d: Document, linked: Option<(String, i64)>) -> Option<FiscalSource> 
         issue_date: d.issue_date?,
         currency_code: d.currency_code,
         total: d.total.amount(),
+        tax_total: d.tax_total.amount(),
+        functional_currency_code: d.functional_currency_code,
+        exchange_rate: d.exchange_rate,
         ledger_entry_id: d.ledger_entry_id?,
         corrects: d.credited_document_id.map(record),
         party: FiscalParty {
@@ -416,6 +419,8 @@ fn describe(d: Document, linked: Option<(String, i64)>) -> Option<FiscalSource> 
                 quantity: line.quantity,
                 unit_price: line.unit_price,
                 tax_rate: line.tax_rate,
+                amount: line.amount.amount(),
+                tax_amount: line.tax_amount.amount(),
             })
             .collect(),
     })

@@ -41,6 +41,11 @@
 {% endcall %}
 {% if let Some(totals) = totals %}
 {% call form::section(labelledby="payables-record-totals-heading", heading="Totals") %}
+{% if !taxes.is_empty() %}
+<div class="mb-3 grid gap-x-6 gap-y-2 md:grid-cols-2">
+{% for field in taxes %}{% call form::input(field=field) %}{% endcall %}{% endfor %}
+</div>
+{% endif %}
 {{ totals|safe }}
 {% endcall %}
 {% endif %}

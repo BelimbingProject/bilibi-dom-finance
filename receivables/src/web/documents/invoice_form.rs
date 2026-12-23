@@ -34,7 +34,7 @@ pub(in crate::web) struct InvoiceForm {
     issue_date: String,
     due_date: String,
     description: String,
-    lines: Lines,
+    pub(super) lines: Lines,
     errors: Errors,
     /// A refusal of the whole save, shown in the dialog's own alert.
     notice: Option<String>,
@@ -71,7 +71,7 @@ impl InvoiceForm {
         &self.issue_date
     }
 
-    fn credit(&self) -> bool {
+    pub(super) fn credit(&self) -> bool {
         self.kind == "credit_note"
     }
 
@@ -201,8 +201,10 @@ impl Documents {
                 let mut pending = None;
                 let mut needs_lookup = false;
                 let mut prev_customer = String::new();
+                let mut prev_credited = String::new();
                 if let Some(form) = &mut self.create {
                     prev_customer = form.customer.clone();
+                    prev_credited = form.credited.clone();
                     let default_rate_type = self.fx_catalog.default_rate_type();
                     let next_credited = v[format!("{FORM}[credited_document_id]")]
                         .as_str()
@@ -246,6 +248,13 @@ impl Documents {
                 if let Some((kind, name)) = pending {
                     self.add_named_customer(db, scope, credential, kind, &name)
                         .await?;
+                }
+                if self
+                    .create
+                    .as_ref()
+                    .is_some_and(|form| form.credited != prev_credited)
+                {
+                    self.read_credited(db, scope).await?;
                 }
                 if let Some(form) = &mut self.create {
                     if !form.credit() && form.customer != prev_customer && !form.term_touched {

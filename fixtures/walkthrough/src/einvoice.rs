@@ -7,6 +7,7 @@
 //! and the database's own refusals. Every line is the actual answer; nothing
 //! here is a test double. A throwaway certificate and key are made with
 //! `openssl` for the run and removed after it.
+use bilibi_currency::Places;
 use bilibi_database::{Db, MutationBoundary};
 use bilibi_finance_einvoice::myinvois::json::Json;
 use bilibi_finance_einvoice::myinvois::signer;
@@ -843,6 +844,7 @@ async fn drafts_and_payloads(
         codes: &codes,
         original: None,
         consolidated: false,
+        places: Places::new(2),
     };
     let validate =
         |draft: &Draft, context: &ValidationContext<'_>| draft.validate(now, &authority, context);
@@ -1148,6 +1150,7 @@ async fn drafts_and_payloads(
     };
     let consolidation = ValidationContext {
         consolidated: true,
+        places: Places::new(2),
         ..context
     };
     outcome(
@@ -1368,6 +1371,7 @@ async fn drafts_and_payloads(
         code_number: valid.code_number.clone(),
         issued_at: valid.issued_at,
         currency_code: valid.currency_code.clone(),
+        currency_minor_units: valid.currency_minor_units,
         exchange_rate: valid.exchange_rate,
         supplier: PartySnapshot::of_profile(&setup.supplier),
         buyer: buyer_snapshot,
@@ -1542,6 +1546,7 @@ async fn drafts_and_payloads(
         code_number: usd_valid.code_number.clone(),
         issued_at: usd_valid.issued_at,
         currency_code: usd_valid.currency_code.clone(),
+        currency_minor_units: usd_valid.currency_minor_units,
         exchange_rate: usd_valid.exchange_rate,
         supplier: PartySnapshot::of_profile(&setup.supplier),
         buyer: usd_buyer,

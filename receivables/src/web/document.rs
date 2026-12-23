@@ -735,6 +735,7 @@ impl Document {
             "edit_lines" => {
                 if let Some(d) = self.record.as_ref().filter(|_| self.editable()) {
                     let mut lines = Lines::of(&d.lines);
+                    lines.set_whole(d.part_of.clone());
                     lines.set_offers(
                         crate::web::lines::dimension_offers(&self.pages, db, scope).await?,
                     );

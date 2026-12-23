@@ -28,6 +28,7 @@ use crate::documents::{
     RELEASING,
 };
 use crate::draft::ValidDraft;
+use crate::myinvois::TAX_PLACES;
 use crate::{authorize, supplier_profile, Einvoice, EinvoiceError, Result, ISSUE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Db, Error, MutationTransaction};
@@ -258,7 +259,7 @@ fn sum(documents: &[Recorded], field: impl Fn(&Recorded) -> Decimal) -> Decimal 
     documents
         .iter()
         .map(field)
-        .fold(Decimal::new(0, 2), |total, amount| total + amount)
+        .fold(Decimal::new(0, TAX_PLACES), |total, amount| total + amount)
 }
 
 impl Einvoice {
@@ -470,6 +471,7 @@ impl Einvoice {
             codes: &codes,
             original: None,
             consolidated: true,
+            places: bilibi_currency::Places::new(TAX_PLACES),
         };
         let valid = match draft.validate(now, &authority, &context) {
             Ok(valid) => valid,

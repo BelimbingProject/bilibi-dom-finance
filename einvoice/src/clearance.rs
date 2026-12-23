@@ -233,6 +233,9 @@ impl Einvoice {
             codes: &codes,
             original: original_rules.as_ref(),
             consolidated: false,
+            places: self
+                .draft_places(client, scope, draft.currency_code.as_deref())
+                .await?,
         };
         let valid = draft
             .validate(Timestamp::now(), &authority, &context)
@@ -244,7 +247,7 @@ impl Einvoice {
         }
         let source = match &draft.source {
             Some(source) => Some(
-                self.source_link(client, scope, company_id, source, &valid)
+                self.source_link(client, scope, company_id, source, draft, &valid)
                     .await?
                     .map_err(|message| {
                         EinvoiceError::Invalid(vec![FieldError::new("source", message)])
@@ -1464,15 +1467,18 @@ impl Einvoice {
 
     /// The source a draft names, held to the ledger: the entry exists, that
     /// module and record own it, it stands unreversed and is not a reversal,
-    /// and it recognises what the document bills, in the document's currency;
-    /// and no other standing document links the source. The inner error is
-    /// the `source` field's message.
+    /// and it recognises what the document bills, in the document's currency
+    /// and at its exchange rate; a tax the draft states is the one the record
+    /// has, where it can be read; and no other standing document links the
+    /// source.
+    /// The inner error is the `source` field's message.
     async fn source_link(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
         company_id: i64,
         source: &DraftSource,
+        given: &Draft,
         draft: &crate::ValidDraft,
     ) -> Result<std::result::Result<SourceLink, String>> {
         const SHAPE: &str = "names a module, a record, and a ledger entry";
@@ -1498,15 +1504,34 @@ impl Einvoice {
             Err(LedgerError::Failed(error)) => return Err(error.into()),
             Err(error) => return Ok(Err(format!("cannot read ledger entry {entry_id}: {error}"))),
         };
-        let recognised: rust_decimal::Decimal =
-            entry.lines.iter().map(|line| line.debit.amount()).sum();
+        // A foreign record's entry is compared in the document's currency: what
+        // it recognises in the book's is that amount at the posted rate.
+        let foreign = entry.currency_code != draft.currency_code;
+        let billing: Vec<_> = entry
+            .lines
+            .iter()
+            .filter(|line| {
+                !foreign
+                    || (line.transaction_currency_code == draft.currency_code
+                        && line.transaction_debit.is_positive())
+            })
+            .collect();
+        let recognised: rust_decimal::Decimal = billing
+            .iter()
+            .map(|line| {
+                if foreign {
+                    line.transaction_debit.amount()
+                } else {
+                    line.debit.amount()
+                }
+            })
+            .sum();
         let billed = draft.line_extension_amount + draft.tax_amount;
-        let tax_currency = Self::authority().tax_currency();
-        let converted = (entry.currency_code != draft.currency_code
-            && entry.currency_code == tax_currency)
-            .then_some(draft.exchange_rate)
-            .flatten()
-            .and_then(|rate| crate::currency::convert(billed, rate, 2));
+        let places = draft.currency_minor_units;
+        let posted_rate = billing
+            .first()
+            .filter(|_| foreign && entry.currency_code == Self::authority().tax_currency())
+            .map(|line| crate::currency::document_rate(line.exchange_rate));
         let owned = entry
             .owner
             .as_ref()
@@ -1523,37 +1548,52 @@ impl Einvoice {
                 "ledger entry {} was reversed by entry {by}",
                 entry.id
             ))
-        } else if entry.currency_code != draft.currency_code && converted.is_none() {
+        } else if foreign && billing.is_empty() {
             Some(format!(
                 "ledger entry {} is in {}, the document in {}",
                 entry.id, entry.currency_code, draft.currency_code
             ))
-        } else if let Some(expected) = converted {
-            (recognised != expected).then(|| {
-                format!(
-                    "ledger entry {} recognises {} {}, not the document's {} {} ({} {} at {})",
-                    entry.id,
-                    bilibi_locale::money(recognised, 2),
-                    entry.currency_code,
-                    bilibi_locale::money(expected, 2),
-                    entry.currency_code,
-                    bilibi_locale::money(billed, 2),
-                    draft.currency_code,
-                    draft.exchange_rate.unwrap_or_default().normalize(),
-                )
-            })
         } else if recognised != billed {
             Some(format!(
-                "ledger entry {} recognises {}, not the document's {}",
+                "ledger entry {} recognises {} {currency}, not the document's {} {currency}",
                 entry.id,
-                bilibi_locale::money(recognised, 2),
-                bilibi_locale::money(billed, 2)
+                bilibi_locale::money_in_full(recognised, places),
+                bilibi_locale::money(billed, places),
+                currency = draft.currency_code,
             ))
         } else {
             None
         };
         if let Some(refusal) = refusal {
             return Ok(Err(refusal));
+        }
+        if let Some(rate) = posted_rate {
+            if draft.exchange_rate.map(|rate| rate.normalize()) != Some(rate) {
+                return Err(EinvoiceError::Invalid(vec![FieldError::new(
+                    "exchange_rate",
+                    format!("must be {rate}, the rate the record was posted at"),
+                )]));
+            }
+        }
+        if given.lines.iter().any(|line| line.tax_amount.is_some()) {
+            let recorded = self
+                .ledger
+                .fiscal_source_on(client, scope, company_id, module, record)
+                .await
+                .map_err(|error| match error {
+                    LedgerError::Failed(error) => EinvoiceError::Failed(error),
+                    _ => EinvoiceError::Failed(Error::Internal),
+                })?;
+            if let Some(recorded) = recorded.filter(|r| {
+                r.currency_code == draft.currency_code && r.tax_total != draft.tax_amount
+            }) {
+                return Ok(Err(format!(
+                    "has a tax of {} {currency}, not the document's {} {currency}",
+                    bilibi_locale::money_in_full(recorded.tax_total, places),
+                    bilibi_locale::money(draft.tax_amount, places),
+                    currency = draft.currency_code,
+                )));
+            }
         }
         if let Some(standing) =
             documents::standing_source_document(client, scope.tenant(), company_id, module, record)

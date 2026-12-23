@@ -10,18 +10,21 @@
 //! lines. It derives each line's amounts and the document's totals, so a
 //! caller sends quantities, prices, discounts and tax rates and never a
 //! total. The exceptions are a consolidated document's line, whose tax is
-//! the sum of its sources' tax, and a settlement note's line, whose tax is
-//! what the receipt posted. The authority then checks codes and its own
+//! the sum of its sources' tax, a settlement note's line, whose tax is what
+//! the receipt posted, and a line of a document made for a posted record,
+//! which may carry the tax that record posted. The authority then checks codes and its own
 //! rules ([`Authority::validate`]), and [`Draft::validate`] runs both.
 //!
 //! Refusals are [`FieldError`]s in Bilimbi's changeset words, at the field's
 //! path (`buyer.address.state_code`, `lines[2].tax_rate`).
 use crate::authority::{Authority, ValidationContext};
 use crate::FieldError;
+use bilibi_currency::Places;
 use bilibi_database::Db;
+use bilibi_finance_ledger::EXCHANGE_RATE_PLACES;
 use jiff::civil::Date;
 use jiff::Timestamp;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 /// What a caller sends. A blank string is the same as `None`.
@@ -168,9 +171,10 @@ pub struct DraftLine {
     /// A blank tax rate is refused, never zero.
     pub tax_rate: Option<Decimal>,
     pub tax_exemption_reason: Option<String>,
-    /// Only a consolidated document's line (the sum of its sources' tax) and a
-    /// settlement note's line (the tax its receipt posted) carry their tax;
-    /// every other line's tax is derived from the rate.
+    /// A consolidated document's line (the sum of its sources' tax) and a
+    /// settlement note's line (the tax its receipt posted) carry their tax. A
+    /// line of a draft that names a `source` may carry the tax the source
+    /// posted; every other line's tax is derived from the rate.
     pub tax_amount: Option<Decimal>,
 }
 
@@ -182,6 +186,8 @@ pub struct ValidDraft {
     pub code_number: String,
     pub issued_at: Timestamp,
     pub currency_code: String,
+    /// The decimals of the currency, which every amount is kept in.
+    pub currency_minor_units: u32,
     pub exchange_rate: Option<Decimal>,
     pub payment_means_code: Option<String>,
     pub payment_terms: Option<String>,
@@ -225,7 +231,7 @@ pub struct ValidAddress {
 
 /// A line with its derived amounts: the subtotal is quantity times unit
 /// price, the amount is the subtotal less the discount plus the charge, and
-/// the tax is the amount times the rate, each rounded half up to two places.
+/// the tax is the amount times the rate, each rounded to the currency's places.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ValidLine {
     pub description: String,
@@ -245,8 +251,16 @@ pub struct ValidLine {
     pub tax_amount: Decimal,
 }
 
+/// Whether a line gives its own tax or has it worked out from the rate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineTax {
+    Derived,
+    Allowed,
+    Required,
+}
+
 const MAX_LINES: usize = 1_000;
-// numeric(20,2): amounts are refused above this, never rounded.
+// Amounts are refused above this, never rounded.
 const MAX_AMOUNT_TEXT: &str = "999999999999999999.99";
 fn max_amount() -> Decimal {
     Decimal::from_str_exact(MAX_AMOUNT_TEXT).unwrap_or(Decimal::MAX)
@@ -330,17 +344,9 @@ fn less_than_max(errors: &mut Errors, field: &str, value: Option<Decimal>) {
 
 // Amounts are refused, not rounded, when finer than their column.
 fn scale(errors: &mut Errors, field: &str, value: Option<Decimal>, places: u32) {
-    if value.is_some_and(|value| value.round_dp(places) != value) {
+    if value.is_some_and(|value| value.normalize().scale() > places) {
         errors.add(field, format!("has more than {places} decimal places"));
     }
-}
-
-// Two places, always written with both (`10.20`, `0.00`), as the columns hold
-// them.
-fn money(value: Decimal) -> Decimal {
-    let mut money = value.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
-    money.rescale(2);
-    money
 }
 
 impl Draft {
@@ -365,7 +371,12 @@ impl Draft {
         context: &ValidationContext<'_>,
         source_tax: bool,
     ) -> Result<ValidDraft, Vec<FieldError>> {
-        let shape = self.check(now, &authority.self_billed_document_types(), source_tax);
+        let shape = self.check(
+            now,
+            &authority.self_billed_document_types(),
+            source_tax,
+            context.places,
+        );
         let mut errors = authority.validate(self, context);
         match shape {
             Ok(valid) if errors.is_empty() => Ok(valid),
@@ -381,12 +392,13 @@ impl Draft {
     /// The shape check alone (Bilimbi `Draft.changeset/3`): `self_billed_types`
     /// are the document types whose counterparty is the `supplier` rather
     /// than the `buyer`, and `source_tax` is true only for a document whose
-    /// lines carry their `tax_amount`.
+    /// lines must carry their `tax_amount`, and `places` the currency's.
     pub(crate) fn check(
         &self,
         now: Timestamp,
         self_billed_types: &[&str],
         source_tax: bool,
+        places: Places,
     ) -> Result<ValidDraft, Vec<FieldError>> {
         let mut errors = Errors::new("");
         let now = Timestamp::from_second(now.as_second()).unwrap_or(now);
@@ -419,7 +431,12 @@ impl Draft {
             self.exchange_rate,
             Decimal::ZERO,
         );
-        scale(&mut errors, "exchange_rate", self.exchange_rate, 6);
+        scale(
+            &mut errors,
+            "exchange_rate",
+            self.exchange_rate,
+            EXCHANGE_RATE_PLACES,
+        );
         if self
             .exchange_rate
             .is_some_and(|v| v >= Decimal::from(100_000_000_000_000_i64))
@@ -480,12 +497,24 @@ impl Draft {
         } else if self.lines.len() > MAX_LINES {
             errors.add("lines", format!("should have at most {MAX_LINES} item(s)"));
         }
+        let line_tax = if source_tax {
+            LineTax::Required
+        } else if self.source.is_some() {
+            LineTax::Allowed
+        } else {
+            LineTax::Derived
+        };
         let lines: Vec<Option<ValidLine>> = self
             .lines
             .iter()
             .enumerate()
             .map(|(index, line)| {
-                line.check(&format!("lines[{index}]"), source_tax, &mut errors.errors)
+                line.check(
+                    &format!("lines[{index}]"),
+                    line_tax,
+                    places,
+                    &mut errors.errors,
+                )
             })
             .collect();
 
@@ -502,7 +531,7 @@ impl Draft {
         let sum = |f: fn(&ValidLine) -> Decimal| {
             lines
                 .iter()
-                .fold(Decimal::new(0, 2), |total, line| total + f(line))
+                .fold(Decimal::new(0, places.get()), |total, line| total + f(line))
         };
         let line_extension_amount = sum(|line| line.line_extension_amount);
         let tax_amount = sum(|line| line.tax_amount);
@@ -534,6 +563,7 @@ impl Draft {
             code_number: code_number.unwrap_or_default(),
             issued_at,
             currency_code: currency_code.unwrap_or_default(),
+            currency_minor_units: places.get(),
             exchange_rate: self.exchange_rate,
             payment_means_code: given(&self.payment_means_code).map(str::to_owned),
             payment_terms: given(&self.payment_terms).map(str::to_owned),
@@ -656,12 +686,16 @@ impl DraftLine {
     fn check(
         &self,
         prefix: &str,
-        source_tax: bool,
+        line_tax: LineTax,
+        places: Places,
         all: &mut Vec<FieldError>,
     ) -> Option<ValidLine> {
         let mut errors = Errors::new(prefix);
-        let discount = self.discount_amount.unwrap_or(Decimal::ZERO);
-        let charge = self.charge_amount.unwrap_or(Decimal::ZERO);
+        // At the currency's places, so every amount of a document is written
+        // with the same decimals.
+        let zero = Decimal::new(0, places.get());
+        let discount = zero + self.discount_amount.unwrap_or(zero);
+        let charge = zero + self.charge_amount.unwrap_or(zero);
         let description = required(&mut errors, "description", given(&self.description));
         let classification_code = required(
             &mut errors,
@@ -699,21 +733,23 @@ impl DraftLine {
         }
         scale(&mut errors, "quantity", quantity, 6);
         scale(&mut errors, "unit_price", unit_price, 6);
-        // Both operands are numeric(20,6), not the amounts' numeric(20,2).
+        // Both operands are numeric(20,6), not the amounts' numeric(22,4).
         for (field, value) in [("quantity", quantity), ("unit_price", unit_price)] {
             if value.is_some_and(|v| v >= Decimal::from(100_000_000_000_000_i64)) {
                 errors.add(field, "must be less than 100000000000000");
             }
         }
-        scale(&mut errors, "discount_amount", Some(discount), 2);
-        scale(&mut errors, "charge_amount", Some(charge), 2);
+        scale(&mut errors, "discount_amount", Some(discount), places.get());
+        scale(&mut errors, "charge_amount", Some(charge), places.get());
         scale(&mut errors, "tax_rate", tax_rate, 4);
-        let source_tax_amount = if source_tax {
+        let source_tax_amount = if line_tax == LineTax::Required
+            || (line_tax == LineTax::Allowed && self.tax_amount.is_some())
+        {
             let amount = required_number(&mut errors, "tax_amount", self.tax_amount);
             at_least(&mut errors, "tax_amount", amount, Decimal::ZERO);
             less_than_max(&mut errors, "tax_amount", amount);
-            scale(&mut errors, "tax_amount", amount, 2);
-            amount
+            scale(&mut errors, "tax_amount", amount, places.get());
+            amount.map(|amount| zero + amount)
         } else {
             None
         };
@@ -725,9 +761,9 @@ impl DraftLine {
                 return None;
             };
             // subtotal = quantity x unit price; line amount = subtotal -
-            // discount + charge; tax = line amount x rate. Each rounds half up
-            // to two places.
-            match quantity.checked_mul(unit_price).map(money) {
+            // discount + charge; tax = line amount x rate. Each rounds to
+            // the currency's places.
+            match places.line(quantity, unit_price) {
                 Some(subtotal) if subtotal <= max_amount() => {
                     let line_amount = subtotal - discount + charge;
                     if line_amount.is_sign_negative() && !line_amount.is_zero() {
@@ -736,13 +772,13 @@ impl DraftLine {
                     } else if line_amount > max_amount() {
                         errors.add("quantity", "makes the line amount too large");
                         None
-                    } else {
-                        // The stored subtotal and line amount are bounded
-                        // before tax arithmetic, so multiplication is safe.
-                        let tax = source_tax_amount.unwrap_or_else(|| {
-                            money(line_amount * tax_rate / Decimal::ONE_HUNDRED)
-                        });
+                    } else if let Some(tax) =
+                        source_tax_amount.or_else(|| places.tax(line_amount, tax_rate))
+                    {
                         Some((subtotal, line_amount, tax))
+                    } else {
+                        errors.add("quantity", "makes the line amount too large");
+                        None
                     }
                 }
                 _ => {

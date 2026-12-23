@@ -169,18 +169,23 @@ pub struct EvidencePage {
 }
 
 /// A field as the export writes it: instants in UTC, exact numbers as text,
-/// and the submitted payload as the text it is.
-fn column(field: &str) -> String {
+/// at the decimals its document was recorded in, and the submitted payload as
+/// the text it is.
+fn column(dataset: &str, field: &str) -> String {
     if field.ends_with("_at") {
         format!("to_char(r.{field},'{ISO}') AS {field}")
     } else if field == "payload" {
         "convert_from(r.payload,'UTF8') AS payload".into()
-    } else if field.ends_with("_amount")
-        || matches!(
-            field,
-            "exchange_rate" | "quantity" | "unit_price" | "subtotal" | "tax_rate"
-        )
-    {
+    } else if field.ends_with("_amount") || field == "subtotal" {
+        let places = if dataset == "document" {
+            "r.currency_minor_units"
+        } else {
+            "(SELECT d.currency_minor_units FROM finance_einvoice_documents d WHERE d.id=r.document_id)"
+        };
+        format!("round(r.{field},{places})::text AS {field}")
+    } else if field == "exchange_rate" {
+        format!("round(r.{field},GREATEST(6,min_scale(r.{field})))::text AS {field}")
+    } else if matches!(field, "quantity" | "unit_price" | "tax_rate") {
         format!("r.{field}::text AS {field}")
     } else {
         format!("r.{field}")
@@ -206,7 +211,7 @@ async fn page(
     if !(1..=MAX_LIMIT).contains(&limit) || after < 0 {
         return Err(EinvoiceError::InvalidOption);
     }
-    let select: Vec<String> = fields.iter().map(|field| column(field)).collect();
+    let select: Vec<String> = fields.iter().map(|field| column(dataset, field)).collect();
     let row = client
         .query_one(
             &format!(

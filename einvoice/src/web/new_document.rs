@@ -11,7 +11,7 @@ use super::{company, render, Pages, ADDRESS, PAGES};
 use crate::{Authority, Einvoice};
 use bilibi_agent_api::{page::Call, Error as ContractError};
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{dates, Money};
+use bilibi_finance_ledger::dates;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     Alert, Attrs, Button, ButtonVariant, Choice, Combobox, Field, Form, Html, InputKind, Modal,
@@ -252,6 +252,7 @@ impl NewDocument {
                 (*key, value)
             })
             .collect();
+        let places = self.places();
         self.lines = self.draft["lines"]
             .as_array()
             .into_iter()
@@ -262,9 +263,10 @@ impl NewDocument {
                     .parse::<rust_decimal::Decimal>()
                     .is_ok_and(|r| !r.is_zero());
                 let amount = |key: &str| {
-                    text(&line[key])
-                        .parse()
-                        .map_or_else(|_| text(&line[key]), |d| Money::display_decimal(d, None))
+                    text(&line[key]).parse().map_or_else(
+                        |_| text(&line[key]),
+                        |d| bilibi_locale::money_in_full(d, places),
+                    )
                 };
                 Line {
                     description: text(&line["description"]),
@@ -366,6 +368,14 @@ impl NewDocument {
                 line.exemption_reason = reason;
             }
         }
+    }
+
+    /// The decimals of the source's currency.
+    fn places(&self) -> u32 {
+        self.source["currency_minor_units"]
+            .as_u64()
+            .and_then(|places| u32::try_from(places).ok())
+            .unwrap_or_default()
     }
 
     /// The `document.issue` input: the prefilled draft with the person's
@@ -659,7 +669,7 @@ impl NewDocument {
                     dates::display_text(&text(&self.source["issue_date"])),
                     text(&self.source["total"]).parse().map_or_else(
                         |_| text(&self.source["total"]),
-                        |d| { Money::display_decimal(d, None) }
+                        |d| bilibi_locale::money_in_full(d, self.places())
                     ),
                     text(&self.source["currency_code"]),
                 ),
@@ -683,7 +693,6 @@ impl NewDocument {
                         .value(&self.exchange_rate)
                         .required()
                         .attr("inputmode", "decimal")
-                        .hint("Positive rate with up to 6 decimal places.")
                         .errors(self.errors("exchange_rate", "Exchange rate")),
                 )?);
             }

@@ -56,6 +56,7 @@ WALKTHROUGHS=(
   'opening-capacity|opening-capacity|'
   'multi-currency-journals|multi-currency-journals|'
   'multi-currency-receivables|multi-currency-receivables|'
+  'money-rounding|money-rounding|'
   'conversion|conversion|||slow'
   'engagement-access|engagement-access|'
   'fixed-assets|fixed-assets|'

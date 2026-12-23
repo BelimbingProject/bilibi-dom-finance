@@ -1,7 +1,8 @@
 //! Bilimbi `Web.DocumentLive`: immutable snapshots and freshly authorized actions.
 use super::*;
+use crate::myinvois::TAX_PLACES;
 use crate::{Attention, DocumentView, PartySnapshot, StatusEvent, CANCEL, SUBMIT, VIEW};
-use bilibi_finance_ledger::{bottom_panels, resolve_panels, Money, MountedPanel, RecordPanel};
+use bilibi_finance_ledger::{bottom_panels, resolve_panels, MountedPanel, RecordPanel};
 use bilibi_ui::{
     history::{Circle, Details, Event, History, Person},
     params, BuiltinColumn, Button, ConfirmDialog, EmptyState, Fact, Facts, Field, FlashMap,
@@ -745,11 +746,14 @@ impl Detail {
                         .cell("unit", Cell::text(l.unit_code.as_deref().unwrap_or("—")))
                         .cell(
                             "unit_price",
-                            Cell::text(Money::display_decimal(l.unit_price, None)),
+                            Cell::text(bilibi_locale::money_in_full(
+                                l.unit_price,
+                                d.document.currency_minor_units,
+                            )),
                         )
                         .cell(
                             "amount",
-                            Cell::text(Money::display_decimal(l.line_extension_amount, None)),
+                            Cell::text(crate::currency::shown(l.line_extension_amount)),
                         )
                         .cell(
                             "tax",
@@ -757,7 +761,7 @@ impl Detail {
                                 "{} · {}% · {}",
                                 l.tax_type,
                                 l.tax_rate.map_or("—".into(), |r| r.normalize().to_string()),
-                                Money::display_decimal(l.tax_amount, None)
+                                crate::currency::shown(l.tax_amount)
                             )),
                         )
                 })
@@ -781,7 +785,7 @@ impl Detail {
                 id: "",
                 value: Html::text(&format!(
                     "{} {}",
-                    Money::display_decimal(*amount, None),
+                    crate::currency::shown(*amount),
                     d.document.currency_code
                 )),
             })
@@ -807,19 +811,19 @@ impl Detail {
                         id: "einvoice-document-tax-myr",
                         value: Html::text(&format!(
                             "{} {tax_currency}",
-                            Money::display_decimal(tax_myr, None),
+                            crate::currency::shown(tax_myr),
                         )),
                     });
                 }
                 if let Some(payable_myr) =
-                    crate::currency::convert(d.document.payable_amount, rate, 2)
+                    crate::currency::convert(d.document.payable_amount, rate, TAX_PLACES)
                 {
                     total_items.push(Fact {
                         title: "Total (MYR)",
                         id: "einvoice-document-payable-myr",
                         value: Html::text(&format!(
                             "{} {tax_currency}",
-                            Money::display_decimal(payable_myr, None),
+                            crate::currency::shown(payable_myr),
                         )),
                     });
                 }
@@ -870,7 +874,7 @@ impl Detail {
                         "payable",
                         Cell::text(format!(
                             "{} {}",
-                            Money::display_decimal(s.payable_amount, None),
+                            crate::currency::shown(s.payable_amount),
                             s.currency_code
                         )),
                     ),

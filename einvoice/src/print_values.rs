@@ -1,3 +1,4 @@
+use crate::myinvois::TAX_PLACES;
 use crate::{documents::DocumentView, Authority, Einvoice, EinvoiceError, PartySnapshot, Result};
 use bilibi_finance_ledger::dates;
 use bilibi_templates::{CompiledPrint, PrintFacts, PrintValue};
@@ -243,7 +244,9 @@ pub(super) fn document(
                 },
             ));
         }
-        if let Some(payable_myr) = crate::currency::convert(document.payable_amount, rate, 2) {
+        if let Some(payable_myr) =
+            crate::currency::convert(document.payable_amount, rate, TAX_PLACES)
+        {
             facts.push((
                 "payable_myr",
                 PrintValue::Money {

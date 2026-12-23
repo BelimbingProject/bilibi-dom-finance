@@ -59,6 +59,12 @@ pub struct FiscalSource {
     pub issue_date: String,
     pub currency_code: String,
     pub total: Decimal,
+    /// The tax within `total`: the sum of the lines' tax.
+    pub tax_total: Decimal,
+    /// The company's book currency, and what one unit of `currency_code` was
+    /// worth in it when the record posted.
+    pub functional_currency_code: String,
+    pub exchange_rate: Option<Decimal>,
     /// The entry the record posted.
     pub ledger_entry_id: i64,
     /// For a credit note, the record of the invoice it corrects.
@@ -95,6 +101,10 @@ pub struct FiscalLine {
     pub unit_price: Decimal,
     /// A percentage; `None` for a line with no tax.
     pub tax_rate: Option<Decimal>,
+    /// The line's amount and tax as posted. A line that completes a part of
+    /// another document may differ by a cent from quantity times price.
+    pub amount: Decimal,
+    pub tax_amount: Decimal,
 }
 
 /// A posted record offered as a choice: enough to name it.

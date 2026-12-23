@@ -63,13 +63,11 @@ fn status(report: &ReturnReport) -> String {
     }
 }
 
-/// Rounded half up to the book's minor units and written with exactly that
-/// many places; blank where the box takes no such column.
+/// Rounded to the book's minor units and written with exactly that many
+/// places; blank where the box takes no such column.
 fn amount(amount: Option<Decimal>, minor_units: u8) -> String {
     amount.map_or_else(String::new, |a| {
-        let mut rounded = form::round(a, u32::from(minor_units));
-        rounded.rescale(u32::from(minor_units));
-        rounded.to_string()
+        bilibi_locale::round_money(a, u32::from(minor_units)).to_string()
     })
 }
 

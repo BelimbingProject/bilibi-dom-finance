@@ -428,7 +428,7 @@ pub(super) fn adjustment_amount(
         "is not a column of this box".to_owned()
     } else if amount.abs() >= AMOUNT_LIMIT {
         "is too large".to_owned()
-    } else if amount.round_dp(minor_units) != amount {
+    } else if amount.normalize().scale() > minor_units {
         format!("has more than {minor_units} decimal places")
     } else {
         return Some(amount);

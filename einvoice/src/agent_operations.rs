@@ -58,7 +58,7 @@ fn draft(input: &Value) -> Result<Draft> {
         .ok_or(EinvoiceError::InvalidOption)?
         .remove("company_id");
     // Give malformed decimal strings their actual input paths, not a generic
-    // deserialization failure. Totals and consolidated line tax are not inputs.
+    // deserialization failure. Totals are not inputs.
     for (field, value) in std::iter::once(("exchange_rate".to_owned(), &body["exchange_rate"]))
         .chain(
             body["lines"]
@@ -73,6 +73,7 @@ fn draft(input: &Value) -> Result<Draft> {
                         "discount_amount",
                         "charge_amount",
                         "tax_rate",
+                        "tax_amount",
                     ]
                     .into_iter()
                     .map(move |key| (format!("lines.{n}.{key}"), &line[key]))
@@ -94,17 +95,6 @@ fn draft(input: &Value) -> Result<Draft> {
         .ok_or_else(|| invalid("issued_at", "can't be blank"))?;
     if at.subsec_nanosecond() != 0 {
         return Err(invalid("issued_at", "must use whole seconds"));
-    }
-    // PostgreSQL numeric(20,6) must store exactly what the reviewer saw.
-    if let Some(rate) = draft.exchange_rate {
-        if rate.normalize().scale() > 6
-            || rate.abs() >= rust_decimal::Decimal::from(100_000_000_000_000_i64)
-        {
-            return Err(invalid(
-                "exchange_rate",
-                "must fit 14 integer and 6 decimal places",
-            ));
-        }
     }
     if !draft.source.as_ref().is_some_and(|s| {
         matches!(
@@ -707,7 +697,7 @@ fn issue() -> Value {
             "company_id":identifier(),"document_type":string(2),"code_number":string(50),"issued_at":{"type":"string","format":"date-time"},"currency_code":string(3),"exchange_rate":string(40),
             "payment_means_code":string(16),"payment_terms":string(300),"billing_period_start":{"type":"string","format":"date"},"billing_period_end":{"type":"string","format":"date"},"billing_period_description":string(300),"original_document_id":identifier(),
             "buyer":party(),"supplier":party(),
-            "lines":{"type":"array","items":object(&["description","classification_code","quantity","unit_price","tax_type","tax_rate"],json!({"description":string(300),"classification_code":string(16),"tariff_code":string(32),"origin_country_code":string(3),"quantity":string(40),"unit_code":string(16),"unit_price":string(40),"discount_amount":string(40),"charge_amount":string(40),"tax_type":string(8),"tax_rate":string(40),"tax_exemption_reason":string(300)}))},
+            "lines":{"type":"array","items":object(&["description","classification_code","quantity","unit_price","tax_type","tax_rate"],json!({"description":string(300),"classification_code":string(16),"tariff_code":string(32),"origin_country_code":string(3),"quantity":string(40),"unit_code":string(16),"unit_price":string(40),"discount_amount":string(40),"charge_amount":string(40),"tax_type":string(8),"tax_rate":string(40),"tax_amount":{"type":"string","maxLength":40,"description":"The tax the source posted on this line, when it differs from amount times rate."},"tax_exemption_reason":string(300)}))},
             "source":object(&["module","record","ledger_entry_id"],json!({"module":{"type":"string","enum":["finance/receivables","finance/payables"]},"record":string(100),"ledger_entry_id":identifier()}))
         }),
     )

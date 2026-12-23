@@ -178,8 +178,8 @@ impl Row {
             document_count: self.document_count,
             box_key: box_key.map(str::to_owned),
             mapping_number: mapping.mapping_number,
-            taxable_amount: form::round(taxable, 4),
-            tax_amount: form::round(tax, 4),
+            taxable_amount: taxable,
+            tax_amount: tax,
             rate_mismatch: false,
         }
     }

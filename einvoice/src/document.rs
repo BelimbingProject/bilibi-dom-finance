@@ -20,6 +20,8 @@ pub struct Document {
     pub code_number: String,
     pub issued_at: Timestamp,
     pub currency_code: String,
+    /// The decimals the document's amounts were recorded in.
+    pub currency_minor_units: u32,
     pub exchange_rate: Option<Decimal>,
     /// The supplier as the issue snapshotted it: the company's profile, or
     /// the counterparty of a self-billed document.

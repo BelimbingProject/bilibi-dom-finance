@@ -6,7 +6,10 @@
 //! `.debit_note.create` contracts the agent doors call, and leaves approving
 //! and posting to the bill's own page.
 use super::{company, format as f, record_id, render, Pages, Written, INDEX};
-use crate::{Document, TaxCode, Vendor, APPROVE_DOCUMENTS, CREATE_DOCUMENTS};
+use crate::{
+    document_tax::{self, BillTax, TaxGroup, TaxedLine},
+    Document, TaxCode, Vendor, APPROVE_DOCUMENTS, CREATE_DOCUMENTS,
+};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{Account, AccountType, MinorUnits, Money};
@@ -15,7 +18,7 @@ use bilibi_ui::{
     error_sentence, params, AddMore, Alert, Button, ButtonVariant, Choice, Combobox, EmptyState,
     ErrorSummary, Fact, Facts, Field, Html, InputKind, Modal, ModalWidth, StatusKind,
 };
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
@@ -69,6 +72,33 @@ struct Draft {
     description: String,
     lines: Vec<Line>,
     next: u32,
+    /// The tax the person typed for a code, from the supplier's document.
+    /// A code without one takes what the lines come to.
+    taxes: BTreeMap<i64, String>,
+}
+
+/// What the lines come to.
+struct Worked {
+    net: Decimal,
+    taxes: Vec<TaxGroup>,
+    /// Whether every line has an amount.
+    complete: bool,
+}
+
+impl Worked {
+    fn tax(&self) -> Decimal {
+        self.taxes.iter().map(|g| g.tax).sum()
+    }
+    fn tax_of(&self, code: i64) -> Decimal {
+        let of_code = self.taxes.iter().filter(|g| g.tax_code_id == code);
+        of_code.map(|g| g.tax).sum()
+    }
+    /// The tax codes of the lines, in the order they first use them.
+    fn codes(&self) -> Vec<i64> {
+        let mut codes: Vec<i64> = self.taxes.iter().map(|g| g.tax_code_id).collect();
+        codes.dedup();
+        codes
+    }
 }
 
 impl Draft {
@@ -102,6 +132,8 @@ pub(super) struct BillForm {
     currency: String,
     unavailable: Option<&'static str>,
     dimensions: Vec<DimensionOffer>,
+    /// The tax of the bill a debit note takes from.
+    bill_taxes: Vec<BillTax>,
 }
 
 impl BillForm {
@@ -126,6 +158,7 @@ impl BillForm {
             currency: String::new(),
             unavailable: None,
             dimensions: Vec::new(),
+            bill_taxes: Vec::new(),
         })
     }
 
@@ -235,6 +268,14 @@ impl BillForm {
                 return Ok(());
             }
         }
+        if let Some(bill) = self.for_bill {
+            self.bill_taxes = self
+                .pages
+                .payables
+                .bill_taxes(db, scope, company, bill)
+                .await
+                .map_err(|_| Error::Internal)?;
+        }
         if !self.note {
             self.suppliers = self.vendors(db, scope, company).await?;
         }
@@ -320,6 +361,20 @@ impl BillForm {
             }
         }
         self.draft = draft;
+        if let (Some(d), false) = (&self.source, self.note) {
+            let units = self.doc_units().ok_or(Error::Internal)?;
+            let mut saved: BTreeMap<i64, Decimal> = BTreeMap::new();
+            for tax in &d.tax_lines {
+                *saved.entry(tax.tax_code_id).or_default() += tax.tax_amount.amount();
+            }
+            if let Some(lines) = self.worked(&BTreeMap::new()) {
+                saved.retain(|code, tax| lines.tax_of(*code) != *tax);
+            }
+            for (code, tax) in saved {
+                let tax = Money::new(tax, units).map_err(|_| Error::Internal)?;
+                self.draft.taxes.insert(code, tax.shown(units));
+            }
+        }
         self.started = true;
         Ok(())
     }
@@ -442,6 +497,25 @@ impl BillForm {
                 }
             }
         }
+        for (key, text) in &fields {
+            let Some(code) = key
+                .strip_prefix("tax_")
+                .and_then(|code| code.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            // The figure the page had put there comes back beside it: only
+            // another one is the person's own.
+            let shown = fields.get(format!("tax_{code}_shown").as_str());
+            if shown.is_some_and(|shown| shown.trim() == text.trim()) {
+                d.taxes.remove(&code);
+            } else {
+                d.taxes.insert(code, (*text).into());
+            }
+        }
+        let lines = &d.lines;
+        d.taxes
+            .retain(|code, _| lines.iter().any(|l| l.tax.trim() == code.to_string()));
         let currency_changed = prev_currency != self.draft.currency;
         let date_changed = prev_date != self.draft.date;
         (currency_changed, date_changed)
@@ -554,44 +628,92 @@ impl BillForm {
                 line
             })
             .collect::<Vec<_>>());
+        let taxes: Vec<Value> = self
+            .sent_taxes()
+            .iter()
+            .map(|(code, text)| json!({"tax_code_id": code, "tax_amount": text.trim()}))
+            .collect();
+        if !taxes.is_empty() {
+            v["tax_lines"] = json!(taxes);
+        }
         v
     }
 
-    /// Net, tax by code and total as the facade will work them out: tax is
-    /// rounded half up once per code.
-    fn totals(&self) -> Option<(Money, Money, Money, bool)> {
+    /// The typed taxes that differ from what the lines come to.
+    fn sent_taxes(&self) -> Vec<(i64, &str)> {
+        let lines = self.worked(&BTreeMap::new());
+        let stated = self.stated();
+        self.draft
+            .taxes
+            .iter()
+            .filter(|(_, text)| !text.trim().is_empty())
+            .filter(|(code, _)| match (&lines, stated.get(code)) {
+                (Some(lines), Some(tax)) => lines.tax_of(**code) != *tax,
+                _ => true,
+            })
+            .map(|(code, text)| (*code, text.as_str()))
+            .collect()
+    }
+
+    /// The typed taxes that are amounts.
+    fn stated(&self) -> BTreeMap<i64, Decimal> {
+        let Some(units) = self.doc_units() else {
+            return BTreeMap::new();
+        };
+        self.draft
+            .taxes
+            .iter()
+            .filter_map(|(code, text)| Some((*code, Money::parse(text, units).ok()?.amount())))
+            .filter(|(_, tax)| *tax >= Decimal::ZERO)
+            .collect()
+    }
+
+    /// Net and taxes as the facade will work them out, with the `stated`
+    /// taxes in place of the lines' own.
+    fn worked(&self, stated: &BTreeMap<i64, Decimal>) -> Option<Worked> {
         let units = self.doc_units()?;
-        let mut net = Decimal::ZERO;
-        let mut bases: Vec<(i64, Decimal)> = vec![];
-        let mut complete = true;
+        let mut worked = Worked {
+            net: Decimal::ZERO,
+            taxes: vec![],
+            complete: true,
+        };
+        let mut taxed = vec![];
         for l in &self.draft.lines {
-            if l.amount.trim().is_empty() {
-                complete = false;
-                continue;
-            }
             let Ok(amount) = Money::parse(&l.amount, units) else {
-                complete = false;
+                worked.complete = false;
                 continue;
             };
-            net += amount.amount();
-            if let Ok(code) = l.tax.trim().parse::<i64>() {
-                match bases.iter_mut().find(|(c, _)| *c == code) {
-                    Some((_, base)) => *base += amount.amount(),
-                    None => bases.push((code, amount.amount())),
+            worked.net += amount.amount();
+            let code = l.tax.trim().parse::<i64>().ok();
+            if let Some(code) = code.and_then(|id| self.taxes.iter().find(|t| t.id == id)) {
+                if amount.is_positive() {
+                    taxed.push(TaxedLine {
+                        tax_code_id: code.id,
+                        tariff_code: l.tariff.trim().to_owned(),
+                        rate: document_tax::rate(&self.bill_taxes, code.id, code.rate),
+                        amount: amount.amount(),
+                    });
                 }
             }
         }
-        let mut tax = Decimal::ZERO;
-        for (code, base) in bases {
-            if let Some(t) = self.taxes.iter().find(|t| t.id == code) {
-                tax += (base * t.rate / Decimal::from(100)).round_dp_with_strategy(
-                    u32::from(units.get()),
-                    RoundingStrategy::MidpointAwayFromZero,
-                );
-            }
-        }
-        let money = |d: Decimal| Money::new(d, units).ok();
-        Some((money(net)?, money(tax)?, money(net + tax)?, complete))
+        worked.taxes = document_tax::groups(&taxed, stated, &self.bill_taxes, units.places())?;
+        Some(worked)
+    }
+
+    /// The tax a contract path is about: the one it numbers, or the first
+    /// typed one that is not an amount.
+    fn refused_tax(&self, path: &str) -> Option<i64> {
+        let sent = self.sent_taxes();
+        let numbered = path
+            .strip_prefix("tax_lines.")
+            .and_then(|rest| rest.split('.').next()?.parse::<usize>().ok());
+        let stated = self.stated();
+        let at = numbered.unwrap_or_else(|| {
+            sent.iter()
+                .position(|(code, _)| !stated.contains_key(code))
+                .unwrap_or(0)
+        });
+        sent.get(at).map(|(code, _)| *code)
     }
 
     fn problems(&mut self, fields: BTreeMap<String, Vec<String>>) {
@@ -613,6 +735,10 @@ impl BillForm {
             "exchange_rate" => top("exchange-rate", "Exchange rate"),
             "description" => top("description", "Description"),
             "lines" => Some(("payables-record-add-line".into(), "Lines".into())),
+            path if path.starts_with("tax_") => {
+                let code = self.refused_tax(path)?;
+                top(&format!("tax-{code}"), "Tax")
+            }
             _ => {
                 let rest = path.strip_prefix("lines.")?;
                 let (index, field) = rest.split_once('.')?;
@@ -998,17 +1124,56 @@ impl BillForm {
         } else {
             None
         };
-        let totals = match self.totals() {
-            Some((net, tax, total, complete)) => {
+        let mut taxes = Vec::new();
+        let worked = self.worked(&self.stated());
+        let totals = match &worked {
+            Some(worked) => {
+                let money = |d: Decimal| Money::new(d, units).map_err(|_| Error::Internal);
                 let shown = |m: Money| format!("{} {doc_currency}", m.display(units));
-                let mut items = vec![
-                    plain("Net", &shown(net)),
-                    plain("Tax", &shown(tax)),
-                    plain(
-                        if complete { "Total" } else { "Total so far" },
-                        &shown(total),
-                    ),
-                ];
+                let lines = self.worked(&BTreeMap::new());
+                let codes = worked.codes();
+                for code in &codes {
+                    let own = money(lines.as_ref().map_or(Decimal::ZERO, |l| l.tax_of(*code)))?;
+                    let own_text = own.shown(units);
+                    let typed = d.taxes.get(code);
+                    let name = self.taxes.iter().find(|t| t.id == *code);
+                    let label = match name {
+                        Some(name) if codes.len() > 1 => format!("Tax {}", name.code),
+                        _ => "Tax".to_owned(),
+                    };
+                    let mut tax = field(
+                        &format!("tax_{code}"),
+                        &format!("tax-{code}"),
+                        &label,
+                        typed.unwrap_or(&own_text),
+                    )
+                    .attr("inputmode", "decimal")
+                    .attr("data-debounce", "400")
+                    .attr("placeholder", &own_text);
+                    if typed.is_some_and(|typed| typed.trim() != own_text) {
+                        tax = tax.hint(format!("The lines come to {}.", own.display(units)));
+                    }
+                    taxes.push(tax);
+                    taxes.push(
+                        Field::in_form(PREFIX, &format!("tax_{code}_shown"))
+                            .id(format!("payables-record-tax-{code}-shown"))
+                            .kind(InputKind::Hidden)
+                            .value(&own_text),
+                    );
+                }
+                let total = money(worked.net + worked.tax())?;
+                let mut items = vec![plain("Net", &shown(money(worked.net)?))];
+                if codes.len() != 1 {
+                    items.push(plain("Tax", &shown(money(worked.tax())?)));
+                }
+                items.push(plain(
+                    if worked.complete {
+                        "Total"
+                    } else {
+                        "Total so far"
+                    },
+                    &shown(total),
+                ));
                 if self.is_foreign() {
                     if let Ok(rate) =
                         crate::currency::parse_rate_text(&d.exchange_rate, "exchange_rate")
@@ -1095,6 +1260,7 @@ impl BillForm {
             lines,
             add_line,
             no_accounts,
+            taxes,
             totals,
             save,
             party_heading: if self.note { "Bill" } else { "Supplier" },
@@ -1276,6 +1442,7 @@ struct View {
     lines: Vec<LineView>,
     add_line: Option<Html>,
     no_accounts: Option<&'static str>,
+    taxes: Vec<Field>,
     totals: Option<Html>,
     save: Html,
     party_heading: &'static str,

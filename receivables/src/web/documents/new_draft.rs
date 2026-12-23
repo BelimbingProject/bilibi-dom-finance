@@ -6,7 +6,7 @@
 //! is saved until the person saves the draft through `draft.create`.
 use super::{Documents, InvoiceForm};
 use crate::{web::INVOICE_TARGET, ISSUE, MANAGE_DOCUMENTS};
-use bilibi_database::Result;
+use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{Html, StatusKind};
 use serde_json::json;
@@ -99,6 +99,30 @@ impl Documents {
         self.open_dropped(db, scope).await
     }
 
+    /// Reads what the chosen invoice's credit notes already took of it, so the
+    /// lines show the amounts the credit note will have.
+    pub(super) async fn read_credited(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Result<()> {
+        let Some(form) = &mut self.create else {
+            return Ok(());
+        };
+        let invoice = form.credited.trim().parse::<i64>().ok();
+        let whole = match invoice.filter(|_| form.credit()) {
+            Some(id) => {
+                let key = "finance.receivables.document.get";
+                let found = self.pages.read(db, scope, key, json!({"document_id": id}));
+                serde_json::from_value(found.await?["part_of"].take())
+                    .map_err(|_| Error::Internal)?
+            }
+            None => None,
+        };
+        form.lines.set_whole(whole);
+        Ok(())
+    }
+
     /// Opens what the address carried: a dropped customer's New invoice, or
     /// New credit note on the invoice named by `?credit=`.
     pub(super) async fn open_dropped(
@@ -131,6 +155,7 @@ impl Documents {
                         )
                         .await;
                 }
+                self.read_credited(db, scope).await?;
             }
         }
         match self.dropped.take() {
