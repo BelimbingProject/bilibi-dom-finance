@@ -161,12 +161,6 @@ impl State {
         let payroll = self.pages.payroll.clone();
         let company = company(scope)?;
         let can_post = self.allowed(db, scope, POST_POSTINGS).await?;
-        let units = payroll
-            .ledger
-            .get_book(db, scope, company)
-            .await
-            .map(|b| Some(b.minor_units))
-            .unwrap_or(MinorUnits::new(2));
         let mut parts = Vec::new();
         for (index, claims) in [false, true].into_iter().enumerate() {
             let (kind, title, empty) = if claims {
@@ -231,7 +225,9 @@ impl State {
                             let amount = source["amount"]
                                 .as_str()
                                 .and_then(|v| v.parse::<Decimal>().ok())
-                                .map(|v| Money::display_decimal(v, units))
+                                // The recorded decimals, which are the claim
+                                // currency's, not the book's.
+                                .map(|v| bilibi_locale::money(v, v.scale()))
                                 .unwrap_or_else(|| "—".into());
                             cells.push((
                                 "amount",
