@@ -391,12 +391,15 @@ impl Einvoice {
             Some(tx) => self.branding.accent(tx).await?,
             None => self.branding.accent(client.sql_client().await?).await?,
         };
-        let places = (
+        let tax_currency = Self::authority().tax_currency();
+        let tax_places = self.places(client, scope, tax_currency).await?;
+        let places = if view.document.currency_code == tax_currency {
+            tax_places
+        } else {
             self.places(client, scope, &view.document.currency_code)
-                .await?,
-            self.places(client, scope, Self::authority().tax_currency())
-                .await?,
-        );
+                .await?
+        };
+        let places = (places, tax_places);
         let as_of = source_sequence(&view.events);
         let records = self
             .source_records_on(client, scope, company_id, &view.source_links)

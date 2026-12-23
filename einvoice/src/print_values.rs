@@ -165,7 +165,10 @@ pub(super) fn document(
                 };
                 format!(
                     "{}: {currency} {}\n{}: {currency} {}",
-                    labels[0], line.discount_amount, labels[1], line.charge_amount
+                    labels[0],
+                    bilibi_locale::money_in_full(line.discount_amount, places),
+                    labels[1],
+                    bilibi_locale::money_in_full(line.charge_amount, places)
                 )
             };
             let rate = line.tax_rate.map(|d| format!("{}%", d.normalize()));

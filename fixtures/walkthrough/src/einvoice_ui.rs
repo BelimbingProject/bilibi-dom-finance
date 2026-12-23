@@ -1068,8 +1068,7 @@ pub async fn run(
         "1 USD = 4.72 MYR"
     );
     assert!(
-        usd_pdf_text.contains("283.20") && usd_pdf_text.contains("5,003.20")
-            || (usd_pdf_text.contains("283.20") && usd_pdf_text.contains("5003.20")),
+        usd_pdf_text.contains("MYR 283.20") && usd_pdf_text.contains("MYR 5,003.20"),
         "missing MYR equivalents in foreign-currency PDF: {usd_pdf_text}"
     );
     let mut usd_detail = mount(db, services, &manager, Some(usd_doc.document.id)).await?;

@@ -6,6 +6,9 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 
+/// Decimal places of the ringgit, the currency of the ringgit equivalents.
+const RINGGIT_PLACES: u32 = 2;
+
 fn date(value: Option<&str>) -> Result<Date> {
     value
         .and_then(|text| text.parse().ok())
@@ -263,11 +266,11 @@ pub(super) fn render(
             amounts.rate,
             currency,
             labels[1],
-            amounts.net,
+            bilibi_locale::money_in_full(amounts.net, RINGGIT_PLACES),
             labels[2],
-            amounts.tax,
+            bilibi_locale::money_in_full(amounts.tax, RINGGIT_PLACES),
             labels[3],
-            amounts.total
+            bilibi_locale::money_in_full(amounts.total, RINGGIT_PLACES)
         )
     });
     if let Some(ringgit) = ringgit_display.as_deref() {
