@@ -396,25 +396,6 @@ fn chain_break(lines: &[Read]) -> Option<usize> {
 /// the same file, or an overlapping export, brings the same fingerprints again
 /// and is refused. Amounts are written without trailing zeros, so `12.5` and
 /// `12.50` are the same line.
-pub(crate) fn line_fingerprint(
-    date: Date,
-    description: &str,
-    reference: Option<&str>,
-    amount: Money,
-    balance: Option<Money>,
-    occurrence: usize,
-) -> String {
-    let identity = [
-        date.to_string(),
-        description.to_owned(),
-        reference.unwrap_or_default().to_owned(),
-        amount.amount().to_string(),
-        balance.map_or_else(String::new, |b| b.amount().to_string()),
-    ]
-    .join("\n");
-    hash(format!("{identity}\n{occurrence}").as_bytes())
-}
-
 pub(crate) fn fingerprinted(lines: Vec<Read>) -> Vec<Line> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     lines
