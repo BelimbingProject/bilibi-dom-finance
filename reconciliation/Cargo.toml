@@ -23,7 +23,6 @@ bilibi-finance-attachments = { path = "../attachments" }
 bilibi-finance-ledger = { path = "../ledger" }
 bilibi-module-registry.workspace = true
 bilibi-tenancy.workspace = true
-flate2.workspace = true
 inventory.workspace = true
 jiff = "0.2.38"
 rust_decimal.workspace = true

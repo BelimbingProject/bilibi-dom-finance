@@ -1,6 +1,6 @@
 //! Disposable walkthrough for AI Connect bank statement uploads.
-//! - `finance.reconciliation.statement.import` with uploaded CSV, OFX (1.x SGML & 2.x XML),
-//!   and PDF (plain + FlateDecode) files via `import_mapping`
+//! - `finance.reconciliation.statement.import` with uploaded CSV files, limited to what the
+//!   upload screen takes
 //! - Expiring staging & statutory retention contract proof: dry-run writes 0 bytes/rows,
 //!   post-staging commit rollback leaves 0 retained artifacts, `request_key` retry reuses the
 //!   existing staged artifact without duplicating bytes, committed import promotes via
@@ -10,9 +10,8 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use bilibi_agent_api::{
     plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-    Registry, INLINE_FILE_BYTES,
+    Registry,
 };
-use bilibi_artifacts::pdf::{self, Block, Document, Metadata};
 use bilibi_authz::grants::Grants;
 use bilibi_database::Db;
 use bilibi_finance_attachments::Attachments;
@@ -22,10 +21,9 @@ use bilibi_finance_walkthrough_fixture::{
     attachments::configure_storage, install, sign_in, without_step_up, COMPANY,
 };
 use bilibi_tenancy::{Authentication, ProofFuture, Scope};
-use flate2::{write::ZlibEncoder, Compression};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::{io::Write as _, os::unix::fs::PermissionsExt, sync::Arc};
+use std::{os::unix::fs::PermissionsExt, sync::Arc};
 use tokio_postgres::Transaction;
 
 bilibi_walkthrough_fixture::walkthrough_vocabulary!();
@@ -94,34 +92,6 @@ fn assert_money_eq(actual: &Value, expected: &str) {
 async fn count_sql(db: &Db, query: &str) -> Outcome<i64> {
     let client = db.get().await?;
     Ok(client.query_one(query, &[]).await?.get(0))
-}
-
-fn build_flate_pdf(lines: &[&str]) -> Vec<u8> {
-    let mut content = String::from("BT\n/F1 10 Tf\n72 720 Td\n14 TL\n");
-    for (idx, line) in lines.iter().enumerate() {
-        let escaped = line
-            .replace('\\', "\\\\")
-            .replace('(', "\\(")
-            .replace(')', "\\)");
-        if idx == 0 {
-            content.push_str(&format!("({escaped}) Tj\n"));
-        } else {
-            content.push_str(&format!("T* ({escaped}) Tj\n"));
-        }
-    }
-    content.push_str("ET\n");
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(content.as_bytes())
-        .expect("zlib compress");
-    let compressed = encoder.finish().expect("zlib finish");
-    let mut pdf = Vec::new();
-    pdf.extend_from_slice(b"%PDF-1.4\n1 0 obj\n<< /Length ");
-    pdf.extend_from_slice(compressed.len().to_string().as_bytes());
-    pdf.extend_from_slice(b" /Filter /FlateDecode >>\nstream\n");
-    pdf.extend_from_slice(&compressed);
-    pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
-    pdf
 }
 
 #[tokio::main]
@@ -236,22 +206,6 @@ async fn main() -> Outcome<()> {
             &make_gl("Unmapped Bank", AccountType::Asset),
         )
         .await?;
-    let gl_ofx = ledger
-        .create_account(
-            db,
-            &manager,
-            COMPANY,
-            &make_gl("OFX Bank", AccountType::Asset),
-        )
-        .await?;
-    let gl_pdf = ledger
-        .create_account(
-            db,
-            &manager,
-            COMPANY,
-            &make_gl("PDF Bank", AccountType::Asset),
-        )
-        .await?;
     let csv_mapping = json!({
         "delimiter": ",",
         "header_rows": 1,
@@ -319,54 +273,6 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
-    let ofx_bank = reconciliation
-        .create_bank_account(
-            db,
-            &manager,
-            COMPANY,
-            &NewBankAccount {
-                name: "OFX Account".into(),
-                ledger_account_id: gl_ofx.id,
-                currency_code: None,
-                import_mapping: Value::Null,
-                charges_account_id: None,
-                interest_account_id: None,
-                match_window_days: None,
-                active: None,
-                reason: None,
-            },
-        )
-        .await?;
-    let pdf_bank = reconciliation
-        .create_bank_account(
-            db,
-            &manager,
-            COMPANY,
-            &NewBankAccount {
-                name: "PDF Account".into(),
-                ledger_account_id: gl_pdf.id,
-                currency_code: None,
-                import_mapping: json!({
-                    "delimiter": "|",
-                    "header_rows": 1,
-                    "date": "Date",
-                    "date_format": "YYYY-MM-DD",
-                    "description": "Details",
-                    "reference": "Ref",
-                    "amount": "Amount",
-                    "amount_sign": "deposits_positive",
-                    "balance": "Balance",
-                    "decimal_separator": "."
-                }),
-                charges_account_id: None,
-                interest_account_id: None,
-                match_window_days: None,
-                active: None,
-                reason: None,
-            },
-        )
-        .await?;
-
     // 2. CSV upload: dry-run 0 bytes/rows, failed commit 0 retained, request_key retry reuse, retain_in on commit.
     println!("== 2. CSV upload + expiring staging & statutory retention contract");
     let csv_bytes = b"Date,Details,Ref,Amount,Balance\n\
@@ -380,19 +286,27 @@ async fn main() -> Outcome<()> {
             "bank_account_id": files_bank.id,
             "file_name": "feb-2026.csv",
             "content": csv_b64,
-            "content_type": "text/csv",
             "request_key": "req-csv-feb-1"
         }),
     };
 
-    let mut extra_input = csv_op.clone();
-    extra_input.input["rows"] = json!([]);
-    let rows_result = plan_preview(db, &plans, &mgr_auth, &[extra_input]).await?;
-    assert_eq!(rows_result["valid"], false);
-    assert_eq!(
-        rows_result["results"][0]["error"]["fields"]["rows"][0],
-        "is not a field of this operation"
-    );
+    for (field, value) in [
+        ("rows", json!([])),
+        ("format", json!("ofx")),
+        ("content_type", json!("application/pdf")),
+        ("opening_balance", json!("0.00")),
+        ("closing_balance", json!("500.00")),
+        ("save_mapping", json!(false)),
+    ] {
+        let mut extra_input = csv_op.clone();
+        extra_input.input[field] = value;
+        let refused = plan_preview(db, &plans, &mgr_auth, &[extra_input]).await?;
+        assert_eq!(refused["valid"], false);
+        assert_eq!(
+            refused["results"][0]["error"]["fields"][field][0],
+            "is not a field of this operation"
+        );
+    }
 
     // Dry-run must scrub writeOnly content and write 0 bytes and 0 artifact rows.
     let csv_prev = plan_preview(db, &plans, &mgr_auth, std::slice::from_ref(&csv_op)).await?;
@@ -513,7 +427,7 @@ async fn main() -> Outcome<()> {
     assert_eq!(downloaded.bytes, csv_bytes);
     println!("ok  staging + rollback (0 retained) + request_key reuse + retain_in + download");
 
-    // First-import `save_mapping: true` on unmapped account + unauthorized mapping replacement check.
+    // The first import of an unmapped account saves the given mapping.
     let unmapped_csv = b"Date,Details,Ref,Amount,Balance\n2026-02-10,Init,UNM-1,100.00,100.00\n";
     let missing_map = PlannedOperation {
         key: "finance.reconciliation.statement.import".into(),
@@ -531,7 +445,7 @@ async fn main() -> Outcome<()> {
         "{missing_prev}"
     );
 
-    let save_map_op = PlannedOperation {
+    let first_map_op = PlannedOperation {
         key: "finance.reconciliation.statement.import".into(),
         input: json!({
             "company_id": COMPANY,
@@ -539,15 +453,14 @@ async fn main() -> Outcome<()> {
             "file_name": "unmapped.csv",
             "content": BASE64.encode(unmapped_csv),
             "import_mapping": csv_mapping,
-            "save_mapping": true
         }),
     };
-    let _ = plan_commit(db, &plans, &manager, &mgr_auth, &[save_map_op]).await?;
+    let _ = plan_commit(db, &plans, &manager, &mgr_auth, &[first_map_op]).await?;
     let reloaded_unmapped = reconciliation
         .get_bank_account(db, &manager, COMPANY, unmapped_bank.id)
         .await?;
     assert!(reloaded_unmapped.import_mapping.is_some());
-    println!("ok  save_mapping persisted on first CSV import");
+    println!("ok  given mapping saved on first CSV import");
 
     // 3. January CSVs: dry-run preview -> commit -> balance chaining -> dupes -> overlap.
     println!("== 3. CSV balances, duplicates and overlap");
@@ -585,17 +498,14 @@ async fn main() -> Outcome<()> {
     let mut without_balance = csv_mapping.clone();
     without_balance.as_object_mut().unwrap().remove("balance");
 
-    // Balance chaining refusal: wrong opening balance against prior closing 1250.00.
+    // Balance chaining refusal: opening 1200.00 against prior closing 1250.00.
     let bad_open = PlannedOperation {
         key: "finance.reconciliation.statement.import".into(),
         input: json!({
             "company_id": COMPANY,
             "bank_account_id": january_bank.id,
-            "opening_balance": "1200.00",
-            "closing_balance": "1300.00",
             "file_name": "bad-opening.csv",
-            "import_mapping": without_balance,
-            "content": BASE64.encode(b"Date,Details,Ref,Amount\n2026-01-12,Later credit,DEP-02,100.00\n"),
+            "content": BASE64.encode(b"Date,Details,Ref,Amount,Balance\n2026-01-12,Later credit,DEP-02,100.00,1300.00\n"),
         }),
     };
     let bad_open_prev = plan_preview(db, &plans, &mgr_auth, &[bad_open]).await?;
@@ -603,28 +513,6 @@ async fn main() -> Outcome<()> {
     assert!(
         bad_open_prev.to_string().contains("prior statement"),
         "{bad_open_prev}"
-    );
-
-    // Balance equation refusal: closing != opening + net.
-    let bad_close = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": january_bank.id,
-            "opening_balance": "1250.00",
-            "closing_balance": "1999.00",
-            "file_name": "bad-closing.csv",
-            "import_mapping": without_balance,
-            "content": BASE64.encode(b"Date,Details,Ref,Amount\n2026-01-12,Later credit,DEP-02,100.00\n"),
-        }),
-    };
-    let bad_close_prev = plan_preview(db, &plans, &mgr_auth, &[bad_close]).await?;
-    assert_eq!(bad_close_prev["valid"], false);
-    assert!(
-        bad_close_prev
-            .to_string()
-            .contains("does not equal opening balance"),
-        "{bad_close_prev}"
     );
 
     // Within-batch duplicate `(date, amount, reference)` refusal.
@@ -689,11 +577,8 @@ async fn main() -> Outcome<()> {
         input: json!({
             "company_id": COMPANY,
             "bank_account_id": january_bank.id,
-            "opening_balance": "1250.00",
-            "closing_balance": "1340.00",
             "file_name": "jan-part2.csv",
-            "import_mapping": without_balance,
-            "content": BASE64.encode(b"Date,Details,Ref,Amount\n2026-01-12,ATM fee 1,,-5.00\n2026-01-12,ATM fee 2,,-5.00\n2026-01-15,Deposit 2,DEP-02,100.00\n"),
+            "content": BASE64.encode(b"Date,Details,Ref,Amount,Balance\n2026-01-12,ATM fee 1,,-5.00,1245.00\n2026-01-12,ATM fee 2,,-5.00,1240.00\n2026-01-15,Deposit 2,DEP-02,100.00,1340.00\n"),
         }),
     };
     let prev2 = plan_preview(db, &plans, &mgr_auth, std::slice::from_ref(&january_op2)).await?;
@@ -714,232 +599,9 @@ async fn main() -> Outcome<()> {
         .expect("statement 2 id");
     println!("ok  balance chaining + duplicate/overlap refusals + chained statement id={stmt2_id}");
 
-    // 4. OFX 1.x SGML + OFX 2.x XML + wrong currency refusal.
-    println!("== 4. OFX 1.x SGML and 2.x XML upload");
-    let ofx1 = b"OFXHEADER:100\nDATA:OFXSGML\n\n<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS>\n\
-        <CURDEF>MYR\n\
-        <BANKTRANLIST>\n\
-        <STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20260301120000<TRNAMT>400.00<FITID>OFX-101<NAME>Client A</STMTTRN>\n\
-        <STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260303<TRNAMT>-50.00<FITID>OFX-102<NAME>Bank Fee<MEMO>Monthly</STMTTRN>\n\
-        </BANKTRANLIST>\n\
-        <LEDGERBAL><BALAMT>350.00</LEDGERBAL>\n\
-        </STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>\n";
-    let ofx1_op = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": ofx_bank.id,
-            "file_name": "march-1.ofx",
-            "content": BASE64.encode(ofx1),
-        }),
-    };
-    let ofx1_prev = plan_preview(db, &plans, &mgr_auth, std::slice::from_ref(&ofx1_op)).await?;
-    assert_eq!(ofx1_prev["valid"], true, "ofx1 preview failed: {ofx1_prev}");
-    assert_eq!(
-        ofx1_prev["results"][0]["preview"]["result"]["changes"]["format"],
-        "ofx"
-    );
-    assert_money_eq(
-        &ofx1_prev["results"][0]["preview"]["result"]["changes"]["opening_balance"],
-        "0.00",
-    );
-    assert_money_eq(
-        &ofx1_prev["results"][0]["preview"]["result"]["changes"]["closing_balance"],
-        "350.00",
-    );
-    let ofx1_done = plan_commit(db, &plans, &manager, &mgr_auth, &[ofx1_op]).await?;
-    assert!(
-        ofx1_done["results"][0]["result"]["result"]["attachment"]["id"]
-            .as_i64()
-            .is_some()
-    );
-
-    let ofx2 = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><?OFX OFXHEADER=\"200\"?>\
-        <OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>MYR</CURDEF><BANKTRANLIST>\
-        <STMTTRN><TRNTYPE>CREDIT</TRNTYPE><DTPOSTED>20260310</DTPOSTED><TRNAMT>150.00</TRNAMT><FITID>OFX-201</FITID><NAME>Client &amp; Co</NAME></STMTTRN>\
-        </BANKTRANLIST><LEDGERBAL><BALAMT>500.00</BALAMT></LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>";
-    let ofx2_op = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": ofx_bank.id,
-            "file_name": "march-2.ofx",
-            "content": BASE64.encode(ofx2),
-            "format": "ofx"
-        }),
-    };
-    let ofx2_done = plan_commit(db, &plans, &manager, &mgr_auth, &[ofx2_op]).await?;
-    assert_money_eq(
-        &ofx2_done["results"][0]["result"]["result"]["record"]["opening_balance"],
-        "350.00",
-    );
-    assert_money_eq(
-        &ofx2_done["results"][0]["result"]["result"]["record"]["closing_balance"],
-        "500.00",
-    );
-
-    // Wrong CURDEF refusal.
-    let bad_cur_ofx = b"<OFX><CURDEF>USD<BANKTRANLIST><STMTTRN><DTPOSTED>20260320<TRNAMT>10.00<FITID>USD-1<NAME>Wrong</STMTTRN></BANKTRANLIST></OFX>";
-    let bad_cur_prev = plan_preview(
-        db,
-        &plans,
-        &mgr_auth,
-        &[PlannedOperation {
-            key: "finance.reconciliation.statement.import".into(),
-            input: json!({
-                "company_id": COMPANY,
-                "bank_account_id": ofx_bank.id,
-                "file_name": "bad-cur.ofx",
-                "content": BASE64.encode(bad_cur_ofx),
-            }),
-        }],
-    )
-    .await?;
-    assert_eq!(bad_cur_prev["valid"], false);
-    assert!(bad_cur_prev.to_string().contains("USD"), "{bad_cur_prev}");
-    println!("ok  OFX 1.x SGML + OFX 2.x XML + currency guard");
-
-    // 5. PDF upload: rendered table PDF + FlateDecode PDF + encrypted/image-only refusals.
-    println!("== 5. PDF upload (plain + FlateDecode + refusals)");
-    let pdf_doc = Document {
-        title: "Monthly Bank Statement".into(),
-        metadata: Metadata::default(),
-        blocks: vec![Block::Table {
-            headers: vec![
-                "Date".into(),
-                "Details".into(),
-                "Ref".into(),
-                "Amount".into(),
-                "Balance".into(),
-            ],
-            rows: vec![
-                vec![
-                    "2026-04-01".into(),
-                    "Deposit".into(),
-                    "PDF-1".into(),
-                    "600.00".into(),
-                    "600.00".into(),
-                ],
-                vec![
-                    "2026-04-04".into(),
-                    "Service fee".into(),
-                    "PDF-2".into(),
-                    "-20.00".into(),
-                    "580.00".into(),
-                ],
-            ],
-        }],
-    };
-    let rendered_pdf = pdf::render(&pdf_doc)?;
-    let pdf_op = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": pdf_bank.id,
-            "file_name": "april-1.pdf",
-            "content": BASE64.encode(&rendered_pdf),
-        }),
-    };
-    let pdf_prev = plan_preview(db, &plans, &mgr_auth, std::slice::from_ref(&pdf_op)).await?;
-    assert_eq!(pdf_prev["valid"], true, "pdf preview failed: {pdf_prev}");
-    assert_eq!(
-        pdf_prev["results"][0]["preview"]["result"]["changes"]["format"],
-        "pdf"
-    );
-    assert_money_eq(
-        &pdf_prev["results"][0]["preview"]["result"]["changes"]["closing_balance"],
-        "580.00",
-    );
-    let pdf_done = plan_commit(db, &plans, &manager, &mgr_auth, &[pdf_op]).await?;
-    let pdf_stmt_id = pdf_done["results"][0]["result"]["result"]["record"]["id"]
-        .as_i64()
-        .expect("pdf statement id");
-    assert_eq!(
-        pdf_done["results"][0]["result"]["result"]["attachment"]["document_id"],
-        pdf_stmt_id
-    );
-    let pdf_att_id = pdf_done["results"][0]["result"]["result"]["attachment"]["id"]
-        .as_i64()
-        .expect("pdf attachment id");
-    assert_eq!(
-        attachments
-            .read_attachment(db, &manager, COMPANY, pdf_att_id)
-            .await?
-            .bytes,
-        rendered_pdf
-    );
-
-    // FlateDecode compressed PDF chained from 580.00 -> 680.00.
-    let flate_pdf = build_flate_pdf(&[
-        "Bank Statement - April Part 2",
-        "Date | Details | Ref | Amount | Balance",
-        "2026-04-10 | Transfer in | PDF-3 | 100.00 | 680.00",
-    ]);
-    let flate_op = PlannedOperation {
-        key: "finance.reconciliation.statement.import".into(),
-        input: json!({
-            "company_id": COMPANY,
-            "bank_account_id": pdf_bank.id,
-            "file_name": "april-2.pdf",
-            "content": BASE64.encode(&flate_pdf),
-        }),
-    };
-    let flate_done = plan_commit(db, &plans, &manager, &mgr_auth, &[flate_op]).await?;
-    assert_money_eq(
-        &flate_done["results"][0]["result"]["result"]["record"]["opening_balance"],
-        "580.00",
-    );
-    assert_money_eq(
-        &flate_done["results"][0]["result"]["result"]["record"]["closing_balance"],
-        "680.00",
-    );
-
-    // Encrypted PDF refusal & image-only PDF refusal.
-    let enc_pdf = b"%PDF-1.4\n1 0 obj << /Encrypt 2 0 R >> endobj\n%%EOF\n";
-    let enc_prev = plan_preview(
-        db,
-        &plans,
-        &mgr_auth,
-        &[PlannedOperation {
-            key: "finance.reconciliation.statement.import".into(),
-            input: json!({
-                "company_id": COMPANY,
-                "bank_account_id": pdf_bank.id,
-                "file_name": "locked.pdf",
-                "content": BASE64.encode(enc_pdf),
-            }),
-        }],
-    )
-    .await?;
-    assert_eq!(enc_prev["valid"], false);
-    assert!(enc_prev.to_string().contains("Encrypted PDF"), "{enc_prev}");
-
-    let empty_pdf = b"%PDF-1.4\n1 0 obj << /Length 0 >>\nstream\n\nendstream\nendobj\n%%EOF\n";
-    let empty_pdf_prev = plan_preview(
-        db,
-        &plans,
-        &mgr_auth,
-        &[PlannedOperation {
-            key: "finance.reconciliation.statement.import".into(),
-            input: json!({
-                "company_id": COMPANY,
-                "bank_account_id": pdf_bank.id,
-                "file_name": "scan.pdf",
-                "content": BASE64.encode(empty_pdf),
-            }),
-        }],
-    )
-    .await?;
-    assert_eq!(empty_pdf_prev["valid"], false);
-    assert!(
-        empty_pdf_prev.to_string().contains("no extractable text"),
-        "{empty_pdf_prev}"
-    );
-    println!("ok  PDF rendered + FlateDecode + encrypted/image-only refusals");
-
-    // 6. Size limit (> 8 MiB) & authorization refusals.
-    println!("== 6. Size bound & capability/tenant refusals");
-    let oversized = BASE64.encode(vec![b'A'; INLINE_FILE_BYTES + 1]);
+    // 4. The upload screen's size limit and capability refusals.
+    println!("== 4. Size bound & capability/tenant refusals");
+    let oversized = BASE64.encode(vec![b'A'; 5 * 1024 * 1024 + 1]);
     let oversized_res = plan_preview(
         db,
         &plans,
@@ -957,7 +619,7 @@ async fn main() -> Outcome<()> {
     .await;
     assert!(
         oversized_res.is_err() || oversized_res.as_ref().is_ok_and(|v| v["valid"] == false),
-        "payload above 8 MiB must be refused"
+        "payload above 5 MiB must be refused"
     );
 
     // Viewer lacks IMPORT_STATEMENTS.
@@ -1010,6 +672,52 @@ async fn main() -> Outcome<()> {
     assert_eq!(staff_file_prev["valid"], false);
     grants
         .set_direct(db, &admin, 3, bilibi_finance_attachments::CREATE, None)
+        .await?;
+    // Without `bank-accounts.manage`, only the saved mapping may be given.
+    grants
+        .set_direct(
+            db,
+            &admin,
+            3,
+            bilibi_finance_reconciliation::MANAGE_BANK_ACCOUNTS,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let mut other_mapping = csv_mapping.clone();
+    other_mapping["amount_sign"] = json!("withdrawals_positive");
+    other_mapping.as_object_mut().unwrap().remove("balance");
+    for (mapping, allowed) in [(&csv_mapping, true), (&other_mapping, false)] {
+        let preview = plan_preview(
+            db,
+            &plans,
+            &staff_auth,
+            &[PlannedOperation {
+                key: "finance.reconciliation.statement.import".into(),
+                input: json!({
+                    "company_id": COMPANY,
+                    "bank_account_id": files_bank.id,
+                    "file_name": "mapped.csv",
+                    "import_mapping": mapping,
+                    "content": BASE64.encode(b"Date,Details,Ref,Amount,Balance\n2026-05-01,Test,T1,10.00,510.00\n"),
+                }),
+            }],
+        )
+        .await?;
+        assert_eq!(preview["valid"], allowed, "{preview}");
+        assert_eq!(
+            preview.to_string().contains("missing_capability"),
+            !allowed,
+            "{preview}"
+        );
+    }
+    grants
+        .set_direct(
+            db,
+            &admin,
+            3,
+            bilibi_finance_reconciliation::MANAGE_BANK_ACCOUNTS,
+            None,
+        )
         .await?;
     println!("ok  size bound + capability refusals");
 

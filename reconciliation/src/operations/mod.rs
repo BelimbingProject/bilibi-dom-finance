@@ -527,8 +527,8 @@ inventory::submit! { Contribution::new(
             Operation {
                 key: "finance.reconciliation.statement.import",
                 title: "Import a bank statement",
-                summary: "Preview and import bank statement lines from an uploaded CSV, OFX, or PDF statement file.",
-                keywords: &["bank", "reconciliation", "statement", "import", "csv", "ofx", "pdf"],
+                summary: "Preview and import bank statement lines from an uploaded CSV or text statement file.",
+                keywords: &["bank", "reconciliation", "statement", "import", "csv"],
                 capability: IMPORT_STATEMENTS,
                 input: import::statement_import_schema,
                 output,

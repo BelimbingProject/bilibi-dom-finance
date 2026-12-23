@@ -71,12 +71,6 @@ pub enum ReconciliationError {
     /// Closing balance does not match opening balance plus lines, or next statement's opening.
     #[error("{0}")]
     BalanceMismatch(String),
-    /// Uploaded statement format is not supported.
-    #[error("Unsupported statement format: {0}")]
-    UnsupportedFormat(String),
-    /// Uploaded OFX or PDF file could not be parsed.
-    #[error("{0}")]
-    UnreadableFile(String),
     /// The reader accepts files of at most 5 MiB.
     #[error("The file is larger than 5 MB")]
     FileTooLarge,

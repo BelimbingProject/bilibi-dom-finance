@@ -1,6 +1,6 @@
 //! Reviewed AI Connect contract for `finance.reconciliation.statement.import`.
 //!
-//! Accepts a base64-encoded uploaded statement file (`content` + `file_name`, parsed as CSV, OFX, or PDF).
+//! Accepts a base64-encoded uploaded statement file (`content` + `file_name`, read as CSV like the upload screen).
 //! Uploaded files are staged privately in `WriteHandler::prepare` as expiring,
 //! non-retained Base Artifacts keyed idempotently by `request_key`, then
 //! linked and promoted to statutory retention via `retain_in` inside
@@ -10,21 +10,18 @@ use super::{
     require_writable_op,
 };
 use crate::{
-    bank_accounts, currency, import, people,
-    statement_import::{
-        detect_format, parse_money_field, prepare_import, FileImport, PreparedImport,
-    },
+    bank_accounts, csv, currency, import, people,
+    statement_import::{prepare_import, PreparedImport},
     statements, BankAccount, FieldError, ImportMapping, Reconciliation, ReconciliationError,
     Result, IMPORT_STATEMENTS, MANAGE_BANK_ACCOUNTS, MODULE, STATEMENT_SOURCE, VIEW,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use bilibi_agent_api::{
     plans::PlanAuthority, CreatedRecord, OperationClient, OperationFuture, PrepareFuture,
-    WriteHandler, INLINE_FILE_BASE64, INLINE_FILE_BYTES,
+    WriteHandler,
 };
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_attachments::{NewFile, StageKey, StagedCapture};
-use bilibi_finance_ledger::Money;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin};
@@ -39,13 +36,8 @@ pub(super) fn statement_import_schema() -> Value {
             "company_id": { "type": "integer", "minimum": 1 },
             "bank_account_id": { "type": "integer", "minimum": 1 },
             "file_name": { "type": "string", "maxLength": 255, "description": "Source statement file name." },
-            "content": { "type": "string", "writeOnly": true, "maxLength": INLINE_FILE_BASE64, "description": "Base64-encoded CSV, OFX, or PDF bank statement file (at most 8 MiB decoded). Retained as source evidence on commit." },
-            "content_type": { "type": "string", "maxLength": 255, "nullable": true },
-            "format": { "type": "string", "enum": ["auto", "csv", "ofx", "pdf"], "nullable": true, "description": "File format override; defaults to auto-detection from bytes, file extension, and content_type." },
+            "content": { "type": "string", "writeOnly": true, "maxLength": csv::MAX_BYTES.div_ceil(3) * 4, "description": "Base64-encoded CSV or text bank statement file (at most 5 MiB decoded). Retained as source evidence on commit." },
             "import_mapping": import_mapping_schema(),
-            "save_mapping": { "type": "boolean", "description": "When true with import_mapping on CSV/PDF, saves the mapping onto the bank account in the same commit." },
-            "opening_balance": { "type": "string", "x-bilibi-money": true, "nullable": true },
-            "closing_balance": { "type": "string", "x-bilibi-money": true, "nullable": true },
             "request_key": { "type": "string", "maxLength": 128, "nullable": true, "description": "Caller idempotency key for staging uploaded files across retries." }
         }
     })
@@ -54,12 +46,8 @@ pub(super) fn statement_import_schema() -> Value {
 struct ParsedInput {
     bank_account_id: i64,
     explicit_mapping: Option<ImportMapping>,
-    save_mapping: bool,
     explicit_request_key: Option<String>,
-    opening_raw: Option<String>,
-    closing_raw: Option<String>,
     file: NewFile,
-    format: Option<String>,
 }
 
 fn parse_input(input: &Value) -> Result<ParsedInput> {
@@ -71,7 +59,6 @@ fn parse_input(input: &Value) -> Result<ParsedInput> {
             ReconciliationError::Invalid(vec![FieldError::new("import_mapping", msg)])
         })?),
     };
-    let save_mapping = input["save_mapping"].as_bool().unwrap_or(false);
     let explicit_request_key = match input.get("request_key") {
         None | Some(Value::Null) => None,
         Some(raw) => {
@@ -91,17 +78,6 @@ fn parse_input(input: &Value) -> Result<ParsedInput> {
             Some(trimmed.to_owned())
         }
     };
-    let opening_raw = input["opening_balance"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let closing_raw = input["closing_balance"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
     let file_name = input["file_name"]
         .as_str()
         .map(str::trim)
@@ -119,36 +95,16 @@ fn parse_input(input: &Value) -> Result<ParsedInput> {
     let bytes = BASE64.decode(b64.trim()).map_err(|_| {
         ReconciliationError::Invalid(vec![FieldError::new("content", "is not valid base64")])
     })?;
-    if bytes.len() > INLINE_FILE_BYTES {
-        return Err(ReconciliationError::Invalid(vec![FieldError::new(
-            "content",
-            format!("must be at most 8 MiB ({INLINE_FILE_BYTES} bytes) decoded"),
-        )]));
-    }
-    let content_type = input["content_type"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let format = input["format"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
 
     Ok(ParsedInput {
         bank_account_id,
         explicit_mapping,
-        save_mapping,
         explicit_request_key,
-        opening_raw,
-        closing_raw,
         file: NewFile {
             file_name,
             content: bytes,
-            content_type,
+            content_type: None,
         },
-        format,
     })
 }
 
@@ -171,46 +127,20 @@ async fn evaluate_on(
     let book = service.ledger.get_book_on(c, s, company_id).await?;
     let units = currency::minor_units_for_op(c, &book, &account.currency_code).await?;
 
-    let replaces_mapping = parsed.save_mapping
-        && parsed
-            .explicit_mapping
-            .as_ref()
-            .is_some_and(|m| account.import_mapping.as_ref().is_some_and(|cur| cur != m));
-    if replaces_mapping {
-        authorize_op(c, s, company_id, MANAGE_BANK_ACCOUNTS).await?;
+    if let (Some(saved), Some(given)) = (&account.import_mapping, &parsed.explicit_mapping) {
+        if saved != given {
+            authorize_op(c, s, company_id, MANAGE_BANK_ACCOUNTS).await?;
+        }
     }
 
-    let explicit_opening: Option<Money> = parsed
-        .opening_raw
-        .as_deref()
-        .map(|raw| parse_money_field(raw, units, "opening_balance"))
-        .transpose()?;
-    let explicit_closing: Option<Money> = parsed
-        .closing_raw
-        .as_deref()
-        .map(|raw| parse_money_field(raw, units, "closing_balance"))
-        .transpose()?;
-
-    let format = detect_format(
-        parsed.format.as_deref(),
-        &parsed.file.file_name,
-        parsed.file.content_type.as_deref(),
-        &parsed.file.content,
-    )?;
     let prepared_import = prepare_import(
         sql,
         s.tenant(),
         company_id,
         &account,
         units,
-        FileImport {
-            file: parsed.file,
-            format,
-            explicit_mapping: parsed.explicit_mapping,
-            save_mapping: parsed.save_mapping,
-            explicit_opening,
-            explicit_closing,
-        },
+        &parsed.file,
+        parsed.explicit_mapping,
     )
     .await?;
 
@@ -434,31 +364,27 @@ impl WriteHandler for ImportStatement {
             )
             .await?;
 
-            if evaluated.save_mapping {
-                let reason = format!(
-                    "Mapped when importing {}",
-                    evaluated.prepared.file.file_name
-                );
-                if let Some(next) =
-                    bank_accounts::remap(&account, &evaluated.prepared.mapping, &reason)
-                {
-                    let locked = account.clone();
-                    tx.mutate(move |sql| {
-                        Box::pin(async move {
-                            bank_accounts::update(
-                                sql,
-                                tenant,
-                                company_id,
-                                actor,
-                                impersonator,
-                                &locked,
-                                &next,
-                            )
-                            .await
-                        })
+            let reason = format!(
+                "Mapped when importing {}",
+                evaluated.prepared.file.file_name
+            );
+            if let Some(next) = bank_accounts::remap(&account, &evaluated.prepared.mapping, &reason)
+            {
+                tx.mutate(move |sql| {
+                    Box::pin(async move {
+                        bank_accounts::update(
+                            sql,
+                            tenant,
+                            company_id,
+                            actor,
+                            impersonator,
+                            &account,
+                            &next,
+                        )
+                        .await
                     })
-                    .await?;
-                }
+                })
+                .await?;
             }
 
             let linked = service

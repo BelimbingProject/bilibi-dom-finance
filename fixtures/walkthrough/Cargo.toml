@@ -121,9 +121,6 @@ workspace = true
 [dependencies.bilibi-artifacts]
 workspace = true
 
-[dependencies.flate2]
-workspace = true
-
 [[bin]]
 name = "approval-journals"
 path = "src/bin/approval-journals.rs"
@@ -182,7 +179,7 @@ path = "src/bin/direct-expenses.rs"
 name = "attachments-ai-attach"
 path = "src/bin/attachments-ai-attach.rs"
 
-# AI Connect statement uploads (CSV, OFX, PDF).
+# AI Connect statement uploads.
 [[bin]]
 name = "reconciliation-statement-import"
 path = "src/bin/reconciliation-statement-import.rs"

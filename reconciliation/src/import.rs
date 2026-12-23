@@ -21,9 +21,9 @@ use tokio_postgres::GenericClient;
 /// The most lines one statement may hold.
 pub const MAX_LINES: usize = 10_000;
 const DEFAULT_CONTENT_TYPE: &str = "text/csv";
-pub(crate) const FILE_NAME_LIMIT: usize = 255;
-pub(crate) const DESCRIPTION_LIMIT: usize = 500;
-pub(crate) const REFERENCE_LIMIT: usize = 100;
+const FILE_NAME_LIMIT: usize = 255;
+const DESCRIPTION_LIMIT: usize = 500;
+const REFERENCE_LIMIT: usize = 100;
 
 /// One line read from the file.
 pub(crate) struct Line {
@@ -104,7 +104,7 @@ pub(crate) async fn prepare(
     })
 }
 
-pub(crate) fn derived_balances(lines: &[Line]) -> (Option<Money>, Option<Money>) {
+fn derived_balances(lines: &[Line]) -> (Option<Money>, Option<Money>) {
     match (
         lines.first().and_then(|l| l.balance),
         lines.last().and_then(|l| l.balance),
@@ -130,7 +130,7 @@ pub(crate) async fn check_fresh(
     check_cutover(client, tenant, company_id, bank_account_id, &prepared.lines).await
 }
 
-pub(crate) async fn check_cutover(
+async fn check_cutover(
     client: &impl GenericClient,
     tenant: i64,
     company_id: i64,
@@ -146,7 +146,7 @@ pub(crate) async fn check_cutover(
     Ok(())
 }
 
-pub(crate) fn hash(content: &[u8]) -> String {
+fn hash(content: &[u8]) -> String {
     hex(&Sha256::digest(content))
 }
 
@@ -154,7 +154,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-pub(crate) async fn fresh_file(
+async fn fresh_file(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
@@ -177,13 +177,13 @@ pub(crate) async fn fresh_file(
 }
 
 /// A line read from the file before it is numbered and fingerprinted.
-pub(crate) struct Read {
-    pub(crate) row: usize,
-    pub(crate) date: Date,
-    pub(crate) description: String,
-    pub(crate) reference: Option<String>,
-    pub(crate) amount: Money,
-    pub(crate) balance: Option<Money>,
+struct Read {
+    row: usize,
+    date: Date,
+    description: String,
+    reference: Option<String>,
+    amount: Money,
+    balance: Option<Money>,
 }
 
 fn read(
@@ -191,32 +191,12 @@ fn read(
     mapping: &ImportMapping,
     units: MinorUnits,
 ) -> Result<(Vec<Read>, usize), ReconciliationError> {
-    read_with_limit(content, mapping, units, csv::MAX_BYTES)
-}
-
-pub(crate) fn read_with_limit(
-    content: &[u8],
-    mapping: &ImportMapping,
-    units: MinorUnits,
-    max_bytes: usize,
-) -> Result<(Vec<Read>, usize), ReconciliationError> {
-    let rows =
-        csv::parse_with_limit(content, &mapping.delimiter, max_bytes).map_err(
-            |error| match error {
-                CsvError::TooLarge => ReconciliationError::FileTooLarge,
-                CsvError::NotUtf8 => ReconciliationError::NotUtf8,
-                CsvError::StrayQuote(row) => ReconciliationError::StrayQuote(row),
-                CsvError::UnterminatedQuote(row) => ReconciliationError::UnterminatedQuote(row),
-            },
-        )?;
-    parse_table_rows(&rows, mapping, units)
-}
-
-pub(crate) fn parse_table_rows(
-    rows: &[Vec<String>],
-    mapping: &ImportMapping,
-    units: MinorUnits,
-) -> Result<(Vec<Read>, usize), ReconciliationError> {
+    let rows = csv::parse(content, &mapping.delimiter).map_err(|error| match error {
+        CsvError::TooLarge => ReconciliationError::FileTooLarge,
+        CsvError::NotUtf8 => ReconciliationError::NotUtf8,
+        CsvError::StrayQuote(row) => ReconciliationError::StrayQuote(row),
+        CsvError::UnterminatedQuote(row) => ReconciliationError::UnterminatedQuote(row),
+    })?;
     let header_rows = usize::from(mapping.header_rows);
     let (header, data) = rows.split_at(header_rows.min(rows.len()));
     let headers: &[String] = header.last().map_or(&[], Vec::as_slice);
@@ -356,11 +336,11 @@ fn inspect(text: Option<&str>) -> String {
 /// With a running balance each line's balance is the previous line's plus its
 /// amount, read in whichever direction the bank wrote the file; without one
 /// the file is read oldest first.
-pub(crate) fn ordered_by_balance(
+fn ordered(
     mut lines: Vec<Read>,
-    has_balance: bool,
+    mapping: &ImportMapping,
 ) -> Result<Vec<Read>, ReconciliationError> {
-    if !has_balance {
+    if mapping.balance.is_none() {
         if lines.first().map(|line| line.date) > lines.last().map(|line| line.date) {
             lines.reverse();
         }
@@ -375,10 +355,6 @@ pub(crate) fn ordered_by_balance(
     } else {
         Err(ReconciliationError::RunningBalanceMismatch(row))
     }
-}
-
-fn ordered(lines: Vec<Read>, mapping: &ImportMapping) -> Result<Vec<Read>, ReconciliationError> {
-    ordered_by_balance(lines, mapping.balance.is_some())
 }
 
 /// The row of the first line whose balance is not the previous line's plus its
@@ -396,7 +372,7 @@ fn chain_break(lines: &[Read]) -> Option<usize> {
 /// the same file, or an overlapping export, brings the same fingerprints again
 /// and is refused. Amounts are written without trailing zeros, so `12.5` and
 /// `12.50` are the same line.
-pub(crate) fn fingerprinted(lines: Vec<Read>) -> Vec<Line> {
+fn fingerprinted(lines: Vec<Read>) -> Vec<Line> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     lines
         .into_iter()
@@ -427,7 +403,7 @@ pub(crate) fn fingerprinted(lines: Vec<Read>) -> Vec<Line> {
         .collect()
 }
 
-pub(crate) async fn fresh_lines(
+async fn fresh_lines(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
