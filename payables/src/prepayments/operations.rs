@@ -12,7 +12,7 @@ use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Handler, Operation, OperationFuture, ReadHandler,
     WriteHandler, DEFINITIONS,
 };
-use bilibi_finance_ledger::{MinorUnits, Money};
+use bilibi_finance_ledger::{ListRequest, MinorUnits, Money};
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -231,22 +231,17 @@ impl ReadHandler for ListPrepayments {
         Box::pin(async move {
             let service = owner().map_err(failure)?;
             let company = company(scope, input).map_err(failure)?;
-            let limit = input["page_size"].as_i64().unwrap_or(100).clamp(1, 100);
             let q = PrepaymentQuery {
+                list: ListRequest::read(input),
                 vendor_id: opt_id(input, "vendor_id").map_err(failure)?,
                 currency_code: opt_text(input, "currency_code"),
                 status: opt_text(input, "status"),
-                after_id: opt_id(input, "after_id").map_err(failure)?,
-                limit: Some(limit + 1),
             };
-            let mut records = service
-                .list_prepayments_on(client, scope, company, &q)
+            let found = service
+                .page_prepayments_on(client, scope, company, &q)
                 .await
                 .map_err(failure)?;
-            let more = records.len() > limit as usize;
-            records.truncate(limit as usize);
-            let next = more.then(|| records.last().map(|r| r.id)).flatten();
-            Ok(json!({"records": records, "next_after_id": next}).into())
+            Ok(json!(found).into())
         })
     }
 }
@@ -551,19 +546,17 @@ fn prep_get_schema() -> Value {
 }
 
 fn prep_list_schema() -> Value {
-    json!({
+    let mut schema = json!({
         "type": "object",
         "additionalProperties": false,
         "required": [],
-        "properties": {
-            "company_id": id_schema(),
-            "vendor_id": id_schema(),
-            "currency_code": {"type": "string", "maxLength": 3},
-            "status": {"type": "string", "enum": ["open", "partially_allocated", "allocated", "reversed", "unallocated"]},
-            "after_id": id_schema(),
-            "page_size": {"type": "integer", "minimum": 1, "maximum": 100}
-        }
-    })
+        "properties": ListRequest::schema(&["number", "payment_date", "amount"])
+    });
+    schema["properties"]["company_id"] = id_schema();
+    schema["properties"]["vendor_id"] = id_schema();
+    schema["properties"]["currency_code"] = json!({"type": "string", "maxLength": 3});
+    schema["properties"]["status"] = json!({"type": "string", "enum": ["open", "partially_allocated", "allocated", "reversed", "unallocated"]});
+    schema
 }
 
 fn prep_open_summary_schema() -> Value {
@@ -671,7 +664,7 @@ static OPS: &[Operation] = &[
     Operation {
         key: "finance.payables.prepayment.list",
         title: "List supplier prepayment advances",
-        summary: "Lists supplier prepayment advances filtered by vendor, currency or status (open, partially_allocated, unallocated, allocated, reversed).",
+        summary: "Find supplier advances by number, reference, description, currency or supplier, newest first, one page at a time.",
         keywords: &["advance", "prepayment"],
         capability: VIEW,
         input: prep_list_schema,

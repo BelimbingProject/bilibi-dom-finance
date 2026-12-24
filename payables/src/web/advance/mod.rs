@@ -157,9 +157,7 @@ impl AdvancePage {
         }
 
         if prep.reversal.is_none() && prep.remaining_amount.is_positive() {
-            const READ_LIMIT: usize = 2000;
             let mut after: Option<(jiff::civil::Date, i64)> = None;
-            let mut fetched = 0usize;
             loop {
                 let docs = self
                     .pages
@@ -195,8 +193,7 @@ impl AdvancePage {
                         });
                     }
                 }
-                fetched += count;
-                if count < 100 || fetched >= READ_LIMIT {
+                if count < 100 {
                     break;
                 }
                 after = last;

@@ -20,9 +20,9 @@ mod dialogs;
 use self::dialogs::Dialog;
 use super::{
     format::{self as f, Errors},
-    render, Account, Flash, Pages, Written, READ_LIMIT,
+    render, Account, Flash, Pages, Written,
 };
-use crate::{Payment, Prepayment, Series, Setup, TaxCode, MANAGE_SETUP};
+use crate::{Series, Setup, TaxCode, MANAGE_SETUP};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -67,9 +67,6 @@ pub(super) struct Settings {
     chart_read: bool,
     /// The accounts this company's receipts are recorded as paid into.
     receipts_into: HashSet<i64>,
-    /// Whether that read stopped at the page's read limit, so the marking may
-    /// be incomplete.
-    receipts_cut: bool,
     can_manage: bool,
     can_audit: bool,
     statuses: CommitStates,
@@ -93,7 +90,6 @@ impl Settings {
             accounts: vec![],
             chart_read: false,
             receipts_into: HashSet::new(),
-            receipts_cut: false,
             can_manage: false,
             can_audit: false,
             statuses: CommitStates::default(),
@@ -132,61 +128,21 @@ impl Settings {
         db: &mut bilibi_database::Db,
         scope: &Scope,
     ) -> Result<String> {
-        self.mounted(db, scope).await?;
         self.load(db, scope).await?;
         self.body(scope)
-    }
-
-    pub(super) async fn mounted(
-        &mut self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-    ) -> Result<()> {
-        self.receipts_into.clear();
-        self.receipts_cut = false;
-        if let Ok((payments, cut)) = self
-            .pages
-            .read_all::<Payment>(
-                db,
-                scope,
-                "finance.receivables.payment.list",
-                json!({}),
-                ("after", "next_after"),
-            )
-            .await
-        {
-            self.receipts_into
-                .extend(payments.iter().map(|p| p.deposit_account_id));
-            self.receipts_cut |= cut;
-        }
-        if let Ok((prepayments, cut)) = self
-            .pages
-            .read_all::<Prepayment>(
-                db,
-                scope,
-                "finance.receivables.prepayment.list",
-                json!({}),
-                ("after", "next_after"),
-            )
-            .await
-        {
-            self.receipts_into
-                .extend(prepayments.iter().map(|p| p.deposit_account_id));
-            self.receipts_cut |= cut;
-        }
-        Ok(())
     }
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         if self.company.is_empty() {
             self.company = self.pages.company_name(db, scope).await;
         }
-        self.setup = self
+        let answer = self
             .pages
             .read(db, scope, "finance.receivables.setup.get", json!({}))
-            .await?
-            .get("setup")
-            .and_then(|v| serde_json::from_value(v.clone()).ok());
+            .await?;
+        self.setup = serde_json::from_value(answer["setup"].clone()).ok();
+        self.receipts_into =
+            serde_json::from_value(answer["paid_into_account_ids"].clone()).unwrap_or_default();
         if self.setup.is_some() {
             self.pending.clear();
         } else {
@@ -201,8 +157,7 @@ impl Settings {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.taxes = self
             .pages
             .read_all(
@@ -212,8 +167,7 @@ impl Settings {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         let chart = self.pages.chart(db, scope).await;
         self.chart_read = chart.is_some();
         self.accounts = chart.unwrap_or_default();
@@ -309,10 +263,6 @@ impl Settings {
                         .to_owned()
                 }
             }
-        } else if key == "receivable_account_id" && self.receipts_cut {
-            format!(
-                "{hint} Only the first {READ_LIMIT} receipts and deposits were checked for accounts money is paid into; the ledger refuses such an account."
-            )
         } else {
             hint.to_owned()
         });

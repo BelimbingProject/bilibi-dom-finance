@@ -35,8 +35,7 @@ impl Documents {
                     json!({"kind":"invoice","status":"issued"}),
                     ("after", "next_after"),
                 )
-                .await?
-                .0;
+                .await?;
         }
         self.accounts = self.pages.accounts(db, scope).await;
         self.tax_codes = self
@@ -48,8 +47,7 @@ impl Documents {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.cash_discount_terms = self
             .pages
             .read_all(
@@ -59,8 +57,7 @@ impl Documents {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.can_issue = self.pages.allowed(db, scope, ISSUE).await?;
         if self.figures.currency.is_empty() {
             self.figures = self.pages.figures(db, scope).await;
@@ -137,6 +134,11 @@ impl Documents {
                     .iter()
                     .find(|d| d.id == invoice)
                     .map(|d| (d.customer_id, d.currency_code.clone()));
+                if let Some((customer, _)) = &matched {
+                    self.customers
+                        .reread(&self.pages, db, scope, *customer)
+                        .await?;
+                }
                 if let (Some(form), Some((customer, inv_currency))) =
                     (self.create.as_mut(), matched)
                 {
@@ -195,6 +197,12 @@ impl Documents {
             .customers
             .iter()
             .find(|customer| customer.party.reference() == reference)
+            .map(|customer| customer.id);
+        if let Some(id) = customer {
+            self.customers.reread(&self.pages, db, scope, id).await?;
+        }
+        let customer = customer
+            .and_then(|id| self.customers.iter().find(|c| c.id == id))
             .map(|customer| (customer.id, customer.active));
         match customer {
             Some((id, true)) => {

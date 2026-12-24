@@ -4,12 +4,13 @@
 //! issued invoices of one customer, so the dialog lists that customer's open
 //! invoices and asks how much of the receipt goes to each.
 use super::{
+    customer_list::CustomerList,
     denied,
     deposits::DepositsTab,
     format::{self as f, Errors},
     fx, render, Account, Flash, Pages, Written, RECEIPTS,
 };
-use crate::{CashDiscountTerm, Customer, Document, Payment, Series, Setup, POST_PAYMENTS};
+use crate::{CashDiscountTerm, Document, Payment, Series, Setup, POST_PAYMENTS};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{MoneySeen, RecordAction, RecordActions};
 use bilibi_tenancy::Scope;
@@ -101,8 +102,10 @@ pub(super) struct Payments {
     pages: Pages,
     list: ListState,
     columns: ListColumns,
-    all: Vec<Payment>,
-    customers: Vec<Customer>,
+    /// The page of receipts the address asks for, and how many match.
+    rows: Vec<Payment>,
+    total: u64,
+    customers: CustomerList,
     series: Vec<Series>,
     accounts: Vec<Account>,
     cash_discount_terms: Vec<CashDiscountTerm>,
@@ -112,7 +115,6 @@ pub(super) struct Payments {
     setup: Option<Setup>,
     deposits: DepositsTab,
     figures: f::Figures,
-    cut: bool,
     can_record: bool,
     draft: Option<Draft>,
     /// The invoice an address asked to record a receipt for (`?receive=`),
@@ -151,8 +153,9 @@ impl Payments {
             list,
             columns: ListColumns::mount("receivables-receipts-table", columns)
                 .map_err(|_| Error::Internal)?,
-            all: vec![],
-            customers: vec![],
+            rows: vec![],
+            total: 0,
+            customers: CustomerList::default(),
             series: vec![],
             accounts: vec![],
             cash_discount_terms: vec![],
@@ -162,7 +165,6 @@ impl Payments {
             setup: None,
             deposits: DepositsTab::new()?,
             figures: f::Figures::default(),
-            cut: false,
             can_record: false,
             draft: None,
             receive: (!deposits_tab)
@@ -204,6 +206,9 @@ impl Payments {
             self.start_receipt(db, scope, Some(invoice)).await?;
         } else if let Some(customer) = self.receive_from.take() {
             self.start_receipt(db, scope, None).await?;
+            self.customers
+                .reread(&self.pages, db, scope, customer)
+                .await?;
             let open = self.open_invoices(db, scope, &customer.to_string()).await?;
             if let Some(draft) = &mut self.draft {
                 draft
@@ -281,6 +286,9 @@ impl Payments {
                 Some(d) => {
                     let customer_id = d.customer_id;
                     let customer = customer_id.to_string();
+                    self.customers
+                        .reread(&self.pages, db, scope, customer_id)
+                        .await?;
                     owed = self.open_invoices(db, scope, &customer).await?;
                     values.insert("customer_id".into(), customer);
                     fx_state.currency_code = d.currency_code.clone();
@@ -314,9 +322,17 @@ impl Payments {
                     .set(StatusKind::Info, "That invoice owes nothing now."),
             }
         }
-        // Start on the account the last receipt was deposited to. A list cut
-        // short holds the oldest receipts, so it cannot say which was last.
-        if let Some(last) = self.all.iter().max_by_key(|p| p.id).filter(|_| !self.cut) {
+        // Start on the account the last receipt was deposited to.
+        let latest = self
+            .pages
+            .page::<Payment>(
+                db,
+                scope,
+                "finance.receivables.payment.list",
+                json!({"page_size": 1, "names": false}),
+            )
+            .await?;
+        if let Some(last) = latest.records.first() {
             if self
                 .deposit_accounts()
                 .iter()
@@ -359,28 +375,41 @@ impl Payments {
         accounts
     }
 
+    /// The open tab's page of records, searched and sorted in the database.
+    async fn read_rows(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        let ids: Vec<i64> = if self.deposits_tab() {
+            self.deposits
+                .load(db, &self.pages, scope, &mut self.list)
+                .await?;
+            self.deposits.rows.iter().map(|p| p.customer_id).collect()
+        } else {
+            let mut input = super::list_input(&self.list);
+            input["names"] = json!(false);
+            if let Some(status) = self.list.filters.get("status") {
+                if matches!(status.as_str(), "posted" | "reversed") {
+                    input["status"] = json!(status);
+                }
+            }
+            if let Some(customer) =
+                params::positive_id(self.list.filters.get("customer").map(String::as_str))
+            {
+                input["customer_id"] = json!(customer);
+            }
+            let found = self
+                .pages
+                .page(db, scope, "finance.receivables.payment.list", input)
+                .await?;
+            self.rows = found.records;
+            self.total = found.total.max(0) as u64;
+            self.list.page = found.page.max(1) as u64;
+            self.rows.iter().map(|p| p.customer_id).collect()
+        };
+        self.customers.cover(&self.pages, db, scope, &ids).await
+    }
+
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
-        (self.all, self.cut) = self
-            .pages
-            .read_all(
-                db,
-                scope,
-                "finance.receivables.payment.list",
-                json!({}),
-                ("after", "next_after"),
-            )
-            .await?;
-        self.customers = self
-            .pages
-            .read_all(
-                db,
-                scope,
-                "finance.receivables.customer.list",
-                json!({}),
-                ("after", "next_after_id"),
-            )
-            .await?
-            .0;
+        self.customers.update(&self.pages, db, scope).await?;
+        self.read_rows(db, scope).await?;
         self.series = self
             .pages
             .read_all(
@@ -390,8 +419,7 @@ impl Payments {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.accounts = self.pages.accounts(db, scope).await;
         self.cash_discount_terms = self
             .pages
@@ -402,8 +430,7 @@ impl Payments {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         let setup = self
             .pages
             .read(db, scope, "finance.receivables.setup.get", json!({}))
@@ -414,7 +441,6 @@ impl Payments {
             .and_then(|v| serde_json::from_value(v["setup"].clone()).ok());
         self.control = self.setup.as_ref().map(|s| s.receivable_account_id);
         self.discount_account = self.setup.as_ref().and_then(|s| s.cash_discount_account_id);
-        self.deposits.load(db, &self.pages, scope).await?;
         self.figures = self.pages.figures(db, scope).await;
         self.can_record = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
         Ok(())
@@ -425,54 +451,6 @@ impl Payments {
             .iter()
             .find(|c| c.id == id)
             .map_or_else(|| format!("Customer #{id}"), |c| c.name.clone())
-    }
-
-    fn shown(&mut self) -> (Vec<Payment>, u64) {
-        let search = self.list.search.trim().to_lowercase();
-        let filter = |key: &str| self.list.filters.get(key).cloned().unwrap_or_default();
-        let (status, customer) = (filter("status"), filter("customer"));
-        let mut rows: Vec<&Payment> = self
-            .all
-            .iter()
-            .filter(|p| match status.as_str() {
-                "posted" => p.reversal.is_none(),
-                "reversed" => p.reversal.is_some(),
-                _ => true,
-            })
-            .filter(|p| customer.is_empty() || p.customer_id.to_string() == customer)
-            .filter(|p| {
-                search.is_empty()
-                    || p.payment_reference.to_lowercase().contains(&search)
-                    || self.customers.iter().any(|c| {
-                        c.id == p.customer_id
-                            && (c.name.to_lowercase().contains(&search)
-                                || c.code.to_lowercase().contains(&search))
-                    })
-                    || p.reference
-                        .as_ref()
-                        .is_some_and(|t| t.to_lowercase().contains(&search))
-            })
-            .collect();
-        match self.list.sort_by.as_deref() {
-            Some("payment_date") => rows.sort_by(|a, b| a.payment_date.cmp(&b.payment_date)),
-            Some("amount") => rows.sort_by_key(|p| p.functional_amount.amount()),
-            _ => rows.sort_by_key(|p| p.id),
-        }
-        if self.list.sort_dir == Some(SortDir::Desc) {
-            rows.reverse();
-        }
-        let total = rows.len() as u64;
-        let size = self.list.page_size.max(1);
-        self.list.page = self.list.page.clamp(1, total.div_ceil(size).max(1));
-        let from = ((self.list.page - 1) * size) as usize;
-        (
-            rows.into_iter()
-                .skip(from)
-                .take(size as usize)
-                .cloned()
-                .collect(),
-            total,
-        )
     }
 
     fn deposits_tab(&self) -> bool {
@@ -514,8 +492,8 @@ impl Payments {
                 ..Header::default()
             })?;
             body.push(&tabs_html);
-            body.push(&self.deposits.filter_and_render(
-                &mut self.list,
+            body.push(&self.deposits.render(
+                &self.list,
                 &self.customers,
                 &self.accounts,
                 &self.figures,
@@ -542,8 +520,7 @@ impl Payments {
                 modal,
             );
         }
-        let (shown, total) = self.shown();
-        self.columns.load(&shown, |p| p.id.to_string());
+        self.columns.load(&self.rows, |p| p.id.to_string());
         let actions = if self.can_record {
             render(CreateButton {
                 noun: "Receipt",
@@ -597,7 +574,7 @@ impl Payments {
             )
         })?);
         let mut rows = Vec::new();
-        for p in &shown {
+        for p in &self.rows {
             let mut row = FlexRow::new(p.id.to_string());
             row.dom_id = Some(format!("receivables-receipt-{}", p.id));
             let mut items = Vec::new();
@@ -674,7 +651,7 @@ impl Payments {
             filters_event: "filter",
             ..Pagination::new(
                 "receivables-receipts-pagination",
-                PageCounts::new(self.list.page, self.list.page_size, total),
+                PageCounts::new(self.list.page, self.list.page_size, self.total),
                 &SIZES,
             )
         });
@@ -683,18 +660,21 @@ impl Payments {
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        let mut empty = if self.all.is_empty() {
-            EmptyState::missing(
-                "No receipts yet",
-                "Each receipt is applied to the invoices it settles.",
-            )
-        } else {
+        let filtered = !self.list.search.trim().is_empty()
+            || matches!(self.list.filters["status"].as_str(), "posted" | "reversed")
+            || !self.list.filters["customer"].is_empty();
+        let mut empty = if filtered {
             EmptyState::missing(
                 "No receipts match",
                 "Change the filters to see more receipts.",
             )
+        } else {
+            EmptyState::missing(
+                "No receipts yet",
+                "Each receipt is applied to the invoices it settles.",
+            )
         };
-        if self.all.is_empty() && self.can_record {
+        if !filtered && self.can_record {
             empty.action = render(CreateButton {
                 noun: "Receipt",
                 id: "receivables-receipts-empty-add",
@@ -704,11 +684,6 @@ impl Payments {
         }
         table.empty = Some(TableEmpty::Content(render(empty)?));
         content.push(&render(table)?);
-        if self.cut {
-            content.push(&Html::text(
-                "Only the first receipts are listed. Search to narrow them.",
-            ));
-        }
         let mut body = render(Header {
             title: Html::text("Receipts"),
             title_actions: bilibi_ui::Html::EMPTY,
@@ -749,7 +724,6 @@ impl Payments {
                 ("after", "next_after"),
             )
             .await?
-            .0
             .into_iter()
             .filter(|d| d.outstanding.is_some_and(|m| m.is_positive()))
             .collect();
@@ -789,14 +763,19 @@ impl Payments {
                 if !current_tab.is_empty() {
                     self.list.filters.insert("tab".into(), current_tab);
                 }
+                self.read_rows(db, scope).await?;
             }
-            "page" => self.list.put_page(v["page"].as_str()),
+            "page" => {
+                self.list.put_page(v["page"].as_str());
+                self.read_rows(db, scope).await?;
+            }
             "grid" => {
                 if let ColumnsOutcome::Sort(column) = self.columns.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?,
                 ) {
                     self.list.next_sort(&column);
+                    self.read_rows(db, scope).await?;
                 }
             }
             "deposits_grid" => {
@@ -805,6 +784,7 @@ impl Payments {
                         .map_err(bilibi_database::Error::refused)?,
                 ) {
                     self.list.next_sort(&column);
+                    self.read_rows(db, scope).await?;
                 }
             }
             "deposit_summary_grid" => {
@@ -832,9 +812,17 @@ impl Payments {
             }
             "cancel_deposit" => self.deposits.draft = None,
             "deposit_change" => {
+                let picked = |deposits: &DepositsTab| {
+                    let draft = deposits.draft.as_ref()?;
+                    draft.values.get("customer_id")?.parse::<i64>().ok()
+                };
+                let before = picked(&self.deposits);
                 self.deposits
                     .handle_change(db, &self.pages, scope, &self.fx_catalog, &self.figures, v)
                     .await?;
+                if let Some(id) = picked(&self.deposits).filter(|id| Some(*id) != before) {
+                    self.customers.reread(&self.pages, db, scope, id).await?;
+                }
             }
             "save_deposit" => {
                 if let Some(target) = self
@@ -866,6 +854,9 @@ impl Payments {
                     d.values.get("customer_id").cloned().unwrap_or_default() != after
                 });
                 let open = if changed {
+                    if let Ok(id) = after.parse() {
+                        self.customers.reread(&self.pages, db, scope, id).await?;
+                    }
                     Some(self.open_invoices(db, scope, &after).await?)
                 } else {
                     None
@@ -1062,6 +1053,7 @@ impl LiveState<Scope, Error> for Payments {
                     self.flash.clear();
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.read_rows(r.db, r.scope).await?;
                 }
                 LiveInput::Event(v) => return self.event(r.db, r.scope, r.credential, v).await,
             }

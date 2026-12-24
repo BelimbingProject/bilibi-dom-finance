@@ -3,7 +3,7 @@
 //! person checks and saves instead of typing the line again.
 use super::{f, Payments};
 use crate::Document;
-use bilibi_database::Result;
+use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::json;
@@ -24,7 +24,7 @@ impl Payments {
         if self.draft.is_none() {
             return Ok(());
         }
-        let (unpaid, _) = self
+        let unpaid = self
             .pages
             .read_all::<Document>(
                 db,
@@ -56,7 +56,11 @@ impl Payments {
             )
             .map(|index| owed[index].0.to_string());
         let open = match &likely {
-            Some(customer) => self.open_invoices(db, scope, customer).await?,
+            Some(customer) => {
+                let id = customer.parse().map_err(|_| Error::Internal)?;
+                self.customers.reread(&self.pages, db, scope, id).await?;
+                self.open_invoices(db, scope, customer).await?
+            }
             None => vec![],
         };
         let deposit = seen.account_id.filter(|id| {

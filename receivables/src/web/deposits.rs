@@ -38,9 +38,10 @@ pub(super) struct DepositDraft {
 pub(super) struct DepositsTab {
     pub columns: ListColumns,
     pub summary_columns: ListColumns,
-    pub all: Vec<Prepayment>,
+    /// The page of deposits the address asks for, and how many match.
+    pub rows: Vec<Prepayment>,
+    total: u64,
     pub summary: Option<OpenPrepaymentSummary>,
-    pub cut: bool,
     pub draft: Option<DepositDraft>,
 }
 
@@ -73,28 +74,43 @@ impl DepositsTab {
             columns: ListColumns::mount("receivables-deposits-table", columns)
                 .map_err(|_| Error::Internal)?,
             summary_columns,
-            all: vec![],
+            rows: vec![],
+            total: 0,
             summary: None,
-            cut: false,
             draft: None,
         })
     }
 
+    /// The page of deposits the address asks for, and what is still open.
     pub(super) async fn load(
         &mut self,
         db: &mut bilibi_database::Db,
         pages: &Pages,
         scope: &Scope,
+        list: &mut ListState,
     ) -> Result<()> {
-        (self.all, self.cut) = pages
-            .read_all(
-                db,
-                scope,
-                "finance.receivables.prepayment.list",
-                json!({}),
-                ("after", "next_after"),
+        let mut input = super::list_input(list);
+        input["names"] = json!(false);
+        let status = list.filters.get("status").map(String::as_str);
+        if let Some(status) = status.filter(|s| {
+            matches!(
+                *s,
+                "open" | "partially_allocated" | "unallocated" | "allocated" | "reversed"
             )
+        }) {
+            input["status"] = json!(status);
+        }
+        if let Some(customer) =
+            params::positive_id(list.filters.get("customer").map(String::as_str))
+        {
+            input["customer_id"] = json!(customer);
+        }
+        let found = pages
+            .page(db, scope, "finance.receivables.prepayment.list", input)
             .await?;
+        self.rows = found.records;
+        self.total = found.total.max(0) as u64;
+        list.page = found.page.max(1) as u64;
         self.summary = pages
             .read(
                 db,
@@ -136,7 +152,16 @@ impl DepositsTab {
         if let Some(acct) = setup.and_then(|s| s.customer_deposit_account_id) {
             values.insert("prepayment_account_id".into(), acct.to_string());
         }
-        if let Some(latest) = self.all.iter().max_by_key(|p| p.id).filter(|_| !self.cut) {
+        // Start on the account the last deposit went to.
+        let latest = pages
+            .page::<Prepayment>(
+                db,
+                scope,
+                "finance.receivables.prepayment.list",
+                json!({"page_size": 1, "names": false}),
+            )
+            .await?;
+        if let Some(latest) = latest.records.first() {
             if accounts.iter().any(|a| {
                 a.id == latest.deposit_account_id
                     && a.postable()
@@ -157,9 +182,9 @@ impl DepositsTab {
         Ok(())
     }
 
-    pub(super) fn filter_and_render(
+    pub(super) fn render(
         &mut self,
-        list: &mut ListState,
+        list: &ListState,
         customers: &[Customer],
         accounts: &[Account],
         figures: &f::Figures,
@@ -217,63 +242,13 @@ impl DepositsTab {
             }
         }
 
-        let needle = list.search.trim().to_lowercase();
         let status_filter = list.filters.get("status").map(String::as_str).unwrap_or("");
-        let customer_filter = list
-            .filters
-            .get("customer")
-            .and_then(|s| s.parse::<i64>().ok());
         let customer_name = |id: i64| -> String {
             customers
                 .iter()
                 .find(|c| c.id == id)
                 .map_or_else(|| format!("Customer #{id}"), |c| c.name.clone())
         };
-
-        let mut shown: Vec<&Prepayment> = self
-            .all
-            .iter()
-            .filter(|p| {
-                let status_ok = match status_filter {
-                    "" => true,
-                    "unallocated" => p.status == "open" || p.status == "partially_allocated",
-                    other => p.status == other,
-                };
-                let customer_ok = customer_filter.is_none_or(|id| p.customer_id == id);
-                let search_ok = needle.is_empty()
-                    || p.prepayment_reference.to_lowercase().contains(&needle)
-                    || customer_name(p.customer_id)
-                        .to_lowercase()
-                        .contains(&needle)
-                    || p.currency_code.to_lowercase().contains(&needle)
-                    || p.reference
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(&needle);
-                status_ok && customer_ok && search_ok
-            })
-            .collect();
-
-        let desc = list.sort_dir == Some(bilibi_ui::SortDir::Desc);
-        shown.sort_by(|a, b| {
-            let ord = match list.sort_by.as_deref() {
-                Some("payment_date") => (&a.deposit_date, a.id).cmp(&(&b.deposit_date, b.id)),
-                Some("amount") => (a.functional_amount, a.id).cmp(&(b.functional_amount, b.id)),
-                _ => a.prepayment_number.cmp(&b.prepayment_number),
-            };
-            if desc {
-                ord.reverse()
-            } else {
-                ord
-            }
-        });
-        let total = shown.len() as u64;
-        let size = list.page_size.max(1);
-        list.page = list.page.clamp(1, total.div_ceil(size).max(1));
-        let offset = ((list.page - 1) * size) as usize;
-        let page_rows: Vec<&Prepayment> =
-            shown.into_iter().skip(offset).take(size as usize).collect();
 
         let mut customer_choices = vec![Choice::new("All customers", "")];
         customer_choices.extend(
@@ -322,9 +297,9 @@ impl DepositsTab {
             )
         })?);
 
-        self.columns.load(&page_rows, |p| p.id.to_string());
-        let mut rows = Vec::with_capacity(page_rows.len());
-        for p in page_rows {
+        self.columns.load(&self.rows, |p| p.id.to_string());
+        let mut rows = Vec::with_capacity(self.rows.len());
+        for p in &self.rows {
             let mut row = FlexRow::new(p.id.to_string());
             let mut items = Vec::new();
             if can_record && p.reversal.is_none() && p.remaining_amount.is_positive() {
@@ -409,7 +384,7 @@ impl DepositsTab {
             filters_event: "filter",
             ..Pagination::new(
                 "receivables-deposits-pagination",
-                PageCounts::new(list.page, size, total),
+                PageCounts::new(list.page, list.page_size, self.total),
                 &SIZES,
             )
         });
@@ -419,18 +394,21 @@ impl DepositsTab {
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        let mut empty = if self.all.is_empty() {
-            EmptyState::missing(
-                "No customer deposits yet",
-                "Money a customer pays before the invoice.",
-            )
-        } else {
+        let filtered = !list.search.trim().is_empty()
+            || !matches!(status_filter, "" | "posted")
+            || list.filters.get("customer").is_some_and(|c| !c.is_empty());
+        let mut empty = if filtered {
             EmptyState::missing(
                 "No deposits match",
                 "Change the filters to see more customer deposits.",
             )
+        } else {
+            EmptyState::missing(
+                "No customer deposits yet",
+                "Money a customer pays before the invoice.",
+            )
         };
-        if self.all.is_empty() && can_record {
+        if !filtered && can_record {
             empty.action = render(CreateButton {
                 noun: "Deposit",
                 id: "receivables-deposits-empty-add",
@@ -440,11 +418,6 @@ impl DepositsTab {
         }
         table.empty = Some(TableEmpty::Content(render(empty)?));
         content.push(&render(table)?);
-        if self.cut {
-            content.push(&Html::text(
-                "Only the first deposits are listed. Search to narrow them.",
-            ));
-        }
         Ok(content)
     }
 

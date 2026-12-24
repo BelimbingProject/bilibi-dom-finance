@@ -4,12 +4,11 @@ use crate::sign_in;
 use bilibi_database::Db;
 use bilibi_finance_attachments::{AttachmentError, Attachments, NewFile};
 use bilibi_finance_ledger::{
-    AccountChange, AccountType, Ledger, LedgerError, Money, NewAccount, NewEntry, NewLine,
-    PostOptions, Reversal,
+    AccountChange, AccountType, Ledger, LedgerError, ListRequest, Money, NewAccount, NewEntry,
+    NewLine, PostOptions, Reversal,
 };
 use bilibi_finance_receivables::{
-    AgingOptions, Page, PaymentQuery, ReceivableError as R, Receivables, ReceivedTaxOptions,
-    TaxOptions,
+    AgingOptions, PaymentQuery, ReceivableError as R, Receivables, ReceivedTaxOptions, TaxOptions,
 };
 use bilibi_module_registry::Services;
 use jiff::civil::date;
@@ -1283,31 +1282,51 @@ pub async fn run(
     for id in [first.id, second.id, closed.id, note.id] {
         assert!(issued.contains(&id));
     }
-    let mut cursor = None;
     let mut payments = Vec::new();
-    loop {
-        let page = ar
-            .list_payments(
+    for page in 1.. {
+        let found = ar
+            .page_payments(
                 db,
                 &admin,
                 1,
                 &PaymentQuery {
                     customer_id: Some(customer.id),
-                    page: Page {
-                        limit: Some(1),
-                        after: cursor,
+                    list: ListRequest {
+                        page,
+                        page_size: 1,
+                        ..Default::default()
                     },
+                    ..Default::default()
                 },
             )
             .await?;
-        if page.is_empty() {
+        payments.extend(found.records.iter().map(|p| p.payment_number));
+        if page >= found.total {
             break;
         }
-        assert!(cursor.is_none_or(|c| page[0].id > c));
-        cursor = Some(page[0].id);
-        payments.push(page[0].payment_number);
     }
-    assert_eq!(payments, vec![1, 2, 3, 4, 5]);
+    // Newest first, and every page holds the next one back.
+    assert_eq!(payments, vec![5, 4, 3, 2, 1]);
+    let named = ar.get_customer(db, &admin, 1, customer.id).await?;
+    for names in [None, Some(false)] {
+        let mut input = json!({"company_id":1,"customer_id":named.id,"search":named.name});
+        if let Some(names) = names {
+            input["names"] = json!(names);
+        }
+        let found = registry
+            .read(db, &admin, "finance.receivables.payment.list", &input)
+            .await?;
+        let first = &found["result"]["records"][0];
+        assert_eq!(found["result"]["total"], 5);
+        assert_eq!(
+            first.get("customer_name"),
+            names.is_none().then(|| json!(named.name)).as_ref()
+        );
+        assert_eq!(
+            first.get("customer_code"),
+            names.is_none().then(|| json!(named.code)).as_ref()
+        );
+    }
     assert!(matches!(
         ar.get_payment(db, &admin, 1, i64::MAX).await,
         Err(R::PaymentNotFound)
@@ -1324,16 +1343,16 @@ pub async fn run(
             Err(R::InvalidOption)
         ));
         assert!(matches!(
-            ar.list_payments(
+            ar.page_payments(
                 db,
                 &admin,
                 1,
                 &PaymentQuery {
-                    page: Page {
-                        limit: Some(limit),
-                        after: None
+                    list: ListRequest {
+                        page_size: limit,
+                        ..Default::default()
                     },
-                    customer_id: None
+                    ..Default::default()
                 }
             )
             .await,

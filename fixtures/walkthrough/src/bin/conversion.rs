@@ -754,10 +754,12 @@ async fn prove(pool: &bilibi_database_pool::Pool, db: &mut Db, services: &Servic
         )
         .await?
         .is_empty());
-    assert!(ar
-        .list_payments(db, &s, company, &Default::default())
-        .await?
-        .is_empty());
+    assert_eq!(
+        ar.page_payments(db, &s, company, &Default::default())
+            .await?
+            .total,
+        0
+    );
     assert!(ap
         .list_payments(db, &s, company, &Default::default())
         .await?

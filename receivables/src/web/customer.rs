@@ -150,8 +150,7 @@ impl Customer {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.company_name = self.pages.company_name(db, scope).await;
         self.company = PartyView::default();
         self.can_contra = false;
@@ -182,21 +181,17 @@ impl Customer {
                     json!({"customer_id": self.id}),
                     ("after", "next_after"),
                 )
-                .await?
-                .0;
+                .await?;
             self.payments = self
                 .pages
-                .read_all(
+                .every_page(
                     db,
                     scope,
                     "finance.receivables.payment.list",
-                    json!({"customer_id": self.id}),
-                    ("after", "next_after"),
+                    json!({"customer_id": self.id, "names": false}),
                 )
-                .await?
-                .0;
+                .await?;
             self.documents.reverse();
-            self.payments.reverse();
             self.invoices.load(&self.documents, |d| d.id.to_string());
             self.receipts.load(&self.payments, |p| p.id.to_string());
         }

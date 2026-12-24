@@ -256,6 +256,14 @@ impl Documents {
                 {
                     self.read_credited(db, scope).await?;
                 }
+                let picked = self
+                    .create
+                    .as_ref()
+                    .filter(|form| form.customer != prev_customer)
+                    .and_then(|form| form.customer.parse().ok());
+                if let Some(id) = picked {
+                    self.customers.reread(&self.pages, db, scope, id).await?;
+                }
                 if let Some(form) = &mut self.create {
                     if !form.credit() && form.customer != prev_customer && !form.term_touched {
                         let default_term = self

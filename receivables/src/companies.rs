@@ -10,6 +10,7 @@ use bilibi_party::{
 };
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 pub(super) fn reference(row: &Value) -> Result<(&str, i64)> {
     Ok((
@@ -34,6 +35,12 @@ fn target_id(kind: &str, id: i64) -> Result<PartyId> {
 fn organisation(id: i64) -> Result<OrganisationId> {
     OrganisationId::new(id).map_err(|_| Error::Invalid.into())
 }
+fn with_party(mut row: Value, party: PartyFacts) -> Result<Customer> {
+    row["code"] = json!(party.code);
+    row["name"] = json!(party.name);
+    row["party"] = json!(party);
+    Ok(store::decode(row)?)
+}
 #[derive(serde::Serialize)]
 pub(super) struct Target {
     pub kind: String,
@@ -47,16 +54,118 @@ impl Receivables {
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
-        mut row: Value,
+        row: Value,
     ) -> Result<Customer> {
         let (kind, id) = reference(&row)?;
         let party = PartyLinks::new(&self.parties)
             .summary(client, scope, kind, id)
             .await?;
-        row["code"] = json!(party.code);
-        row["name"] = json!(party.name);
-        row["party"] = json!(party);
-        Ok(store::decode(row)?)
+        with_party(row, party)
+    }
+    /// The customer with its party's code, name and status and no contact or
+    /// registration facts, which costs one Core read instead of several.
+    pub(crate) async fn named_customer(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        row: Value,
+    ) -> Result<Customer> {
+        let (kind, id) = reference(&row)?;
+        let party = PartyLinks::new(&self.parties)
+            .named(client, scope, kind, id)
+            .await?;
+        with_party(row, party)
+    }
+    /// The saved Core code and name of each of these customers, by customer
+    /// ID. A customer whose Core record is gone is left out.
+    pub(crate) async fn customer_names(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company: i64,
+        ids: &[i64],
+    ) -> Result<HashMap<i64, (String, String)>> {
+        let rows = client
+            .query(
+                "SELECT id,record_kind,record_id FROM finance_receivables_customers WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3)",
+                &[&scope.tenant(), &company, &ids],
+            )
+            .await?;
+        let parties = PartyLinks::new(&self.parties);
+        let mut names = HashMap::new();
+        for row in rows {
+            let kind: String = row.get(1);
+            let record: String = row.get(2);
+            let record = record.parse().map_err(|_| Error::Invalid)?;
+            if let Some(party) = parties.identity(client, scope, &kind, record).await? {
+                names.insert(row.get(0), (party.code, party.name));
+            }
+        }
+        Ok(names)
+    }
+    /// The customers with a record in `table` whose code or name contains
+    /// `search`, for a list searched in the database: code and name are
+    /// Core's, so SQL cannot match them itself.
+    pub(crate) async fn customers_named(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company: i64,
+        table: &'static str,
+        search: &str,
+    ) -> Result<Vec<i64>> {
+        let needle = search.to_lowercase();
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<i64> = client
+            .query(
+                &format!("SELECT c.id FROM finance_receivables_customers c WHERE c.tenant_id=$1 AND c.company_id=$2 AND EXISTS(SELECT 1 FROM {table} r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.customer_id=c.id)"),
+                &[&scope.tenant(), &company],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        Ok(self
+            .customer_names(client, scope, company, &ids)
+            .await?
+            .into_iter()
+            .filter(|(_, (code, name))| {
+                code.to_lowercase().contains(&needle) || name.to_lowercase().contains(&needle)
+            })
+            .map(|(id, _)| id)
+            .collect())
+    }
+    /// The customers whose Core email or phone contains `search`, in ID order.
+    pub(crate) async fn customers_by_contact(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company: i64,
+        search: &str,
+    ) -> Result<Vec<i64>> {
+        let rows = client
+            .query(
+                "SELECT id,record_kind,record_id FROM finance_receivables_customers WHERE tenant_id=$1 AND company_id=$2 ORDER BY id",
+                &[&scope.tenant(), &company],
+            )
+            .await?;
+        let mut customers = Vec::with_capacity(rows.len());
+        for row in rows {
+            let record: String = row.get(2);
+            let record: i64 = record.parse().map_err(|_| Error::Invalid)?;
+            customers.push((row.get::<_, i64>(0), (row.get::<_, String>(1), record)));
+        }
+        let parties: Vec<_> = customers.iter().map(|(_, party)| party.clone()).collect();
+        let found = PartyLinks::new(&self.parties)
+            .contact_matches(client, scope, &parties, search)
+            .await?;
+        Ok(customers
+            .into_iter()
+            .filter(|(_, party)| found.contains(party))
+            .map(|(id, _)| id)
+            .collect())
     }
     pub(crate) async fn frozen_party(
         &self,

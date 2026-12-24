@@ -1,5 +1,5 @@
 //! Mirrors Bilimbi Receivables.{Balances,Aging,TaxReport,TieOut}.
-use crate::{authorize, store, ReceivableError, Receivables, Result, MODULE, VIEW};
+use crate::{authorize, ReceivableError, Receivables, Result, MODULE, VIEW};
 use bilibi_currency::{Places, Share};
 use bilibi_database::Db;
 use bilibi_database::Error;
@@ -323,15 +323,7 @@ impl Receivables {
             from_days: Some(start),
             to_days: None,
         });
-        // A linked customer's name is its company's, as Core names it now.
-        let mut labels: BTreeMap<i64, (String, String)> = BTreeMap::new();
-        for row in store::list(client, store::CUSTOMERS, scope.tenant(), company).await? {
-            let customer = self.customer(client, scope, row).await?;
-            labels.insert(customer.id, (customer.code, customer.name));
-        }
-        let mut customers: BTreeMap<i64, AgedCustomer> = BTreeMap::new();
-        let mut totals = vec![Decimal::ZERO; buckets.len()];
-        for row in balances(
+        let balances = balances(
             client,
             scope,
             company,
@@ -340,8 +332,17 @@ impl Receivables {
             Some(opening_pin),
             settlement_pin,
         )
-        .await?
-        {
+        .await?;
+        // A linked customer's name is its company's, as Core names it now.
+        // Only the customers this report shows are named.
+        let owing: std::collections::BTreeSet<i64> =
+            balances.iter().map(|row| row.get("customer_id")).collect();
+        let labels = self
+            .customer_names(client, scope, company, &Vec::from_iter(owing))
+            .await?;
+        let mut customers: BTreeMap<i64, AgedCustomer> = BTreeMap::new();
+        let mut totals = vec![Decimal::ZERO; buckets.len()];
+        for row in balances {
             let outstanding: Decimal =
                 row.get::<_, Decimal>("outstanding") - row.get::<_, Decimal>("written_off");
             let functional_outstanding: Decimal = row.get("functional_outstanding");
@@ -361,7 +362,10 @@ impl Receivables {
                     .map_or(buckets.len() - 1, |n| n + 1)
             };
             let customer_id = row.get("customer_id");
-            let (code, name) = labels[&customer_id].clone();
+            let (code, name) = labels
+                .get(&customer_id)
+                .ok_or(ReceivableError::CustomerNotFound)?
+                .clone();
             let customer = customers
                 .entry(customer_id)
                 .or_insert_with(|| AgedCustomer {

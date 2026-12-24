@@ -124,17 +124,36 @@ impl<'a> PartyLinks<'a> {
         Ok(self.read(client, scope, kind, id).await?.0)
     }
 
-    /// The summary, and whether the reader may see the party's record at all:
-    /// without that view every fact is withheld, which a freeze names as the
-    /// missing permission rather than as a restricted fact.
-    async fn read(
+    /// Only the party's saved code and name, in one read: enough to name or
+    /// search records the reader may already see. `None` when Core no longer
+    /// has the record.
+    pub async fn identity(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
         kind: &str,
         id: i64,
-    ) -> Result<(PartyFacts, bool)> {
-        let mut seen = true;
+    ) -> Result<Option<PartyIdentity>> {
+        match self
+            .parties
+            .party_identity(client, scope, party_id(kind, id)?)
+            .await
+        {
+            Ok(identity) => Ok(Some(identity)),
+            Err(Error::NotFound) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The party's saved code, name and status in one read, with no contact or
+    /// registration facts: enough for a choice or a search.
+    pub async fn named(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        kind: &str,
+        id: i64,
+    ) -> Result<PartyFacts> {
         let identity = self
             .parties
             .party_identity(client, scope, party_id(kind, id)?)
@@ -143,7 +162,7 @@ impl<'a> PartyLinks<'a> {
                 Error::NotFound => invalid("record_id", "the linked Core party is not available"),
                 other => other.into(),
             })?;
-        let mut facts = PartyFacts {
+        Ok(PartyFacts {
             kind: kind.into(),
             id,
             code: identity.code,
@@ -162,7 +181,123 @@ impl<'a> PartyLinks<'a> {
             email: None,
             phone: None,
             restricted: Vec::new(),
-        };
+        })
+    }
+
+    /// Which of these `(kind, id)` parties have an email or phone containing
+    /// the words, as the reader may see it. Reads Core's lists in pages; a
+    /// reader without a list permission has that kind read one by one.
+    pub async fn contact_matches(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        parties: &[(String, i64)],
+        search: &str,
+    ) -> Result<HashSet<(String, i64)>> {
+        let needle = search.trim().to_lowercase();
+        let mut found = HashSet::new();
+        // No saved email or phone is this long, and Core refuses the search.
+        if needle.is_empty() || needle.chars().count() > 254 || needle.contains('\0') {
+            return Ok(found);
+        }
+        let hit = |value: Option<&str>| value.is_some_and(|v| v.to_lowercase().contains(&needle));
+        let mut one_by_one = Vec::new();
+        if parties.iter().any(|(kind, _)| kind == "person") {
+            let mut query = bilibi_person::Search {
+                search: needle.clone(),
+                include_retired: true,
+                page_size: 300,
+                ..Default::default()
+            };
+            loop {
+                let page =
+                    match bilibi_person::search_persons(client.sql_client().await?, scope, &query)
+                        .await
+                    {
+                        Ok(page) => page,
+                        Err(Error::Forbidden) => {
+                            one_by_one.push("person");
+                            break;
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
+                for person in &page.entries {
+                    let own = [("email", &person.email), ("phone", &person.phone)]
+                        .into_iter()
+                        .any(|(field, value)| {
+                            !person
+                                .masked
+                                .iter()
+                                .chain(&person.restricted)
+                                .any(|hidden| hidden == field)
+                                && hit(value.as_deref())
+                        });
+                    if own {
+                        found.insert(("person".to_owned(), person.id.get()));
+                    }
+                }
+                if page.entries.is_empty() || query.page * query.page_size >= page.total {
+                    break;
+                }
+                query.page += 1;
+            }
+        }
+        if parties.iter().any(|(kind, _)| kind == "company") {
+            let mut query = bilibi_company::SearchQuery {
+                page_size: 300,
+                ..Default::default()
+            };
+            loop {
+                let page =
+                    match bilibi_company::search(client.sql_client().await?, scope, &query).await {
+                        Ok(page) => page,
+                        Err(Error::Forbidden) => {
+                            one_by_one.push("company");
+                            break;
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
+                for entry in &page.entries {
+                    let hidden = entry.company.masked_fields();
+                    let own = [
+                        ("email", &entry.company.email),
+                        ("phone", &entry.company.phone),
+                    ]
+                    .into_iter()
+                    .any(|(field, value)| !hidden.contains(field) && hit(Some(value)));
+                    if own {
+                        found.insert(("company".to_owned(), entry.company.id));
+                    }
+                }
+                if page.entries.is_empty() || query.page * query.page_size >= page.total {
+                    break;
+                }
+                query.page += 1;
+            }
+        }
+        for party in parties {
+            if one_by_one.contains(&party.0.as_str()) {
+                let facts = self.summary(client, scope, &party.0, party.1).await?;
+                if hit(facts.email.as_deref()) || hit(facts.phone.as_deref()) {
+                    found.insert(party.clone());
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The summary, and whether the reader may see the party's record at all:
+    /// without that view every fact is withheld, which a freeze names as the
+    /// missing permission rather than as a restricted fact.
+    async fn read(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        kind: &str,
+        id: i64,
+    ) -> Result<(PartyFacts, bool)> {
+        let mut seen = true;
+        let mut facts = self.named(client, scope, kind, id).await?;
         if kind == "company" {
             match bilibi_company::detail(client, scope, id).await {
                 Ok((company, masked)) => {

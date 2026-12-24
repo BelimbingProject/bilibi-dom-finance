@@ -8,13 +8,14 @@ use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Guide, Handler, Operation, OperationClient,
     OperationFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
+use bilibi_finance_ledger::ListRequest;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use schemas::{
-    aging, codes, configure, customer, customer_create, customer_update, customers, dated_document,
-    document, document_issue, document_page, document_summary, documents, draft_create,
-    draft_update, history, invoicing_readiness, invoicing_readiness_output, output, payment,
-    payment_record, payment_reverse, payments, send_invoice, series_create, series_update, target,
-    tax_create, tax_update, write_off_decide, write_off_reverse, write_off_submit,
+    aging, codes, configure, contact_search, customer, customer_create, customer_update, customers,
+    dated_document, document, document_issue, document_page, document_summary, documents,
+    draft_create, draft_update, history, invoicing_readiness, invoicing_readiness_output, output,
+    payment, payment_record, payment_reverse, payments, send_invoice, series_create, series_update,
+    target, tax_create, tax_update, write_off_decide, write_off_reverse, write_off_submit,
 };
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -558,6 +559,7 @@ enum Read {
     History,
     Codes(Table),
     Customer,
+    CustomersByContact,
     Document,
     Documents,
     DocumentPage,
@@ -619,11 +621,15 @@ impl ReadHandler for Read {
                         json!(service.invoicing_readiness_on(client, scope, company, as_of).await?)
                     }
                     Self::WriteOffAccounts => json!({"accounts":write_offs::eligible_offsets(client,service,scope,company).await?}),
-                    Self::Setup => json!({"setup":store::find(client,SETUPS,tenant,company,None).await?.map(store::decode::<Setup>).transpose()?}),
+                    Self::Setup => {
+                        let paid_into: Vec<i64> = client.query("SELECT deposit_account_id FROM finance_receivables_payments WHERE tenant_id=$1 AND company_id=$2 UNION SELECT deposit_account_id FROM finance_receivables_prepayments WHERE tenant_id=$1 AND company_id=$2", &[&tenant,&company]).await?.iter().map(|r| r.get(0)).collect();
+                        json!({"setup":store::find(client,SETUPS,tenant,company,None).await?.map(store::decode::<Setup>).transpose()?,"paid_into_account_ids":paid_into})
+                    }
                     Self::Codes(table) => {
                         let customer=table.name==CUSTOMERS.name;
                         let mut rows:Vec<Value> = if customer {
-                            client.query("SELECT to_jsonb(r) FROM finance_receivables_customers r WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4",&[&tenant,&company,&after,&(limit+1)]).await?.iter().map(|r|r.get(0)).collect()
+                            let only:Option<Vec<i64>>=input["customer_ids"].as_array().map(|ids|ids.iter().filter_map(Value::as_i64).collect());
+                            client.query("SELECT to_jsonb(r) FROM finance_receivables_customers r WHERE tenant_id=$1 AND company_id=$2 AND id>$3 AND ($5::bigint[] IS NULL OR id=ANY($5)) ORDER BY id LIMIT $4",&[&tenant,&company,&after,&(limit+1),&only]).await?.iter().map(|r|r.get(0)).collect()
                         } else {
                             let cursor=input["after_code"].as_str();
                             let sql=format!("SELECT to_jsonb(r) FROM {} r WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR code>$3) ORDER BY code LIMIT $4",table.name);
@@ -632,7 +638,9 @@ impl ReadHandler for Read {
                         let more=rows.len()>limit as usize;rows.truncate(limit as usize);
                         let next=more.then(||rows.last().map(|r|r[if customer {"id"} else {"code"}].clone())).flatten();
                         let mut records=Vec::with_capacity(rows.len());
-                        for row in rows {records.push(if customer {json!(service.customer(client,scope,row).await?)} else if table.name==TAX.name {json!(store::decode::<TaxCode>(row)?)} else {json!(store::decode::<Series>(row)?)});}
+                        let contacts=input["contacts"]!=json!(false);
+                        let finance_only=input["finance_only"]==json!(true);
+                        for row in rows {records.push(if customer && finance_only {json!({"id":row["id"],"payment_terms_days":row["payment_terms_days"],"cash_discount_term_id":row["cash_discount_term_id"],"active":row["active"]})} else if customer && contacts {json!(service.customer(client,scope,row).await?)} else if customer {json!(service.named_customer(client,scope,row).await?)} else if table.name==TAX.name {json!(store::decode::<TaxCode>(row)?)} else {json!(store::decode::<Series>(row)?)});}
                         if customer {json!({"records":records,"next_after_id":next})} else {json!({"records":records,"next_after_code":next})}
                     }
                     Self::Aging => {
@@ -656,6 +664,10 @@ impl ReadHandler for Read {
                             .await?.ok_or(ReceivableError::CustomerNotFound)?;
                         json!(service.customer(client, scope, row).await?)
                     },
+                    Self::CustomersByContact => {
+                        let search = input["search"].as_str().unwrap_or_default();
+                        json!({"customer_ids":service.customers_by_contact(client, scope, company, search).await?})
+                    }
                     Self::Document => {
                         if pinned_document {
                             let document = id(input,"document_id")?;
@@ -670,6 +682,27 @@ impl ReadHandler for Read {
                             result
                         }
                     },
+                    Self::Payments => {
+                        let found = service.page_payments_on(client, scope, company, &PaymentQuery {
+                            list: ListRequest::read(input),
+                            customer_id: input["customer_id"].as_i64(),
+                            status: input["status"].as_str().map(str::to_owned),
+                            document_id: input["document_id"].as_i64(),
+                        }).await?;
+                        let named = input["names"] != json!(false);
+                        let ids: Vec<i64> = found.records.iter().filter(|_| named).map(|p| p.customer_id).collect();
+                        let names = service.customer_names(client, scope, company, &ids).await?;
+                        let mut value = json!(found);
+                        if let Some(records) = value["records"].as_array_mut() {
+                            for record in records {
+                                if let Some((code, name)) = record["customer_id"].as_i64().and_then(|id| names.get(&id)) {
+                                    record["customer_code"] = json!(code);
+                                    record["customer_name"] = json!(name);
+                                }
+                            }
+                        }
+                        value
+                    }
                     Self::DocumentPage => crate::document_page::page(client, service, scope, company, input).await?,
                     Self::DocumentSummary => crate::document_page::summary(client, tenant, company, input).await?,
                     Self::Payment => {
@@ -677,20 +710,18 @@ impl ReadHandler for Read {
                         service.payment_fiscal_on(client, scope, company, &mut payment).await?;
                         json!(payment)
                     },
-                    Self::History | Self::Documents | Self::Payments => {
+                    Self::History | Self::Documents => {
                         let customer = input["customer_id"].as_i64();
                         let kind = input["kind"].as_str();
                         let status = input["status"].as_str();
                         let source = input["source"].as_str();
                         let (sql,params): (String,Vec<&(dyn tokio_postgres::types::ToSql+Sync)>) = match self {
                             Self::History => (format!("SELECT to_jsonb(r) FROM {} r WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4",HISTORY.name),vec![&tenant,&company,&after,&(limit)]),
-                            Self::Documents => (format!("{} AND d.id>$3 AND ($4::bigint IS NULL OR d.customer_id=$4) AND ($5::text IS NULL OR d.kind=$5) AND ($6::text IS NULL OR d.status=$6) AND ($8::text IS NULL OR finance_receivables_document_source($1,$2,d.id)=$8) ORDER BY d.id LIMIT $7",documents::READ),vec![&tenant,&company,&after,&customer,&kind,&status,&limit,&source]),
-                            _ => (format!("{} AND p.id>$3 AND ($4::bigint IS NULL OR p.customer_id=$4) ORDER BY p.id LIMIT $5",posting::PAYMENT_READ),vec![&tenant,&company,&after,&customer,&limit]),
+                            _ => (format!("{} AND d.id>$3 AND ($4::bigint IS NULL OR d.customer_id=$4) AND ($5::text IS NULL OR d.kind=$5) AND ($6::text IS NULL OR d.status=$6) AND ($8::text IS NULL OR finance_receivables_document_source($1,$2,d.id)=$8) ORDER BY d.id LIMIT $7",documents::READ),vec![&tenant,&company,&after,&customer,&kind,&status,&limit,&source]),
                         };
                         let records:Vec<Value> = client.query(&sql,&params).await?.iter().map(|r| {
                             if matches!(self,Self::History) {store::decode::<SetupChange>(r.get(0)).map(|r|json!(r))}
-                            else if matches!(self,Self::Documents) {store::decode::<Document>(r.get(0)).map(|r|json!(r))}
-                            else {store::decode::<Payment>(r.get(0)).map(|r|json!(r))}
+                            else {store::decode::<Document>(r.get(0)).map(|r|json!(r))}
                         }).collect::<std::result::Result<_,_>>()?;
                         json!({"next_after":records.last().map(|r|r["id"].clone()),"records":records})
                     }
@@ -710,17 +741,18 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/receivables.operatio
         Operation {key:"finance.receivables.write_off.reverse",title:"Reverse a bad-debt journal",summary:"Restore the invoice balance with an owned mirror journal before recording any recovery receipt. Also requires a different reviewer.",keywords:&[],capability:APPROVE_WRITE_OFFS,input:write_off_reverse,output,handler:Handler::SafeWrite(&Write::BadDebt("reverse")),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.book_figures.get",title:"Read how amounts are written",summary:"Read the company's currency code and decimal places so amounts display correctly. Needs only receivables view, not ledger view; nothing else of the book is returned.",keywords:&[],capability:VIEW,input:target,output,handler:Handler::Read(&Read::BookFigures),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.invoicing.readiness",title:"Check first-invoice setup readiness",summary:"Check every prerequisite required to draft and issue an invoice for the company in one read: company book, chart of accounts, open accounting period, default receivables accounts, invoice numbering series, active customer, and optional tax codes, each with its in-app link and MCP operation key.",keywords:&["readiness","checklist","setup","first invoice","prerequisites","onboarding"],capability:VIEW,input:invoicing_readiness,output:invoicing_readiness_output,handler:Handler::Read(&Read::InvoicingReadiness),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.receivables.setup.get",title:"Read receivables setup",summary:"Read default accounts and the invoice layout; setup is null until configured.",keywords:&[],capability:VIEW,input:target,output,handler:Handler::Read(&Read::Setup),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.receivables.setup.get",title:"Read receivables setup",summary:"Read default accounts, the invoice layout and the accounts receipts and deposits were paid into.",keywords:&[],capability:VIEW,input:target,output,handler:Handler::Read(&Read::Setup),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.setup.changes",title:"Read setup history",summary:"Read account-default changes in ascending identifier order.",keywords:&[],capability:VIEW,input:history,output,handler:Handler::Read(&Read::History),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.series.list",title:"List numbering series",summary:"Read active and inactive series in code order with a bounded cursor.",keywords:&[],capability:VIEW,input:codes,output,handler:Handler::Read(&Read::Codes(SERIES)),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.tax_code.list",title:"List tax codes",summary:"Read code, frozen rate, posting account and active flag in code order.",keywords:&[],capability:VIEW,input:codes,output,handler:Handler::Read(&Read::Codes(TAX)),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.receivables.customer.list",title:"List customers",summary:"Read customers by ID cursor: Core Company or Person code and facts, payment terms and availability.",keywords:&[],capability:VIEW,input:customers,output,handler:Handler::Read(&Read::Codes(CUSTOMERS)),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.receivables.customer.list",title:"List customers",summary:"Read customers by ID cursor, with Core code and name, contact facts, payment terms and availability.",keywords:&[],capability:VIEW,input:customers,output,handler:Handler::Read(&Read::Codes(CUSTOMERS)),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.customer.get",title:"Read a customer",summary:"Read one customer with its linked company (name, status, tax ID, registration number, email, phone as you may see them) and its own payment terms and availability.",keywords:&[],capability:VIEW,input:customer,output,handler:Handler::Read(&Read::Customer),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.receivables.customer.find_by_contact",title:"Find customers by email or phone",summary:"Answer the IDs of the customers whose Core company or person has an email or phone containing the words, as you may see it.",keywords:&["search"],capability:VIEW,input:contact_search,output,handler:Handler::Read(&Read::CustomersByContact),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.list",title:"List receivables documents",summary:"Read drafts, issued invoices and credit notes, or discarded drafts by identifier with optional filters.",keywords:&[],capability:VIEW,input:documents,output,handler:Handler::Read(&Read::Documents),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.page",title:"Read invoices page",summary:"Read a bounded invoices page after applying source, type, status, customer and search filters, stable sorting, count and offset in SQL. Each issued invoice says where its money is: payment_status (awaiting_payment, part_paid, paid) and days_overdue. party_code and party_name are frozen-at-issue snapshots (null on drafts; resolve live customer details via customer_id). Delivery-created invoices link via sales_delivery (with order_id and order_number).",keywords:&["opening","overdue","unpaid","paid"],capability:VIEW,input:document_page,output,handler:Handler::Read(&Read::DocumentPage),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.summary",title:"Read what customers owe in three figures",summary:"Read the count and amount of priced draft invoices, the separate count of foreign drafts not priced yet, issued invoices still owed, and those past their due date with the oldest days late.",keywords:&["overdue","unpaid","awaiting payment"],capability:VIEW,input:document_summary,output,handler:Handler::Read(&Read::DocumentSummary),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.get",title:"Read a receivables document",summary:"Read saved lines, tax and party snapshots, and either current or pinned outstanding and activity.",keywords:&[],capability:VIEW,input:dated_document,output,handler:Handler::Read(&Read::Document),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.receivables.payment.list",title:"List receipts",summary:"Read numbered receipts with allocations and reversal, by identifier and optional customer.",keywords:&[],capability:VIEW,input:payments,output,handler:Handler::Read(&Read::Payments),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.receivables.payment.list",title:"List receipts",summary:"Find receipts by number, reference or customer, newest first, one page at a time.",keywords:&[],capability:VIEW,input:payments,output,handler:Handler::Read(&Read::Payments),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.payment.get",title:"Read a receipt",summary:"Read the original receipt, its allocations and optional dated reversal.",keywords:&[],capability:VIEW,input:payment,output,handler:Handler::Read(&Read::Payment),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.aging.get",title:"Read receivables aging",summary:"Read customer residuals at a date and posting pin. Invoices age from their due dates; unapplied credits age from their source dates. Also requires ledger view.",keywords:&[],capability:VIEW,input:aging,output,handler:Handler::Read(&Read::Aging),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.setup.configure",title:"Configure receivables",summary:"Choose default accounts or update invoice layout text. Also requires ledger view.",keywords:&[],capability:MANAGE_SETUP,input:configure,output,handler:Handler::SafeWrite(&Write::Configure),channels:Channels::Every,step_up:&[]},

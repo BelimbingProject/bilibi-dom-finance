@@ -12,7 +12,8 @@ use crate::{
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{
-    AccountType, EntryOwner, MinorUnits, Money, NewEntry, NewLine, PostOptions, Reversal,
+    AccountType, EntryOwner, ListPage, ListRequest, MinorUnits, Money, NewEntry, NewLine,
+    PostOptions, Reversal,
 };
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -157,11 +158,10 @@ pub struct Prepayment {
 
 #[derive(Clone, Debug, Default)]
 pub struct PrepaymentQuery {
+    pub list: ListRequest,
     pub vendor_id: Option<i64>,
     pub currency_code: Option<String>,
     pub status: Option<String>,
-    pub after_id: Option<i64>,
-    pub limit: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -803,28 +803,39 @@ impl Payables {
         read_prepayment(&**c, s.tenant(), company, id).await
     }
 
-    pub async fn list_prepayments(
+    /// One page of supplier advances, searched by number, reference,
+    /// description, currency or supplier, newest first unless asked otherwise.
+    pub async fn page_prepayments(
         &self,
         db: &Db,
         s: &Scope,
         company: i64,
         q: &PrepaymentQuery,
-    ) -> Result<Vec<Prepayment>> {
+    ) -> Result<ListPage<Prepayment>> {
         let c = db.get().await.map_err(Error::from)?;
-        self.list_prepayments_on(&**c, s, company, q).await
+        self.page_prepayments_on(&**c, s, company, q).await
     }
 
-    pub(crate) async fn list_prepayments_on(
+    pub(crate) async fn page_prepayments_on(
         &self,
         c: &dyn OperationClient,
         s: &Scope,
         company: i64,
         q: &PrepaymentQuery,
-    ) -> Result<Vec<Prepayment>> {
+    ) -> Result<ListPage<Prepayment>> {
         crate::agent_operations::authorize_on(c, s, company, VIEW).await?;
-        let limit = q.limit.unwrap_or(100);
-        let after = q.after_id.unwrap_or(0);
-        if !(1..=500).contains(&limit) || after < 0 || q.vendor_id.is_some_and(|id| id <= 0) {
+        let order = q.list.order_by(
+            &[
+                ("number", "p.prepayment_number"),
+                ("payment_date", "p.payment_date"),
+                ("amount", "p.functional_amount"),
+            ],
+            "p.id",
+        );
+        let (true, Some(order)) = (q.list.valid(), order) else {
+            return Err(PayablesError::InvalidOption);
+        };
+        if q.vendor_id.is_some_and(|id| id <= 0) {
             return Err(PayablesError::InvalidOption);
         }
         let currency = q
@@ -848,28 +859,61 @@ impl Payables {
             Some("reversed") => " AND EXISTS(SELECT 1 FROM finance_payables_prepayment_reversals r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.prepayment_id=p.id)",
             _ => "",
         };
-        let rows = c
+        let tenant = s.tenant();
+        let search = q.list.search.as_str();
+        let filter = format!(
+            " FROM finance_payables_prepayments p WHERE p.tenant_id=$1 AND p.company_id=$2 \
+             AND ($3::bigint IS NULL OR p.vendor_id=$3) AND ($4::text IS NULL OR p.currency_code=$4) \
+             AND ($5='' OR strpos(lower(p.party_name),lower($5))>0 OR strpos(lower(p.party_code),lower($5))>0 \
+                  OR strpos(lower(p.prepayment_reference),lower($5))>0 OR strpos(lower(p.currency_code),lower($5))>0 \
+                  OR strpos('#'||p.prepayment_number,lower($5))>0 OR strpos(lower(COALESCE(p.reference,'')),lower($5))>0 \
+                  OR strpos(lower(COALESCE(p.description,'')),lower($5))>0){status_filter}"
+        );
+        let total: i64 = c
+            .query_opt(
+                &format!("SELECT count(*){filter}"),
+                &[&tenant, &company, &q.vendor_id, &currency, &search],
+            )
+            .await?
+            .ok_or(Error::Internal)?
+            .get(0);
+        let (page, offset) = q.list.window(total);
+        // Pick the page's keys first, then read only those advances in full.
+        let ids: Vec<i64> = c
             .query(
-                &format!(
-                    "{PREPAYMENT_READ} AND p.id>$3 AND ($4::bigint IS NULL OR p.vendor_id=$4) AND ($5::text IS NULL OR p.currency_code=$5){status_filter} ORDER BY p.id LIMIT $6"
-                ),
+                &format!("SELECT p.id{filter} ORDER BY {order} LIMIT $6 OFFSET $7"),
                 &[
-                    &s.tenant(),
+                    &tenant,
                     &company,
-                    &after,
                     &q.vendor_id,
                     &currency,
-                    &limit,
+                    &search,
+                    &q.list.page_size,
+                    &offset,
                 ],
             )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        let rows = c
+            .query(
+                &format!("{PREPAYMENT_READ} AND p.id=ANY($3) ORDER BY {order}"),
+                &[&tenant, &company, &ids],
+            )
             .await?;
-        let mut out = Vec::with_capacity(rows.len());
+        let mut records = Vec::with_capacity(rows.len());
         for row in rows {
             let mut val: Value = row.get(0);
             normalize_decimal_json(&mut val);
-            out.push(serde_json::from_value(val).map_err(|_| Error::Internal)?);
+            records.push(serde_json::from_value(val).map_err(|_| Error::Internal)?);
         }
-        Ok(out)
+        Ok(ListPage {
+            records,
+            total,
+            page,
+            page_size: q.list.page_size,
+        })
     }
 
     /// Open (unallocated) supplier advances grouped by supplier and currency.

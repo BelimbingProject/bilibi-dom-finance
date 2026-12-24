@@ -255,12 +255,8 @@ impl Payments {
         let status = params::blank_to_none(self.list.filters.get("status").map(String::as_str));
         if self.advances_tab() {
             self.advances
-                .reload(&self.pages, db, scope, &self.list.search, status.as_deref())
+                .reload(&self.pages, db, scope, &mut self.list)
                 .await?;
-            let total = self.advances.total();
-            let size = self.list.page_size.max(1);
-            self.list.page = self.list.page.clamp(1, total.div_ceil(size).max(1));
-            self.advances.load_page_columns(self.list.page, size);
             return Ok(());
         }
         if self.batches_tab() {

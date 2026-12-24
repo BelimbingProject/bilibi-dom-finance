@@ -3,13 +3,14 @@
 use super::{read_prepayment, PrepaymentQuery};
 use crate::{
     agent_operations::{decimal_text, failure, fence},
-    invalid, Page, ReceivableError as R, Receivables, Result, MODULE, POST_PAYMENTS, VIEW,
+    invalid, ReceivableError as R, Receivables, Result, MODULE, POST_PAYMENTS, VIEW,
 };
 use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Handler, Operation, OperationClient, OperationFuture,
     ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
+use bilibi_finance_ledger::ListRequest;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -91,25 +92,40 @@ impl ReadHandler for ListPrepayments {
         Box::pin(async move {
             let service = owner()?;
             let company = company(scope, input).map_err(|e| failure(e, "allocations"))?;
-            let limit = input["page_size"].as_i64().unwrap_or(100).clamp(1, 100);
             let query = PrepaymentQuery {
-                page: Page {
-                    limit: Some(limit + 1),
-                    after: input["after"].as_i64(),
-                },
+                list: ListRequest::read(input),
                 customer_id: input["customer_id"].as_i64(),
                 currency_code: input["currency_code"].as_str().map(str::to_owned),
                 status: input["status"].as_str().map(str::to_owned),
             };
-            let mut records = service
-                .list_prepayments_on(client, scope, company, &query)
+            let found = service
+                .page_prepayments_on(client, scope, company, &query)
                 .await
                 .map_err(|e| failure(e, "allocations"))?;
-            let more = records.len() > limit as usize;
-            records.truncate(limit as usize);
-            let next = more.then(|| records.last().map(|r| r.id)).flatten();
-            let mut out = json!({"records": records, "next_after": next});
-            decimal_text(&mut out);
+            let named = input["names"] != json!(false);
+            let ids: Vec<i64> = found
+                .records
+                .iter()
+                .filter(|_| named)
+                .map(|p| p.customer_id)
+                .collect();
+            let names = service
+                .customer_names(client, scope, company, &ids)
+                .await
+                .map_err(|e| failure(e, "allocations"))?;
+            let mut out = json!(found);
+            if let Some(records) = out["records"].as_array_mut() {
+                for record in records {
+                    if let Some((code, name)) =
+                        record["customer_id"].as_i64().and_then(|id| names.get(&id))
+                    {
+                        record["customer_code"] = json!(code);
+                        record["customer_name"] = json!(name);
+                    }
+                    // Only the records: the page's `total` is a count, not money.
+                    decimal_text(record);
+                }
+            }
             Ok(out.into())
         })
     }
@@ -411,19 +427,18 @@ fn prep_get_schema() -> Value {
 }
 
 fn prep_list_schema() -> Value {
-    json!({
+    let mut schema = json!({
         "type": "object",
         "additionalProperties": false,
         "required": [],
-        "properties": {
-            "company_id": id_schema(),
-            "customer_id": id_schema(),
-            "currency_code": {"type": "string", "maxLength": 3},
-            "status": {"type": "string", "enum": ["open", "partially_allocated", "allocated", "reversed", "unallocated"]},
-            "after": id_schema(),
-            "page_size": {"type": "integer", "minimum": 1, "maximum": 100}
-        }
-    })
+        "properties": ListRequest::schema(&["number", "payment_date", "amount"])
+    });
+    schema["properties"]["company_id"] = id_schema();
+    schema["properties"]["customer_id"] = id_schema();
+    schema["properties"]["currency_code"] = json!({"type": "string", "maxLength": 3});
+    schema["properties"]["status"] = json!({"type": "string", "enum": ["open", "partially_allocated", "allocated", "reversed", "unallocated"]});
+    schema["properties"]["names"] = json!({"type": "boolean", "description": "False leaves out customer_code and customer_name and answers faster. Default true."});
+    schema
 }
 
 fn prep_open_summary_schema() -> Value {
@@ -532,7 +547,7 @@ static OPS: &[Operation] = &[
     Operation {
         key: "finance.receivables.prepayment.list",
         title: "List customer prepayment deposits",
-        summary: "Lists customer prepayment deposits filtered by customer, currency or status (open, partially_allocated, unallocated, allocated, reversed).",
+        summary: "Find customer deposits by number, reference, currency or customer, newest first, one page at a time.",
         keywords: &["deposit", "prepayment"],
         capability: VIEW,
         input: prep_list_schema,

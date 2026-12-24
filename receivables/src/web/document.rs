@@ -351,8 +351,7 @@ impl Document {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.series = series.into_iter().find(|s| s.id == series_id);
         self.tax_codes = self
             .pages
@@ -363,8 +362,7 @@ impl Document {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.cash_discount_terms = self
             .pages
             .read_all(
@@ -374,8 +372,7 @@ impl Document {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.accounts = self.pages.accounts(db, scope).await;
         self.credited = match credited {
             Some(id) => self
@@ -393,21 +390,15 @@ impl Document {
         };
         if issued && !historical {
             let id = self.id;
-            let payments: Vec<Payment> = self
+            self.receipts = self
                 .pages
-                .read_all(
+                .every_page(
                     db,
                     scope,
                     "finance.receivables.payment.list",
-                    json!({"customer_id": customer_id}),
-                    ("after", "next_after"),
+                    json!({"document_id": id, "direction": "asc", "names": false}),
                 )
-                .await?
-                .0;
-            self.receipts = payments
-                .into_iter()
-                .filter(|p| p.allocations.iter().any(|a| a.document_id == id))
-                .collect();
+                .await?;
             let documents: Vec<Record> = self
                 .pages
                 .read_all(
@@ -417,8 +408,7 @@ impl Document {
                     json!({"customer_id": customer_id, "kind": "credit_note", "status": "issued"}),
                     ("after", "next_after"),
                 )
-                .await?
-                .0;
+                .await?;
             self.credits = documents
                 .into_iter()
                 .filter(|c| c.credited_document_id == Some(id))

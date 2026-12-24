@@ -1432,13 +1432,33 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     let ap_list = payables
-        .list_prepayments(db, &manager, COMPANY, &ApPrepQuery::default())
+        .page_prepayments(db, &manager, COMPANY, &ApPrepQuery::default())
         .await?;
-    assert!(ap_list.len() >= 5);
+    assert!(ap_list.total >= 5);
     let ar_list = receivables
-        .list_prepayments(db, &manager, COMPANY, &ArPrepQuery::default())
+        .page_prepayments(db, &manager, COMPANY, &ArPrepQuery::default())
         .await?;
-    assert!(ar_list.len() >= 5);
+    assert!(ar_list.total >= 5);
+    let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    for names in [None, Some(false)] {
+        let mut input = json!({"company_id":COMPANY,"search":local_customer.name});
+        if let Some(names) = names {
+            input["names"] = json!(names);
+        }
+        let found = registry
+            .read(db, &manager, "finance.receivables.prepayment.list", &input)
+            .await?;
+        let first = &found["result"]["records"][0];
+        assert_eq!(first["customer_id"], local_customer.id);
+        assert_eq!(
+            first.get("customer_name"),
+            names.is_none().then(|| json!(local_customer.name)).as_ref()
+        );
+        assert_eq!(
+            first.get("customer_code"),
+            names.is_none().then(|| json!(local_customer.code)).as_ref()
+        );
+    }
 
     let ap_tie = payables
         .tie_out_control_accounts(db, &manager, COMPANY, date(2026, 3, 31), &ApPins::default())

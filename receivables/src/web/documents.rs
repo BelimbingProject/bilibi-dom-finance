@@ -11,12 +11,13 @@ mod rows;
 
 use super::opening::Opening;
 use super::{
+    customer_list::CustomerList,
     format::{self as f, Errors},
     fx, render, Flash, Pages, INVOICES, RECEIPTS,
 };
 use crate::{
-    records::DocumentPageRow, Customer, Document, Series, TaxCode, MANAGE_CUSTOMERS,
-    MANAGE_DOCUMENTS, POST_PAYMENTS, VIEW,
+    records::DocumentPageRow, Document, Series, TaxCode, MANAGE_CUSTOMERS, MANAGE_DOCUMENTS,
+    POST_PAYMENTS, VIEW,
 };
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::Owed;
@@ -125,7 +126,7 @@ pub(super) struct Documents {
     return_columns: ListColumns,
     return_errors: BTreeMap<i64, Errors>,
     return_invoices: Vec<returns::ReturnCandidateInvoice>,
-    customers: Vec<Customer>,
+    customers: CustomerList,
     series: Vec<Series>,
     figures: f::Figures,
     /// The three figures above the list; absent when they cannot be read.
@@ -197,7 +198,7 @@ impl Documents {
             return_columns: returns::columns()?,
             return_errors: BTreeMap::new(),
             return_invoices: vec![],
-            customers: vec![],
+            customers: CustomerList::default(),
             series: vec![],
             figures: f::Figures::default(),
             summary: None,
@@ -236,11 +237,11 @@ impl Documents {
     }
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.load_choices(db, scope).await?;
         self.load_page(db, scope).await?;
         self.load_deliveries(db, scope).await?;
         self.load_returns(db, scope).await?;
-        self.readiness.load(db, &self.pages, scope).await?;
-        self.load_choices(db, scope).await
+        self.readiness.load(db, &self.pages, scope).await
     }
 
     async fn load_page(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
@@ -278,21 +279,12 @@ impl Documents {
         self.total = page["total"].as_u64().ok_or(Error::Internal)?;
         self.fiscal = page["fiscal_documents"] == json!(true);
         self.list.page = page["page"].as_u64().ok_or(Error::Internal)?;
-        Ok(())
+        let ids: Vec<i64> = self.documents.iter().map(|d| d.customer_id).collect();
+        self.customers.cover(&self.pages, db, scope, &ids).await
     }
 
     async fn load_choices(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.customers = self
-            .pages
-            .read_all(
-                db,
-                scope,
-                "finance.receivables.customer.list",
-                json!({}),
-                ("after", "next_after_id"),
-            )
-            .await?
-            .0;
+        self.customers.update(&self.pages, db, scope).await?;
         self.series = self
             .pages
             .read_all(
@@ -302,8 +294,7 @@ impl Documents {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.figures = self.pages.figures(db, scope).await;
         self.summary = self
             .pages

@@ -19,7 +19,7 @@ Setup/tax/draft writes need ledger view; issue/payment also need `entries.post` 
 
 Previews write no business, audit or retention rows. Use separate plans for dependent steps, two issues on one series, or settlements on one invoice. Independent steps may share a plan. Failed identities may skip, never series numbers.
 
-Decimals are strings; dates are ISO `YYYY-MM-DD`. Unknown/immutable fields, numeric decimals and null are refused. Series, tax codes and cash discount terms use `page_size` (1–100) and `after_code`; other lists use exclusive `after` IDs. On `document.page`/`get`, `party_code`/`party_name` freeze at issue (`null` on drafts; read live names via `customer.list`). Dated `document.get` needs `as_of` with all three pins (`through_entry_number`, `through_opening_batch_id`, `through_settlement_number`) or none. `aging.get` and `control.tie_out` return complete pins with functional and transaction totals. Committed results return `record` and `path`.
+Decimals are strings; dates are ISO `YYYY-MM-DD`. Unknown/immutable fields, numeric decimals and null are refused. Series, tax codes and cash discount terms use `page_size` (1–100) and `after_code`; `payment.list` and `prepayment.list` page newest first with a `total` and `search` all records; other lists use exclusive `after` IDs. On `document.page`/`get`, `party_code`/`party_name` freeze at issue (`null` on drafts; read live names via `customer.list`). Dated `document.get` needs `as_of` with all three pins (`through_entry_number`, `through_opening_batch_id`, `through_settlement_number`) or none. `aging.get` and `control.tie_out` return complete pins with functional and transaction totals. Committed results return `record` and `path`.
 
 ## Early-payment cash discounts
 
@@ -27,7 +27,7 @@ Manage discount terms with `cash_discount.list`, `.create` (`code`, `name`, `dis
 
 ## Customer prepayment deposits
 
-Use `prepayment.record` (`customer_id`, `deposit_date`, `amount`, `deposit_account_id`, optional `currency_code`, `rate_type`/`exchange_rate`, `prepayment_account_id`, `reference`, `description`) to post cash before an invoice exists. Read open deposits with `prepayment.open_summary`, `.list` and `.get`. Allocate via `prepayment.allocate` (`prepayment_id`, `allocation_date`, `allocations: [{document_id, amount}]`) to same-customer, same-currency issued invoices (realizing FX). Reverse via `prepayment.allocation.reverse` (`allocation_id`, `reversal_date`, `reason`) and `prepayment.reverse` (`prepayment_id`, `reversal_date`, `reason`). See [README.md](README.md#customer-prepayment-deposits).
+Use `prepayment.record` (`customer_id`, `deposit_date`, `amount`, `deposit_account_id`, optional `currency_code`, `rate_type`/`exchange_rate`, `prepayment_account_id`, `reference`, `description`) to post cash before an invoice exists. Read open deposits with `prepayment.open_summary`, `.list` and `.get`. Allocate via `prepayment.allocate` (`prepayment_id`, `allocation_date`, `allocations: [{document_id, amount}]`) to same-customer, same-currency issued invoices (realizing FX). Reverse via `prepayment.allocation.reverse` (`allocation_id`, `reversal_date`, `reason`) and `prepayment.reverse` (`prepayment_id`, `reversal_date`, `reason`).
 
 ## Opening customer credits
 
@@ -35,7 +35,7 @@ Use `opening.context`, `opening.stage` and `opening.import` ([opening guide](ope
 
 ## Bad debts and recoveries
 
-Read `document.get` and `write_off.accounts`; use `write_off.submit`, `.approve`, `.reject` and `.reverse` (independent reviewer required). See [README.md](README.md#bad-debt-journals).
+Read `document.get` and `write_off.accounts`; use `write_off.submit`, `.approve`, `.reject` and `.reverse` (independent reviewer required).
 
 ## Commerce sales orders, deliveries and returns
 

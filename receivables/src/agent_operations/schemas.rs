@@ -1,5 +1,6 @@
 //! Input and output JSON schemas for Receivables agent operations.
 use crate::Receivables;
+use bilibi_finance_ledger::ListRequest;
 use serde_json::{json, Value};
 
 fn identifier() -> Value {
@@ -152,8 +153,17 @@ pub(super) fn customer_update() -> Value {
 pub(super) fn customers() -> Value {
     schema(
         &[],
-        json!({"after":identifier(),"page_size":{"type":"integer","minimum":1,"maximum":100}}),
+        json!({
+            "after":identifier(),
+            "page_size":{"type":"integer","minimum":1,"maximum":100},
+            "customer_ids":{"type":"array","items":identifier(),"description":"Only these customers."},
+            "contacts":{"type":"boolean","description":"False leaves out email, phone, tax ID and registration number and answers much faster. Default true."},
+            "finance_only":{"type":"boolean","description":"True answers only id, payment_terms_days, cash_discount_term_id and active, with no Core read. Default false."}
+        }),
     )
+}
+pub(super) fn contact_search() -> Value {
+    schema(&["search"], json!({"search": {"type":"string"}}))
 }
 fn draft_fields() -> Value {
     json!({
@@ -352,7 +362,13 @@ pub(super) fn aging() -> Value {
     ))
 }
 pub(super) fn payments() -> Value {
-    let mut p = page_fields();
+    let mut p = ListRequest::schema(&["number", "payment_date", "amount"]);
     p["customer_id"] = identifier();
+    p["status"] = choice(&["posted", "reversed"]);
+    p["document_id"] = identifier();
+    p["document_id"]["description"] = json!("Only receipts applied to this invoice.");
+    p["names"] = boolean();
+    p["names"]["description"] =
+        json!("False leaves out customer_code and customer_name and answers faster. Default true.");
     schema(&[], p)
 }
