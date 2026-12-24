@@ -23,6 +23,13 @@ impl Act {
             Self::Void => "void",
         }
     }
+    /// The event its dialog submits, as `PageWrites` declares it.
+    fn event(self) -> &'static str {
+        match self {
+            Self::Reverse => "reverse_disposal",
+            _ => self.key(),
+        }
+    }
     pub(super) fn cap(self) -> &'static str {
         match self {
             Self::Dispose => DISPOSE,
@@ -214,7 +221,7 @@ impl Detail {
             title: &heading,
             description,
             change: "",
-            submit: act.key(),
+            submit: act.event(),
             cancel: "close_dialog",
             verb: match act {
                 Act::Dispose => "Post disposal",
