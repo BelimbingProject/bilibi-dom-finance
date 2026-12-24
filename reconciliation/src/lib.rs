@@ -112,7 +112,9 @@ inventory::submit! {
             ("finance-reconciliation-001-reconciliation", include_str!("../migrations/001-reconciliation.sql")),
             ("finance-reconciliation-002-opening-bridge", include_str!("../migrations/002-opening-bridge.sql")),
             ("finance-reconciliation-003-mapping-on-first-import", include_str!("../migrations/003-mapping-on-first-import.sql")),
+            ("finance-reconciliation-004-multi-currency-before", include_str!("../migrations/004-multi-currency-before.sql")),
             ("finance-reconciliation-004-multi-currency", include_str!("../migrations/004-multi-currency.sql")),
+            ("finance-reconciliation-004-multi-currency-after", include_str!("../migrations/004-multi-currency-after.sql")),
             ("finance-reconciliation-005-statement-line-additions", include_str!("../migrations/005-statement-line-additions.sql")),
         ],
         services: &[Service { id: SERVICE, factory: |services| {

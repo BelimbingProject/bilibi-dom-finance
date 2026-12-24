@@ -44,6 +44,11 @@ they govern this code and are not copied here.
   module's `migrations/`, declared in the descriptor; the registry refuses any
   other name. An applied file never changes (the migration ledger refuses a
   changed hash): a schema change is the next version.
+- A migration runs on tables that hold rows: add a column nullable, backfill it,
+  then `SET NOT NULL`, never `ADD COLUMN ... NOT NULL` without a default, and
+  prove it on a database with rows. An applied file that fails on rows is worked
+  around by new versions declared around it, not edited
+  (`ledger/migrations/017-line-transaction-currency-before.sql`).
 
 ## Facade rules
 
