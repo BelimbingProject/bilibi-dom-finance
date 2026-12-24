@@ -627,7 +627,8 @@ impl ReadHandler for Read {
                     Self::Codes(table) => {
                         let customer=table.name==CUSTOMERS.name;
                         let mut rows:Vec<Value> = if customer {
-                            client.query("SELECT to_jsonb(r) FROM finance_receivables_customers r WHERE tenant_id=$1 AND company_id=$2 AND id>$3 ORDER BY id LIMIT $4",&[&tenant,&company,&after,&(limit+1)]).await?.iter().map(|r|r.get(0)).collect()
+                            let only:Option<Vec<i64>>=input["customer_ids"].as_array().map(|ids|ids.iter().filter_map(Value::as_i64).collect());
+                            client.query("SELECT to_jsonb(r) FROM finance_receivables_customers r WHERE tenant_id=$1 AND company_id=$2 AND id>$3 AND ($5::bigint[] IS NULL OR id=ANY($5)) ORDER BY id LIMIT $4",&[&tenant,&company,&after,&(limit+1),&only]).await?.iter().map(|r|r.get(0)).collect()
                         } else {
                             let cursor=input["after_code"].as_str();
                             let sql=format!("SELECT to_jsonb(r) FROM {} r WHERE tenant_id=$1 AND company_id=$2 AND ($3::text IS NULL OR code>$3) ORDER BY code LIMIT $4",table.name);
@@ -636,7 +637,8 @@ impl ReadHandler for Read {
                         let more=rows.len()>limit as usize;rows.truncate(limit as usize);
                         let next=more.then(||rows.last().map(|r|r[if customer {"id"} else {"code"}].clone())).flatten();
                         let mut records=Vec::with_capacity(rows.len());
-                        for row in rows {records.push(if customer {json!(service.customer(client,scope,row).await?)} else if table.name==TAX.name {json!(store::decode::<TaxCode>(row)?)} else {json!(store::decode::<Series>(row)?)});}
+                        let contacts=input["contacts"]!=json!(false);
+                        for row in rows {records.push(if customer && contacts {json!(service.customer(client,scope,row).await?)} else if customer {json!(service.named_customer(client,scope,row).await?)} else if table.name==TAX.name {json!(store::decode::<TaxCode>(row)?)} else {json!(store::decode::<Series>(row)?)});}
                         if customer {json!({"records":records,"next_after_id":next})} else {json!({"records":records,"next_after_code":next})}
                     }
                     Self::Aging => {
@@ -736,7 +738,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/receivables.operatio
         Operation {key:"finance.receivables.setup.changes",title:"Read setup history",summary:"Read account-default changes in ascending identifier order.",keywords:&[],capability:VIEW,input:history,output,handler:Handler::Read(&Read::History),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.series.list",title:"List numbering series",summary:"Read active and inactive series in code order with a bounded cursor.",keywords:&[],capability:VIEW,input:codes,output,handler:Handler::Read(&Read::Codes(SERIES)),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.tax_code.list",title:"List tax codes",summary:"Read code, frozen rate, posting account and active flag in code order.",keywords:&[],capability:VIEW,input:codes,output,handler:Handler::Read(&Read::Codes(TAX)),channels:Channels::Every,step_up:&[]},
-        Operation {key:"finance.receivables.customer.list",title:"List customers",summary:"Read customers by ID cursor: Core Company or Person code and facts, payment terms and availability.",keywords:&[],capability:VIEW,input:customers,output,handler:Handler::Read(&Read::Codes(CUSTOMERS)),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.receivables.customer.list",title:"List customers",summary:"Read customers by ID cursor, with Core code and name, contact facts, payment terms and availability.",keywords:&[],capability:VIEW,input:customers,output,handler:Handler::Read(&Read::Codes(CUSTOMERS)),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.customer.get",title:"Read a customer",summary:"Read one customer with its linked company (name, status, tax ID, registration number, email, phone as you may see them) and its own payment terms and availability.",keywords:&[],capability:VIEW,input:customer,output,handler:Handler::Read(&Read::Customer),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.list",title:"List receivables documents",summary:"Read drafts, issued invoices and credit notes, or discarded drafts by identifier with optional filters.",keywords:&[],capability:VIEW,input:documents,output,handler:Handler::Read(&Read::Documents),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.page",title:"Read invoices page",summary:"Read a bounded invoices page after applying source, type, status, customer and search filters, stable sorting, count and offset in SQL. Each issued invoice says where its money is: payment_status (awaiting_payment, part_paid, paid) and days_overdue. party_code and party_name are frozen-at-issue snapshots (null on drafts; resolve live customer details via customer_id). Delivery-created invoices link via sales_delivery (with order_id and order_number).",keywords:&["opening","overdue","unpaid","paid"],capability:VIEW,input:document_page,output,handler:Handler::Read(&Read::DocumentPage),channels:Channels::Every,step_up:&[]},

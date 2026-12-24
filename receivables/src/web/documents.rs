@@ -11,12 +11,13 @@ mod rows;
 
 use super::opening::Opening;
 use super::{
+    customer_list::CustomerList,
     format::{self as f, Errors},
     fx, render, Flash, Pages, INVOICES, RECEIPTS,
 };
 use crate::{
-    records::DocumentPageRow, Customer, Document, Series, TaxCode, MANAGE_CUSTOMERS,
-    MANAGE_DOCUMENTS, POST_PAYMENTS, VIEW,
+    records::DocumentPageRow, Document, Series, TaxCode, MANAGE_CUSTOMERS, MANAGE_DOCUMENTS,
+    POST_PAYMENTS, VIEW,
 };
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::Owed;
@@ -125,7 +126,7 @@ pub(super) struct Documents {
     return_columns: ListColumns,
     return_errors: BTreeMap<i64, Errors>,
     return_invoices: Vec<returns::ReturnCandidateInvoice>,
-    customers: Vec<Customer>,
+    customers: CustomerList,
     series: Vec<Series>,
     figures: f::Figures,
     /// The three figures above the list; absent when they cannot be read.
@@ -197,7 +198,7 @@ impl Documents {
             return_columns: returns::columns()?,
             return_errors: BTreeMap::new(),
             return_invoices: vec![],
-            customers: vec![],
+            customers: CustomerList::default(),
             series: vec![],
             figures: f::Figures::default(),
             summary: None,
@@ -282,16 +283,7 @@ impl Documents {
     }
 
     async fn load_choices(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.customers = self
-            .pages
-            .read_all(
-                db,
-                scope,
-                "finance.receivables.customer.list",
-                json!({}),
-                ("after", "next_after_id"),
-            )
-            .await?;
+        self.customers.update(&self.pages, db, scope).await?;
         self.series = self
             .pages
             .read_all(

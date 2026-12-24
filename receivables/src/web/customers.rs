@@ -5,6 +5,7 @@
 use super::{
     actions::Actions,
     company_pick::Submitted,
+    customer_list::CustomerList,
     format::{self as f, Errors},
     render, Flash, Pages, CUSTOMERS,
 };
@@ -69,7 +70,7 @@ pub(super) struct Customers {
     dropped: Option<String>,
     list: ListState,
     columns: ListColumns,
-    all: Vec<Customer>,
+    all: CustomerList,
     owing: super::owing::Owing,
     can_add: bool,
     /// Each row's actions menu: what other pages offer for its party.
@@ -98,7 +99,7 @@ impl Customers {
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
             columns: ListColumns::mount("receivables-customers-table", columns)
                 .map_err(|_| Error::Internal)?,
-            all: vec![],
+            all: CustomerList::default(),
             owing: Default::default(),
             can_add: false,
             actions: Actions::default(),
@@ -145,18 +146,10 @@ impl Customers {
             self.flash.set(StatusKind::Error, super::denied());
             return Ok(false);
         }
-        let customers = self
-            .pages
-            .read_all::<Customer>(
-                db,
-                scope,
-                "finance.receivables.customer.list",
-                json!({}),
-                ("after", "next_after_id"),
-            )
-            .await?;
-        let existing = customers
-            .into_iter()
+        self.all.update(&self.pages, db, scope).await?;
+        let existing = self
+            .all
+            .iter()
             .map(|customer| {
                 (
                     customer.party.reference(),
@@ -238,28 +231,57 @@ impl Customers {
     }
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.all = self
-            .pages
-            .read_all(
-                db,
-                scope,
-                "finance.receivables.customer.list",
-                json!({}),
-                ("after", "next_after_id"),
-            )
-            .await?;
+        self.all.update(&self.pages, db, scope).await?;
         self.owing = super::owing::Owing::read(db, &self.pages, scope).await;
         self.can_add = self
             .pages
             .allowed(db, scope, crate::MANAGE_CUSTOMERS)
             .await?;
         self.actions = Actions::read(db, &self.pages.records, scope).await?;
-        Ok(())
+        // A reload reads the rows on screen again; the rest keep what was read.
+        let on_screen = self.page_ids();
+        self.all.forget(&on_screen);
+        self.show(db, scope).await
+    }
+
+    fn page_ids(&mut self) -> Vec<i64> {
+        self.shown().0.iter().map(|c| c.id).collect()
+    }
+
+    /// Reads what the rows about to be drawn need: their own facts, after
+    /// everyone's contacts when the search has to look in them.
+    async fn show(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        if self.searches_contacts() {
+            let ids: Vec<i64> = self.all.iter().map(|c| c.id).collect();
+            self.all.detail(&self.pages, db, scope, &ids).await?;
+        }
+        let ids = self.page_ids();
+        self.all.detail(&self.pages, db, scope, &ids).await
+    }
+
+    fn search(&self) -> String {
+        self.list.search.trim().to_lowercase()
+    }
+
+    /// Email and phone are searched when the words are an address or a number,
+    /// or no code or name has them: reading every customer's contacts is slow.
+    fn searches_contacts(&self) -> bool {
+        let search = self.search();
+        if search.is_empty() {
+            return false;
+        }
+        let digits = search.chars().filter(char::is_ascii_digit).count();
+        let phone = digits >= 5
+            && search
+                .chars()
+                .all(|c| c.is_ascii_digit() || " +-().".contains(c));
+        search.contains('@') || phone || !self.all.iter().any(|c| named(c, &search))
     }
 
     /// The rows the filters, search and sort leave, and the page asked for.
     fn shown(&mut self) -> (Vec<&Customer>, u64) {
-        let search = self.list.search.trim().to_lowercase();
+        let search = self.search();
+        let contacts = self.searches_contacts();
         let status = self.list.filters.get("status").cloned().unwrap_or_default();
         let mut rows: Vec<&Customer> = self
             .all
@@ -271,10 +293,12 @@ impl Customers {
             })
             .filter(|c| {
                 search.is_empty()
-                    || [Some(&c.code), Some(&c.name), email(c), phone(c)]
-                        .into_iter()
-                        .flatten()
-                        .any(|t| t.to_lowercase().contains(&search))
+                    || named(c, &search)
+                    || contacts
+                        && [email(c), phone(c)]
+                            .into_iter()
+                            .flatten()
+                            .any(|t| t.to_lowercase().contains(&search))
             })
             .collect();
         match self.list.sort_by.as_deref() {
@@ -775,6 +799,7 @@ impl Customers {
             .is_some()
             .then(|| self.flash.take_redirect())
             .flatten();
+        self.show(db, scope).await?;
         Ok(LiveBody {
             html: self.body()?,
             query: self.list.to_params(),
@@ -786,6 +811,9 @@ impl Customers {
     }
 }
 
+fn named(c: &Customer, search: &str) -> bool {
+    c.code.to_lowercase().contains(search) || c.name.to_lowercase().contains(search)
+}
 fn email(c: &Customer) -> Option<&String> {
     c.party.email.as_ref()
 }
@@ -811,6 +839,7 @@ impl LiveState<Scope, Error> for Customers {
                 LiveInput::Params(values) => {
                     self.list =
                         ListState::parse(values, SPEC.clone()).map_err(|_| Error::Internal)?;
+                    self.show(r.db, r.scope).await?;
                 }
                 LiveInput::Event(v) => return self.event(r.db, r.scope, r.credential, v).await,
             }

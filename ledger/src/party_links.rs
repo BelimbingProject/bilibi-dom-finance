@@ -145,17 +145,15 @@ impl<'a> PartyLinks<'a> {
         }
     }
 
-    /// The summary, and whether the reader may see the party's record at all:
-    /// without that view every fact is withheld, which a freeze names as the
-    /// missing permission rather than as a restricted fact.
-    async fn read(
+    /// The party's saved code, name and status in one read, with no contact or
+    /// registration facts: enough for a choice or a search.
+    pub async fn named(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
         kind: &str,
         id: i64,
-    ) -> Result<(PartyFacts, bool)> {
-        let mut seen = true;
+    ) -> Result<PartyFacts> {
         let identity = self
             .parties
             .party_identity(client, scope, party_id(kind, id)?)
@@ -164,7 +162,7 @@ impl<'a> PartyLinks<'a> {
                 Error::NotFound => invalid("record_id", "the linked Core party is not available"),
                 other => other.into(),
             })?;
-        let mut facts = PartyFacts {
+        Ok(PartyFacts {
             kind: kind.into(),
             id,
             code: identity.code,
@@ -183,7 +181,21 @@ impl<'a> PartyLinks<'a> {
             email: None,
             phone: None,
             restricted: Vec::new(),
-        };
+        })
+    }
+
+    /// The summary, and whether the reader may see the party's record at all:
+    /// without that view every fact is withheld, which a freeze names as the
+    /// missing permission rather than as a restricted fact.
+    async fn read(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        kind: &str,
+        id: i64,
+    ) -> Result<(PartyFacts, bool)> {
+        let mut seen = true;
+        let mut facts = self.named(client, scope, kind, id).await?;
         if kind == "company" {
             match bilibi_company::detail(client, scope, id).await {
                 Ok((company, masked)) => {

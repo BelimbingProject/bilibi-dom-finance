@@ -4,12 +4,13 @@
 //! issued invoices of one customer, so the dialog lists that customer's open
 //! invoices and asks how much of the receipt goes to each.
 use super::{
+    customer_list::CustomerList,
     denied,
     deposits::DepositsTab,
     format::{self as f, Errors},
     fx, render, Account, Flash, Pages, Written, RECEIPTS,
 };
-use crate::{CashDiscountTerm, Customer, Document, Payment, Series, Setup, POST_PAYMENTS};
+use crate::{CashDiscountTerm, Document, Payment, Series, Setup, POST_PAYMENTS};
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{MoneySeen, RecordAction, RecordActions};
 use bilibi_tenancy::Scope;
@@ -104,7 +105,7 @@ pub(super) struct Payments {
     /// The page of receipts the address asks for, and how many match.
     rows: Vec<Payment>,
     total: u64,
-    customers: Vec<Customer>,
+    customers: CustomerList,
     series: Vec<Series>,
     accounts: Vec<Account>,
     cash_discount_terms: Vec<CashDiscountTerm>,
@@ -154,7 +155,7 @@ impl Payments {
                 .map_err(|_| Error::Internal)?,
             rows: vec![],
             total: 0,
-            customers: vec![],
+            customers: CustomerList::default(),
             series: vec![],
             accounts: vec![],
             cash_discount_terms: vec![],
@@ -282,6 +283,7 @@ impl Payments {
                 Some(d) => {
                     let customer_id = d.customer_id;
                     let customer = customer_id.to_string();
+                    self.reread_customer(db, scope, customer_id).await?;
                     owed = self.open_invoices(db, scope, &customer).await?;
                     values.insert("customer_id".into(), customer);
                     fx_state.currency_code = d.currency_code.clone();
@@ -346,6 +348,18 @@ impl Payments {
         Ok(())
     }
 
+    /// The terms of the customer being paid, as they are now: the list is
+    /// not read again while the page is open.
+    async fn reread_customer(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<()> {
+        self.customers.forget(&[id]);
+        self.customers.detail(&self.pages, db, scope, &[id]).await
+    }
+
     /// Where a receipt may be deposited: asset accounts, bank-linked ones
     /// first, never the receivable control. The facade still accepts the
     /// wider set; this list is an order, not a name match.
@@ -399,16 +413,7 @@ impl Payments {
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.read_rows(db, scope).await?;
-        self.customers = self
-            .pages
-            .read_all(
-                db,
-                scope,
-                "finance.receivables.customer.list",
-                json!({}),
-                ("after", "next_after_id"),
-            )
-            .await?;
+        self.customers.update(&self.pages, db, scope).await?;
         self.series = self
             .pages
             .read_all(
@@ -845,6 +850,9 @@ impl Payments {
                     d.values.get("customer_id").cloned().unwrap_or_default() != after
                 });
                 let open = if changed {
+                    if let Ok(id) = after.parse() {
+                        self.reread_customer(db, scope, id).await?;
+                    }
                     Some(self.open_invoices(db, scope, &after).await?)
                 } else {
                     None

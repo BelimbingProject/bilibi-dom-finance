@@ -153,7 +153,12 @@ pub(super) fn customer_update() -> Value {
 pub(super) fn customers() -> Value {
     schema(
         &[],
-        json!({"after":identifier(),"page_size":{"type":"integer","minimum":1,"maximum":100}}),
+        json!({
+            "after":identifier(),
+            "page_size":{"type":"integer","minimum":1,"maximum":100},
+            "customer_ids":{"type":"array","items":identifier(),"description":"Only these customers."},
+            "contacts":{"type":"boolean","description":"False leaves out email, phone, tax ID and registration number and answers much faster. Default true."}
+        }),
     )
 }
 fn draft_fields() -> Value {

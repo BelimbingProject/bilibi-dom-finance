@@ -35,6 +35,12 @@ fn target_id(kind: &str, id: i64) -> Result<PartyId> {
 fn organisation(id: i64) -> Result<OrganisationId> {
     OrganisationId::new(id).map_err(|_| Error::Invalid.into())
 }
+fn with_party(mut row: Value, party: PartyFacts) -> Result<Customer> {
+    row["code"] = json!(party.code);
+    row["name"] = json!(party.name);
+    row["party"] = json!(party);
+    Ok(store::decode(row)?)
+}
 #[derive(serde::Serialize)]
 pub(super) struct Target {
     pub kind: String,
@@ -48,16 +54,27 @@ impl Receivables {
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
-        mut row: Value,
+        row: Value,
     ) -> Result<Customer> {
         let (kind, id) = reference(&row)?;
         let party = PartyLinks::new(&self.parties)
             .summary(client, scope, kind, id)
             .await?;
-        row["code"] = json!(party.code);
-        row["name"] = json!(party.name);
-        row["party"] = json!(party);
-        Ok(store::decode(row)?)
+        with_party(row, party)
+    }
+    /// The customer with its party's code, name and status and no contact or
+    /// registration facts, which costs one Core read instead of several.
+    pub(crate) async fn named_customer(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        row: Value,
+    ) -> Result<Customer> {
+        let (kind, id) = reference(&row)?;
+        let party = PartyLinks::new(&self.parties)
+            .named(client, scope, kind, id)
+            .await?;
+        with_party(row, party)
     }
     /// The saved Core code and name of each of these customers, by customer
     /// ID. A customer whose Core record is gone is left out.

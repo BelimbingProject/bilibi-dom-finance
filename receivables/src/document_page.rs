@@ -84,7 +84,7 @@ pub(crate) async fn page(
         let mut candidate_params = filter_params.to_vec();
         candidate_params.push(&search);
         for row in client.query(&candidates, &candidate_params).await? {
-            let record = service.customer(client, scope, row.get(0)).await?;
+            let record = service.named_customer(client, scope, row.get(0)).await?;
             if record.code.to_lowercase().contains(&needle)
                 || record.name.to_lowercase().contains(&needle)
             {

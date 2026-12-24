@@ -159,6 +159,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(company.code, company.party.code);
     assert_eq!(consumer.code, consumer.party.code);
     assert_eq!(consumer.party.kind, "person");
+    // A page's choices read names without contacts, and contacts only for the
+    // customers it asks for.
+    let list = "finance.receivables.customer.list";
+    let named = registry
+        .read(
+            db,
+            &scope,
+            list,
+            &json!({"company_id":1,"contacts":false,"after":company.id}),
+        )
+        .await?;
+    assert_eq!(named["result"]["records"][0]["code"], consumer.code);
+    assert_eq!(named["result"]["records"][0]["party"]["email"], json!(null));
+    let only = registry
+        .read(
+            db,
+            &scope,
+            list,
+            &json!({"company_id":1,"customer_ids":[consumer.id]}),
+        )
+        .await?;
+    assert_eq!(only["result"]["records"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        only["result"]["records"][0]["party"]["email"],
+        "jamie@example.test"
+    );
     // A taken Finance reference refuses the write. Codes are never Finance input.
     assert!(ar
         .create_customer(
