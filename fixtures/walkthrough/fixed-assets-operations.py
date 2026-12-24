@@ -176,6 +176,10 @@ require(Decimal(retained["source_period_expense"][0]["amount"]) == 600 and Decim
 print("PASS MCP opening: zero-life schedule, source history/YTD/tax separation, class/account review, immutable retry and exact reconciliation")
 # The source aggregate is not an ordinary acquisition debit.
 refused(channel, prefix + "asset.acquire", company, "opening", who="approver", source="entry", source_id=asset["entry_id"], line_number=1, category_revision_id=revision["id"], description="Refused aggregate", in_service_date="2026-07-01")
+def refused_as_changed(body):
+    # A refusal may also say what to call next.
+    return body.get("error") == "rejected" and body.get("reason") == "record_changed"
+
 # Another transaction holding the company row is a retryable refusal, never an infrastructure failure or a write.
 def counts():
     return sql("SELECT (SELECT count(*) FROM finance_fixed_assets_runs WHERE company_id=2)||'/'||(SELECT count(*) FROM finance_ledger_entries WHERE company_id=2)||'/'||(SELECT count(*) FROM base_audit_mutations WHERE auditable_type LIKE 'finance.%')")
@@ -196,13 +200,13 @@ try:
         require(time.monotonic() - started < 2, f"{key}: lock contention was not bounded")
         if status == 422:
             # Shared bearer/workplace proof can refuse before the owner preview.
-            require(envelope == {"error": "rejected", "reason": "record_changed"}, f"{key}: expected typed retryable proof refusal")
+            require(refused_as_changed(envelope), f"{key}: expected typed retryable proof refusal")
         else:
             require(status == 200 and "result" in envelope, f"{key}: unexpected contention transport")
             result = envelope["result"]
             body = result["structuredContent"]
             if result.get("isError") is True:
-                require(body == {"error": "rejected", "reason": "record_changed"}, f"{key}: expected typed retryable plan refusal")
+                require(refused_as_changed(body), f"{key}: expected typed retryable plan refusal")
             else:
                 require(body.get("valid") is False and "record_changed" in json.dumps(body) and "error" not in body, f"{key}: lock contention must be a nonfatal retryable record_changed refusal")
 finally:
