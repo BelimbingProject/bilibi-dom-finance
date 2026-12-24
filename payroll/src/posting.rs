@@ -10,7 +10,7 @@ use bilibi_settings::Target;
 use bilibi_tenancy::Scope;
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
 use rust_decimal::{Decimal, RoundingStrategy};
-use std::{collections::BTreeMap, error::Error as StdError};
+use std::collections::BTreeMap;
 
 pub(crate) enum Document {
     Run(source::Run),
@@ -595,29 +595,11 @@ fn infrastructure(error: &PayrollError) -> bool {
     )
 }
 fn transient(error: &PayrollError) -> bool {
-    // Transparent error wrappers forward their inner source(), skipping the
-    // database enum itself. Match pool failures before traversing the chain.
-    if matches!(
+    matches!(
         error,
-        PayrollError::Failed(Error::Pool(_))
-            | PayrollError::Ledger(LedgerError::Failed(Error::Pool(_)))
-    ) {
-        return true;
-    }
-    let mut cause: Option<&(dyn StdError + 'static)> = Some(error);
-    while let Some(error) = cause {
-        if let Some(db) = error.downcast_ref::<tokio_postgres::error::DbError>() {
-            return matches!(db.code().code(), "55P03" | "40001" | "40P01" | "57014");
-        }
-        if error.is::<std::io::Error>() {
-            return true;
-        }
-        if let Some(Error::Pool(_)) = error.downcast_ref::<Error>() {
-            return true;
-        }
-        cause = error.source();
-    }
-    false
+        PayrollError::Failed(error) | PayrollError::Ledger(LedgerError::Failed(error))
+            if bilibi_finance_ledger::may_pass(error)
+    )
 }
 fn message(error: &PayrollError) -> String {
     match error {

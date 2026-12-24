@@ -109,6 +109,7 @@ use periods::{closing_lines, duties_reopen, Reopen};
 mod postings;
 mod saved_templates;
 mod support;
+pub use support::may_pass;
 pub(crate) use support::{
     account_change, authorize, controlled_view, entry_changes, fiscal_year, invalid, people,
     refusal, same_person, separation_view,
