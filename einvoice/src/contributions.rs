@@ -57,41 +57,27 @@ inventory::submit! { Contribution::new(VOCABULARY, "finance/einvoice", provenanc
 }) }
 
 // Bilimbi Einvoice priv/web_routes.exs and Contributions.menu/0.
+// Consolidation opens from the E-invoices list header button, so it has no
+// separate sidebar menu item.
 use bilibi_module_registry::contributions::{Access, Method, Route, ROUTES};
-macro_rules! page {
-    ($operation:literal, $path:literal, $label:literal, $capability:expr, $icon:literal, $order:expr) => {
-        inventory::submit! { Contribution::new(ROUTES, concat!("finance/einvoice.", $operation), provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
-            method: Method::Get, path: $path, service: crate::web::control::SERVICE,
-            operation: $operation, access: Access::Capability($capability), framed: true,
-        }) }
-        bilibi_menu::contribute!("finance/einvoice",
-            bilibi_menu::MenuItem::page(concat!("finance.einvoice.", $operation), $label, $path).company_scoped()
-                .under("finance.group.einvoicing").icon($icon)
-                .requires(bilibi_menu::Requirement::Capability($capability)).order($order)
-        );
-    };
-}
-page!(
-    "consolidation",
-    "/finance/einvoice/consolidation",
-    "E-invoice consolidation",
-    VIEW,
-    "vaadin-invoice",
-    2
-);
-page!(
-    "reconciliation",
-    "/finance/einvoice/reconciliation",
-    "E-invoice reconciliation",
-    VIEW,
-    "vaadin-invoice",
-    3
-);
-page!(
-    "setup",
-    "/finance/einvoice/setup",
-    "E-invoice settings",
-    SETTINGS,
-    "vaadin-invoice",
-    4
+inventory::submit! { Contribution::new(ROUTES, "finance/einvoice.consolidation", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+    method: Method::Get, path: "/finance/einvoice/consolidation", service: crate::web::control::SERVICE,
+    operation: "consolidation", access: Access::Capability(VIEW), framed: true,
+}) }
+inventory::submit! { Contribution::new(ROUTES, "finance/einvoice.setup", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
+    method: Method::Get, path: "/finance/einvoice/setup", service: crate::web::control::SERVICE,
+    operation: "setup", access: Access::Capability(SETTINGS), framed: true,
+}) }
+bilibi_menu::contribute!(
+    "finance/einvoice",
+    bilibi_menu::MenuItem::page(
+        "finance.einvoice.setup",
+        "E-invoice settings",
+        "/finance/einvoice/setup"
+    )
+    .company_scoped()
+    .under("finance.group.einvoicing")
+    .icon("vaadin-invoice")
+    .requires(bilibi_menu::Requirement::Capability(SETTINGS))
+    .order(4)
 );

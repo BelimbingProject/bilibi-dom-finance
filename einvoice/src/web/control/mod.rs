@@ -1,15 +1,14 @@
-//! Bilimbi Einvoice.Web.{ConsolidationLive,ReconciliationLive,SetupLive}
+//! Bilimbi Einvoice.Web.{ConsolidationLive,SetupLive}
 //! at 4abfaf829321f8540581d833752a086b21b45ba9. Reads and connection testing
 //! use the facade while control writes run through `PageContracts`; page state
 //! retains exactly the candidates shown at load.
 use crate::{
     Authority, Candidates, CertificateSetup, DocumentSummary, Einvoice, EinvoiceError,
-    LoginOutcome, Reconciliation, Setup, ISSUE, SETTINGS, SUBMIT,
+    LoginOutcome, Setup, ISSUE, SETTINGS,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy, Format, Precision};
-use bilibi_finance_ledger::POST_ENTRIES;
 use bilibi_locale::Locales;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -20,7 +19,7 @@ use bilibi_ui::{
         PageFuture, PageRequest,
     },
     params, Badge, BadgeKind, BuiltinColumn, Button, Card, EmptyState, Fact, Facts, FlashMap,
-    FlexRow, FlexTable, Header, Html, IconButton, ListColumns, ListSpec, ListState, PageVariant,
+    FlexRow, FlexTable, Header, Html, ListColumns, ListSpec, ListState, PageVariant,
     SectionHeading, StatusKind, TableEmpty, NO_FLASH,
 };
 use jiff::{civil::Date, Timestamp};
@@ -38,11 +37,9 @@ pub(crate) struct Pages {
 }
 
 mod consolidation;
-mod reconciliation;
 mod setup;
 
 pub(crate) use consolidation::issue_error;
-pub(crate) use reconciliation::retry_error;
 
 struct State {
     pages: Pages,
@@ -56,8 +53,7 @@ struct State {
 
 /// What the page is: one concern each, so a surface owns only its own data.
 enum Surface {
-    Consolidation(ConsolidationState),
-    Reconciliation(ReconciliationState),
+    Consolidation(Box<ConsolidationState>),
     Setup(Box<SetupState>),
 }
 
@@ -66,10 +62,6 @@ struct ConsolidationState {
     month_control_revision: u64,
     code_number: String,
     candidates: Option<Candidates>,
-}
-
-struct ReconciliationState {
-    reconciliation: Option<Reconciliation>,
 }
 
 struct SetupState {
@@ -81,7 +73,6 @@ impl State {
     fn operation(&self) -> &'static str {
         match &self.surface {
             Surface::Consolidation(_) => "consolidation",
-            Surface::Reconciliation(_) => "reconciliation",
             Surface::Setup(_) => "setup",
         }
     }
@@ -96,20 +87,6 @@ impl State {
     fn consolidation_mut(&mut self) -> &mut ConsolidationState {
         match &mut self.surface {
             Surface::Consolidation(state) => state,
-            _ => unreachable!(),
-        }
-    }
-
-    fn reconciliation(&self) -> &ReconciliationState {
-        match &self.surface {
-            Surface::Reconciliation(state) => state,
-            _ => unreachable!(),
-        }
-    }
-
-    fn reconciliation_mut(&mut self) -> &mut ReconciliationState {
-        match &mut self.surface {
-            Surface::Reconciliation(state) => state,
             _ => unreachable!(),
         }
     }
@@ -148,26 +125,6 @@ impl State {
                     &[("number", "Number"), ("payable", "Total"), ("why", "Why")],
                 ),
             ],
-            "reconciliation" => &[
-                (
-                    "einvoice-unposted-table",
-                    &[
-                        ("number", "Number"),
-                        ("type", "Type"),
-                        ("payable", "Total"),
-                        ("reason", "Last failure"),
-                    ],
-                ),
-                (
-                    "einvoice-unreversed-table",
-                    &[
-                        ("number", "Number"),
-                        ("status", "Status"),
-                        ("entry", "Entry"),
-                        ("reason", "Reason"),
-                    ],
-                ),
-            ],
             "setup" => &[],
             _ => return Err(Error::NotFound),
         };
@@ -199,15 +156,12 @@ impl State {
         .shared()
         .map_err(|_| Error::Internal)?;
         let surface = match request.operation {
-            "consolidation" => Surface::Consolidation(ConsolidationState {
+            "consolidation" => Surface::Consolidation(Box::new(ConsolidationState {
                 month: month(request.query.get("month").map(String::as_str)),
                 month_control_revision: 0,
                 code_number: String::new(),
                 candidates: None,
-            }),
-            "reconciliation" => Surface::Reconciliation(ReconciliationState {
-                reconciliation: None,
-            }),
+            })),
             "setup" => Surface::Setup(Box::new(SetupState {
                 setup: None,
                 posting: Default::default(),
@@ -228,7 +182,6 @@ impl State {
     async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         match self.operation() {
             "consolidation" => self.consolidation_load(db, scope).await?,
-            "reconciliation" => self.reconciliation_load(db, scope).await?,
             _ => self.setup_load(db, scope).await?,
         }
         Ok(())
@@ -272,10 +225,6 @@ impl State {
                 self.consolidation_event(db, scope, credential, value, event)
                     .await?
             }
-            "reconciliation" => {
-                self.reconciliation_event(db, scope, credential, value, event)
-                    .await?
-            }
             _ => {
                 self.setup_event(db, scope, credential, value, event)
                     .await?
@@ -303,11 +252,6 @@ impl State {
                 "E-invoice consolidation",
                 "Send one e-invoice for the sales in a month where the buyer did not ask for an e-invoice.",
             ),
-            "reconciliation" => (
-                "E-invoice reconciliation",
-                // The two sections say what the page holds.
-                "",
-            ),
             _ => (
                 "E-invoice settings",
                 "Credentials, certificate, supplier profile and posting accounts for this company.",
@@ -333,11 +277,7 @@ impl State {
                 }
             } else {
                 render(Button {
-                    id: if self.operation() == "consolidation" {
-                        "einvoice-consolidation-documents"
-                    } else {
-                        "einvoice-reconciliation-documents"
-                    },
+                    id: "einvoice-consolidation-documents",
                     href: "/finance/einvoice/documents",
                     body: Html::text("E-invoices"),
                     ..Button::default()
@@ -346,7 +286,6 @@ impl State {
         })?];
         match self.operation() {
             "consolidation" => parts.extend(self.consolidation_parts(db, scope, &display).await?),
-            "reconciliation" => parts.extend(self.reconciliation_parts(db, scope).await?),
             _ => parts.extend(self.setup_parts(&display)?),
         }
         let mut flash = NO_FLASH;
@@ -533,7 +472,6 @@ impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "consolidation" => Some("E-invoice consolidation"),
-            "reconciliation" => Some("E-invoice reconciliation"),
             "setup" => Some("E-invoice settings"),
             _ => None,
         }

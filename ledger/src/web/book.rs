@@ -1,8 +1,9 @@
 //! The company's book: its currency and decimal places, opened once, and the
-//! two controls kept beside it (the Bookkeeping controls page changes them).
+//! two controls kept beside it (controlled bookkeeping and separation of duties).
+mod controls;
 use super::{
-    error_text, event_type, no_company, render, shell, unavailable, view, Failure, Flash, Pages,
-    Read, Refusal, Review,
+    dialog_actions, error_text, event_type, no_company, render, shell, unavailable, view, Failure,
+    Flash, Pages, Read, Refusal, Review,
 };
 use crate::{MANAGE_ACCOUNTS, MANAGE_CONTROLLED_BOOKKEEPING, MANAGE_DUTY_SEPARATION};
 use bilibi_database::{Error, Result};
@@ -10,11 +11,12 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, Alert, Attrs, BackLink, Badge, BadgeKind, Button, ButtonVariant, Card, Choice,
-    Combobox, ConfirmDialog, Fact, Facts, Field, Form, Header, Html, InputKind, PageVariant,
-    SectionHeading, StatusKind,
+    Combobox, ConfirmDialog, Fact, Facts, Field, Form, Header, Html, InputKind, Modal, PageVariant,
+    SectionHeading, StatusKind, Toggle,
 };
+use controls::ControlDialog;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
 pub(super) const INDEX: &str = "/finance/ledger/books";
 
@@ -62,6 +64,8 @@ pub(super) struct Book {
     options: Options,
     seeded: bool,
     review: Option<Review>,
+    control_dialog: Option<ControlDialog>,
+    control_text: String,
     flash: Flash,
     /// Chart of accounts, once the book opened: its empty chart offers the
     /// starter charts. A safe `/finance/` path from `next` replaces it.
@@ -100,6 +104,8 @@ impl Book {
             options: Options::default(),
             seeded: false,
             review: None,
+            control_dialog: None,
+            control_text: String::new(),
             flash: Flash::default(),
             destination: None,
             next,
@@ -154,6 +160,9 @@ impl Book {
             record_id: &self.company.to_string(),
         })?);
         page.push(&body);
+        if self.control_dialog.is_some() {
+            page.push(&self.control_dialog_view(&company_name)?);
+        }
         let redirect = self.destination.take();
         let flash = redirect.as_ref().and_then(|_| self.flash.take_redirect());
         let mut live = LiveBody {
@@ -199,40 +208,12 @@ impl Book {
 
     async fn facts(
         &self,
-        db: &bilibi_database::Db,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         state: &view::BookState,
         book: &view::BookRow,
     ) -> Result<Html> {
-        let can_change = self
-            .pages
-            .allowed(db, scope, MANAGE_CONTROLLED_BOOKKEEPING)
-            .await?
-            || self
-                .pages
-                .allowed(db, scope, MANAGE_DUTY_SEPARATION)
-                .await?;
-        let controlled = state
-            .controlled_bookkeeping
-            .as_ref()
-            .and_then(|c| c.controlled)
-            .unwrap_or(true);
-        let required = state
-            .duty_separation
-            .as_ref()
-            .and_then(|c| c.required)
-            .unwrap_or(true);
         let currency = state.currency.clone().unwrap_or_default();
-        let yes_no = |on: bool, yes: &str, no: &str| -> Result<Html> {
-            render(Badge::status(
-                if on {
-                    BadgeKind::Success
-                } else {
-                    BadgeKind::Warning
-                },
-                if on { yes } else { no },
-            ))
-        };
         let mut body = render(SectionHeading {
             id: "ledger-book-heading",
             title: "Currency",
@@ -265,42 +246,6 @@ impl Book {
                 },
             ],
         })?);
-        let mut controls = render(SectionHeading {
-            id: "ledger-book-controls-heading",
-            title: "Controls",
-            description: if controlled {
-                "Entries can only be dated in an open month."
-            } else {
-                ""
-            },
-            actions: if can_change {
-                render(bilibi_ui::ActionLink {
-                    id: "ledger-book-controls-change",
-                    href: "/finance/reports/controls",
-                    title: "Change on Bookkeeping controls",
-                    body: Html::text("Change on Bookkeeping controls"),
-                    ..bilibi_ui::ActionLink::default()
-                })?
-            } else {
-                Html::EMPTY
-            },
-            ..SectionHeading::default()
-        })?;
-        controls.push(&render(Facts {
-            id: "ledger-book-controls",
-            items: vec![
-                Fact {
-                    title: "Controlled bookkeeping",
-                    id: "ledger-book-controlled",
-                    value: yes_no(controlled, "On", "Off")?,
-                },
-                Fact {
-                    title: "A second person must approve",
-                    id: "ledger-book-separation",
-                    value: yes_no(required, "Yes", "No")?,
-                },
-            ],
-        })?);
         let mut html = render(Card {
             id: "ledger-book-card",
             inner_class: "p-5 sm:p-6",
@@ -309,15 +254,7 @@ impl Book {
             body,
             ..Card::default()
         })?;
-        html.push(&render(Card {
-            id: "ledger-book-controls-card",
-            inner_class: "p-5 sm:p-6",
-            role: "region",
-            labelledby: "ledger-book-controls-heading",
-            class: "mt-4",
-            body: controls,
-            ..Card::default()
-        })?);
+        html.push(&self.controls_card(db, scope, state).await?);
         Ok(html)
     }
 
@@ -449,9 +386,9 @@ impl Book {
                     title: "Finance approvals",
                     id: "ledger-book-approver",
                     value: Html::text(if required {
-                        "Someone else must approve. This is the company's saved setting; change it on Bookkeeping controls."
+                        "Someone else must approve. This is the company's saved setting; you can change it here after opening the book."
                     } else {
-                        "The preparer may approve their own. This is the company's saved setting; change it on Bookkeeping controls."
+                        "The preparer may approve their own. This is the company's saved setting; you can change it here after opening the book."
                     }),
                 }],
             })?);
@@ -624,6 +561,11 @@ impl LiveState<Scope, Error> for Book {
                     crate::OPEN_NEXT_YEAR_EVENT => {
                         self.pages
                             .open_next_year(r.db, r.scope, r.credential, value, &mut self.flash)
+                            .await?
+                    }
+                    event @ ("open_dialog" | "close_dialog" | "control_text" | "turn_on"
+                    | "turn_off" | "change_separation") => {
+                        self.control_event(r.db, r.scope, r.credential, value, event)
                             .await?
                     }
                     "clear-flash" => self.flash.dismiss(value),

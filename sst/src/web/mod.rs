@@ -99,34 +99,16 @@ pub(super) fn written_message(fields: &[FieldError], rest: &[String]) -> String 
 }
 
 // Bilimbi `Contributions.menu`: id, label, icon, parent, route, capability, order.
-// Menu group (a bookkeeper's section of the Finance menu); its pages sit under it.
 // Tax uses Tabler `receipt-tax` (MIT). Shopify Polaris `polaris-tax-icon` is
 // not vendored: its licence only allows apps that interoperate with Shopify.
-bilibi_menu::contribute!(
-    "finance/sst",
-    bilibi_menu::MenuItem::container("finance.group.tax", "Tax")
-        .under("finance")
-        .icon("tabler-receipt-tax")
-        .order(50)
-);
-
 bilibi_menu::contribute!(
     "finance/sst",
     bilibi_menu::MenuItem::page("finance.sst", "SST returns", INDEX)
         .company_scoped()
         .icon("tabler-receipt-tax")
-        .under("finance.group.tax")
+        .under("finance")
         .requires(bilibi_menu::Requirement::Capability(VIEW))
-        .order(1)
-);
-bilibi_menu::contribute!(
-    "finance/sst",
-    bilibi_menu::MenuItem::page("finance.sst.setup", "SST settings", SETUP)
-        .company_scoped()
-        .icon("tabler-receipt-tax")
-        .under("finance.group.tax")
-        .requires(bilibi_menu::Requirement::Capability(VIEW))
-        .order(2)
+        .order(50)
 );
 
 macro_rules! provenance {

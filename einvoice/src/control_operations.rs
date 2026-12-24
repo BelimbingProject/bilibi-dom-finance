@@ -374,7 +374,7 @@ fn retry_failure(error: EinvoiceError) -> bilibi_agent_api::Error {
         | EinvoiceError::Failed(_) => failure(error),
         other => bilibi_agent_api::Error::InvalidInput(BTreeMap::from([(
             "base".into(),
-            vec![crate::web::control::retry_error(&other)],
+            vec![crate::web::retry_error(&other)],
         )])),
     }
 }

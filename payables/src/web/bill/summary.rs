@@ -156,8 +156,8 @@ impl Bill {
         {
             b.push(&render(Button {
                 id: "payables-approval-settings",
-                href: "/finance/reports/controls",
-                body: Html::text("Bookkeeping controls"),
+                href: "/finance/ledger/books",
+                body: Html::text("Company books"),
                 ..Button::default()
             })?);
         }

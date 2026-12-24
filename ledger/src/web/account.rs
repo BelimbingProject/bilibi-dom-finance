@@ -83,7 +83,7 @@ impl Account {
                     .id("ledger-account-is-group")
                     .action(render(Button {
                         id: "ledger-account-group-link",
-                        href: &format!("{}/{}?company={company}", super::groups::INDEX, group.id),
+                        href: &format!("{}/{}?company={company}", super::group::INDEX, group.id),
                         body: Html::text("Open the group"),
                         ..Button::default()
                     })?),

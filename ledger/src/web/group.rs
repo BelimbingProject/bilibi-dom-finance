@@ -4,21 +4,22 @@
 //! group's total is the sum of every account under it; it takes no postings
 //! and has no balance of its own.
 use super::{
-    account_name, event_type, figure,
-    groups::{holds, INDEX},
-    no_company, render, shell, unavailable, view, Failure, Flash, Pages,
+    account_name, event_type, figure, no_company, render, shell, unavailable, view, Failure, Flash,
+    Pages,
 };
 use crate::MANAGE_ACCOUNTS;
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    BackLink, BuiltinColumn, Card, Cell, Choice, Combobox, CommitStates, CommitStatus, Fact, Facts,
-    FlexRow, FlexTable, Header, Html, InlineChoice, InlineEdit, InlineField, ListColumns,
-    PageVariant, SectionHeading, TableEmpty,
+    BackLink, BuiltinColumn, Card, Cell, Choice, Combobox, CommitStates, CommitStatus, EmptyState,
+    Fact, Facts, FlexRow, FlexTable, Header, Html, InlineChoice, InlineEdit, InlineField,
+    ListColumns, PageVariant, SectionHeading, TableEmpty,
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
+
+pub(super) const INDEX: &str = "/finance/ledger/account-groups";
 
 pub(super) struct Group {
     pages: Pages,
@@ -76,7 +77,7 @@ impl Group {
             .find(|a| a.id == self.id && a.is_group)
             .cloned()
         else {
-            return self.page("Account group", super::groups::missing()?);
+            return self.page("Account group", missing()?);
         };
         let editable = self.pages.allowed(db, scope, MANAGE_ACCOUNTS).await?;
         let figures = self.pages.chart_figures_in(db, scope, company).await?;
@@ -271,9 +272,9 @@ impl Group {
 
         let mut actions = Html::EMPTY;
         actions.push(&render(BackLink {
-            href: &format!("{INDEX}?company={company}"),
+            href: &format!("{}?company={company}", super::accounts::INDEX),
             id: "ledger-group-back",
-            title: "Back to the account groups",
+            title: "Back to the chart of accounts",
             ..BackLink::default()
         })?);
         let company_name = self.pages.company_name_in(db, scope, company).await?;
@@ -380,4 +381,30 @@ impl LiveState<Scope, Error> for Group {
             self.view(r.db, r.scope).await.map(|b| self.flash.finish(b))
         })
     }
+}
+
+/// What a group directly holds, as a short phrase.
+fn holds(accounts: usize, groups: usize) -> String {
+    let noun = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    match (accounts, groups) {
+        (0, 0) => "Nothing yet".to_owned(),
+        (a, 0) => noun(a, "account", "accounts"),
+        (0, g) => noun(g, "group", "groups"),
+        (a, g) => format!(
+            "{}, {}",
+            noun(a, "account", "accounts"),
+            noun(g, "group", "groups")
+        ),
+    }
+}
+
+/// The empty state a group's page shows for an id that is not one.
+fn missing() -> Result<Html> {
+    render(
+        EmptyState::missing(
+            "This account group does not exist",
+            "It may belong to another company. Go back to the chart of accounts.",
+        )
+        .id("ledger-group-missing"),
+    )
 }

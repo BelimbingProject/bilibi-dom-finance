@@ -9,7 +9,9 @@ use bilibi_tenancy::Scope;
 
 /// Filters for the company's fiscal documents. Empty strings mean all.
 /// `needs_action` keeps only the refused and invalid documents someone still
-/// has to act on (see `FailedDocuments`).
+/// has to act on (see `FailedDocuments`). `not_in_books` keeps validated
+/// production documents without a ledger entry and cancelled or sandbox
+/// documents whose entry stands.
 #[derive(Clone, Debug)]
 pub struct DocumentQuery {
     pub search: String,
@@ -17,6 +19,7 @@ pub struct DocumentQuery {
     pub document_type: String,
     pub environment: String,
     pub needs_action: bool,
+    pub not_in_books: bool,
     pub page: u64,
     pub page_size: u64,
 }
@@ -29,6 +32,7 @@ impl Default for DocumentQuery {
             document_type: String::new(),
             environment: String::new(),
             needs_action: false,
+            not_in_books: false,
             page: 1,
             page_size: 25,
         }
@@ -122,7 +126,21 @@ impl Einvoice {
                                              'refused', 'invalid')
                          OR EXISTS (SELECT 1 FROM finance_einvoice_submissions s
                            WHERE s.document_id = n.document_id
-                             AND s.recorded_at > latest.recorded_at)))))),
+                             AND s.recorded_at > latest.recorded_at)))))
+                 AND (NOT $12 OR (
+                   NOT EXISTS (SELECT 1 FROM finance_einvoice_source_links k
+                     WHERE k.document_id = d.id)
+                   AND ((d.environment = 'production' AND d.status = ANY($13)
+                     AND NOT EXISTS (SELECT 1 FROM finance_einvoice_status_events e
+                       WHERE e.tenant_id = $1 AND e.company_id = $2
+                         AND e.document_id = d.id AND e.event = 'posted'))
+                     OR ((d.environment = 'sandbox' OR d.status = 'cancelled')
+                       AND EXISTS (SELECT 1 FROM finance_einvoice_status_events e
+                         WHERE e.tenant_id = $1 AND e.company_id = $2
+                           AND e.document_id = d.id AND e.event = 'posted')
+                       AND NOT EXISTS (SELECT 1 FROM finance_einvoice_status_events e
+                         WHERE e.tenant_id = $1 AND e.company_id = $2
+                           AND e.document_id = d.id AND e.event = 'posting_reversed')))))),
              counted AS (SELECT count(*) AS total FROM matches),
              paged AS MATERIALIZED (SELECT id, status FROM matches ORDER BY id DESC LIMIT $9
                OFFSET (SELECT (LEAST($10, GREATEST(1, (total + $9 - 1) / $9)) - 1) * $9 FROM counted))
@@ -140,6 +158,8 @@ impl Einvoice {
                     &size,
                     &page,
                     &q.needs_action,
+                    &q.not_in_books,
+                    &&documents::VALID_STATUSES[..],
                 ],
             )
             .await

@@ -569,7 +569,7 @@ impl Request {
                 settings: if self.can_change_approval {
                     render(bilibi_ui::Button {
                         id: "payables-approval-settings",
-                        href: "/finance/reports/controls",
+                        href: "/finance/ledger/books",
                         body: Html::text("Approval settings"),
                         ..bilibi_ui::Button::default()
                     })?
