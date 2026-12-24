@@ -102,7 +102,13 @@ impl ReadHandler for ListPrepayments {
                 .page_prepayments_on(client, scope, company, &query)
                 .await
                 .map_err(|e| failure(e, "allocations"))?;
-            let ids: Vec<i64> = found.records.iter().map(|p| p.customer_id).collect();
+            let named = input["names"] != json!(false);
+            let ids: Vec<i64> = found
+                .records
+                .iter()
+                .filter(|_| named)
+                .map(|p| p.customer_id)
+                .collect();
             let names = service
                 .customer_names(client, scope, company, &ids)
                 .await
@@ -431,6 +437,7 @@ fn prep_list_schema() -> Value {
     schema["properties"]["customer_id"] = id_schema();
     schema["properties"]["currency_code"] = json!({"type": "string", "maxLength": 3});
     schema["properties"]["status"] = json!({"type": "string", "enum": ["open", "partially_allocated", "allocated", "reversed", "unallocated"]});
+    schema["properties"]["names"] = json!({"type": "boolean", "description": "False leaves out customer_code and customer_name and answers faster. Default true."});
     schema
 }
 

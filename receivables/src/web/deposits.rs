@@ -90,6 +90,7 @@ impl DepositsTab {
         list: &mut ListState,
     ) -> Result<()> {
         let mut input = super::list_input(list);
+        input["names"] = json!(false);
         let status = list.filters.get("status").map(String::as_str);
         if let Some(status) = status.filter(|s| {
             matches!(
@@ -157,7 +158,7 @@ impl DepositsTab {
                 db,
                 scope,
                 "finance.receivables.prepayment.list",
-                json!({"page_size": 1}),
+                json!({"page_size": 1, "names": false}),
             )
             .await?;
         if let Some(latest) = latest.records.first() {

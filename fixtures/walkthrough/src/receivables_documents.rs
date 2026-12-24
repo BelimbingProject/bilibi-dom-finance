@@ -1307,6 +1307,26 @@ pub async fn run(
     }
     // Newest first, and every page holds the next one back.
     assert_eq!(payments, vec![5, 4, 3, 2, 1]);
+    let named = ar.get_customer(db, &admin, 1, customer.id).await?;
+    for names in [None, Some(false)] {
+        let mut input = json!({"company_id":1,"customer_id":named.id,"search":named.name});
+        if let Some(names) = names {
+            input["names"] = json!(names);
+        }
+        let found = registry
+            .read(db, &admin, "finance.receivables.payment.list", &input)
+            .await?;
+        let first = &found["result"]["records"][0];
+        assert_eq!(found["result"]["total"], 5);
+        assert_eq!(
+            first.get("customer_name"),
+            names.is_none().then(|| json!(named.name)).as_ref()
+        );
+        assert_eq!(
+            first.get("customer_code"),
+            names.is_none().then(|| json!(named.code)).as_ref()
+        );
+    }
     assert!(matches!(
         ar.get_payment(db, &admin, 1, i64::MAX).await,
         Err(R::PaymentNotFound)

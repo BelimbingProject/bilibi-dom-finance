@@ -243,7 +243,9 @@ impl Customers {
         self.actions = Actions::read(db, &self.pages.records, scope).await?;
         // A reload reads the rows on screen and the contact matches again; the
         // other rows keep what was read.
+        let page = self.list.page;
         let on_screen = self.page_ids();
+        self.list.page = page;
         self.contacts = None;
         self.all.forget(&on_screen);
         self.show(db, scope).await

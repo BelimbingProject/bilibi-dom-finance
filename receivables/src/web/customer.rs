@@ -188,7 +188,7 @@ impl Customer {
                     db,
                     scope,
                     "finance.receivables.payment.list",
-                    json!({"customer_id": self.id}),
+                    json!({"customer_id": self.id, "names": false}),
                 )
                 .await?;
             self.documents.reverse();

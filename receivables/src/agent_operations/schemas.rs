@@ -366,5 +366,8 @@ pub(super) fn payments() -> Value {
     p["status"] = choice(&["posted", "reversed"]);
     p["document_id"] = identifier();
     p["document_id"]["description"] = json!("Only receipts applied to this invoice.");
+    p["names"] = boolean();
+    p["names"]["description"] =
+        json!("False leaves out customer_code and customer_name and answers faster. Default true.");
     schema(&[], p)
 }

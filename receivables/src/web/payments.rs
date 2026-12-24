@@ -329,7 +329,7 @@ impl Payments {
                 db,
                 scope,
                 "finance.receivables.payment.list",
-                json!({"page_size": 1}),
+                json!({"page_size": 1, "names": false}),
             )
             .await?;
         if let Some(last) = latest.records.first() {
@@ -384,6 +384,7 @@ impl Payments {
                 .await;
         }
         let mut input = super::list_input(&self.list);
+        input["names"] = json!(false);
         if let Some(status) = self.list.filters.get("status") {
             if matches!(status.as_str(), "posted" | "reversed") {
                 input["status"] = json!(status);

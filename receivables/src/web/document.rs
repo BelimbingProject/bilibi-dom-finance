@@ -396,7 +396,7 @@ impl Document {
                     db,
                     scope,
                     "finance.receivables.payment.list",
-                    json!({"document_id": id, "direction": "asc"}),
+                    json!({"document_id": id, "direction": "asc", "names": false}),
                 )
                 .await?;
             let documents: Vec<Record> = self

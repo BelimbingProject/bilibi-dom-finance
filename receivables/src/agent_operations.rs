@@ -688,7 +688,8 @@ impl ReadHandler for Read {
                             status: input["status"].as_str().map(str::to_owned),
                             document_id: input["document_id"].as_i64(),
                         }).await?;
-                        let ids: Vec<i64> = found.records.iter().map(|p| p.customer_id).collect();
+                        let named = input["names"] != json!(false);
+                        let ids: Vec<i64> = found.records.iter().filter(|_| named).map(|p| p.customer_id).collect();
                         let names = service.customer_names(client, scope, company, &ids).await?;
                         let mut value = json!(found);
                         if let Some(records) = value["records"].as_array_mut() {
