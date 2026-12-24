@@ -51,7 +51,6 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use serde_json::{json, Map, Value};
-use tokio_postgres::error::SqlState;
 
 /// A status event keeps at most this much of a reason.
 const REASON_LENGTH: usize = 300;
@@ -912,55 +911,13 @@ fn refused(error: EinvoiceError) -> Refused {
     }
 }
 
-/// Whether a database failure may pass on its own: a lost connection or pool,
-/// lock contention, a deadlock, a serialization failure or a cancelled query.
+/// Tries again only what may pass on its own. The reason is recorded and shown
+/// to people, so it is the error's own words, never the driver's.
 fn database(error: Error) -> Refused {
     let message = error.to_string();
-    let transient = match &error {
-        Error::Pool(_) => true,
-        Error::Database(_) => {
-            let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
-            let mut found = false;
-            while let Some(current) = source {
-                if let Some(postgres) = current.downcast_ref::<tokio_postgres::Error>() {
-                    found = postgres.is_closed()
-                        || postgres.code().is_some_and(|code| {
-                            [
-                                SqlState::LOCK_NOT_AVAILABLE,
-                                SqlState::T_R_SERIALIZATION_FAILURE,
-                                SqlState::T_R_DEADLOCK_DETECTED,
-                                SqlState::QUERY_CANCELED,
-                            ]
-                            .contains(code)
-                        });
-                    break;
-                }
-                source = current.source();
-            }
-            found
-        }
-        _ => false,
-    };
-    let detail = match &error {
-        Error::Database(_) | Error::Pool(_) => {
-            let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
-            let mut text = message.clone();
-            while let Some(current) = source {
-                if let Some(postgres) = current.downcast_ref::<tokio_postgres::Error>() {
-                    text = postgres
-                        .as_db_error()
-                        .map_or_else(|| postgres.to_string(), |db| db.message().to_owned());
-                    break;
-                }
-                source = current.source();
-            }
-            text
-        }
-        _ => message,
-    };
-    if transient {
-        Refused::Transient(detail)
+    if bilibi_finance_ledger::may_pass(&error) {
+        Refused::Transient(message)
     } else {
-        Refused::Final(detail)
+        Refused::Final(message)
     }
 }

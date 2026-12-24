@@ -119,3 +119,20 @@ pub(crate) async fn controlled_view(
             .len(),
     })
 }
+
+/// Whether a database failure may pass on its own, so a whole attempt is worth
+/// making again: a lost pool or connection, lock contention, a deadlock, a
+/// serialization failure or a cancelled query. A lost connection can hide a
+/// commit that succeeded, so look for the record before writing it again.
+pub fn may_pass(error: &Error) -> bool {
+    match error {
+        Error::Pool(_) => true,
+        Error::Database(_) => {
+            error.commit_outcome_unknown()
+                || error.is_retryable_lock_contention()
+                || error.is_serialization_failure()
+                || error.sqlstate() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
+        }
+        _ => false,
+    }
+}
