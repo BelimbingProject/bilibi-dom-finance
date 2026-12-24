@@ -185,6 +185,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         only["result"]["records"][0]["party"]["email"],
         "jamie@example.test"
     );
+    ar.update_customer(
+        db,
+        &scope,
+        1,
+        consumer.id,
+        &json!({"active":false,"payment_terms_days":45}),
+    )
+    .await?;
+    let own = registry
+        .read(
+            db,
+            &scope,
+            list,
+            &json!({"company_id":1,"customer_ids":[consumer.id],"finance_only":true}),
+        )
+        .await?;
+    assert_eq!(
+        own["result"]["records"],
+        json!([{"id":consumer.id,"payment_terms_days":45,"cash_discount_term_id":null,"active":false}])
+    );
+    ar.update_customer(
+        db,
+        &scope,
+        1,
+        consumer.id,
+        &json!({"active":true,"payment_terms_days":30}),
+    )
+    .await?;
     // A search finds email and phone across companies and people.
     let shop = ar
         .create_customer(

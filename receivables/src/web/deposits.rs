@@ -39,7 +39,7 @@ pub(super) struct DepositsTab {
     pub columns: ListColumns,
     pub summary_columns: ListColumns,
     /// The page of deposits the address asks for, and how many match.
-    rows: Vec<Prepayment>,
+    pub rows: Vec<Prepayment>,
     total: u64,
     pub summary: Option<OpenPrepaymentSummary>,
     pub draft: Option<DepositDraft>,

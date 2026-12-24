@@ -237,11 +237,11 @@ impl Documents {
     }
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.load_choices(db, scope).await?;
         self.load_page(db, scope).await?;
         self.load_deliveries(db, scope).await?;
         self.load_returns(db, scope).await?;
-        self.readiness.load(db, &self.pages, scope).await?;
-        self.load_choices(db, scope).await
+        self.readiness.load(db, &self.pages, scope).await
     }
 
     async fn load_page(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
@@ -279,7 +279,8 @@ impl Documents {
         self.total = page["total"].as_u64().ok_or(Error::Internal)?;
         self.fiscal = page["fiscal_documents"] == json!(true);
         self.list.page = page["page"].as_u64().ok_or(Error::Internal)?;
-        Ok(())
+        let ids: Vec<i64> = self.documents.iter().map(|d| d.customer_id).collect();
+        self.customers.cover(&self.pages, db, scope, &ids).await
     }
 
     async fn load_choices(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {

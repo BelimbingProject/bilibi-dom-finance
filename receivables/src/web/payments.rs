@@ -377,37 +377,39 @@ impl Payments {
 
     /// The open tab's page of records, searched and sorted in the database.
     async fn read_rows(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
-        if self.deposits_tab() {
-            return self
-                .deposits
+        let ids: Vec<i64> = if self.deposits_tab() {
+            self.deposits
                 .load(db, &self.pages, scope, &mut self.list)
-                .await;
-        }
-        let mut input = super::list_input(&self.list);
-        input["names"] = json!(false);
-        if let Some(status) = self.list.filters.get("status") {
-            if matches!(status.as_str(), "posted" | "reversed") {
-                input["status"] = json!(status);
+                .await?;
+            self.deposits.rows.iter().map(|p| p.customer_id).collect()
+        } else {
+            let mut input = super::list_input(&self.list);
+            input["names"] = json!(false);
+            if let Some(status) = self.list.filters.get("status") {
+                if matches!(status.as_str(), "posted" | "reversed") {
+                    input["status"] = json!(status);
+                }
             }
-        }
-        if let Some(customer) =
-            params::positive_id(self.list.filters.get("customer").map(String::as_str))
-        {
-            input["customer_id"] = json!(customer);
-        }
-        let found = self
-            .pages
-            .page(db, scope, "finance.receivables.payment.list", input)
-            .await?;
-        self.rows = found.records;
-        self.total = found.total.max(0) as u64;
-        self.list.page = found.page.max(1) as u64;
-        Ok(())
+            if let Some(customer) =
+                params::positive_id(self.list.filters.get("customer").map(String::as_str))
+            {
+                input["customer_id"] = json!(customer);
+            }
+            let found = self
+                .pages
+                .page(db, scope, "finance.receivables.payment.list", input)
+                .await?;
+            self.rows = found.records;
+            self.total = found.total.max(0) as u64;
+            self.list.page = found.page.max(1) as u64;
+            self.rows.iter().map(|p| p.customer_id).collect()
+        };
+        self.customers.cover(&self.pages, db, scope, &ids).await
     }
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.read_rows(db, scope).await?;
         self.customers.update(&self.pages, db, scope).await?;
+        self.read_rows(db, scope).await?;
         self.series = self
             .pages
             .read_all(
