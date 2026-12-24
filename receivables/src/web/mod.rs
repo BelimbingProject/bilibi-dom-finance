@@ -32,6 +32,7 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Db, Error, Result};
 use bilibi_datetime::{DisplayContext, DisplayPolicy};
+use bilibi_finance_ledger::ListPage;
 use bilibi_locale::Locales;
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
@@ -40,7 +41,7 @@ use bilibi_module_registry::{
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{MountFuture, Page, PageBody, PageFuture, PageRequest},
-    Choice, FlashMap, Html, StatusKind, NO_FLASH,
+    Choice, FlashMap, Html, ListState, SortDir, StatusKind, NO_FLASH,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -93,11 +94,6 @@ pub(crate) const RECEIPTS: &str = "/finance/receivables/receipts";
 pub(crate) const DEPOSITS: &str = "/finance/receivables/deposits";
 const AGING: &str = "/finance/receivables/aging";
 pub(crate) const SETTINGS: &str = "/finance/receivables/settings";
-
-/// The most records one page reads before it says the list is cut short. Lists
-/// are read through the contracts' cursors and filtered, sorted and paged
-/// here, so a page never asks the database for more than this.
-pub(super) const READ_LIMIT: usize = 2000;
 
 #[derive(Clone)]
 pub(crate) struct Pages {
@@ -357,7 +353,8 @@ impl Pages {
         Ok(answer["result"].take())
     }
 
-    /// Every record of a cursor-paged list contract, up to `READ_LIMIT`.
+    /// Every record of a cursor-paged list contract, for a choice list or a
+    /// record's own history. A list a person pages through uses `page`.
     /// `cursor` names the input field and the answer field that carry it:
     /// `("after_code", "next_after_code")` or `("after", "next_after")`.
     pub(super) async fn read_all<T: DeserializeOwned>(
@@ -367,7 +364,7 @@ impl Pages {
         key: &str,
         input: Value,
         cursor: (&str, &str),
-    ) -> Result<(Vec<T>, bool)> {
+    ) -> Result<Vec<T>> {
         let mut records = Vec::new();
         let mut input = input;
         input["page_size"] = json!(100);
@@ -377,14 +374,41 @@ impl Pages {
                 records.push(serde_json::from_value(record.clone()).map_err(|_| Error::Internal)?);
             }
             match &page[cursor.1] {
-                Value::Null => return Ok((records, false)),
-                next if records.len() >= READ_LIMIT => {
-                    let _ = next;
-                    return Ok((records, true));
-                }
+                Value::Null => return Ok(records),
                 next => input[cursor.0] = next.clone(),
             }
         }
+    }
+
+    /// One page of a list searched and sorted in the database.
+    pub(super) async fn page<T: DeserializeOwned>(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        key: &str,
+        input: Value,
+    ) -> Result<ListPage<T>> {
+        serde_json::from_value(self.read(db, scope, key, input).await?).map_err(|_| Error::Internal)
+    }
+
+    /// Every record of a paged list contract, for a record's own history.
+    pub(super) async fn every_page<T: DeserializeOwned>(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        key: &str,
+        mut input: Value,
+    ) -> Result<Vec<T>> {
+        let mut records = Vec::new();
+        for page in 1.. {
+            input["page"] = json!(page);
+            let found = self.page(db, scope, key, input.clone()).await?;
+            records.extend(found.records);
+            if page * found.page_size >= found.total {
+                break;
+            }
+        }
+        Ok(records)
     }
 
     /// Today's date in the company's own zone, for a date field's starting value.
@@ -442,7 +466,6 @@ impl Pages {
         )
         .await
         .ok()
-        .map(|(accounts, _)| accounts)
     }
 
     pub(super) fn call<'a>(
@@ -782,7 +805,7 @@ impl State {
             State::Receipt(s) => s.mounted(db, scope).await,
             State::Deposit(s) => s.mounted(db, scope).await,
             State::Receipts(s) => s.mounted(db, scope).await,
-            State::Settings(s) => s.mounted(db, scope).await,
+            State::Settings(_) => Ok(()),
             _ => Ok(()),
         }
     }
@@ -810,4 +833,18 @@ impl State {
             State::Settings(s) => s,
         }
     }
+}
+
+/// A paged list contract's input, as the list's address asks for it.
+fn list_input(list: &ListState) -> Value {
+    let mut input = json!({
+        "search": list.search.trim(),
+        "page": list.page.max(1),
+        "page_size": list.page_size,
+        "direction": if list.sort_dir == Some(SortDir::Asc) { "asc" } else { "desc" },
+    });
+    if let Some(sort) = &list.sort_by {
+        input["sort"] = json!(sort);
+    }
+    input
 }

@@ -60,8 +60,7 @@ impl CashDiscounts {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.cols.load(&self.terms, |t| t.id.to_string());
         Ok(())
     }

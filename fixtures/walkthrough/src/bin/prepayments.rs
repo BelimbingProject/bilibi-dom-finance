@@ -1432,13 +1432,13 @@ async fn main() -> Outcome<()> {
         )
         .await?;
     let ap_list = payables
-        .list_prepayments(db, &manager, COMPANY, &ApPrepQuery::default())
+        .page_prepayments(db, &manager, COMPANY, &ApPrepQuery::default())
         .await?;
-    assert!(ap_list.len() >= 5);
+    assert!(ap_list.total >= 5);
     let ar_list = receivables
-        .list_prepayments(db, &manager, COMPANY, &ArPrepQuery::default())
+        .page_prepayments(db, &manager, COMPANY, &ArPrepQuery::default())
         .await?;
-    assert!(ar_list.len() >= 5);
+    assert!(ar_list.total >= 5);
 
     let ap_tie = payables
         .tie_out_control_accounts(db, &manager, COMPANY, date(2026, 3, 31), &ApPins::default())

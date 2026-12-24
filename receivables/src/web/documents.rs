@@ -291,8 +291,7 @@ impl Documents {
                 json!({}),
                 ("after", "next_after_id"),
             )
-            .await?
-            .0;
+            .await?;
         self.series = self
             .pages
             .read_all(
@@ -302,8 +301,7 @@ impl Documents {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.figures = self.pages.figures(db, scope).await;
         self.summary = self
             .pages

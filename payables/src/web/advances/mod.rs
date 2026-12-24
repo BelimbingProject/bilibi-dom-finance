@@ -7,17 +7,17 @@ use super::{company, format as f, fx, render, Pages, ADVANCES};
 use crate::{OpenPrepaymentSummary, Prepayment, Vendor};
 use askama::Template;
 use bilibi_database::{Error, Result};
-use bilibi_finance_ledger::{dates, Account, AccountName, MinorUnits, RecordAction, RecordActions};
+use bilibi_finance_ledger::{
+    dates, Account, AccountName, ListPage, MinorUnits, RecordAction, RecordActions,
+};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     params, BadgeKind, BuiltinColumn, Card, Cell, Choice, CreateButton, EmptyState, FilterToolbar,
-    FlexRow, FlexTable, Html, ListColumns, PageCounts, Pagination, RecordLink, SectionHeading,
-    TableEmpty, ToolbarControl,
+    FlexRow, FlexTable, Html, ListColumns, ListState, PageCounts, Pagination, RecordLink,
+    SectionHeading, TableEmpty, ToolbarControl,
 };
 use form::AdvanceDraft;
 use serde_json::{json, Value};
-
-const READ_LIMIT: usize = 2000;
 
 pub(super) enum AdvanceOutcome {
     Stay,
@@ -26,7 +26,9 @@ pub(super) enum AdvanceOutcome {
 
 pub(super) struct AdvancesTab {
     summary: Option<OpenPrepaymentSummary>,
+    /// The page of advances the address asks for, and how many match.
     prepayments: Vec<Prepayment>,
+    total: u64,
     vendors: Vec<Vendor>,
     accounts: Vec<Account>,
     bank_linked: Vec<i64>,
@@ -37,7 +39,6 @@ pub(super) struct AdvancesTab {
     default_advance_account_id: Option<i64>,
     summary_columns: ListColumns,
     columns: ListColumns,
-    cut: bool,
     draft: Option<AdvanceDraft>,
     unavailable: bool,
 }
@@ -63,6 +64,7 @@ impl AdvancesTab {
         Ok(Self {
             summary: None,
             prepayments: Vec::new(),
+            total: 0,
             vendors: Vec::new(),
             accounts: Vec::new(),
             bank_linked: Vec::new(),
@@ -95,7 +97,6 @@ impl AdvancesTab {
                 ],
                 &["amount", "remaining"],
             )?,
-            cut: false,
             draft: None,
             unavailable: false,
         })
@@ -134,7 +135,7 @@ impl AdvancesTab {
             let page: Vec<Vendor> =
                 serde_json::from_value(answer["result"]["records"].clone()).unwrap_or_default();
             self.vendors.extend(page);
-            if answer["result"]["next_after_id"].is_null() || self.vendors.len() >= READ_LIMIT {
+            if answer["result"]["next_after_id"].is_null() {
                 break;
             }
             vendor_input["after_id"] = answer["result"]["next_after_id"].clone();
@@ -149,12 +150,11 @@ impl AdvancesTab {
         pages: &Pages,
         db: &mut bilibi_database::Db,
         scope: &Scope,
-        search: &str,
-        status: Option<&str>,
+        list: &mut ListState,
     ) -> Result<()> {
         self.summary = None;
         self.prepayments.clear();
-        self.cut = false;
+        self.total = 0;
         self.unavailable = false;
         let Some(company) = company(scope) else {
             self.unavailable = true;
@@ -182,70 +182,30 @@ impl AdvancesTab {
             }
         }
 
-        let mut records: Vec<Prepayment> = Vec::new();
-        let mut after_id: Option<i64> = None;
-        loop {
-            let mut list_input = json!({
-                "company_id": company,
-                "page_size": 100,
-            });
-            if let Some(st) = status {
-                list_input["status"] = json!(st);
-            }
-            if let Some(after) = after_id {
-                list_input["after_id"] = json!(after);
-            }
-            let Ok(answer) = pages
-                .contracts
-                .read(db, scope, "finance.payables.prepayment.list", &list_input)
-                .await
-            else {
-                self.unavailable = true;
-                return Ok(());
-            };
-            let page: Vec<Prepayment> =
-                serde_json::from_value(answer["result"]["records"].clone()).unwrap_or_default();
-            records.extend(page);
-            match answer["result"]["next_after_id"].as_i64() {
-                None => break,
-                Some(_) if records.len() >= READ_LIMIT => {
-                    self.cut = true;
-                    break;
-                }
-                Some(next) => after_id = Some(next),
-            }
+        let mut input = json!({
+            "company_id": company,
+            "search": list.search.trim(),
+            "page": list.page.max(1),
+            "page_size": list.page_size,
+        });
+        if let Some(status) = list.filters.get("status").filter(|s| !s.is_empty()) {
+            input["status"] = json!(status);
         }
-        let needle = search.trim().to_ascii_lowercase();
-        if !needle.is_empty() {
-            records.retain(|p| {
-                p.party_name.to_ascii_lowercase().contains(&needle)
-                    || p.currency_code.to_ascii_lowercase().contains(&needle)
-                    || format!("#{}", p.prepayment_number).contains(&needle)
-                    || p.reference
-                        .as_deref()
-                        .is_some_and(|r| r.to_ascii_lowercase().contains(&needle))
-                    || p.description
-                        .as_deref()
-                        .is_some_and(|d| d.to_ascii_lowercase().contains(&needle))
-            });
-        }
-        self.columns.load(&records, |p| p.id.to_string());
-        self.prepayments = records;
+        let Ok(answer) = pages
+            .contracts
+            .read(db, scope, "finance.payables.prepayment.list", &input)
+            .await
+        else {
+            self.unavailable = true;
+            return Ok(());
+        };
+        let found: ListPage<Prepayment> =
+            serde_json::from_value(answer["result"].clone()).map_err(|_| Error::Internal)?;
+        self.total = found.total.max(0) as u64;
+        list.page = found.page.max(1) as u64;
+        self.prepayments = found.records;
+        self.columns.load(&self.prepayments, |p| p.id.to_string());
         Ok(())
-    }
-
-    pub(super) fn total(&self) -> u64 {
-        self.prepayments.len() as u64
-    }
-
-    pub(super) fn load_page_columns(&mut self, page: u64, page_size: u64) {
-        let total = self.total();
-        let size = page_size.max(1);
-        let page = page.clamp(1, total.div_ceil(size).max(1));
-        let offset = ((page - 1) * size) as usize;
-        let end = (offset + size as usize).min(self.prepayments.len());
-        self.columns
-            .load(&self.prepayments[offset..end], |p| p.id.to_string());
     }
 
     fn book_units(&self) -> Option<MinorUnits> {
@@ -287,7 +247,7 @@ impl AdvancesTab {
                     "search",
                     "Search supplier advances",
                     search,
-                    "Search by supplier, currency, reference or number…",
+                    "Search by number, supplier or reference…",
                 ),
                 ToolbarControl::select(
                     "payables-advances-status",
@@ -320,18 +280,8 @@ impl AdvancesTab {
             return Ok(());
         }
 
-        let total = self.total();
-        let size = page_size.max(1);
-        let page = page.clamp(1, total.div_ceil(size).max(1));
-        let offset = ((page - 1) * size) as usize;
-        let page_rows: Vec<&Prepayment> = self
-            .prepayments
-            .iter()
-            .skip(offset)
-            .take(size as usize)
-            .collect();
-        let mut rows = Vec::with_capacity(page_rows.len());
-        for p in page_rows {
+        let mut rows = Vec::with_capacity(self.prepayments.len());
+        for p in &self.prepayments {
             let txn_units =
                 fx::minor_units_for(&self.units_map, self.book_units(), &p.currency_code);
             let amount = fx::format_amount_pair(
@@ -435,16 +385,11 @@ impl AdvancesTab {
         table.empty = Some(TableEmpty::Content(render(empty)?));
         let mut pager = Pagination::new(
             "payables-advances-pagination",
-            PageCounts::new(page, size, total),
+            PageCounts::new(page, page_size, self.total),
             &super::payments::SIZES,
         );
         pager.filters_event = "filter";
         content.push(&render(table.pagination(pager))?);
-        if self.cut {
-            content.push(&Html::text(
-                "Only the first supplier advances are listed. Search or filter to narrow them.",
-            ));
-        }
         Ok(())
     }
 

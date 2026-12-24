@@ -8,19 +8,19 @@ use crate::{
     posting::{input_money, owner, required_date},
     records::{money, optional_money},
     store::{self, Table, CUSTOMERS, SETUPS},
-    validation as v, Page, ReceivableError as R, Receivables, Result, MODULE, POST_PAYMENTS, VIEW,
+    validation as v, ReceivableError as R, Receivables, Result, MODULE, POST_PAYMENTS, VIEW,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_finance_ledger::{
-    AccountType, EntryOwner, MinorUnits, Money, NewEntry, NewLine, PostOptions, Reversal,
+    AccountType, EntryOwner, ListPage, ListRequest, MinorUnits, Money, NewEntry, NewLine,
+    PostOptions, Reversal,
 };
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 pub(crate) const PREPAYMENT_SOURCE: &str = "finance/receivables/prepayment";
 
@@ -170,7 +170,7 @@ pub struct Prepayment {
 
 #[derive(Clone, Debug, Default)]
 pub struct PrepaymentQuery {
-    pub page: Page,
+    pub list: ListRequest,
     pub customer_id: Option<i64>,
     pub currency_code: Option<String>,
     /// `open`, `partially_allocated`, `allocated`, `reversed`, or `unallocated`
@@ -754,27 +754,39 @@ impl Receivables {
         read_prepayment(&**client, scope.tenant(), company, id).await
     }
 
-    pub async fn list_prepayments(
+    /// One page of customer deposits, searched by number, reference,
+    /// currency or customer, newest first unless asked otherwise.
+    pub async fn page_prepayments(
         &self,
         db: &Db,
         scope: &Scope,
         company: i64,
         query: &PrepaymentQuery,
-    ) -> Result<Vec<Prepayment>> {
+    ) -> Result<ListPage<Prepayment>> {
         let client = db.get().await.map_err(Error::from)?;
-        self.list_prepayments_on(&**client, scope, company, query)
+        self.page_prepayments_on(&**client, scope, company, query)
             .await
     }
 
-    pub(crate) async fn list_prepayments_on(
+    pub(crate) async fn page_prepayments_on(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
         company: i64,
         query: &PrepaymentQuery,
-    ) -> Result<Vec<Prepayment>> {
+    ) -> Result<ListPage<Prepayment>> {
         self.authorize_on(client, scope, company, VIEW).await?;
-        let (limit, after) = query.page.bounds()?;
+        let order = query.list.order_by(
+            &[
+                ("number", "p.prepayment_number"),
+                ("payment_date", "p.deposit_date"),
+                ("amount", "p.functional_amount"),
+            ],
+            "p.id",
+        );
+        let (true, Some(order)) = (query.list.valid(), order) else {
+            return Err(R::InvalidOption);
+        };
         if query.customer_id.is_some_and(|id| id <= 0) {
             return Err(R::InvalidOption);
         }
@@ -799,24 +811,72 @@ impl Receivables {
             Some("reversed") => " AND EXISTS(SELECT 1 FROM finance_receivables_prepayment_reversals r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.prepayment_id=p.id)",
             _ => "",
         };
-        client
-            .query(
-                &format!(
-                    "{PREPAYMENT_READ} AND p.id>$3 AND ($4::bigint IS NULL OR p.customer_id=$4) AND ($5::text IS NULL OR p.currency_code=$5){status_filter} ORDER BY p.id LIMIT $6"
-                ),
+        let tenant = scope.tenant();
+        let search = query.list.search.as_str();
+        let named = self
+            .customers_named(
+                client,
+                scope,
+                company,
+                "finance_receivables_prepayments",
+                search,
+            )
+            .await?;
+        let filter = format!(
+            " FROM finance_receivables_prepayments p WHERE p.tenant_id=$1 AND p.company_id=$2 \
+             AND ($3::bigint IS NULL OR p.customer_id=$3) AND ($4::text IS NULL OR p.currency_code=$4) \
+             AND ($5='' OR strpos(lower(p.prepayment_reference),lower($5))>0 OR strpos(lower(COALESCE(p.reference,'')),lower($5))>0 OR strpos(lower(p.currency_code),lower($5))>0 OR p.customer_id=ANY($6::bigint[])){status_filter}"
+        );
+        let total: i64 = client
+            .query_opt(
+                &format!("SELECT count(*){filter}"),
                 &[
-                    &scope.tenant(),
+                    &tenant,
                     &company,
-                    &after,
                     &query.customer_id,
                     &currency,
-                    &limit,
+                    &search,
+                    &named,
                 ],
+            )
+            .await?
+            .ok_or(Error::Internal)?
+            .get(0);
+        let (page, offset) = query.list.window(total);
+        // Pick the page's keys first, then read only those deposits in full.
+        let ids: Vec<i64> = client
+            .query(
+                &format!("SELECT p.id{filter} ORDER BY {order} LIMIT $7 OFFSET $8"),
+                &[
+                    &tenant,
+                    &company,
+                    &query.customer_id,
+                    &currency,
+                    &search,
+                    &named,
+                    &query.list.page_size,
+                    &offset,
+                ],
+            )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        let records = client
+            .query(
+                &format!("{PREPAYMENT_READ} AND p.id=ANY($3) ORDER BY {order}"),
+                &[&tenant, &company, &ids],
             )
             .await?
             .into_iter()
             .map(|r| store::decode(r.get(0)).map_err(R::from))
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok(ListPage {
+            records,
+            total,
+            page,
+            page_size: query.list.page_size,
+        })
     }
 
     /// Open (unallocated) customer deposits grouped by customer and currency.
@@ -883,11 +943,10 @@ impl Receivables {
             )
             .await?;
 
-        let mut labels: BTreeMap<i64, (String, String)> = BTreeMap::new();
-        for row in store::list(client, CUSTOMERS, scope.tenant(), company).await? {
-            let c = self.customer(client, scope, row).await?;
-            labels.insert(c.id, (c.code, c.name));
-        }
+        // Name only the customers with an open deposit: reading every
+        // customer's full record made this take seconds per thousand.
+        let ids: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
+        let labels = self.customer_names(client, scope, company, &ids).await?;
 
         let mut parties = Vec::with_capacity(rows.len());
         let mut total_func = Decimal::ZERO;

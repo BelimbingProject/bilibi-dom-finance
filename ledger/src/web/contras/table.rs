@@ -81,10 +81,19 @@ impl Contras {
         table.framed = false;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.empty = Some(TableEmpty::Content(render(EmptyState::missing(
-            "No contra settlements yet",
-            "Offset an open customer invoice against an open supplier bill for a party traded on both sides.",
-        ))?));
+        let filtered = !self.list.search.is_empty()
+            || self.list.filters.get("status").is_some_and(|s| s != "all");
+        table.empty = Some(TableEmpty::Content(render(if filtered {
+            EmptyState::missing(
+                "No contra settlements match",
+                "Change the filters to see more contra settlements.",
+            )
+        } else {
+            EmptyState::missing(
+                "No contra settlements yet",
+                "Offset an open customer invoice against an open supplier bill for a party traded on both sides.",
+            )
+        })?));
 
         render(Card {
             id: "ledger-contras-card",

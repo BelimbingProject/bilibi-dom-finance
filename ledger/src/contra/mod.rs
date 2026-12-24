@@ -8,8 +8,8 @@ pub mod operations;
 mod posting;
 
 use crate::{
-    agent_operations::authorize_on, invalid, EntryOwner, Ledger, LedgerError, Money,
-    MutationTransaction, Result, MODULE, POST_ENTRIES, VIEW,
+    agent_operations::authorize_on, invalid, EntryOwner, Ledger, LedgerError, ListPage,
+    ListRequest, Money, MutationTransaction, Result, MODULE, POST_ENTRIES, VIEW,
 };
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error};
@@ -354,11 +354,10 @@ pub struct ContraContext {
 
 #[derive(Clone, Debug, Default)]
 pub struct ContraQuery {
+    pub list: ListRequest,
     pub party_kind: Option<String>,
     pub party_id: Option<i64>,
     pub status: Option<String>,
-    pub after: Option<i64>,
-    pub limit: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -583,60 +582,95 @@ impl Ledger {
         decode_contra(&row)
     }
 
-    pub async fn list_contras(
+    /// One page of the company's contra settlements, searched by reference,
+    /// party, invoice or bill, newest first unless asked otherwise.
+    pub async fn page_contras(
         &self,
         db: &Db,
         scope: &Scope,
         company_id: i64,
         query: &ContraQuery,
-    ) -> Result<Vec<Contra>> {
+    ) -> Result<ListPage<Contra>> {
         let client = db.get().await.map_err(Error::from)?;
-        self.list_contras_on(&**client, scope, company_id, query)
+        self.page_contras_on(&**client, scope, company_id, query)
             .await
     }
 
-    pub async fn list_contras_on(
+    pub async fn page_contras_on(
         &self,
         client: &dyn OperationClient,
         scope: &Scope,
         company_id: i64,
         query: &ContraQuery,
-    ) -> Result<Vec<Contra>> {
+    ) -> Result<ListPage<Contra>> {
         authorize_on(client, scope, company_id, VIEW).await?;
-        let limit = query.limit.unwrap_or(100);
-        if !(1..=500).contains(&limit) {
+        let order = query.list.order_by(
+            &[
+                ("number", "c.id"),
+                ("contra_date", "c.contra_date"),
+                ("amount", "c.amount"),
+            ],
+            "c.id",
+        );
+        let (true, Some(order)) = (query.list.valid(), order) else {
             return Err(LedgerError::InvalidOption);
-        }
+        };
         let status = match query.status.as_deref() {
             None | Some("all") => None,
             Some("posted") => Some("posted"),
             Some("reversed") => Some("reversed"),
             Some(_) => return Err(LedgerError::InvalidOption),
         };
-        let rows = client
-            .query(
-                &format!(
-                    "{CONTRA_SELECT} WHERE c.tenant_id=$1 AND c.company_id=$2 \
-                     AND ($3::text IS NULL OR c.party_kind=$3) \
-                     AND ($4::bigint IS NULL OR c.party_id=$4) \
-                     AND ($5::text IS NULL \
-                          OR ($5='posted' AND NOT EXISTS(SELECT 1 FROM finance_ledger_contra_reversals r WHERE r.tenant_id=c.tenant_id AND r.company_id=c.company_id AND r.contra_id=c.id)) \
-                          OR ($5='reversed' AND EXISTS(SELECT 1 FROM finance_ledger_contra_reversals r WHERE r.tenant_id=c.tenant_id AND r.company_id=c.company_id AND r.contra_id=c.id))) \
-                     AND ($6::bigint IS NULL OR c.id>$6) \
-                     ORDER BY c.id LIMIT $7"
-                ),
+        let tenant = scope.tenant();
+        const FILTER: &str = " WHERE c.tenant_id=$1 AND c.company_id=$2 \
+             AND ($3::text IS NULL OR c.party_kind=$3) \
+             AND ($4::bigint IS NULL OR c.party_id=$4) \
+             AND ($5::text IS NULL \
+                  OR ($5='reversed')=EXISTS(SELECT 1 FROM finance_ledger_contra_reversals r WHERE r.tenant_id=c.tenant_id AND r.company_id=c.company_id AND r.contra_id=c.id)) \
+             AND ($6='' \
+                  OR strpos(lower(c.contra_reference),lower($6))>0 \
+                  OR strpos(lower(c.party_name),lower($6))>0 \
+                  OR strpos(lower(c.party_code),lower($6))>0 \
+                  OR strpos(lower(c.receivable_document_reference),lower($6))>0 \
+                  OR strpos(lower(c.payable_document_reference),lower($6))>0 \
+                  OR strpos(lower(COALESCE(c.reference,'')),lower($6))>0)";
+        let total: i64 = client
+            .query_opt(
+                &format!("SELECT count(*) FROM finance_ledger_contras c{FILTER}"),
                 &[
-                    &scope.tenant(),
+                    &tenant,
                     &company_id,
                     &query.party_kind,
                     &query.party_id,
                     &status,
-                    &query.after,
-                    &limit,
+                    &query.list.search,
+                ],
+            )
+            .await?
+            .ok_or(Error::Internal)?
+            .get(0);
+        let (page, offset) = query.list.window(total);
+        let rows = client
+            .query(
+                &format!("{CONTRA_SELECT}{FILTER} ORDER BY {order} LIMIT $7 OFFSET $8"),
+                &[
+                    &tenant,
+                    &company_id,
+                    &query.party_kind,
+                    &query.party_id,
+                    &status,
+                    &query.list.search,
+                    &query.list.page_size,
+                    &offset,
                 ],
             )
             .await?;
-        rows.iter().map(decode_contra).collect()
+        Ok(ListPage {
+            records: rows.iter().map(decode_contra).collect::<Result<_>>()?,
+            total,
+            page,
+            page_size: query.list.page_size,
+        })
     }
 
     pub async fn post_contra(

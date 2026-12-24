@@ -142,8 +142,7 @@ impl Payment {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.customer = self
             .pages
             .read(
@@ -164,8 +163,7 @@ impl Payment {
                 json!({"customer_id": customer_id, "kind": "invoice", "status": "issued"}),
                 ("after", "next_after"),
             )
-            .await?
-            .0;
+            .await?;
         Ok(())
     }
 

@@ -35,8 +35,7 @@ impl Documents {
                     json!({"kind":"invoice","status":"issued"}),
                     ("after", "next_after"),
                 )
-                .await?
-                .0;
+                .await?;
         }
         self.accounts = self.pages.accounts(db, scope).await;
         self.tax_codes = self
@@ -48,8 +47,7 @@ impl Documents {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.cash_discount_terms = self
             .pages
             .read_all(
@@ -59,8 +57,7 @@ impl Documents {
                 json!({}),
                 ("after_code", "next_after_code"),
             )
-            .await?
-            .0;
+            .await?;
         self.can_issue = self.pages.allowed(db, scope, ISSUE).await?;
         if self.figures.currency.is_empty() {
             self.figures = self.pages.figures(db, scope).await;

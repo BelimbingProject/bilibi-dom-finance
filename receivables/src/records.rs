@@ -1,6 +1,6 @@
 //! Plain facade answers, mirroring Bilimbi Receivables record views.
 use crate::{ReceivableError, Result};
-use bilibi_finance_ledger::{LineDimensionTag, MinorUnits, Money};
+use bilibi_finance_ledger::{LineDimensionTag, ListRequest, MinorUnits, Money};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -425,8 +425,12 @@ pub struct DocumentQuery {
 
 #[derive(Clone, Debug, Default)]
 pub struct PaymentQuery {
-    pub page: Page,
+    pub list: ListRequest,
     pub customer_id: Option<i64>,
+    /// `posted` or `reversed`.
+    pub status: Option<String>,
+    /// Only receipts applied to this invoice.
+    pub document_id: Option<i64>,
 }
 
 /// Company letterhead and footer used when regenerating issued documents.

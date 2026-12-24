@@ -159,8 +159,7 @@ impl Deposit {
                 json!({"customer_id": customer_id, "kind": "invoice", "status": "issued"}),
                 ("after", "next_after"),
             )
-            .await?
-            .0;
+            .await?;
         Ok(())
     }
 

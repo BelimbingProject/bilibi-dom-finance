@@ -124,6 +124,27 @@ impl<'a> PartyLinks<'a> {
         Ok(self.read(client, scope, kind, id).await?.0)
     }
 
+    /// Only the party's saved code and name, in one read: enough to name or
+    /// search records the reader may already see. `None` when Core no longer
+    /// has the record.
+    pub async fn identity(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        kind: &str,
+        id: i64,
+    ) -> Result<Option<PartyIdentity>> {
+        match self
+            .parties
+            .party_identity(client, scope, party_id(kind, id)?)
+            .await
+        {
+            Ok(identity) => Ok(Some(identity)),
+            Err(Error::NotFound) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// The summary, and whether the reader may see the party's record at all:
     /// without that view every fact is withheld, which a freeze names as the
     /// missing permission rather than as a restricted fact.

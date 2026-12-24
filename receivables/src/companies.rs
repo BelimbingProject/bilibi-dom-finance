@@ -10,6 +10,7 @@ use bilibi_party::{
 };
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 pub(super) fn reference(row: &Value) -> Result<(&str, i64)> {
     Ok((
@@ -57,6 +58,67 @@ impl Receivables {
         row["name"] = json!(party.name);
         row["party"] = json!(party);
         Ok(store::decode(row)?)
+    }
+    /// The saved Core code and name of each of these customers, by customer
+    /// ID. A customer whose Core record is gone is left out.
+    pub(crate) async fn customer_names(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company: i64,
+        ids: &[i64],
+    ) -> Result<HashMap<i64, (String, String)>> {
+        let rows = client
+            .query(
+                "SELECT id,record_kind,record_id FROM finance_receivables_customers WHERE tenant_id=$1 AND company_id=$2 AND id=ANY($3)",
+                &[&scope.tenant(), &company, &ids],
+            )
+            .await?;
+        let parties = PartyLinks::new(&self.parties);
+        let mut names = HashMap::new();
+        for row in rows {
+            let kind: String = row.get(1);
+            let record: String = row.get(2);
+            let record = record.parse().map_err(|_| Error::Invalid)?;
+            if let Some(party) = parties.identity(client, scope, &kind, record).await? {
+                names.insert(row.get(0), (party.code, party.name));
+            }
+        }
+        Ok(names)
+    }
+    /// The customers with a record in `table` whose code or name contains
+    /// `search`, for a list searched in the database: code and name are
+    /// Core's, so SQL cannot match them itself.
+    pub(crate) async fn customers_named(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company: i64,
+        table: &'static str,
+        search: &str,
+    ) -> Result<Vec<i64>> {
+        let needle = search.to_lowercase();
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<i64> = client
+            .query(
+                &format!("SELECT c.id FROM finance_receivables_customers c WHERE c.tenant_id=$1 AND c.company_id=$2 AND EXISTS(SELECT 1 FROM {table} r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.customer_id=c.id)"),
+                &[&scope.tenant(), &company],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        Ok(self
+            .customer_names(client, scope, company, &ids)
+            .await?
+            .into_iter()
+            .filter(|(_, (code, name))| {
+                code.to_lowercase().contains(&needle) || name.to_lowercase().contains(&needle)
+            })
+            .map(|(id, _)| id)
+            .collect())
     }
     pub(crate) async fn frozen_party(
         &self,

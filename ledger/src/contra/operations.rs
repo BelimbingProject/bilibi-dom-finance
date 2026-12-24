@@ -1,6 +1,7 @@
 //! Reviewed agent and HTTP operations for contra settlements
 //! (`finance.ledger.contra.*`).
 use super::{ContraQuery, NewContra, ReverseContra};
+use crate::ListRequest;
 use crate::{
     agent_operations::{fence, invalid as map_error},
     invalid, join, Ledger, LedgerError, Result, MODULE, POST_ENTRIES, VIEW,
@@ -120,22 +121,16 @@ impl ReadHandler for Read {
                     json!(ctx)
                 }
                 Self::List => {
-                    let limit = input["page_size"].as_i64().unwrap_or(100).clamp(1, 100);
                     let query = ContraQuery {
+                        list: ListRequest::read(input),
                         party_kind: opt_text(input, "party_kind"),
                         party_id: input["party_id"].as_i64().filter(|id| *id > 0),
                         status: opt_text(input, "status"),
-                        after: input["after"].as_i64().filter(|id| *id > 0),
-                        limit: Some(limit + 1),
                     };
-                    let mut rows = ledger
-                        .list_contras_on(client, scope, company, &query)
+                    json!(ledger
+                        .page_contras_on(client, scope, company, &query)
                         .await
-                        .map_err(map_error)?;
-                    let more = rows.len() > limit as usize;
-                    rows.truncate(limit as usize);
-                    let next = more.then(|| rows.last().map(|r| r.id)).flatten();
-                    json!({"records": rows, "next_after": next})
+                        .map_err(map_error)?)
                 }
                 Self::Get => {
                     let contra_id = req_id(input, "contra_id").map_err(map_error)?;
@@ -357,19 +352,18 @@ fn context_schema() -> Value {
 }
 
 fn list_schema() -> Value {
-    json!({
+    let mut schema = json!({
         "type": "object",
         "additionalProperties": false,
         "required": [],
-        "properties": {
-            "company_id": id_prop(),
-            "party_kind": {"type": "string", "enum": ["company", "person"]},
-            "party_id": id_prop(),
-            "status": {"type": "string", "enum": ["all", "posted", "reversed"]},
-            "after": id_prop(),
-            "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
-        }
-    })
+        "properties": ListRequest::schema(&["number", "contra_date", "amount"])
+    });
+    schema["properties"]["company_id"] = id_prop();
+    schema["properties"]["party_kind"] = json!({"type": "string", "enum": ["company", "person"]});
+    schema["properties"]["party_id"] = id_prop();
+    schema["properties"]["status"] =
+        json!({"type": "string", "enum": ["all", "posted", "reversed"]});
+    schema
 }
 
 fn get_schema() -> Value {
@@ -443,7 +437,7 @@ inventory::submit! {
                 Operation {
                     key: "finance.ledger.contra.list",
                     title: "List contra settlements",
-                    summary: "List contra settlements for the current company by ID, optionally filtered by party or status.",
+                    summary: "Find contra settlements by reference, party, invoice or bill, newest first, one page at a time.",
                     keywords: &["contra", "offset", "netting"],
                     capability: VIEW,
                     input: list_schema,

@@ -5,7 +5,7 @@ use super::{
     event_type, no_company, render, shell, unavailable, view, Failure, Flash, Pages, Read, Refusal,
     Review, CONTRA_TARGET,
 };
-use crate::{Contra, ContraContext, ContraOpenItem, MinorUnits, Money, POST_ENTRIES};
+use crate::{Contra, ContraContext, ContraOpenItem, ListPage, MinorUnits, Money, POST_ENTRIES};
 use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -315,40 +315,33 @@ impl Contras {
         input
     }
 
-    async fn list_all(
+    /// The page of contra settlements the address asks for, searched and
+    /// counted in the database.
+    async fn read_page(
         &self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
-    ) -> Result<std::result::Result<Vec<Contra>, Read>> {
-        let mut items = Vec::new();
-        let mut after: Option<i64> = None;
-        for _ in 0..20 {
-            let mut input = json!({"page_size": 100});
-            if let Some(status) = self.list.filters.get("status").map(String::as_str) {
-                if matches!(status, "posted" | "reversed") {
-                    input["status"] = json!(status);
-                }
+    ) -> Result<std::result::Result<ListPage<Contra>, Read>> {
+        let mut input = json!({
+            "search": self.list.search.trim(),
+            "page": self.list.page.max(1),
+            "page_size": self.list.page_size,
+        });
+        if let Some(status) = self.list.filters.get("status") {
+            if matches!(status.as_str(), "posted" | "reversed") {
+                input["status"] = json!(status);
             }
-            if let Some(id) = after {
-                input["after"] = json!(id);
-            }
+        }
+        Ok(
             match self
                 .pages
                 .read(db, scope, "finance.ledger.contra.list", input)
                 .await?
             {
-                Read::Found(v) => {
-                    let page: Vec<Contra> = view::parse(v["records"].clone()).unwrap_or_default();
-                    items.extend(page);
-                    after = v["next_after"].as_i64();
-                    if after.is_none() {
-                        break;
-                    }
-                }
-                other => return Ok(Err(other)),
-            }
-        }
-        Ok(Ok(items))
+                Read::Found(v) => Ok(serde_json::from_value(v).map_err(|_| Error::Internal)?),
+                other => Err(other),
+            },
+        )
     }
 
     fn apply_form(ctx_party_changed: bool, draft: &mut Draft, values: &HashMap<String, String>) {
@@ -416,7 +409,7 @@ impl Contras {
         self.company_name = self.pages.company_name(db, scope).await?;
         self.handle_initial_drop(db, scope).await?;
 
-        let items = match self.list_all(db, scope).await? {
+        let found = match self.read_page(db, scope).await? {
             Ok(v) => v,
             Err(refused) => {
                 let mut page = render(Header {
@@ -436,35 +429,9 @@ impl Contras {
             }
         };
 
-        let search = self.list.search.trim().to_lowercase();
-        let filtered: Vec<&Contra> = items
-            .iter()
-            .filter(|c| {
-                if search.is_empty() {
-                    return true;
-                }
-                c.contra_reference.to_lowercase().contains(&search)
-                    || c.party_name.to_lowercase().contains(&search)
-                    || c.party_code.to_lowercase().contains(&search)
-                    || c.receivable_document_reference
-                        .to_lowercase()
-                        .contains(&search)
-                    || c.payable_document_reference
-                        .to_lowercase()
-                        .contains(&search)
-                    || c.reference
-                        .as_deref()
-                        .is_some_and(|r| r.to_lowercase().contains(&search))
-            })
-            .collect();
-
-        let total = filtered.len() as u64;
-        let start = ((self.list.page.saturating_sub(1)) * self.list.page_size) as usize;
-        let page_items: Vec<&Contra> = filtered
-            .into_iter()
-            .skip(start)
-            .take(self.list.page_size as usize)
-            .collect();
+        self.list.page = found.page.max(1) as u64;
+        let total = found.total.max(0) as u64;
+        let page_items: Vec<&Contra> = found.records.iter().collect();
 
         let actions = if self.can_post {
             render(CreateButton {

@@ -24,7 +24,7 @@ impl Payments {
         if self.draft.is_none() {
             return Ok(());
         }
-        let (unpaid, _) = self
+        let unpaid = self
             .pages
             .read_all::<Document>(
                 db,

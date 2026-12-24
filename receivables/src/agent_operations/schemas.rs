@@ -1,5 +1,6 @@
 //! Input and output JSON schemas for Receivables agent operations.
 use crate::Receivables;
+use bilibi_finance_ledger::ListRequest;
 use serde_json::{json, Value};
 
 fn identifier() -> Value {
@@ -352,7 +353,10 @@ pub(super) fn aging() -> Value {
     ))
 }
 pub(super) fn payments() -> Value {
-    let mut p = page_fields();
+    let mut p = ListRequest::schema(&["number", "payment_date", "amount"]);
     p["customer_id"] = identifier();
+    p["status"] = choice(&["posted", "reversed"]);
+    p["document_id"] = identifier();
+    p["document_id"]["description"] = json!("Only receipts applied to this invoice.");
     schema(&[], p)
 }

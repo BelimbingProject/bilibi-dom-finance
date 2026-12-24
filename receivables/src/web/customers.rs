@@ -70,7 +70,6 @@ pub(super) struct Customers {
     list: ListState,
     columns: ListColumns,
     all: Vec<Customer>,
-    cut: bool,
     owing: super::owing::Owing,
     can_add: bool,
     /// Each row's actions menu: what other pages offer for its party.
@@ -100,7 +99,6 @@ impl Customers {
             columns: ListColumns::mount("receivables-customers-table", columns)
                 .map_err(|_| Error::Internal)?,
             all: vec![],
-            cut: false,
             owing: Default::default(),
             can_add: false,
             actions: Actions::default(),
@@ -147,7 +145,7 @@ impl Customers {
             self.flash.set(StatusKind::Error, super::denied());
             return Ok(false);
         }
-        let (customers, _) = self
+        let customers = self
             .pages
             .read_all::<Customer>(
                 db,
@@ -240,7 +238,7 @@ impl Customers {
     }
 
     async fn load(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
-        (self.all, self.cut) = self
+        self.all = self
             .pages
             .read_all(
                 db,
@@ -403,11 +401,6 @@ impl Customers {
             },
         ))?));
         content.push(&render(table)?);
-        if self.cut {
-            content.push(&Html::text(
-                "Only the first customers are listed. Search to narrow them.",
-            ));
-        }
         let header = render(Header {
             title: Html::text("Customers"),
             title_actions: bilibi_ui::Html::EMPTY,
