@@ -42,7 +42,7 @@ pub const MODULE: &str = "finance/fixed_assets";
 pub const SERVICE: &str = "finance/fixed_assets.fixed_assets";
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/authz", "base/database", "base/tenancy", "base/datetime", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/ui", "core/company", "finance/ledger", "finance/payables"],
+    dependencies: &["base/agent_api", "base/authz", "base/database", "base/tenancy", "base/datetime", "base/locale", "base/menu", "base/principal_directory", "base/ui", "core/company", "finance/ledger", "finance/payables"],
     migrations: &[
         ("finance-fixed-assets-001-acquisitions", include_str!("../migrations/001-acquisitions.sql")),
         ("finance-fixed-assets-002-runs-corrections", include_str!("../migrations/002-runs-corrections.sql")),

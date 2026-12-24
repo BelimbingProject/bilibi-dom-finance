@@ -106,7 +106,7 @@ inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
         dependencies: &[
-            "base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "core/currency", "finance/attachments", "finance/ledger",
+            "base/agent_api", "base/authz", "base/database", "base/datetime", "base/locale", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "core/currency", "finance/attachments", "finance/ledger",
         ],
         migrations: &[
             ("finance-reconciliation-001-reconciliation", include_str!("../migrations/001-reconciliation.sql")),

@@ -580,6 +580,11 @@ async fn main() -> Outcome<()> {
     // A disposed asset offers its reversal, and no longer a sale.
     has(&disposal, "Reverse disposal");
     no(&disposal, "asset-dispose\"");
+    // The dialog submits the event the page handles.
+    has(
+        &event(db, &mut detail, &manager, json!({"type":"open_reverse"})).await?,
+        "reverse_disposal",
+    );
     let restored = event(db, &mut detail, &manager, json!({"type":"reverse_disposal","asset[effective_date]":"2026-02-01","asset[reason]":"Restore"})).await?;
     has(&restored, "Disposal reversed");
     has(&restored, "Reversal date: 1 Feb 2026");

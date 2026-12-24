@@ -117,10 +117,6 @@ workspace = true
 [dependencies.bilibi-workflow]
 workspace = true
 
-# Shared manual journal approvals: facade, plan and browser proof.
-[dependencies.bilibi-artifacts]
-workspace = true
-
 [[bin]]
 name = "approval-journals"
 path = "src/bin/approval-journals.rs"
