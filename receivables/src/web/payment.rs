@@ -643,7 +643,6 @@ impl LiveState<Scope, Error> for Payment {
                                 .map_err(bilibi_database::Error::refused)?,
                         );
                     }
-                    "ask_reverse" => self.ask_reverse(r.db, r.scope).await,
                     "cancel_reverse" => self.reversing = None,
                     "reverse" => {
                         let form = params::form_values_checked(v, "reverse", params::FIELD_LIMIT)

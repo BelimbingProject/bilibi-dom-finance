@@ -9,7 +9,6 @@ license.workspace = true
 askama.workspace = true
 base64.workspace = true
 bilibi-agent-api.workspace = true
-bilibi-party-ids.workspace = true
 bilibi-principal-directory.workspace = true
 bilibi-datetime.workspace = true
 bilibi-locale.workspace = true

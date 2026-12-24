@@ -664,14 +664,6 @@ impl Document {
                         .set(StatusKind::Error, bilibi_ui::forbidden("issue documents"));
                 }
             }
-            "ask_discard" => {
-                if self.editable() {
-                    self.discarding = true;
-                } else {
-                    self.flash
-                        .set(StatusKind::Error, bilibi_ui::forbidden("discard drafts"));
-                }
-            }
             "issue" | "discard" => {
                 let issue = event == "issue";
                 self.discarding = false;

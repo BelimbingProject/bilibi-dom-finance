@@ -50,7 +50,7 @@ pub const PAGES: &str = web::PAGES;
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
     dependencies: &[
-        "base/agent_api", "base/authz", "base/database", "base/menu", "base/party_ids", "base/principal_directory", "base/tenancy", "base/ui", "core/company", "core/currency", "finance/ledger",
+        "base/agent_api", "base/authz", "base/database", "base/menu", "base/principal_directory", "base/tenancy", "base/ui", "core/currency", "finance/ledger",
     ],
     migrations: &[
         ("finance-consolidation-001-groups", include_str!("../migrations/001-groups.sql")),
