@@ -114,11 +114,7 @@ impl Opening {
             ("csv", &mut self.batches.csv),
         ] {
             if let Some(text) = value.get(format!("{FORM}[{name}]")).and_then(Value::as_str) {
-                *target = if name == "csv" {
-                    text.to_owned()
-                } else {
-                    text.chars().take(100).collect()
-                };
+                *target = text.to_owned();
             }
         }
         if self.batches.reference.trim() != previous {

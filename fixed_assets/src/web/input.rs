@@ -27,7 +27,6 @@ impl Draft {
                     .strip_suffix(']')?;
                 Some((key.to_owned(), value.as_str()?.to_owned()))
             })
-            .take(64)
             .collect();
         Self {
             values,

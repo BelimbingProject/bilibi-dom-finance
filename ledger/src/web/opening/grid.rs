@@ -60,8 +60,7 @@ impl Draft {
     }
 
     /// Reads the form's values. Every cell is the form's own key
-    /// (`opening[debit_12]`), read here rather than through
-    /// `params::form_values`, which keeps only the first 64 fields.
+    /// (`opening[debit_12]`).
     pub(super) fn read(&mut self, value: &Value) {
         let Some(object) = value.as_object() else {
             return;
@@ -77,8 +76,7 @@ impl Draft {
             let Some(text) = value.as_str() else {
                 continue;
             };
-            // Each cell is a figure, the date and reference short lines.
-            let text: String = text.chars().take(100).collect();
+            let text = text.to_owned();
             match name {
                 "conversion_date" => self.date = text,
                 "source_reference" => self.reference = text,

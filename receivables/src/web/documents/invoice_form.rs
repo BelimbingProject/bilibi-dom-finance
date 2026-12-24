@@ -94,7 +94,7 @@ impl InvoiceForm {
             ("description", &mut self.description),
         ] {
             if let Some(text) = v[format!("{FORM}[{key}]")].as_str() {
-                *into = text.chars().take(1024).collect();
+                *into = text.to_owned();
             }
         }
         if self.cash_discount_term_id != prev_term {

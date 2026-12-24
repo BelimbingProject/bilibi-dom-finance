@@ -654,7 +654,7 @@ impl AdvancePage {
     }
 }
 
-/// Reads all `prefix[key]` keys from a live event without a 64-field ceiling.
+/// Reads all `prefix[key]` keys from a live event as typed.
 fn read_prefixed(v: &Value, prefix: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let head = format!("{prefix}[");

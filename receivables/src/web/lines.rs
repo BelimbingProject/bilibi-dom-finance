@@ -6,7 +6,7 @@
 //! pasted from a spreadsheet are read with `bilibi_finance_ledger::columns`
 //! and land in the same fields, where the person checks them before saving.
 //! The fields sit inside the owner's change-tracking `Form`; the editor reads
-//! its own `line[...]` keys, because `params::form_values` keeps only 64.
+//! its own `line[...]` keys.
 use super::{
     format::{self as f, Errors},
     render, Account,
@@ -200,7 +200,7 @@ impl Lines {
             let Some(row) = self.rows.iter_mut().find(|row| row.id == id) else {
                 continue;
             };
-            let text: String = text.chars().take(1024).collect();
+            let text = text.to_owned();
             match field {
                 "description" => row.description = text,
                 "quantity" => row.quantity = text,
