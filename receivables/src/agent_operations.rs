@@ -11,11 +11,11 @@ use bilibi_agent_api::{
 use bilibi_finance_ledger::ListRequest;
 use bilibi_module_registry::{Contribution, Provenance, RegistryError};
 use schemas::{
-    aging, codes, configure, customer, customer_create, customer_update, customers, dated_document,
-    document, document_issue, document_page, document_summary, documents, draft_create,
-    draft_update, history, invoicing_readiness, invoicing_readiness_output, output, payment,
-    payment_record, payment_reverse, payments, send_invoice, series_create, series_update, target,
-    tax_create, tax_update, write_off_decide, write_off_reverse, write_off_submit,
+    aging, codes, configure, contact_search, customer, customer_create, customer_update, customers,
+    dated_document, document, document_issue, document_page, document_summary, documents,
+    draft_create, draft_update, history, invoicing_readiness, invoicing_readiness_output, output,
+    payment, payment_record, payment_reverse, payments, send_invoice, series_create, series_update,
+    target, tax_create, tax_update, write_off_decide, write_off_reverse, write_off_submit,
 };
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -559,6 +559,7 @@ enum Read {
     History,
     Codes(Table),
     Customer,
+    CustomersByContact,
     Document,
     Documents,
     DocumentPage,
@@ -662,6 +663,10 @@ impl ReadHandler for Read {
                             .await?.ok_or(ReceivableError::CustomerNotFound)?;
                         json!(service.customer(client, scope, row).await?)
                     },
+                    Self::CustomersByContact => {
+                        let search = input["search"].as_str().unwrap_or_default();
+                        json!({"customer_ids":service.customers_by_contact(client, scope, company, search).await?})
+                    }
                     Self::Document => {
                         if pinned_document {
                             let document = id(input,"document_id")?;
@@ -740,6 +745,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/receivables.operatio
         Operation {key:"finance.receivables.tax_code.list",title:"List tax codes",summary:"Read code, frozen rate, posting account and active flag in code order.",keywords:&[],capability:VIEW,input:codes,output,handler:Handler::Read(&Read::Codes(TAX)),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.customer.list",title:"List customers",summary:"Read customers by ID cursor, with Core code and name, contact facts, payment terms and availability.",keywords:&[],capability:VIEW,input:customers,output,handler:Handler::Read(&Read::Codes(CUSTOMERS)),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.customer.get",title:"Read a customer",summary:"Read one customer with its linked company (name, status, tax ID, registration number, email, phone as you may see them) and its own payment terms and availability.",keywords:&[],capability:VIEW,input:customer,output,handler:Handler::Read(&Read::Customer),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.receivables.customer.find_by_contact",title:"Find customers by email or phone",summary:"Answer the IDs of the customers whose Core company or person has an email or phone containing the words, as you may see it.",keywords:&["search"],capability:VIEW,input:contact_search,output,handler:Handler::Read(&Read::CustomersByContact),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.list",title:"List receivables documents",summary:"Read drafts, issued invoices and credit notes, or discarded drafts by identifier with optional filters.",keywords:&[],capability:VIEW,input:documents,output,handler:Handler::Read(&Read::Documents),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.page",title:"Read invoices page",summary:"Read a bounded invoices page after applying source, type, status, customer and search filters, stable sorting, count and offset in SQL. Each issued invoice says where its money is: payment_status (awaiting_payment, part_paid, paid) and days_overdue. party_code and party_name are frozen-at-issue snapshots (null on drafts; resolve live customer details via customer_id). Delivery-created invoices link via sales_delivery (with order_id and order_number).",keywords:&["opening","overdue","unpaid","paid"],capability:VIEW,input:document_page,output,handler:Handler::Read(&Read::DocumentPage),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.receivables.document.summary",title:"Read what customers owe in three figures",summary:"Read the count and amount of priced draft invoices, the separate count of foreign drafts not priced yet, issued invoices still owed, and those past their due date with the oldest days late.",keywords:&["overdue","unpaid","awaiting payment"],capability:VIEW,input:document_summary,output,handler:Handler::Read(&Read::DocumentSummary),channels:Channels::Every,step_up:&[]},

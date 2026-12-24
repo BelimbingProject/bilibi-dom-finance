@@ -22,7 +22,7 @@ use bilibi_ui::{
 };
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, LazyLock},
 };
 
@@ -71,6 +71,8 @@ pub(super) struct Customers {
     list: ListState,
     columns: ListColumns,
     all: CustomerList,
+    /// The search and the customers whose email or phone has it.
+    contacts: Option<(String, HashSet<i64>)>,
     owing: super::owing::Owing,
     can_add: bool,
     /// Each row's actions menu: what other pages offer for its party.
@@ -100,6 +102,7 @@ impl Customers {
             columns: ListColumns::mount("receivables-customers-table", columns)
                 .map_err(|_| Error::Internal)?,
             all: CustomerList::default(),
+            contacts: None,
             owing: Default::default(),
             can_add: false,
             actions: Actions::default(),
@@ -238,8 +241,10 @@ impl Customers {
             .allowed(db, scope, crate::MANAGE_CUSTOMERS)
             .await?;
         self.actions = Actions::read(db, &self.pages.records, scope).await?;
-        // A reload reads the rows on screen again; the rest keep what was read.
+        // A reload reads the rows on screen and the contact matches again; the
+        // other rows keep what was read.
         let on_screen = self.page_ids();
+        self.contacts = None;
         self.all.forget(&on_screen);
         self.show(db, scope).await
     }
@@ -248,12 +253,23 @@ impl Customers {
         self.shown().0.iter().map(|c| c.id).collect()
     }
 
-    /// Reads what the rows about to be drawn need: their own facts, after
-    /// everyone's contacts when the search has to look in them.
+    /// Reads what the rows about to be drawn need: the searched words' contact
+    /// matches, then the facts of the rows themselves.
     async fn show(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
-        if self.searches_contacts() {
-            let ids: Vec<i64> = self.all.iter().map(|c| c.id).collect();
-            self.all.detail(&self.pages, db, scope, &ids).await?;
+        let search = self.search();
+        if !search.is_empty() && self.contacts.as_ref().is_none_or(|(of, _)| *of != search) {
+            let mut found = self
+                .pages
+                .read(
+                    db,
+                    scope,
+                    "finance.receivables.customer.find_by_contact",
+                    json!({"search": search}),
+                )
+                .await?;
+            let ids = serde_json::from_value(found["customer_ids"].take())
+                .map_err(|_| Error::Internal)?;
+            self.contacts = Some((search, ids));
         }
         let ids = self.page_ids();
         self.all.detail(&self.pages, db, scope, &ids).await
@@ -263,25 +279,10 @@ impl Customers {
         self.list.search.trim().to_lowercase()
     }
 
-    /// Email and phone are searched when the words are an address or a number,
-    /// or no code or name has them: reading every customer's contacts is slow.
-    fn searches_contacts(&self) -> bool {
-        let search = self.search();
-        if search.is_empty() {
-            return false;
-        }
-        let digits = search.chars().filter(char::is_ascii_digit).count();
-        let phone = digits >= 5
-            && search
-                .chars()
-                .all(|c| c.is_ascii_digit() || " +-().".contains(c));
-        search.contains('@') || phone || !self.all.iter().any(|c| named(c, &search))
-    }
-
     /// The rows the filters, search and sort leave, and the page asked for.
     fn shown(&mut self) -> (Vec<&Customer>, u64) {
         let search = self.search();
-        let contacts = self.searches_contacts();
+        let contacts = self.contacts.as_ref().map(|(_, ids)| ids);
         let status = self.list.filters.get("status").cloned().unwrap_or_default();
         let mut rows: Vec<&Customer> = self
             .all
@@ -294,11 +295,7 @@ impl Customers {
             .filter(|c| {
                 search.is_empty()
                     || named(c, &search)
-                    || contacts
-                        && [email(c), phone(c)]
-                            .into_iter()
-                            .flatten()
-                            .any(|t| t.to_lowercase().contains(&search))
+                    || contacts.is_some_and(|ids| ids.contains(&c.id))
             })
             .collect();
         match self.list.sort_by.as_deref() {

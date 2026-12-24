@@ -161,6 +161,9 @@ pub(super) fn customers() -> Value {
         }),
     )
 }
+pub(super) fn contact_search() -> Value {
+    schema(&["search"], json!({"search": {"type":"string"}}))
+}
 fn draft_fields() -> Value {
     json!({
         "series_id": identifier(),

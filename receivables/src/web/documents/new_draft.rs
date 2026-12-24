@@ -134,6 +134,11 @@ impl Documents {
                     .iter()
                     .find(|d| d.id == invoice)
                     .map(|d| (d.customer_id, d.currency_code.clone()));
+                if let Some((customer, _)) = &matched {
+                    self.customers
+                        .reread(&self.pages, db, scope, *customer)
+                        .await?;
+                }
                 if let (Some(form), Some((customer, inv_currency))) =
                     (self.create.as_mut(), matched)
                 {
@@ -192,6 +197,12 @@ impl Documents {
             .customers
             .iter()
             .find(|customer| customer.party.reference() == reference)
+            .map(|customer| customer.id);
+        if let Some(id) = customer {
+            self.customers.reread(&self.pages, db, scope, id).await?;
+        }
+        let customer = customer
+            .and_then(|id| self.customers.iter().find(|c| c.id == id))
             .map(|customer| (customer.id, customer.active));
         match customer {
             Some((id, true)) => {

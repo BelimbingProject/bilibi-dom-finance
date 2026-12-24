@@ -185,6 +185,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         only["result"]["records"][0]["party"]["email"],
         "jamie@example.test"
     );
+    // A search finds email and phone across companies and people.
+    let shop = ar
+        .create_customer(
+            db,
+            &scope,
+            1,
+            &json!({"new_company":{"name":"Aerial Shop","email":"shop@aerial.test","phone":"+60377778888"}}),
+        )
+        .await?;
+    for (search, id) in [
+        ("shop@aerial", shop.id),
+        ("7777888", shop.id),
+        ("JAMIE@EXAMPLE", consumer.id),
+        ("2345678", consumer.id),
+    ] {
+        let found = registry
+            .read(
+                db,
+                &scope,
+                "finance.receivables.customer.find_by_contact",
+                &json!({"company_id":1,"search":search}),
+            )
+            .await?;
+        assert_eq!(found["result"]["customer_ids"], json!([id]), "{search}");
+    }
     // A taken Finance reference refuses the write. Codes are never Finance input.
     assert!(ar
         .create_customer(
@@ -299,6 +324,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         masked.party.restricted.contains(&"email".into())
             && masked.party.restricted.contains(&"phone".into())
     );
+    restrictions
+        .put(db, &admin, "companies", "email", &[1])
+        .await?;
+    for search in ["jamie@example", "2345678", "shop@aerial"] {
+        let found = registry
+            .read(
+                db,
+                &scope,
+                "finance.receivables.customer.find_by_contact",
+                &json!({"company_id":1,"search":search}),
+            )
+            .await?;
+        assert_eq!(found["result"]["customer_ids"], json!([]), "{search}");
+    }
+    restrictions
+        .remove(db, &admin, "companies", "email")
+        .await?;
     let masked_draft = ar.create_draft(db, &scope,1,&json!({"kind":"invoice","series_id":series.id,"customer_id":consumer.id,"issue_date":"2026-10-30","lines":[{"description":"Contact privacy control","quantity":"1","unit_price":"17"}]})).await?;
     let email_error = ar
         .issue_document(db, &scope, 1, masked_draft.id)

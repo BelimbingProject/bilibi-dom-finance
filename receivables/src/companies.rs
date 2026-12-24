@@ -137,6 +137,36 @@ impl Receivables {
             .map(|(id, _)| id)
             .collect())
     }
+    /// The customers whose Core email or phone contains `search`, in ID order.
+    pub(crate) async fn customers_by_contact(
+        &self,
+        client: &dyn OperationClient,
+        scope: &Scope,
+        company: i64,
+        search: &str,
+    ) -> Result<Vec<i64>> {
+        let rows = client
+            .query(
+                "SELECT id,record_kind,record_id FROM finance_receivables_customers WHERE tenant_id=$1 AND company_id=$2 ORDER BY id",
+                &[&scope.tenant(), &company],
+            )
+            .await?;
+        let mut customers = Vec::with_capacity(rows.len());
+        for row in rows {
+            let record: String = row.get(2);
+            let record: i64 = record.parse().map_err(|_| Error::Invalid)?;
+            customers.push((row.get::<_, i64>(0), (row.get::<_, String>(1), record)));
+        }
+        let parties: Vec<_> = customers.iter().map(|(_, party)| party.clone()).collect();
+        let found = PartyLinks::new(&self.parties)
+            .contact_matches(client, scope, &parties, search)
+            .await?;
+        Ok(customers
+            .into_iter()
+            .filter(|(_, party)| found.contains(party))
+            .map(|(id, _)| id)
+            .collect())
+    }
     pub(crate) async fn frozen_party(
         &self,
         client: &dyn OperationClient,

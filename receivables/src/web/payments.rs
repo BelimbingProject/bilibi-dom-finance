@@ -206,6 +206,9 @@ impl Payments {
             self.start_receipt(db, scope, Some(invoice)).await?;
         } else if let Some(customer) = self.receive_from.take() {
             self.start_receipt(db, scope, None).await?;
+            self.customers
+                .reread(&self.pages, db, scope, customer)
+                .await?;
             let open = self.open_invoices(db, scope, &customer.to_string()).await?;
             if let Some(draft) = &mut self.draft {
                 draft
@@ -283,7 +286,9 @@ impl Payments {
                 Some(d) => {
                     let customer_id = d.customer_id;
                     let customer = customer_id.to_string();
-                    self.reread_customer(db, scope, customer_id).await?;
+                    self.customers
+                        .reread(&self.pages, db, scope, customer_id)
+                        .await?;
                     owed = self.open_invoices(db, scope, &customer).await?;
                     values.insert("customer_id".into(), customer);
                     fx_state.currency_code = d.currency_code.clone();
@@ -346,18 +351,6 @@ impl Payments {
             errors: Errors::default(),
         });
         Ok(())
-    }
-
-    /// The terms of the customer being paid, as they are now: the list is
-    /// not read again while the page is open.
-    async fn reread_customer(
-        &mut self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-        id: i64,
-    ) -> Result<()> {
-        self.customers.forget(&[id]);
-        self.customers.detail(&self.pages, db, scope, &[id]).await
     }
 
     /// Where a receipt may be deposited: asset accounts, bank-linked ones
@@ -816,9 +809,17 @@ impl Payments {
             }
             "cancel_deposit" => self.deposits.draft = None,
             "deposit_change" => {
+                let picked = |deposits: &DepositsTab| {
+                    let draft = deposits.draft.as_ref()?;
+                    draft.values.get("customer_id")?.parse::<i64>().ok()
+                };
+                let before = picked(&self.deposits);
                 self.deposits
                     .handle_change(db, &self.pages, scope, &self.fx_catalog, &self.figures, v)
                     .await?;
+                if let Some(id) = picked(&self.deposits).filter(|id| Some(*id) != before) {
+                    self.customers.reread(&self.pages, db, scope, id).await?;
+                }
             }
             "save_deposit" => {
                 if let Some(target) = self
@@ -851,7 +852,7 @@ impl Payments {
                 });
                 let open = if changed {
                     if let Ok(id) = after.parse() {
-                        self.reread_customer(db, scope, id).await?;
+                        self.customers.reread(&self.pages, db, scope, id).await?;
                     }
                     Some(self.open_invoices(db, scope, &after).await?)
                 } else {

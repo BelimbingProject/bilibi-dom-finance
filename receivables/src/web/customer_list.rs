@@ -54,6 +54,19 @@ impl CustomerList {
         }
     }
 
+    /// Reads one customer as it is now, for a form that picks them: the list
+    /// is not read again while the page is open.
+    pub(super) async fn reread(
+        &mut self,
+        pages: &Pages,
+        db: &mut Db,
+        scope: &Scope,
+        id: i64,
+    ) -> Result<()> {
+        self.forget(&[id]);
+        self.detail(pages, db, scope, &[id]).await
+    }
+
     /// Reads the current terms, status and contacts of those not read yet.
     pub(super) async fn detail(
         &mut self,
