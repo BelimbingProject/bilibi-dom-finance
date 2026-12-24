@@ -98,6 +98,7 @@ mod journal_list;
 mod journals;
 mod late_recordings;
 mod line_currency;
+mod migrations;
 mod money;
 mod opening;
 mod opening_csv;
@@ -188,33 +189,7 @@ inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
         dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/events", "base/integration", "base/locale", "base/menu", "base/party_ids", "base/principal_directory", "base/queue", "base/records", "base/schedule", "base/settings", "base/tenancy", "base/ui", "base/workflow", "core/company", "core/person", "core/party", "core/currency"],
-        migrations: &[
-            ("finance-ledger-001-books-and-accounts", include_str!("../migrations/001-books-and-accounts.sql")),
-            ("finance-ledger-002-entries", include_str!("../migrations/002-entries.sql")),
-            ("finance-ledger-003-posting-notices", include_str!("../migrations/003-posting-notices.sql")),
-            ("finance-ledger-004-periods", include_str!("../migrations/004-periods.sql")),
-            ("finance-ledger-005-journals", include_str!("../migrations/005-journals.sql")),
-            ("finance-ledger-006-journal-withdrawal", include_str!("../migrations/006-journal-withdrawal.sql")),
-            ("finance-ledger-007-opening-balances", include_str!("../migrations/007-opening-balances.sql")),
-            ("finance-ledger-008-account-groups", include_str!("../migrations/008-account-groups.sql")),
-            ("finance-ledger-009-chart-templates", include_str!("../migrations/009-chart-templates.sql")),
-            ("finance-ledger-010-opening-recognitions", include_str!("../migrations/010-opening-recognitions.sql")),
-            ("finance-ledger-011-opening-replacements", include_str!("../migrations/011-opening-replacements.sql")),
-            ("finance-ledger-012-workflow-approvals", include_str!("../migrations/012-workflow-approvals.sql")),
-            ("finance-ledger-013-journal-list", include_str!("../migrations/013-journal-list.sql")),
-            ("finance-ledger-014-zero-opening-recognition", include_str!("../migrations/014-zero-opening-recognition.sql")),
-            ("finance-ledger-015-entry-boundary", include_str!("../migrations/015-entry-boundary.sql")),
-            ("finance-ledger-016-exchange-rates", include_str!("../migrations/016-exchange-rates.sql")),
-            ("finance-ledger-017-line-transaction-currency-before", include_str!("../migrations/017-line-transaction-currency-before.sql")),
-            ("finance-ledger-017-line-transaction-currency", include_str!("../migrations/017-line-transaction-currency.sql")),
-            ("finance-ledger-017-line-transaction-currency-after", include_str!("../migrations/017-line-transaction-currency-after.sql")),
-            ("finance-ledger-018-analytical-dimensions", include_str!("../migrations/018-analytical-dimensions.sql")),
-            ("finance-ledger-019-line-dimensions", include_str!("../migrations/019-line-dimensions.sql")),
-            ("finance-ledger-020-opening-stages", include_str!("../migrations/020-opening-stages.sql")),
-            ("finance-ledger-021-batch-balance-triggers", include_str!("../migrations/021-batch-balance-triggers.sql")),
-            ("finance-ledger-022-inventory-accounting", include_str!("../migrations/022-inventory-accounting.sql")),
-            ("finance-ledger-023-contra-settlements", include_str!("../migrations/023-contra-settlements.sql")),
-        ],
+        migrations: migrations::MIGRATIONS,
         services: &[Service { id: SERVICE, factory: |services| {
             journal_approvals::bind(services.get(bilibi_workflow::SERVICE)?)?;
             bank_links::bind()?; chart_defaults::bind()?; fiscal::bind()?; contra::bind()?;
