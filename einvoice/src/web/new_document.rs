@@ -336,11 +336,7 @@ impl NewDocument {
     }
 
     fn read(&mut self, v: &Value) {
-        let field = |key: &str| {
-            v[format!("{FORM}[{key}]")]
-                .as_str()
-                .map(|text| text.chars().take(1024).collect::<String>())
-        };
+        let field = |key: &str| v[format!("{FORM}[{key}]")].as_str().map(str::to_owned);
         if !self.choices.is_empty() {
             if let Some(chosen) = field("source") {
                 self.chosen = chosen;

@@ -917,7 +917,6 @@ fn fields(payload: &Value, form: &str) -> Vec<(String, String)> {
             let key = key.strip_prefix(&prefix)?.strip_suffix(']')?;
             Some((key.to_owned(), value.as_str()?.to_owned()))
         })
-        .take(64)
         .collect()
 }
 

@@ -382,8 +382,12 @@ impl Screen {
     }
 
     async fn submit_line(&mut self, db: &mut Db, scope: &Scope, credential: &str, payload: &Value) {
-        let Ok(values) = params::form_values_checked(payload, "line", params::FIELD_LIMIT) else {
-            return;
+        let values = match params::form_values_checked(payload, "line", params::FIELD_LIMIT) {
+            Ok(values) => values,
+            Err(long) => {
+                self.alert = long.to_string();
+                return;
+            }
         };
         let account = values.get("account_id").cloned().unwrap_or_default();
         let annual = values.get("annual").cloned().unwrap_or_default();
@@ -430,8 +434,12 @@ impl Screen {
         credential: &str,
         payload: &Value,
     ) {
-        let Ok(values) = params::form_values_checked(payload, "phases", params::FIELD_LIMIT) else {
-            return;
+        let values = match params::form_values_checked(payload, "phases", params::FIELD_LIMIT) {
+            Ok(values) => values,
+            Err(long) => {
+                self.alert = long.to_string();
+                return;
+            }
         };
         let Some(Dialog::Months { account_id }) = self.dialog else {
             return;
@@ -471,8 +479,12 @@ impl Screen {
     }
 
     async fn save_annual(&mut self, db: &mut Db, scope: &Scope, credential: &str, payload: &Value) {
-        let Ok(values) = params::string_values_checked(payload, params::FIELD_LIMIT) else {
-            return;
+        let values = match params::string_values_checked(payload, params::FIELD_LIMIT) {
+            Ok(values) => values,
+            Err(long) => {
+                self.alert = long.to_string();
+                return;
+            }
         };
         let Some(account_id) = values.get("id").and_then(|t| t.parse::<i64>().ok()) else {
             return;
@@ -534,10 +546,13 @@ impl Screen {
 
     /// Keeps the typed table; a changed one must be checked again.
     fn edit_import(&mut self, payload: &Value) {
-        let Ok(values) = params::form_values_checked(payload, "import", 256 * 1024) else {
-            self.preview = None;
-            self.alert = "The pasted table is too long. Keep it under 128 KiB.".into();
-            return;
+        let values = match params::form_values_checked(payload, "import", 256 * 1024) {
+            Ok(values) => values,
+            Err(_) => {
+                self.preview = None;
+                self.alert = "The pasted table is too long. Keep it under 128 KiB.".into();
+                return;
+            }
         };
         let text = values.get("csv").cloned().unwrap_or_default();
         if text != self.draft.csv {

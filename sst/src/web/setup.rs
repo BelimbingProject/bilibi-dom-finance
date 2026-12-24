@@ -866,6 +866,5 @@ fn form_fields(v: &serde_json::Value, form: &str) -> HashMap<String, String> {
                 .strip_suffix(']')?;
             Some((key.to_owned(), value.as_str()?.to_owned()))
         })
-        .take(64)
         .collect()
 }

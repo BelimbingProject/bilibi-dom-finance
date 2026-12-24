@@ -458,9 +458,8 @@ impl Draft {
             .is_some_and(|fill| fill.line == line && fill.side == side)
     }
 
-    /// Reads every `journal[...]` field from the live event payload without
-    /// hitting `params::form_values_checked`'s 64-field cap. Returns whether
-    /// `entry_date` changed.
+    /// Reads every `journal[...]` field from the live event payload. Returns
+    /// whether `entry_date` changed.
     pub(super) fn read(&mut self, value: &Value) -> Result<bool> {
         let fields = read_form_fields(value, "journal")?;
         let get = |key: &str| fields.get(key).cloned().unwrap_or_default();

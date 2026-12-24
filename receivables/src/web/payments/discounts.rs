@@ -18,15 +18,15 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-/// Read every `receipt[...]` key from a live event without hitting the 64-field
-/// `params::form_values` cap when a customer has many open invoices.
+/// Read every `receipt[...]` key from a live event: a customer may have many
+/// open invoices.
 pub(super) fn read_receipt_form(v: &Value) -> HashMap<String, String> {
     let mut out = HashMap::new();
     if let Some(map) = v.as_object() {
         for (k, val) in map {
             if let Some(name) = k.strip_prefix("receipt[").and_then(|s| s.strip_suffix(']')) {
                 if let Some(text) = val.as_str() {
-                    out.insert(name.to_owned(), text.chars().take(1024).collect());
+                    out.insert(name.to_owned(), text.to_owned());
                 }
             }
         }
