@@ -3,7 +3,7 @@
 {% import "forms.html" as form %}
 {% call ui::page(id="payables-pay", variant=bilibi_ui::PageVariant::Form) %}
 {# A new payment request has no stable record yet, so this page is not pinned. #}
-{% call ui::header(subtitle="Nothing is paid until someone else approves the request.", actions=back) %}Request a payment{% endcall %}
+{% call ui::header(subtitle=subtitle, actions=back) %}Request a payment{% endcall %}
 {% if let Some(summary) = summary %}{{ summary|safe }}{% endif %}
 {% if let Some(notice) = notice %}{{ notice|safe }}{% endif %}
 <form id="payables-pay-form" data-event="edit" data-change data-submit-event="save_payment" class="space-y-3">
@@ -11,6 +11,7 @@
 <div class="grid gap-x-6 gap-y-2 md:grid-cols-2">
 {% for field in details %}{% call form::input(field=field) %}{% endcall %}{% endfor %}
 {% call form::combobox(combo=account) %}{% endcall %}
+{% call form::input(field=already_paid) %}{% endcall %}
 </div>
 {% endcall %}
 {% call form::section(labelledby="payables-pay-bills-heading", heading="Bills to pay") %}

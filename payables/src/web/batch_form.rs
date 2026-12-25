@@ -38,6 +38,7 @@ pub(super) struct BatchForm {
     currency: String,
     errors: BTreeMap<String, Vec<String>>,
     notice: Option<(StatusKind, String)>,
+    last_marked_already_paid: Option<(i64, i64)>,
     unavailable: Option<String>,
 }
 
@@ -98,14 +99,14 @@ impl BatchForm {
         if self.picked.is_empty() && !wanted.is_empty() {
             self.notice = Some((
                 StatusKind::Warning,
-                "None of the ticked requests are eligible for a batch yet. Only approved, unreversed payments not already in an active batch can be grouped."
+                "Only approved payments not already paid, reversed or in a batch can join a batch."
                     .into(),
             ));
         } else if skipped > 0 {
             self.notice = Some((
                 StatusKind::Info,
                 format!(
-                    "Ticked {} of your {} selected requests. The others are not approved, already in a batch, reversed, or in another account or currency.",
+                    "Ticked {} of {} selected requests (only approved unbatched payments not already paid can join).",
                     self.picked.len(),
                     wanted.len()
                 ),
@@ -330,8 +331,80 @@ impl BatchForm {
             }
             "batch_form_edit" => {
                 self.errors.clear();
+                self.last_marked_already_paid = None;
                 self.read_form(v);
                 Ok(Outcome::Stay)
+            }
+            "mark_candidate_already_paid" | "undo_candidate_already_paid" => {
+                self.errors.clear();
+                self.notice = None;
+                let undo = event == "undo_candidate_already_paid";
+                let Some(request_id) = v["key"].as_str().and_then(|s| s.parse::<i64>().ok()) else {
+                    return Err(Error::Invalid);
+                };
+                let Some(company) = company(scope) else {
+                    self.notice = Some((
+                        StatusKind::Error,
+                        "Choose a company to update payment requests.".into(),
+                    ));
+                    return Ok(Outcome::Stay);
+                };
+                let marked_payment = self
+                    .candidates
+                    .iter()
+                    .find(|c| c.request_id == request_id)
+                    .map(|c| (c.payment_id, c.payment_number));
+                match pages
+                    .write(
+                        db,
+                        scope,
+                        credential,
+                        event,
+                        "finance.payables.payment.set_already_paid",
+                        json!({"company_id": company, "request_id": request_id, "already_paid": !undo}),
+                    )
+                    .await?
+                {
+                    Written::Done(_) => {
+                        if let Some((payment_id, _)) = marked_payment {
+                            self.picked.remove(&payment_id);
+                        }
+                        self.load(pages, db, scope, false).await?;
+                        self.reconcile();
+                        if undo {
+                            self.last_marked_already_paid = None;
+                            self.notice = Some((
+                                StatusKind::Success,
+                                "Payment restored to eligible payments.".into(),
+                            ));
+                        } else if let Some((_, payment_number)) = marked_payment {
+                            self.last_marked_already_paid = Some((request_id, payment_number));
+                        }
+                        Ok(Outcome::Stay)
+                    }
+                    Written::Forbidden => {
+                        self.last_marked_already_paid = None;
+                        self.notice = Some((
+                            StatusKind::Error,
+                            bilibi_ui::forbidden("update payments"),
+                        ));
+                        Ok(Outcome::Stay)
+                    }
+                    Written::Changed => {
+                        self.last_marked_already_paid = None;
+                        self.load(pages, db, scope, false).await?;
+                        self.reconcile();
+                        self.notice = Some((StatusKind::Error, bilibi_ui::stale_record().into()));
+                        Ok(Outcome::Stay)
+                    }
+                    Written::Fields(fields) => {
+                        self.last_marked_already_paid = None;
+                        self.load(pages, db, scope, false).await?;
+                        self.reconcile();
+                        self.errors = fields;
+                        Ok(Outcome::Stay)
+                    }
+                }
             }
             "batch_pick_all" => {
                 self.errors.clear();
@@ -361,6 +434,7 @@ impl BatchForm {
             "create_payment_batch" => {
                 self.errors.clear();
                 self.notice = None;
+                self.last_marked_already_paid = None;
                 self.read_form(v);
                 let Some(company) = company(scope) else {
                     self.notice = Some((
@@ -635,6 +709,16 @@ impl BatchForm {
                 detail.push_str(" · Bills ");
                 detail.push_str(&c.document_numbers.join(", "));
             }
+            let mark_paid = render(Button {
+                id: &format!("new-batch-mark-paid-{}", c.payment_id),
+                button_type: "button",
+                event: "mark_candidate_already_paid",
+                data_key: &c.request_id.to_string(),
+                class: "text-xs",
+                working: "Marking…",
+                body: Html::text("Already paid outside this file"),
+                ..Button::default()
+            })?;
             let item_units =
                 super::fx::minor_units_for(&self.units_map, self.units, &c.currency_code);
             rows.push(CandidateRow {
@@ -642,6 +726,7 @@ impl BatchForm {
                 tick,
                 party_name: c.party_name.clone(),
                 detail,
+                mark_paid,
                 amount: super::fx::format_amount_pair(
                     c.amount,
                     item_units,
@@ -746,8 +831,30 @@ impl BatchForm {
         } else {
             self.dialog_alert()?
         };
+        let undo_banner = if let Some((request_id, payment_number)) = self.last_marked_already_paid
+        {
+            let undo = render(Button {
+                id: "new-batch-undo-already-paid",
+                button_type: "button",
+                event: "undo_candidate_already_paid",
+                data_key: &request_id.to_string(),
+                class: "text-xs",
+                working: "Undoing…",
+                body: Html::text("Undo"),
+                ..Button::default()
+            })?;
+            render(UndoBanner {
+                message: format!(
+                    "Payment #{payment_number} marked already paid outside this file."
+                ),
+                undo,
+            })?
+        } else {
+            Html::EMPTY
+        };
         let body = render(FormBody {
             alert,
+            undo_banner,
             date_field,
             account_combo,
             format_combo,
@@ -783,12 +890,23 @@ struct CandidateRow {
     tick: Html,
     party_name: String,
     detail: String,
+    mark_paid: Html,
     amount: String,
 }
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="space-y-2"><div class="flex flex-wrap items-center justify-between gap-2"><span id="new-batch-selection-summary" class="text-sm font-medium tabular-nums text-ink">{{ summary }}</span><div class="flex flex-wrap items-center gap-2">{{ pick_buttons|safe }}</div></div><div id="new-batch-candidates" class="max-h-60 divide-y divide-line overflow-y-auto border-y border-line">{% for row in rows %}<div id="new-batch-candidate-{{ row.payment_id }}" class="flex flex-wrap items-center justify-between gap-3 px-3 py-2"><div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">{{ row.tick|safe }}<div class="min-w-0"><div class="font-medium text-ink-strong">{{ row.party_name }}</div><div class="text-xs text-ink-muted">{{ row.detail }}</div></div></div><div class="shrink-0 font-medium tabular-nums text-ink-strong">{{ row.amount }}</div></div>{% endfor %}</div></div>"#,
+    source = r#"<div id="new-batch-undo-banner" class="flex flex-wrap items-center justify-between gap-2 border border-line bg-surface-subtle px-3 py-2 text-sm text-ink-strong"><span>{{ message }}</span>{{ undo|safe }}</div>"#,
+    ext = "html"
+)]
+struct UndoBanner {
+    message: String,
+    undo: Html,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="space-y-2"><div class="flex flex-wrap items-center justify-between gap-2"><span id="new-batch-selection-summary" class="text-sm font-medium tabular-nums text-ink">{{ summary }}</span><div class="flex flex-wrap items-center gap-2">{{ pick_buttons|safe }}</div></div><div id="new-batch-candidates" class="max-h-60 divide-y divide-line overflow-y-auto border-y border-line">{% for row in rows %}<div id="new-batch-candidate-{{ row.payment_id }}" class="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3"><div class="flex min-w-0 flex-1 flex-wrap items-center gap-3"><div class="shrink-0 whitespace-nowrap">{{ row.tick|safe }}</div><div class="min-w-0 flex-1"><div class="font-medium text-ink-strong">{{ row.party_name }}</div><div class="text-xs text-ink-muted">{{ row.detail }}</div></div></div><div class="flex flex-wrap items-center justify-between gap-2 shrink-0 sm:justify-end">{{ row.mark_paid|safe }}<span class="font-medium tabular-nums text-ink-strong">{{ row.amount }}</span></div></div>{% endfor %}</div></div>"#,
     ext = "html"
 )]
 struct CandidatesSection {
@@ -799,11 +917,12 @@ struct CandidatesSection {
 
 #[derive(Template)]
 #[template(
-    source = r#"<form id="new-batch-form" data-event="batch_form_edit" data-change data-submit-event="create_payment_batch" class="mt-4 space-y-4">{{ alert|safe }}<div class="grid gap-4 sm:grid-cols-2">{{ date_field|safe }}{{ account_combo|safe }}</div><div class="grid gap-4 sm:grid-cols-2">{{ format_combo|safe }}{{ reference_field|safe }}</div>{{ description_field|safe }}<section aria-labelledby="new-batch-candidates-heading" class="space-y-2 pt-2"><h3 id="new-batch-candidates-heading" class="text-sm font-medium text-ink">Eligible supplier payments</h3>{{ candidates|safe }}</section>{{ actions|safe }}</form>"#,
+    source = r#"<form id="new-batch-form" data-event="batch_form_edit" data-change data-submit-event="create_payment_batch" class="mt-4 space-y-4">{{ alert|safe }}{{ undo_banner|safe }}<div class="grid gap-4 sm:grid-cols-2">{{ date_field|safe }}{{ account_combo|safe }}</div><div class="grid gap-4 sm:grid-cols-2">{{ format_combo|safe }}{{ reference_field|safe }}</div>{{ description_field|safe }}<section aria-labelledby="new-batch-candidates-heading" class="space-y-2 pt-2"><h3 id="new-batch-candidates-heading" class="text-sm font-medium text-ink">Eligible supplier payments</h3>{{ candidates|safe }}</section>{{ actions|safe }}</form>"#,
     ext = "html"
 )]
 struct FormBody {
     alert: Html,
+    undo_banner: Html,
     date_field: Html,
     account_combo: Html,
     format_combo: Html,

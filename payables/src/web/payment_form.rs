@@ -32,6 +32,8 @@ struct Draft {
     reference: String,
     description: String,
     amounts: BTreeMap<i64, String>,
+    /// Paid by cheque, cash or online banking: kept out of payment files.
+    already_paid: bool,
 }
 
 pub(super) struct PaymentForm {
@@ -183,6 +185,8 @@ impl PaymentForm {
                 }
                 self.draft.reference = seen.reference.chars().take(100).collect();
                 self.draft.description = seen.text.clone();
+                // The bank already shows this money leaving.
+                self.draft.already_paid = true;
             }
         }
         let as_of = self
@@ -318,7 +322,7 @@ impl PaymentForm {
     }
 
     fn read(&mut self, v: &Value) {
-        let mut fields: HashMap<&str, &str> = HashMap::new();
+        let mut fields: HashMap<String, String> = HashMap::new();
         let mut amounts: BTreeMap<i64, String> = BTreeMap::new();
         for (name, value) in v.as_object().into_iter().flatten() {
             let Some(key) = name
@@ -328,23 +332,34 @@ impl PaymentForm {
             else {
                 continue;
             };
-            let Some(text) = value.as_str() else { continue };
+            let Some(text) = (match value {
+                Value::String(text) => Some(text.clone()),
+                Value::Bool(b) => Some(b.to_string()),
+                Value::Array(items) => items
+                    .iter()
+                    .rev()
+                    .find_map(Value::as_str)
+                    .map(str::to_string),
+                _ => None,
+            }) else {
+                continue;
+            };
             match key
                 .strip_prefix("amount_")
                 .and_then(|id| id.parse::<i64>().ok())
             {
                 Some(id) => {
-                    amounts.insert(id, text.into());
+                    amounts.insert(id, text);
                 }
                 None => {
-                    fields.insert(key, text);
+                    fields.insert(key.to_owned(), text);
                 }
             }
         }
         let d = &mut self.draft;
-        let take = |fields: &HashMap<&str, &str>, key: &str, into: &mut String| {
+        let take = |fields: &HashMap<String, String>, key: &str, into: &mut String| {
             if let Some(text) = fields.get(key) {
-                *into = (*text).into();
+                *into = text.clone();
             }
         };
         take(&fields, "date", &mut d.date);
@@ -352,6 +367,9 @@ impl PaymentForm {
         take(&fields, "exchange_rate", &mut d.exchange_rate);
         take(&fields, "reference", &mut d.reference);
         take(&fields, "description", &mut d.description);
+        if let Some(text) = fields.get("already_paid") {
+            d.already_paid = matches!(text.as_str(), "true" | "on");
+        }
         let before = d.party.clone();
         take(&fields, "party", &mut d.party);
         if d.party != before {
@@ -470,6 +488,9 @@ impl PaymentForm {
         }
         if let Ok(id) = d.account.trim().parse::<i64>() {
             input["paid_from_account_id"] = json!(id);
+        }
+        if d.already_paid {
+            input["already_paid"] = json!(true);
         }
         if self.is_foreign() && !d.exchange_rate.trim().is_empty() {
             input["exchange_rate"] = json!(d.exchange_rate.trim());
@@ -620,6 +641,12 @@ impl PaymentForm {
             )
             .errors(self.errors_for("payables-pay-account"))
             .hint("The bank or cash account you pay from.");
+        let already_paid = Field::in_form(PREFIX, "already_paid")
+            .id("payables-pay-already-paid")
+            .label("Already paid")
+            .kind(InputKind::Switch)
+            .value(if d.already_paid { "true" } else { "false" })
+            .hint("By cheque, cash or online banking, not a payment file.");
         let mut rows = Vec::new();
         if let Some(party) = self.party() {
             for doc in &party.documents {
@@ -791,6 +818,12 @@ impl PaymentForm {
             notice,
             details,
             account,
+            already_paid,
+            subtitle: if d.already_paid {
+                "Nothing posts to the books until someone else approves the request."
+            } else {
+                "Nothing is paid until someone else approves the request."
+            },
             rows,
             fill,
             none_owed,
@@ -873,7 +906,12 @@ impl PaymentForm {
                 redirect: Some(to),
                 flash: Some((
                     StatusKind::Success,
-                    "Payment requested. Nothing is paid until someone else approves it.".into(),
+                    if self.draft.already_paid {
+                        "Payment recorded. Nothing posts until someone else approves it."
+                    } else {
+                        "Payment requested. Nothing is paid until someone else approves it."
+                    }
+                    .into(),
                 )),
                 ..LiveBody::default()
             },
@@ -924,6 +962,8 @@ struct View {
     notice: Option<Html>,
     details: Vec<Field>,
     account: Combobox,
+    already_paid: Field,
+    subtitle: &'static str,
     rows: Vec<Row>,
     fill: Option<(Html, Html)>,
     none_owed: bool,

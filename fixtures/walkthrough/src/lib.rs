@@ -25,6 +25,7 @@ use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, Scope};
 use jiff::civil::{date, Date};
 
+pub mod already_paid;
 pub mod attachments;
 pub mod bank_rejection;
 pub mod charts;

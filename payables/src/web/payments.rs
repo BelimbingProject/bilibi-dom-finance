@@ -552,6 +552,7 @@ impl Payments {
                     class: "font-medium whitespace-nowrap text-action hover:underline",
                     body: Html::text(&format!("#{}", link.batch_number)),
                 })?,
+                None if r.already_paid => Html::text("Already paid"),
                 None => Html::text("—"),
             };
             let mut row = FlexRow::new(r.id.to_string());
@@ -702,6 +703,23 @@ impl Payments {
                     .open_for_requests(&self.pages, db, scope, &ids)
                     .await?;
                 Ok((false, None))
+            }
+            "mark_candidate_already_paid" | "undo_candidate_already_paid" => {
+                match self
+                    .batch_form
+                    .event(&self.pages, db, scope, credential, event, v)
+                    .await?
+                {
+                    Outcome::Stay => Ok((true, None)),
+                    Outcome::Created(id) => {
+                        self.selection.clear();
+                        self.redirect_message = Some("Payment batch created.".to_owned());
+                        Ok((
+                            true,
+                            Some(format!("/finance/payables/payment-batches/{id}")),
+                        ))
+                    }
+                }
             }
             "close_batch_form"
             | "batch_form_edit"

@@ -14,6 +14,7 @@ use bilibi_finance_payables::{
 };
 use bilibi_finance_reports::Reports;
 use bilibi_finance_walkthrough_fixture::{
+    already_paid::AlreadyPaidContext,
     attachments::configure_storage,
     bank_rejection::{verify_bank_rejection, RejectionContext},
     install,
@@ -470,6 +471,7 @@ async fn main() -> Outcome<()> {
                     document_id: bill_d.id,
                     amount: money("95.00"),
                 }],
+                already_paid: false,
             },
         )
         .await?;
@@ -876,6 +878,25 @@ async fn main() -> Outcome<()> {
         SelectionContext {
             services,
             payables: &payables,
+            manager: &manager,
+            admin: &admin,
+            cash,
+            expense,
+            vendor_a,
+            vendor_b,
+            units,
+        },
+    )
+    .await?;
+
+    bilibi_finance_walkthrough_fixture::already_paid::prove(
+        db,
+        AlreadyPaidContext {
+            plans: &plans,
+            authority: &browser,
+            live: &live,
+            payables: &payables,
+            ledger: &ledger,
             manager: &manager,
             admin: &admin,
             cash,

@@ -168,6 +168,7 @@ pub(super) fn payment_schema() -> Value {
             "reference": string(100),
             "description": string(500),
             "allocations": {"type":"array","items":object(&["document_id","amount"],json!({"document_id":identifier(),"amount":string(25)}))},
+            "already_paid": {"type":"boolean","description":"True when the supplier was already paid by cheque, cash or online banking, so the payment never joins a payment batch. Defaults to false."},
         }),
     )
 }

@@ -92,6 +92,7 @@ fn request(vendor: i64, bill: i64, bank: i64, amount: Money, date: Date) -> NewP
             document_id: bill,
             amount,
         }],
+        already_paid: false,
     }
 }
 pub async fn run(

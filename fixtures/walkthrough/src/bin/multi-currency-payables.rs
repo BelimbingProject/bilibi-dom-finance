@@ -519,6 +519,7 @@ async fn main() -> Outcome<()> {
                     document_id: usd_bill1.id,
                     amount: usd("400.00"),
                 }],
+                already_paid: false,
             },
         )
         .await;
@@ -610,6 +611,7 @@ async fn main() -> Outcome<()> {
                     document_id: usd_bill1.id,
                     amount: usd("400.00"),
                 }],
+                already_paid: false,
             },
         )
         .await?;
@@ -665,6 +667,7 @@ async fn main() -> Outcome<()> {
                     document_id: usd_bill1.id,
                     amount: usd("600.00"),
                 }],
+                already_paid: false,
             },
         )
         .await?;
@@ -775,6 +778,7 @@ async fn main() -> Outcome<()> {
                         amount: usd("200.00"),
                     },
                 ],
+                already_paid: false,
             },
         )
         .await;

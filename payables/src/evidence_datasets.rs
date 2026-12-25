@@ -380,6 +380,7 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "book_currency_code",
             "exchange_rate",
             "functional_amount",
+            "already_paid",
         ],
     ),
     (

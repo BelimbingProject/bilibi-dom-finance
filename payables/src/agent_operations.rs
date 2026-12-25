@@ -528,6 +528,7 @@ fn payment_input(
         reference: opt(v, "reference"),
         description: opt(v, "description"),
         allocations,
+        already_paid: v["already_paid"].as_bool() == Some(true),
     })
 }
 
@@ -549,6 +550,7 @@ enum Write {
     Pay,
     Reject,
     Reverse,
+    SetAlreadyPaid,
 }
 pub(super) async fn preview_lock(
     c: &dyn OperationClient,
@@ -585,7 +587,7 @@ impl Write {
             Self::Approve | Self::Void => APPROVE_DOCUMENTS,
             Self::Post => POST_DOCUMENTS,
             Self::Submit => SUBMIT_PAYMENTS,
-            Self::Pay | Self::Reject | Self::Reverse => POST_PAYMENTS,
+            Self::Pay | Self::Reject | Self::Reverse | Self::SetAlreadyPaid => POST_PAYMENTS,
         }
     }
     fn array(self) -> &'static str {
@@ -827,9 +829,11 @@ impl Write {
                 .into_iter()
                 .chain(plan.allocations.iter().map(|a| Some(a.payable_account_id)))
                 .collect();
+                let mut payment_review = value;
+                payment_review["already_paid"] = json!(input.already_paid);
                 json!({
                     "request": request,
-                    "payment": value,
+                    "payment": payment_review,
                     "allocations": input.allocations,
                     "currency_code": plan.currency_code,
                     "book_currency_code": plan.book_currency_code,
@@ -872,6 +876,21 @@ impl Write {
                     )
                     .await?;
                 json!({"before":payment,"posting":entry,"effect":"Restore the allocated bills from the reversal date"})
+            }
+            Self::SetAlreadyPaid => {
+                let already_paid = v["already_paid"]
+                    .as_bool()
+                    .ok_or_else(|| invalid("already_paid", "is required"))?;
+                let r = p
+                    .prepare_set_payment_already_paid(
+                        c,
+                        s,
+                        company,
+                        id(v, "request_id")?,
+                        already_paid,
+                    )
+                    .await?;
+                json!({"before": r, "already_paid": already_paid})
             }
         };
         Ok(json!({"company_id":company,"changes":changes}))
@@ -1198,6 +1217,18 @@ impl WriteHandler for Write {
                         )
                         .await?
                     ),
+                    Self::SetAlreadyPaid => json!(
+                        p.set_payment_already_paid_on(
+                            tx,
+                            s,
+                            company,
+                            id(v, "request_id")?,
+                            v["already_paid"]
+                                .as_bool()
+                                .ok_or_else(|| invalid("already_paid", "is required"))?,
+                        )
+                        .await?
+                    ),
                 })
             }
             .await;
@@ -1419,6 +1450,7 @@ inventory::submit! {Contribution::new(DEFINITIONS,"finance/payables.operations",
         Operation {key:"finance.payables.payment.approve",title:"Approve and post a payment",summary:"Independently approve a submitted request and post against the bills' original control accounts. Requires ledger posting capability.",keywords:&[],capability:POST_PAYMENTS,input:||schema(&["request_id"],json!({"request_id":identifier(),"override_reason":string(500)})),output,handler:Handler::SafeWrite(&Write::Pay),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.payment.reject",title:"Reject a payment request",summary:"Record a permanent rejection and reason without posting a payment.",keywords:&[],capability:POST_PAYMENTS,input:||schema(&["request_id","reason"],json!({"request_id":identifier(),"reason":string(500)})),output,handler:Handler::SafeWrite(&Write::Reject),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.payables.payment.reverse",title:"Reverse a posted payment",summary:"Post its exact owned mirror once, restoring the bills from the reversal date. Use the payment ID, not the request ID.",keywords:&[],capability:POST_PAYMENTS,input:||schema(&["payment_id","payment_date"],json!({"payment_id":identifier(),"payment_date":day(),"description":string(500)})),output,handler:Handler::SafeWrite(&Write::Reverse),channels:Channels::Every,step_up:&[]},
+        Operation {key:"finance.payables.payment.set_already_paid",title:"Mark a payment as already paid outside a payment file",summary:"Toggle whether an unbatched payment was already paid outside a bank file (blocked once batched).",keywords:&["already paid","payment batch","direct expense"],capability:POST_PAYMENTS,input:||schema(&["request_id","already_paid"],json!({"request_id":identifier(),"already_paid":boolean()})),output,handler:Handler::SafeWrite(&Write::SetAlreadyPaid),channels:Channels::Every,step_up:&[]},
     ],
     guides:&[Guide {key:"finance.payables",title:"Bills, debit notes and payments",summary:"Reviewed drafts, independent approvals, owned posting, payment requests and dated reversals.",keywords:&[],capability:VIEW,body:include_str!("../guide.md")}],
 })}

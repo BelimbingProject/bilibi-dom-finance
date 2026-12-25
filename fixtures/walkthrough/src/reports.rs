@@ -2271,6 +2271,7 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
                         document_id: eq_bill.id,
                         amount: money("100.00"),
                     }],
+                    already_paid: false,
                 },
             )
             .await?;
@@ -2372,6 +2373,7 @@ async fn statutory_statements_proof(db: &mut Db, services: &Services) -> Outcome
                         document_id: ord_bill.id,
                         amount: money("60.00"),
                     }],
+                    already_paid: false,
                 },
             )
             .await?;
