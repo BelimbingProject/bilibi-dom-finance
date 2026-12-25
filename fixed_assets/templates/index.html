@@ -5,6 +5,6 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% if flash.error.contains("separation of duties") %}{% call ui::button(id="approval-control-settings", href="/finance/reports/controls") %}Bookkeeping controls{% endcall %}{% endif %}
 {% call ui::header(actions=actions) %}{{ title }}{% endcall %}
-{% call ui::stack(parts=[purchases.clone(), filters.clone(), unavailable.clone(), list.clone(), after.clone()], wide=true) %}{% endcall %}
+{% call ui::stack(parts=[year_notice.clone(), purchases.clone(), filters.clone(), unavailable.clone(), list.clone(), after.clone()], wide=true) %}{% endcall %}
 {{ dialogs }}{{ opening }}
 {% endcall %}

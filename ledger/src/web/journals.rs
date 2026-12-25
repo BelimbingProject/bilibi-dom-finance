@@ -216,6 +216,13 @@ impl Journals {
                         )?);
                     }
                     Some(book) => {
+                        if let Some(company) = Pages::company(scope) {
+                            if let Some(notice) =
+                                self.pages.year_notice_in(db, scope, company).await
+                            {
+                                body.push(&notice.render("ledger-journals-next-year", None)?);
+                            }
+                        }
                         if can_submit {
                             let opening = self
                                 .pages
@@ -1096,6 +1103,17 @@ impl LiveState<Scope, Error> for Journals {
                                 }
                             }
                             "submit_journal" | "replace_journal" => self.submit(&mut r).await?,
+                            crate::OPEN_NEXT_YEAR_EVENT => {
+                                self.pages
+                                    .open_next_year(
+                                        r.db,
+                                        r.scope,
+                                        r.credential,
+                                        value,
+                                        &mut self.flash,
+                                    )
+                                    .await?
+                            }
                             "browser_timezone" => {
                                 self.browser_zone = value["timezone"]
                                     .as_str()

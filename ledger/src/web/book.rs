@@ -122,7 +122,14 @@ impl Book {
                     body.push(&unavailable("ledger-book-refused", "the book", &refused)?)
                 }
                 Ok(state) => match &state.book {
-                    Some(book) => body.push(&self.facts(db, scope, &state, book).await?),
+                    Some(book) => {
+                        if let Some(notice) =
+                            self.pages.year_notice_in(db, scope, self.company).await
+                        {
+                            body.push(&notice.render("ledger-book-next-year", None)?);
+                        }
+                        body.push(&self.facts(db, scope, &state, book).await?);
+                    }
                     None => {
                         self.load_options(db, scope).await?;
                         body.push(&self.open_form(db, scope, &state).await?)
@@ -613,6 +620,11 @@ impl LiveState<Scope, Error> for Book {
                             Err(Failure::Refused(refusal)) => self.refusal = refusal,
                             Err(failure) => self.notice = failure.text("The book"),
                         }
+                    }
+                    crate::OPEN_NEXT_YEAR_EVENT => {
+                        self.pages
+                            .open_next_year(r.db, r.scope, r.credential, value, &mut self.flash)
+                            .await?
                     }
                     "clear-flash" => self.flash.dismiss(value),
                     _ => return Err(Error::Invalid),

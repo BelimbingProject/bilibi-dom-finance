@@ -19,8 +19,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BadgeKind, BuiltinColumn, Button, ButtonVariant, Cell, Choice, CreateButton,
-    EmptyState, Filter, FilterToolbar, FlexRow, FlexTable, Html, ListColumns, ListSpec, ListState,
-    PageCounts, Pagination, RecordLink, Selection, StatusKind, Tab, TableEmpty, Tabs,
+    EmptyState, Filter, FilterToolbar, FlashGroup, FlexRow, FlexTable, Html, ListColumns, ListSpec,
+    ListState, PageCounts, Pagination, RecordLink, Selection, StatusKind, Tab, TableEmpty, Tabs,
     ToolbarControl,
 };
 use serde_json::{json, Value};
@@ -94,6 +94,8 @@ pub(super) struct Payments {
     open_new_batch_on_load: bool,
     open_new_advance_on_load: bool,
     redirect_message: Option<String>,
+    flash: Option<(StatusKind, String)>,
+    next_year: Option<bilibi_finance_ledger::NextYearNotice>,
 }
 
 impl Payments {
@@ -168,6 +170,8 @@ impl Payments {
             open_new_batch_on_load: query.get("new_batch").is_some_and(|v| v == "1"),
             open_new_advance_on_load: query.get("new_advance").is_some_and(|v| v == "1"),
             redirect_message: None,
+            flash: None,
+            next_year: None,
         };
         state.normalize_tab_status();
         Ok(state)
@@ -238,9 +242,13 @@ impl Payments {
         self.total = 0;
         let Some(company) = company(scope) else {
             self.unavailable = true;
+            self.next_year = None;
             return Ok(());
         };
         self.unavailable = false;
+        self.next_year =
+            bilibi_finance_ledger::read_next_year_notice(&self.pages.contracts, db, scope, false)
+                .await;
         let book = self.pages.book_currency(db, scope).await;
         self.units = book.as_ref().map(|b| b.minor_units);
         self.book_currency = book.as_ref().map(|b| b.code.clone()).unwrap_or_default();
@@ -429,6 +437,22 @@ impl Payments {
         };
 
         let mut content = Html::EMPTY;
+        if let Some((kind, text)) = &self.flash {
+            let mut flash = bilibi_ui::NO_FLASH;
+            match kind {
+                StatusKind::Success => flash.success = text,
+                StatusKind::Info => flash.info = text,
+                StatusKind::Warning => flash.warning = text,
+                StatusKind::Error => flash.error = text,
+            }
+            content.push(&render(FlashGroup {
+                id: "payables-payments-flash",
+                flash,
+            })?);
+        }
+        if let Some(notice) = &self.next_year {
+            content.push(&notice.render("payables-payments-next-year", None)?);
+        }
         let mut req_tab = Tab::patch(PAYMENTS, "Payment requests", !batches_tab && !advances_tab);
         req_tab.id = "payables-tab-requests";
         let mut bat_tab = Tab::patch(
@@ -684,6 +708,29 @@ impl Payments {
                 );
                 Ok((false, None))
             }
+            "clear-flash" => {
+                if self
+                    .flash
+                    .as_ref()
+                    .is_some_and(|(kind, _)| v["key"].as_str() == Some(kind.name()))
+                {
+                    self.flash = None;
+                }
+                Ok((false, None))
+            }
+            bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT => {
+                let outcome = bilibi_finance_ledger::open_next_year(
+                    &self.pages.contracts,
+                    db,
+                    scope,
+                    credential,
+                    super::PAGES,
+                    v,
+                )
+                .await?;
+                self.flash = Some(outcome);
+                Ok((true, None))
+            }
             "select_requests" => {
                 let page_keys: Vec<String> =
                     self.requests.iter().map(|r| r.id.to_string()).collect();
@@ -813,8 +860,19 @@ impl LiveState<Scope, Error> for Payments {
                 }
                 LiveInput::Event(v) => {
                     self.redirect_message = None;
+                    let is_open_year =
+                        v["type"].as_str() == Some(bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT);
                     let (rel, redir) = self.handle_event(r.db, r.scope, r.credential, v).await?;
                     redirect = redir;
+                    if is_open_year {
+                        self.reload(r.db, r.scope).await?;
+                        return Ok(LiveBody {
+                            html: self.body()?,
+                            query: self.list.to_params(),
+                            notice: self.flash.clone(),
+                            ..LiveBody::default()
+                        });
+                    }
                     rel
                 }
             };

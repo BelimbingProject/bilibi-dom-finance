@@ -272,13 +272,19 @@ pub async fn run(
     let other = crate::sign_in(db, services, 2, 5).await?;
     let facade = services.get::<Einvoice>(bilibi_finance_einvoice::SERVICE)?;
     let today = jiff::Timestamp::now().to_zoned(crate::zone()).date();
-    if today.year() > crate::FISCAL_YEAR_START.year() {
+    {
         use bilibi_finance_ledger::{Ledger, NewFiscalYear};
         let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-        for _ in crate::FISCAL_YEAR_START.year()..today.year() {
-            ledger
-                .open_fiscal_year(db, &manager, 1, &NewFiscalYear::default())
-                .await?;
+        let mut years = ledger.list_fiscal_years(db, &manager, 1).await?;
+        while years
+            .last()
+            .is_some_and(|latest| latest.end_date.year() < today.year())
+        {
+            years.push(
+                ledger
+                    .open_fiscal_year(db, &manager, 1, &NewFiscalYear::default())
+                    .await?,
+            );
         }
     }
     let grants = services.get::<Grants>("base/authz.grants")?;

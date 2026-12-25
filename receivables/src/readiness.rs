@@ -40,6 +40,8 @@ pub struct InvoicingReadiness {
     pub as_of: String,
     pub ready: bool,
     pub items: Vec<ReadinessItem>,
+    #[serde(default)]
+    pub next_fiscal_year: Option<bilibi_finance_ledger::NextYearNotice>,
 }
 
 /// Standard numbering series offered for opt-in initial Receivables setup:
@@ -473,11 +475,19 @@ impl Receivables {
         });
 
         let ready = items.iter().all(|i| i.status != ReadinessStatus::Missing);
+        let next_fiscal_year = if book.is_some() {
+            self.ledger
+                .next_year_notice_on(client, scope, company, Some(date), false, VIEW)
+                .await?
+        } else {
+            None
+        };
         Ok(InvoicingReadiness {
             company_id: company,
             as_of: date.to_string(),
             ready,
             items,
+            next_fiscal_year,
         })
     }
 }

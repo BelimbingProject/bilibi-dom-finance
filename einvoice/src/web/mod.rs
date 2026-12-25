@@ -313,6 +313,10 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
             "stage_settlement_notes",
             "finance.einvoice.settlement_note.stage",
         ),
+        (
+            bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT,
+            "finance.ledger.fiscal_year.open",
+        ),
     ],
     pending: bilibi_module_registry::contributions::Pending::Multiple(&[
         bilibi_module_registry::contributions::Pending::Temporary {

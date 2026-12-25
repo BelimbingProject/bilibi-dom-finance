@@ -593,37 +593,39 @@ pub async fn run() -> Outcome<()> {
         "The entry was posted.",
     );
     let ledger = services.get::<Ledger>(bilibi_finance_ledger::SERVICE)?;
-    let year = ledger
-        .list_fiscal_years(db, &manager, COMPANY)
-        .await?
-        .remove(0);
+    let years = ledger.list_fiscal_years(db, &manager, COMPANY).await?;
     let current = now.to_zoned(crate::zone()).date();
-    let mut closed = None;
-    let mut year_closed = false;
-    for period in year
-        .periods
-        .iter()
-        .filter(|p| p.start_date <= current && p.status == PeriodStatus::Open)
-    {
-        // A year's last period closes only with the year, so in that month
-        // the proof closes the year and restores it by reopening the year.
-        if period.end_date == year.end_date {
-            ledger
-                .close_fiscal_year(db, &manager, COMPANY, year.id, &YearClose::default())
-                .await?;
-            year_closed = true;
-        } else {
-            ledger
-                .close_period(
-                    db,
-                    &manager,
-                    COMPANY,
-                    period.id,
-                    Some("NE6 closed-period reversal proof"),
-                )
-                .await?;
+    // Close every open period up to `current` in chronological order; a year's
+    // final period closes with its fiscal year.
+    enum ClosedStep {
+        Period(i64),
+        Year(i64),
+    }
+    let mut closed_steps = Vec::new();
+    for year in &years {
+        for period in year
+            .periods
+            .iter()
+            .filter(|p| p.start_date <= current && p.status == PeriodStatus::Open)
+        {
+            if period.end_date == year.end_date {
+                ledger
+                    .close_fiscal_year(db, &manager, COMPANY, year.id, &YearClose::default())
+                    .await?;
+                closed_steps.push(ClosedStep::Year(year.id));
+            } else {
+                ledger
+                    .close_period(
+                        db,
+                        &manager,
+                        COMPANY,
+                        period.id,
+                        Some("NE6 closed-period reversal proof"),
+                    )
+                    .await?;
+                closed_steps.push(ClosedStep::Period(period.id));
+            }
         }
-        closed = Some(period.id);
     }
     let cancelled = einvoice
         .cancel_document(db, &manager, COMPANY, id, "NE6 reversal proof")
@@ -639,26 +641,30 @@ pub async fn run() -> Outcome<()> {
         .await?,
         "It failed again:",
     );
-    if year_closed {
-        ledger
-            .reopen_fiscal_year(
-                db,
-                &manager,
-                COMPANY,
-                year.id,
-                "NE6 restore writable period",
-            )
-            .await?;
-    } else {
-        ledger
-            .reopen_period(
-                db,
-                &manager,
-                COMPANY,
-                closed.unwrap(),
-                "NE6 restore writable period",
-            )
-            .await?;
+    match closed_steps.last() {
+        Some(ClosedStep::Year(year_id)) => {
+            ledger
+                .reopen_fiscal_year(
+                    db,
+                    &manager,
+                    COMPANY,
+                    *year_id,
+                    "NE6 restore writable period",
+                )
+                .await?;
+        }
+        Some(ClosedStep::Period(period_id)) => {
+            ledger
+                .reopen_period(
+                    db,
+                    &manager,
+                    COMPANY,
+                    *period_id,
+                    "NE6 restore writable period",
+                )
+                .await?;
+        }
+        None => panic!("expected an open period covering current date"),
     }
     has(
         &event(

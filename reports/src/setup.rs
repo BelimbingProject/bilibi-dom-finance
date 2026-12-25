@@ -54,13 +54,9 @@ pub struct SetupArea {
 pub struct SetupOverview {
     pub company_id: i64,
     pub areas: Vec<SetupArea>,
-    /// The required areas that are set up, and how many there are. Both are
-    /// absent unless every required area the reader can see could be read, so
-    /// a count is never shown for a company the person can only partly see.
-    /// An area they may not read is left out of both: it cannot be a step
-    /// they could complete.
     pub required_set_up: Option<usize>,
     pub required_total: Option<usize>,
+    pub next_fiscal_year: Option<bilibi_finance_ledger::NextYearNotice>,
 }
 
 fn area(
@@ -179,6 +175,22 @@ impl Reports {
                 SetupState::NotSetUp,
                 "Open the book first.",
             )
+        };
+        let next_fiscal_year = if book_open {
+            self.ledger
+                .next_year_notice_on(
+                    client,
+                    scope,
+                    company_id,
+                    None,
+                    false,
+                    bilibi_finance_ledger::VIEW,
+                )
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
         };
         areas.push(if !book_open {
             match &book {
@@ -819,6 +831,7 @@ impl Reports {
             areas,
             required_set_up,
             required_total,
+            next_fiscal_year,
         })
     }
 }

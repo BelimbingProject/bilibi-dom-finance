@@ -534,6 +534,8 @@ impl Years {
                 )
                 .id(id("empty")),
             )?);
+        } else if let Some(notice) = self.pages.year_notice_in(db, scope, company.id).await {
+            out.push(&notice.render(&id("next-year"), heading.then_some(company.name.as_str()))?);
         }
         // The ledger reopens the latest closed period and locks the earliest
         // unlocked one; offer only those.
@@ -1595,6 +1597,11 @@ impl LiveState<Scope, Error> for Years {
                     "open_year" => self.open_year(r.db, r.scope, r.credential).await?,
                     "confirm_open_year" => {
                         self.confirm_open_year(r.db, r.scope, r.credential).await?
+                    }
+                    crate::OPEN_NEXT_YEAR_EVENT => {
+                        self.pages
+                            .open_next_year(r.db, r.scope, r.credential, value, &mut self.flash)
+                            .await?
                     }
                     "cancel_open_review" => {
                         if let Some(opening) = &mut self.opening {

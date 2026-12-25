@@ -147,6 +147,7 @@ struct View<'a> {
     actions: Html,
     title: &'static str,
     opening: Html,
+    year_notice: Html,
     purchases: Html,
     flash: FlashMap<'a>,
     filters: Html,
@@ -664,6 +665,23 @@ impl Index {
                 Html::EMPTY
             },
         })?;
+        let year_notice = if matches!(self.kind, Kind::Register | Kind::Runs) {
+            match bilibi_finance_ledger::read_next_year_notice(
+                &self.pages.contracts,
+                db,
+                s,
+                self.kind == Kind::Runs,
+            )
+            .await
+            {
+                Some(notice) => {
+                    notice.render(&format!("assets-{}-next-year", self.kind.key()), None)?
+                }
+                None => Html::EMPTY,
+            }
+        } else {
+            Html::EMPTY
+        };
         let view = View {
             page_dom: format!("assets-{}", self.kind.key()),
             title: self.kind.title(),
@@ -673,6 +691,7 @@ impl Index {
             } else {
                 Html::EMPTY
             },
+            year_notice,
             purchases: {
                 if self.purchases.is_none() {
                     self.purchases = Some(self.read_purchases(db, s, &accounts).await?);
@@ -720,6 +739,18 @@ impl Index {
         match event {
             "clear-flash" => {
                 clear_flash(&mut self.flash, v);
+            }
+            bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT => {
+                let outcome = bilibi_finance_ledger::open_next_year(
+                    &self.pages.contracts,
+                    db,
+                    s,
+                    credential,
+                    super::PAGES,
+                    v,
+                )
+                .await?;
+                self.flash = Some(outcome);
             }
             "filter" => {
                 self.clear_pins();
