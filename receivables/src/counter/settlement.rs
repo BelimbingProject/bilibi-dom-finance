@@ -28,6 +28,39 @@ fn verify(doc: &Document, sale: &Value) -> Result<MinorUnits> {
     Ok(units)
 }
 
+async fn live_link(
+    tx: &mut MutationTransaction<'_>,
+    table: store::Table,
+    tenant: i64,
+    company: i64,
+    id: i64,
+) -> Result<Option<i64>> {
+    let old = store::find(tx.sql(), table, tenant, company, Some(id))
+        .await?
+        .ok_or(Error::NotFound)?;
+    let Some(document) = old["document_id"].as_i64() else {
+        return Ok(None);
+    };
+    if documents::read(tx.sql(), tenant, company, document)
+        .await?
+        .status
+        != "discarded"
+    {
+        return Ok(Some(document));
+    }
+    let mut new = old.clone();
+    new["document_id"] = Value::Null;
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let mut changes = vec![];
+            store::save(sql, table, tenant, company, Some(old), new, &mut changes).await?;
+            Ok(((), changes))
+        })
+    })
+    .await?;
+    Ok(None)
+}
+
 impl Receivables {
     pub(super) async fn settle_counter(
         &self,
@@ -44,7 +77,7 @@ impl Receivables {
             return Err(Error::NotFound.into());
         }
         let source=tx.sql().query_opt(
-            "SELECT d.id, d.document_id, o.facts,
+            "SELECT d.id, o.facts,
                     (SELECT jsonb_agg(p.payload->'lines'->0 ORDER BY p.part_index)
                      FROM finance_receivables_sales_order_parts p
                      WHERE p.tenant_id=$1 AND p.company_id=$2 AND p.sales_order_id=o.id)
@@ -57,7 +90,7 @@ impl Receivables {
              AND (SELECT count(*) FROM finance_receivables_sales_order_parts p
                   WHERE p.tenant_id=$1 AND p.company_id=$2 AND p.sales_order_id=o.id)=o.part_count",
              &[&tenant,&company,&order,&delivery]).await.map_err(Error::from)?.ok_or(Error::NotFound)?;
-        let facts: Value = source.get(2);
+        let facts: Value = source.get(1);
         for key in [
             "customer_kind",
             "customer_id",
@@ -76,7 +109,14 @@ impl Receivables {
             }
         }
         let direct = orders::direct_invoice_id_on(tx.sql(), tenant, company, order).await?;
-        let linked: Option<i64> = source.get(1);
+        let linked = live_link(
+            tx,
+            crate::deliveries::DELIVERIES,
+            tenant,
+            company,
+            source.get(0),
+        )
+        .await?;
         if direct.is_some() && linked.is_some() {
             return Err(invalid(
                 "invoice",
@@ -93,7 +133,7 @@ impl Receivables {
         let units = verify(&invoice, sale)?;
         // A saved draft can have been edited after delivery. Equal header
         // totals alone would allow a different basket to be auto-issued.
-        let lines: Value = source.get(3);
+        let lines: Value = source.get(2);
         let lines = lines.as_array().ok_or(Error::Invalid)?;
         if lines.len() != invoice.lines.len()
             || lines.iter().zip(&invoice.lines).any(|(src, line)| {
@@ -282,6 +322,7 @@ impl Receivables {
                 Err(e) => return Err(e),
             }
         }
+        live_link(tx, crate::returns::RETURNS, tenant, company, id).await?;
         let credit = self
             .credit_return_on(
                 tx,

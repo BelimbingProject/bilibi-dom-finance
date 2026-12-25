@@ -18,7 +18,10 @@ pub(super) fn reason(error: &R) -> String {
         }
         R::NotConfigured => "Set up Receivables for this company.".into(),
         R::Failed(Error::NotFound) => "Check the order, delivery and return in Events.".into(),
-        _ => format!("Check the sale in Receivables ({error})."),
+        _ => {
+            "The sale was not settled. Check its invoice, receipts and credit note in Receivables."
+                .into()
+        }
     }
 }
 

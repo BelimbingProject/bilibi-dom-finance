@@ -241,6 +241,7 @@ impl Settings {
         key: &'static str,
         label: &'static str,
         kind: &str,
+        hint: &str,
     ) -> Result<bilibi_ui::Fact<'static>> {
         let current = self.default_of(key);
         let mut field = InlineField::new(
@@ -259,12 +260,21 @@ impl Settings {
         let waiting = self.setup.is_none() && current.is_some();
         field = field.hint(if waiting {
             match key {
-                "receivable_account_id" => "Choose a default income account to save.".to_owned(),
-                "income_account_id" => "Choose a receivable account to save.".to_owned(),
-                _ => "Choose receivable and income accounts to save.".to_owned(),
+                "receivable_account_id" => {
+                    "Chosen. Both accounts are saved together once the default income account is chosen too."
+                        .to_owned()
+                }
+                "income_account_id" => {
+                    "Chosen. Both accounts are saved together once the receivable account is chosen too."
+                        .to_owned()
+                }
+                _ => {
+                    "Chosen. Saved once both the receivable account and default income account are chosen."
+                        .to_owned()
+                }
             }
         } else {
-            String::new()
+            hint.to_owned()
         });
         let display = match current {
             Some(id) => super::account_html(&self.accounts, id)?,
@@ -313,18 +323,16 @@ impl Settings {
     /// chart does not offer yet. Nothing when both accounts are set.
     fn setup_notice(&self) -> Result<Html> {
         let mut lines: Vec<Html> = Vec::new();
-        if self.setup.is_none()
-            && (!self.can_manage || (self.chart_read && !self.accounts.is_empty()))
-        {
+        if self.setup.is_none() {
             lines.push(Html::text(if self.can_manage {
-                "Choose the receivable and income accounts to start invoicing."
+                "Receivables is not set up yet. Choose the receivable account and the default income account; they are saved together."
             } else {
-                "Ask your accounts team to set the default accounts."
+                "Receivables is not set up yet. Someone who manages its setup must choose the default accounts."
             }));
         }
         if self.can_manage && !self.chart_read {
             lines.push(Html::text(
-                "Ask for access to the ledger to choose accounts.",
+                "The chart of accounts could not be read, so no account can be chosen here. Viewing the ledger is needed to choose accounts.",
             ));
         } else if self.can_manage {
             let missing: Vec<&str> = [("asset", "asset"), ("income", "income")]
@@ -338,13 +346,15 @@ impl Settings {
                 .map(|(_, word)| word)
                 .collect();
             if self.accounts.is_empty() {
-                let mut line = Html::text("Add the company’s accounts in ");
+                let mut line = Html::text(
+                    "No accounts can be chosen yet: open the company's book and add its chart of accounts first, on ",
+                );
                 line.push(&f::link(CHART, "Chart of accounts")?);
                 line.push(&Html::text("."));
                 lines.push(line);
             } else if !missing.is_empty() {
                 let mut line = Html::text(&format!(
-                    "Add an active {} account in ",
+                    "The chart has no active {} account to choose. Add one on ",
                     missing.join(" or ")
                 ));
                 line.push(&f::link(CHART, "Chart of accounts")?);
@@ -462,37 +472,56 @@ impl Settings {
             } else {
                 Html::EMPTY
             },
-            description: "",
+            description: "Accounts for new invoices and receipts.",
             ..SectionHeading::default()
         })?);
         let mut defaults = self.setup_notice()?;
         defaults.push(&render(Facts {
             id: "receivables-defaults",
             items: vec![
-                self.default_fact("receivable_account_id", "Receivable account", "asset")?,
-                self.default_fact("income_account_id", "Default income account", "income")?,
+                self.default_fact(
+                    "receivable_account_id",
+                    "Receivable account",
+                    "asset",
+                    "What customers owe (not bank or cash)",
+                )?,
+                self.default_fact(
+                    "income_account_id",
+                    "Default income account",
+                    "income",
+                    "Fallback for invoice lines",
+                )?,
                 self.default_fact(
                     "cash_discount_account_id",
                     "Cash discount account",
                     "income",
+                    "",
                 )?,
                 self.default_fact(
                     "realized_fx_gain_account_id",
                     "Realized FX gain account",
                     "income",
+                    "",
                 )?,
                 self.default_fact(
                     "realized_fx_loss_account_id",
                     "Realized FX loss account",
                     "expense",
+                    "",
                 )?,
-                self.default_fact("counter_cash_account_id", "Counter cash", "asset")?,
-                self.default_fact("counter_card_account_id", "Counter card payments", "asset")?,
-                self.default_fact("counter_qr_account_id", "Counter QR payments", "asset")?,
+                self.default_fact("counter_cash_account_id", "Counter cash", "asset", "")?,
+                self.default_fact(
+                    "counter_card_account_id",
+                    "Counter card payments",
+                    "asset",
+                    "",
+                )?,
+                self.default_fact("counter_qr_account_id", "Counter QR payments", "asset", "")?,
                 self.default_fact(
                     "customer_deposit_account_id",
                     "Customer deposit account",
                     "liability",
+                    "",
                 )?,
             ],
         })?);
@@ -508,7 +537,7 @@ impl Settings {
             title: "Invoice layout",
             id: "receivables-layout-heading",
             class: "mt-6",
-            description: "",
+            description: "Shown on printed invoices and credit notes.",
             ..SectionHeading::default()
         })?);
         let mut items = Vec::new();
@@ -613,7 +642,7 @@ impl Settings {
         }
         let missing = self.missing_series();
         let series_description = if missing.is_empty() {
-            "You can’t change the code, use, prefix or digits after saving.".to_owned()
+            "Numbers are assigned on issue or receipt. Code, use, prefix and digits are fixed once saved.".to_owned()
         } else if self.can_manage {
             format!("Add an active series for {}.", join_words(&missing))
         } else {
@@ -680,7 +709,7 @@ impl Settings {
             id: "receivables-tax-heading",
             class: "mt-6",
             title_actions: render(Badge::status(BadgeKind::Neutral, "Optional"))?,
-            description: "You can’t change a rate after saving.",
+            description: "Applied to taxable invoice lines (rates are fixed once saved).",
             actions: if self.can_manage {
                 render(Button {
                     id: "receivables-tax-add",

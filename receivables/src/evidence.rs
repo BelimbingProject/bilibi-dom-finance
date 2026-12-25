@@ -123,7 +123,7 @@ impl Receivables {
             .map(|field| {
                 if dataset == "customer" && matches!(*field, "code" | "name") {
                     "NULL::text".into()
-                } else if matches!(dataset, "sales_delivery" | "sales_return")
+                } else if matches!(dataset, "sales_delivery" | "sales_return" | "counter_sale")
                     && *field == "attempted_at"
                 {
                     format!("to_char(timezone('UTC',r.attempted_at),'{ISO}')")

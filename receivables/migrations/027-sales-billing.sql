@@ -6,9 +6,10 @@ CREATE TABLE finance_receivables_conversions (
     order_id bigint NOT NULL CHECK (order_id > 0),
     quotation_id bigint NOT NULL CHECK (quotation_id > 0),
     UNIQUE (tenant_id, company_id, order_id),
-    UNIQUE (tenant_id, company_id, quotation_id),
     FOREIGN KEY (tenant_id, company_id) REFERENCES companies(tenant_id, id)
 );
+CREATE INDEX finance_receivables_conversions_quotation ON finance_receivables_conversions
+    (tenant_id, company_id, quotation_id);
 INSERT INTO finance_receivables_conversions (tenant_id, company_id, order_id, quotation_id)
 SELECT tenant_id, company_id, order_id, (facts->>'quotation_id')::bigint
 FROM finance_receivables_sales_orders WHERE jsonb_typeof(facts->'quotation_id')='number';

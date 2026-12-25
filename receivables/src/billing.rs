@@ -29,8 +29,8 @@ pub(super) async fn conversion(
     let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&tenant, &company, &order, &quote];
     if let Some(row) = tx
         .query_opt(
-            "SELECT order_id=$3 AND quotation_id=$4 FROM finance_receivables_conversions
-         WHERE tenant_id=$1 AND company_id=$2 AND (order_id=$3 OR quotation_id=$4)",
+            "SELECT quotation_id=$4 FROM finance_receivables_conversions
+         WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3",
             args,
         )
         .await?
@@ -52,20 +52,22 @@ pub(super) async fn conversion(
     }])
 }
 
-pub(super) async fn order_for_quote(
+pub(super) async fn orders_for_quote(
     client: &dyn OperationClient,
     tenant: i64,
     company: i64,
     quote: i64,
-) -> bilibi_database::Result<Option<i64>> {
+) -> bilibi_database::Result<Vec<i64>> {
     Ok(client
-        .query_opt(
+        .query(
             "SELECT order_id FROM finance_receivables_conversions
-        WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3",
+        WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3 ORDER BY order_id",
             &[&tenant, &company, &quote],
         )
         .await?
-        .map(|r| r.get(0)))
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
 }
 
 pub(super) async fn check_issue(
@@ -102,7 +104,7 @@ pub(super) async fn existing(
     kind: &str,
     id: i64,
 ) -> Result<Option<i64>> {
-    let order = if kind == "commerce/quotation" {
+    let orders = if kind == "commerce/quotation" {
         if let Some(row) = client
             .query_opt(
                 "SELECT id FROM finance_receivables_documents WHERE tenant_id=$1 AND company_id=$2
@@ -113,15 +115,16 @@ pub(super) async fn existing(
         {
             return Ok(Some(row.get(0)));
         }
-        let Some(order) = order_for_quote(client, tenant, company, id).await? else {
-            return Ok(None);
-        };
-        order
+        orders_for_quote(client, tenant, company, id).await?
     } else {
-        id
+        vec![id]
     };
-    if let Some(doc) = crate::orders::direct_invoice_id_on(client, tenant, company, order).await? {
-        return Ok(Some(doc));
+    for &order in &orders {
+        if let Some(doc) =
+            crate::orders::direct_invoice_id_on(client, tenant, company, order).await?
+        {
+            return Ok(Some(doc));
+        }
     }
     let rows=client.query(
         "SELECT s.document_id, o.part_count=s.part_count AND
@@ -133,8 +136,8 @@ pub(super) async fn existing(
          FROM finance_receivables_sales_deliveries s
          JOIN finance_receivables_sales_orders o USING(tenant_id,company_id,order_id)
          JOIN finance_receivables_documents d ON d.tenant_id=s.tenant_id AND d.company_id=s.company_id AND d.id=s.document_id
-         WHERE s.tenant_id=$1 AND s.company_id=$2 AND s.order_id=$3 AND d.status<>'discarded' LIMIT 2",
-        &[&tenant,&company,&order]).await?;
+         WHERE s.tenant_id=$1 AND s.company_id=$2 AND s.order_id=ANY($3) AND d.status<>'discarded' LIMIT 2",
+        &[&tenant,&company,&orders]).await?;
     match rows.as_slice() {
         [] => Ok(None),
         [row] if row.get(1) => Ok(Some(row.get(0))),

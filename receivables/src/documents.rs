@@ -313,8 +313,8 @@ impl Receivables {
                     if existing.is_some() {
                         return Err(invalid("source_id", "has already been taken"));
                     }
-                    let order = if source_kind == "commerce/quotation" {
-                        crate::billing::order_for_quote(
+                    let orders = if source_kind == "commerce/quotation" {
+                        crate::billing::orders_for_quote(
                             client,
                             tenant,
                             company,
@@ -322,9 +322,9 @@ impl Receivables {
                         )
                         .await?
                     } else {
-                        source_id
+                        source_id.into_iter().collect()
                     };
-                    if let Some(source_id) = order {
+                    for source_id in orders {
                         if crate::orders::order_invoiced_on(client, tenant, company, source_id)
                             .await?
                             || crate::orders::order_delivery_invoiced_on(
