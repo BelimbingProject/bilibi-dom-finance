@@ -1,4 +1,5 @@
-//! Bank confirmation return-file parsing, reconciliation and immutable commit.
+//! Bank outcomes of a payment batch: return-file parsing, reconciliation and
+//! immutable commit, and one payment marked rejected by hand, with its undo.
 use crate::{
     authorize, invalid, join,
     payment_batch_export::{
