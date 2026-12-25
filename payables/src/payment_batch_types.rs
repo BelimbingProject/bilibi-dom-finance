@@ -105,6 +105,8 @@ pub struct PaymentBatchItem {
     /// confirmation file settled it.
     pub rejected_by_user_id: Option<i64>,
     pub rejected_by_impersonator_id: Option<i64>,
+    /// A later payment reversed this one.
+    pub reversed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

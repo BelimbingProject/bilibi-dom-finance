@@ -317,7 +317,10 @@ pub(crate) async fn fetch_batch(
                         i.exchange_rate, i.functional_amount, \
                         i.payment_reference, i.status, i.bank_reference, i.confirmation_detail, \
                         to_char(i.confirmed_at AT TIME ZONE 'UTC','{ISO}'), \
-                        c.imported_by_user_id, c.imported_by_impersonator_id \
+                        c.imported_by_user_id, c.imported_by_impersonator_id, \
+                        EXISTS (SELECT 1 FROM finance_payables_payments rev \
+                                WHERE rev.tenant_id=i.tenant_id AND rev.company_id=i.company_id \
+                                  AND rev.reverses_payment_id=i.payment_id) \
                  FROM finance_payables_payment_batch_items i \
                  JOIN finance_payables_payment_requests r \
                    ON r.id=i.request_id AND r.tenant_id=i.tenant_id AND r.company_id=i.company_id \
@@ -357,6 +360,7 @@ pub(crate) async fn fetch_batch(
             confirmed_at: ir.get(17),
             rejected_by_user_id: ir.get(18),
             rejected_by_impersonator_id: ir.get(19),
+            reversed: ir.get(20),
         });
     }
 

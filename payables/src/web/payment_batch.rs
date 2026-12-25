@@ -15,8 +15,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, BuiltinColumn, Button, ButtonVariant, Cell, EmptyState, Facts, FlashMap,
-    FlexRow, FlexTable, Html, ListColumns, RecordField, RecordFieldType, StatusKind, Uploads,
-    NO_FLASH,
+    FlexRow, FlexTable, Html, IconButton, ListColumns, RecordField, RecordFieldType, StatusKind,
+    Uploads, NO_FLASH,
 };
 use dialogs::{BatchDialogs, DialogOutcome};
 use serde_json::{json, Value};
@@ -411,22 +411,22 @@ impl BatchPage {
             let action = if !self.can_batch {
                 None
             } else if item.status == "exported" {
-                Some(("Rejected by the bank", "reject"))
-            } else if item.rejected_by_user_id.is_some() {
-                Some(("Undo rejection", "undo_reject"))
+                Some(("x-circle", "Rejected by the bank", "reject"))
+            } else if item.rejected_by_user_id.is_some() && !item.reversed {
+                Some(("arrow-uturn-left", "Undo rejection", "undo_reject"))
             } else {
                 None
             };
-            if let Some((label, action)) = action {
+            if let Some((icon, label, action)) = action {
                 has_actions = true;
-                row.actions = RecordActions::row(
-                    &format!("payables-batch-item-{}-actions", item.line_number),
-                    &format!("Payment #{}", item.payment_number),
-                    vec![RecordAction::link(
-                        label,
-                        format!("{here}?{RECORD_DO}={action}&payment={}", item.payment_id),
-                    )],
-                )?;
+                row.actions = render(IconButton {
+                    id: &format!("payables-batch-item-{}-{action}", item.line_number),
+                    href: &format!("{here}?{RECORD_DO}={action}&payment={}", item.payment_id),
+                    aria_label: &format!("{label}: payment #{}", item.payment_number),
+                    title: label,
+                    class: "ui-named-action",
+                    ..IconButton::new(icon, label)
+                })?;
             }
             row.dom_id = Some(format!("payables-batch-item-{}", item.line_number));
             rows.push(
