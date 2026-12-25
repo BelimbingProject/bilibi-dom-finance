@@ -44,9 +44,8 @@ pub(crate) fn account(
 /// ledger maps as goods received not invoiced (`received`). A receipt of stock
 /// credits that account, so its bill debits it; a purchases account would
 /// count the cost a second time.
-pub(crate) fn bill_line_account(a: &Account, received: &[i64]) -> bool {
-    matches!(a.account_type, AccountType::Asset | AccountType::Expense)
-        || received.contains(&a.id)
+pub(crate) fn bill_line_account(id: i64, account_type: AccountType, received: &[i64]) -> bool {
+    matches!(account_type, AccountType::Asset | AccountType::Expense) || received.contains(&id)
 }
 
 /// Checks a bill line's account.
@@ -59,7 +58,7 @@ pub(crate) fn line_account(
     account(accounts, id, field, &[])?;
     if accounts
         .iter()
-        .any(|a| a.id == id && bill_line_account(a, received))
+        .any(|a| a.id == id && bill_line_account(id, a.account_type, received))
     {
         return Ok(());
     }

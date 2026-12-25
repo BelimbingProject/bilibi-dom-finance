@@ -25,6 +25,7 @@ impl Shown<'_> {
     }
 }
 use bilibi_database::{Error, Result};
+use bilibi_finance_ledger::AccountType;
 use bilibi_tenancy::Scope;
 use bilibi_ui::*;
 use serde_json::{json, Value};
@@ -58,7 +59,7 @@ impl Vendors {
                 ..Alert::default()
             })?);
         }
-        let (accounts, taxes) = self.choices(db, s).await?;
+        let (accounts, taxes, received) = self.choices(db, s).await?;
         let mut rows = vec![];
         body.push(&render(FilterToolbar::new(
             "vendor-filters",
@@ -103,7 +104,7 @@ impl Vendors {
             .take(self.list.page_size as usize)
         {
             rows.push(match item {
-                Shown::Vendor(v) => self.row(db, s, v, &accounts, &taxes).await?,
+                Shown::Vendor(v) => self.row(db, s, v, &accounts, &taxes, &received).await?,
                 Shown::Shared(party) => self.shared_row(party)?,
             });
         }
@@ -149,12 +150,13 @@ impl Vendors {
         })
     }
 
-    /// The company's postable accounts and its tax codes, for the editors in each row.
+    /// The company's postable accounts, its tax codes and its goods received
+    /// not invoiced accounts, for the editors in each row.
     async fn choices(
         &self,
         db: &mut bilibi_database::Db,
         s: &Scope,
-    ) -> Result<(Vec<Value>, Vec<Value>)> {
+    ) -> Result<(Vec<Value>, Vec<Value>, Vec<i64>)> {
         Ok(if let Some(company) = company(s) {
             let mut input = json!({"company_id":company,"page_size":100});
             let received = self
@@ -163,16 +165,6 @@ impl Vendors {
                 .goods_received_accounts(db, s, company)
                 .await
                 .unwrap_or_default();
-            let bill_line: Vec<i64> = self
-                .pages
-                .ledger
-                .list_accounts(db, s, company)
-                .await
-                .unwrap_or_default()
-                .iter()
-                .filter(|a| crate::settings::bill_line_account(a, &received))
-                .map(|a| a.id)
-                .collect();
             let mut accounts = Vec::new();
             loop {
                 let a = self
@@ -185,10 +177,7 @@ impl Vendors {
                 };
                 for row in a["records"].as_array().into_iter().flatten() {
                     if row["active"] == true && row["is_group"] != true {
-                        let mut row = row.clone();
-                        row["bill_line"] =
-                            json!(row["id"].as_i64().is_some_and(|id| bill_line.contains(&id)));
-                        accounts.push(row);
+                        accounts.push(row.clone());
                     }
                 }
                 if a["next_after_code"].is_null() {
@@ -208,9 +197,9 @@ impl Vendors {
                 }
                 tax_input["after_id"] = page["next_after_id"].clone();
             }
-            (accounts, taxes)
+            (accounts, taxes, received)
         } else {
-            (vec![], vec![])
+            (vec![], vec![], vec![])
         })
     }
 
@@ -288,6 +277,7 @@ impl Vendors {
         v: &Vendor,
         accounts: &[Value],
         taxes: &[Value],
+        received: &[i64],
     ) -> Result<FlexRow> {
         let mut row = FlexRow::new(v.id.to_string()).cell("code", Cell::text(&v.code));
         let mut company_body = render(ActionLink {
@@ -401,7 +391,12 @@ impl Vendors {
                 .iter()
                 .filter(|a| {
                     if kind == "expense" {
-                        a["bill_line"] == true
+                        let id = a["id"].as_i64();
+                        let account_type = a["account_type"].as_str().and_then(AccountType::parse);
+                        id == current
+                            || id.zip(account_type).is_some_and(|(id, t)| {
+                                crate::settings::bill_line_account(id, t, received)
+                            })
                     } else {
                         a["account_type"] == kind
                     }

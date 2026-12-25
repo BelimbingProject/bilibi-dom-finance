@@ -247,7 +247,9 @@ impl BillForm {
             .await
             .unwrap_or_default()
             .into_iter()
-            .filter(|a| a.postable() && crate::settings::bill_line_account(a, &received))
+            .filter(|a| {
+                a.postable() && crate::settings::bill_line_account(a.id, a.account_type, &received)
+            })
             .collect();
         self.dimensions = dimension_offers(&self.pages, db, scope).await;
         self.taxes = self
