@@ -56,9 +56,20 @@ impl ReadinessPanel {
     }
 
     pub(super) fn render(&mut self) -> Result<Html> {
-        let Some(readiness) = self.readiness.as_ref().filter(|r| !r.ready) else {
+        let Some(readiness) = self.readiness.as_ref() else {
             return Ok(Html::EMPTY);
         };
+        let mut body = match &readiness.next_fiscal_year {
+            Some(notice) => notice.render("receivables-invoices-next-year", None)?,
+            None => Html::EMPTY,
+        };
+        let initial_missing = readiness.items.iter().any(|item| {
+            item.status == ReadinessStatus::Missing
+                && (item.key != "open_period" || readiness.next_fiscal_year.is_none())
+        });
+        if !initial_missing {
+            return Ok(body);
+        }
         self.columns.load(&readiness.items, |item| item.key.clone());
         let missing = readiness
             .items
@@ -103,12 +114,12 @@ impl ReadinessPanel {
         table.empty = Some(TableEmpty::Content(Html::text(
             "All setup steps are complete.",
         )));
-        let mut body = render(SectionHeading {
+        body.push(&render(SectionHeading {
             id: "receivables-readiness-heading",
             title: "Before your first invoice",
             description: &description,
             ..SectionHeading::default()
-        })?;
+        })?);
         body.push(&render(Card {
             id: "receivables-readiness-card",
             role: "region",

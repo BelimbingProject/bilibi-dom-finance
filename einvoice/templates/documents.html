@@ -4,6 +4,7 @@
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="einvoice-documents") %}
   {% call ui::header(title_actions=title_actions, actions=actions) %}E-invoices{% endcall %}
+  {{ next_year_banner }}
   {{ toolbar }}
   {{ settlement_banner }}
   {% if unavailable %}

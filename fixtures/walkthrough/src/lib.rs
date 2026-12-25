@@ -235,22 +235,32 @@ pub async fn install(db: &mut Db, services: &Services) -> Result<Installed> {
         ledger.create_account(db, &manager, COMPANY, &new).await?;
     }
     let accounts = ledger.list_accounts(db, &manager, COMPANY).await?;
-    if ledger
-        .list_fiscal_years(db, &manager, COMPANY)
-        .await?
-        .is_empty()
+    let today = jiff::Timestamp::now().to_zoned(zone()).date();
+    let mut years = ledger.list_fiscal_years(db, &manager, COMPANY).await?;
+    if years.is_empty() {
+        years.push(
+            ledger
+                .open_fiscal_year(
+                    db,
+                    &manager,
+                    COMPANY,
+                    &NewFiscalYear {
+                        start_date: Some(FISCAL_YEAR_START),
+                        end_date: None,
+                    },
+                )
+                .await?,
+        );
+    }
+    while years
+        .last()
+        .is_some_and(|latest| latest.end_date.year() < today.year())
     {
-        ledger
-            .open_fiscal_year(
-                db,
-                &manager,
-                COMPANY,
-                &NewFiscalYear {
-                    start_date: Some(FISCAL_YEAR_START),
-                    end_date: None,
-                },
-            )
-            .await?;
+        years.push(
+            ledger
+                .open_fiscal_year(db, &manager, COMPANY, &NewFiscalYear::default())
+                .await?,
+        );
     }
     initialize_journal_approvals(db, services, &manager, COMPANY).await?;
     records::install(db).await?;

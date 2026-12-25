@@ -148,6 +148,9 @@ impl Screen {
             actions,
             ..Header::default()
         })?;
+        if let Some(notice) = &self.next_year {
+            body.push(&notice.render("revaluation-next-year", None)?);
+        }
         body.push(&self.settings_card()?);
         body.push(&self.runs_table()?);
         if self.dialog {

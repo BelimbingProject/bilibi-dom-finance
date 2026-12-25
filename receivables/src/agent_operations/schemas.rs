@@ -60,7 +60,8 @@ pub(super) fn invoicing_readiness_output() -> Value {
                         "operation": string(120)
                     })
                 )
-            }
+            },
+            "next_fiscal_year": {"type": ["object", "null"]}
         }),
     )
 }

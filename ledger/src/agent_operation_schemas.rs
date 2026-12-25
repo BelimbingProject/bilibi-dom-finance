@@ -239,3 +239,6 @@ pub(crate) fn years_schema() -> Value {
         json!({"status":{"type":"string","enum":["open","closed","locked"]},"after_start_date":day(),"page_size":{"type":"integer","minimum":1,"maximum":100}}),
     )
 }
+pub(crate) fn year_readiness_schema() -> Value {
+    schema(&[], json!({"as_of":day(),"require_period":boolean()}))
+}

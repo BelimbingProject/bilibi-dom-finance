@@ -50,6 +50,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
     contracts: &[
         ("save_settings", "finance.revaluation.settings.save"),
         ("post_run", "finance.revaluation.run.post"),
+        (bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT, "finance.ledger.fiscal_year.open"),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
@@ -93,6 +94,7 @@ struct Screen {
     context: Value,
     runs: Vec<Value>,
     run: Option<Value>,
+    next_year: Option<bilibi_finance_ledger::NextYearNotice>,
 }
 
 impl Pages {
@@ -121,6 +123,7 @@ impl Pages {
             context: Value::Null,
             runs: Vec::new(),
             run: None,
+            next_year: None,
         }
     }
 
@@ -359,6 +362,13 @@ impl Screen {
                 )
                 .await?;
             self.runs = result["runs"].as_array().cloned().unwrap_or_default();
+            self.next_year = bilibi_finance_ledger::read_next_year_notice(
+                &self.pages.contracts,
+                db,
+                scope,
+                true,
+            )
+            .await;
         }
         Ok(())
     }
@@ -390,6 +400,23 @@ impl Screen {
             "preview_run" => self.preview(db, scope).await,
             "post_run" => self.post(db, scope, credential).await,
             "save_settings" => self.save(db, scope, credential).await,
+            bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT => {
+                match bilibi_finance_ledger::open_next_year(
+                    &self.pages.contracts,
+                    db,
+                    scope,
+                    credential,
+                    PAGES,
+                    payload,
+                )
+                .await?
+                {
+                    (bilibi_ui::StatusKind::Success | bilibi_ui::StatusKind::Info, msg) => {
+                        self.success = msg;
+                    }
+                    (_, msg) => self.alert = msg,
+                }
+            }
             _ => {}
         }
         Ok(())

@@ -128,6 +128,7 @@ pub(super) struct Payments {
     seen: Option<MoneySeen>,
     /// Whether the dialog for `seen` is still to be opened.
     open_seen: bool,
+    next_year: Option<bilibi_finance_ledger::NextYearNotice>,
     flash: Flash,
     framed: bool,
 }
@@ -175,6 +176,7 @@ impl Payments {
                 .flatten(),
             seen: (!deposits_tab).then(|| MoneySeen::read(query)).flatten(),
             open_seen: !deposits_tab,
+            next_year: None,
             flash: Flash::default(),
             framed,
         })
@@ -443,6 +445,7 @@ impl Payments {
         self.discount_account = self.setup.as_ref().and_then(|s| s.cash_discount_account_id);
         self.figures = self.pages.figures(db, scope).await;
         self.can_record = self.pages.allowed(db, scope, POST_PAYMENTS).await?;
+        self.next_year = self.pages.next_year_notice(db, scope).await;
         Ok(())
     }
 
@@ -491,6 +494,9 @@ impl Payments {
                 actions,
                 ..Header::default()
             })?;
+            if let Some(notice) = &self.next_year {
+                body.push(&notice.render("receivables-receipts-next-year", None)?);
+            }
             body.push(&tabs_html);
             body.push(&self.deposits.render(
                 &self.list,
@@ -537,7 +543,11 @@ impl Payments {
                 .iter()
                 .map(|c| Choice::new(&c.name, c.id.to_string())),
         );
-        let mut content = tabs_html;
+        let mut content = Html::EMPTY;
+        if let Some(notice) = &self.next_year {
+            content.push(&notice.render("receivables-receipts-next-year", None)?);
+        }
+        content.push(&tabs_html);
         content.push(&render(FilterToolbar {
             event: "filter",
             ..FilterToolbar::new(
@@ -754,6 +764,19 @@ impl Payments {
         }
         match event {
             "clear-flash" => self.flash.dismiss(v),
+            bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT => {
+                let (kind, msg) = bilibi_finance_ledger::open_next_year(
+                    &self.pages.contracts,
+                    db,
+                    scope,
+                    credential,
+                    super::PAGES,
+                    v,
+                )
+                .await?;
+                self.flash.set(kind, msg);
+                self.next_year = self.pages.next_year_notice(db, scope).await;
+            }
             "filter" => {
                 let current_tab = self.list.filters.get("tab").cloned().unwrap_or_default();
                 self.list.apply_filters(

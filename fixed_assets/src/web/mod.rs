@@ -528,6 +528,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("reverse_disposal","finance.fixed_assets.disposal.reverse"),
         ("void","finance.fixed_assets.acquisition.void"),
         ("confirm_void","finance.fixed_assets.acquisition.void"),
+        (bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT, "finance.ledger.fiscal_year.open"),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

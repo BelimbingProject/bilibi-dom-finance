@@ -57,6 +57,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("save_account", "finance.payroll.settings.set"),
         ("save_mapping", "finance.payroll.mapping.save"),
         ("save_mapping_account", "finance.payroll.mapping.save"),
+        (bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT, "finance.ledger.fiscal_year.open"),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

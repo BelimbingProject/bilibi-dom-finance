@@ -331,6 +331,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("replace_journal", "finance.ledger.journal.replace"),
         ("open_year", "finance.ledger.fiscal_year.open"),
         ("confirm_open_year", "finance.ledger.fiscal_year.open"),
+        (crate::OPEN_NEXT_YEAR_EVENT, "finance.ledger.fiscal_year.open"),
         ("choose", "finance.ledger.period.close"),
         ("choose", "finance.ledger.period.lock"),
         ("choose", "finance.ledger.fiscal_year.close"),
@@ -764,6 +765,29 @@ impl Pages {
             },
         )
     }
+
+    pub(crate) async fn year_notice_in(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Option<crate::NextYearNotice> {
+        crate::read_next_year_notice_in(&self.contracts, db, scope, company, false).await
+    }
+
+    pub(crate) async fn open_next_year(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+        flash: &mut Flash,
+    ) -> Result<()> {
+        let outcome =
+            crate::open_next_year(&self.contracts, db, scope, credential, PAGES, payload).await?;
+        flash.set(outcome);
+        Ok(())
+    }
 }
 
 /// A company the person may work in, named for a choice.
@@ -971,6 +995,10 @@ pub(crate) struct Flash {
     notice: Option<(StatusKind, String)>,
 }
 impl Flash {
+    pub(crate) fn set(&mut self, (kind, text): (StatusKind, String)) {
+        self.notice = Some((kind, text.clone()));
+        self.shown = Some((kind, text));
+    }
     pub(crate) fn success(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.notice = Some((StatusKind::Success, text.clone()));

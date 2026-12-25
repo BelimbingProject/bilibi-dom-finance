@@ -402,6 +402,19 @@ impl State {
                 self.dialog_alert = None;
                 return Ok(());
             }
+            bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT => {
+                let outcome = bilibi_finance_ledger::open_next_year(
+                    &self.pages.contracts,
+                    db,
+                    scope,
+                    credential,
+                    "finance/payroll.pages",
+                    value,
+                )
+                .await?;
+                self.flash = Some(outcome);
+                return Ok(());
+            }
             _ => {}
         }
         let settings_event = matches!(
@@ -442,7 +455,7 @@ impl State {
         Ok(())
     }
 
-    async fn render(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<String> {
+    async fn render(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<String> {
         let mut parts = Vec::new();
         let (title, subtitle, link_id, link, label) = if self.setup {
             (
@@ -482,6 +495,18 @@ impl State {
             subtitle,
             actions,
         })?);
+        if !self.setup {
+            if let Some(notice) = bilibi_finance_ledger::read_next_year_notice(
+                &self.pages.contracts,
+                db,
+                scope,
+                false,
+            )
+            .await
+            {
+                parts.push(notice.render("payroll-next-year", None)?);
+            }
+        }
         if self.setup {
             parts.extend(self.setup_parts(db, scope).await?);
         } else {

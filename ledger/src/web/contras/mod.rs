@@ -450,6 +450,11 @@ impl Contras {
             title_actions: Html::EMPTY,
             actions,
         })?;
+        if let Some(company) = Pages::company(scope) {
+            if let Some(notice) = self.pages.year_notice_in(db, scope, company).await {
+                body.push(&notice.render("ledger-contras-next-year", None)?);
+            }
+        }
 
         let status = self
             .list
@@ -523,6 +528,17 @@ impl LiveState<Scope, Error> for Contras {
                     let event = event_type(payload)?;
                     match event {
                         "clear-flash" => self.flash.dismiss(payload),
+                        crate::OPEN_NEXT_YEAR_EVENT => {
+                            self.pages
+                                .open_next_year(
+                                    r.db,
+                                    r.scope,
+                                    r.credential,
+                                    payload,
+                                    &mut self.flash,
+                                )
+                                .await?;
+                        }
                         "new_contra" => {
                             self.flash = Flash::default();
                             self.open_dialog(r.db, r.scope, None, None).await?;

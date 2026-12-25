@@ -210,9 +210,9 @@ bilibi_menu::contribute!(
         .requires(bilibi_menu::Requirement::Capability(crate::VIEW))
         .order(0)
 );
-// It reads through one contract and writes nothing.
+// One-click follow-on fiscal year open from Finance home / Finance setup.
 inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::setup_page::PAGES, bilibi_module_registry::Provenance { module: MODULE, source: file!(), line: line!() }, &bilibi_module_registry::contributions::PageWrites {
-    service: crate::setup_page::PAGES, contracts: &[], pending: bilibi_module_registry::contributions::Pending::None,
+    service: crate::setup_page::PAGES, contracts: &[(bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT, "finance.ledger.fiscal_year.open")], pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 
 // One list and record home for every issued conversion report and its sign-off.

@@ -237,9 +237,22 @@ impl Books {
                         } else {
                             "open"
                         };
+                        let next_year_missing = self
+                            .pages
+                            .year_notice_in(db, scope, company.id)
+                            .await
+                            .is_some();
                         row = match calendar.latest {
                             Some((months, state)) => {
-                                row.cell("year", Cell::text(format!("{months} ({state})")))
+                                let mut cell = Html::text(&format!("{months} ({state})"));
+                                if next_year_missing {
+                                    cell.push(&Html::text(" "));
+                                    cell.push(&render(Badge::status(
+                                        BadgeKind::Warning,
+                                        "Next year not open",
+                                    ))?);
+                                }
+                                row.slot("year", cell)
                             }
                             None => row.cell("year", dash()),
                         };

@@ -452,5 +452,142 @@ async fn main() -> Outcome<()> {
     );
     println!("PASS: tax_codes and dated open_period checks verified");
 
+    // 8. Year-end readiness notice: hidden outside the 30-day lead window,
+    // shown within 30 days of year-end and on 1 January (with one-click open
+    // for a period manager and named who-to-ask for sales_workflow).
+    let before_window = read_contract(
+        db,
+        &contracts,
+        &manager,
+        COMPANY,
+        Some(&format!("{}-11-15", today.year())),
+    )
+    .await?;
+    assert!(
+        before_window.next_fiscal_year.is_none(),
+        "no next-year notice >30 days before year-end while periods are open"
+    );
+    let next_year = today.year() + 1;
+    let in_window_mgr = read_contract(
+        db,
+        &contracts,
+        &manager,
+        COMPANY,
+        Some(&format!("{}-12-15", today.year())),
+    )
+    .await?;
+    let mgr_notice = in_window_mgr
+        .next_fiscal_year
+        .as_ref()
+        .expect("manager sees next_fiscal_year in December window");
+    assert!(mgr_notice.can_open);
+    assert_eq!(mgr_notice.short_label, next_year.to_string());
+    assert_eq!(mgr_notice.start_date, format!("{next_year}-01-01"));
+
+    let in_window_sales = read_contract(
+        db,
+        &contracts,
+        &sales_rep,
+        COMPANY,
+        Some(&format!("{}-12-15", today.year())),
+    )
+    .await?;
+    let sales_notice = in_window_sales
+        .next_fiscal_year
+        .as_ref()
+        .expect("sales_workflow sees next_fiscal_year in December window");
+    assert!(!sales_notice.can_open);
+    assert!(
+        !sales_notice.ask.is_empty()
+            && sales_notice.ask != "your administrator"
+            && !sales_notice.ask.contains("Sales Rep"),
+        "expected named manager holder, got {:?}",
+        sales_notice.ask
+    );
+    let sales_rendered = sales_notice
+        .render("receivables-invoices-next-year", None)?
+        .to_string();
+    assert!(sales_rendered.contains(&format!(
+        "Ask {} to open that fiscal year.",
+        sales_notice.ask
+    )));
+    assert!(!sales_rendered.contains("data-event=\"open_next_year\""));
+
+    let mgr_rendered = mgr_notice
+        .render("receivables-invoices-next-year", None)?
+        .to_string();
+    assert!(mgr_rendered.contains("data-event=\"open_next_year\""));
+    assert!(mgr_rendered.contains(&format!("Open {next_year} fiscal year")));
+
+    // Drive the live one-click `open_next_year` event on `/finance/receivables/invoices`.
+    let login = app
+        .services
+        .get::<bilibi_core::user::UserService>("core/user.accounts")?
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_finance_walkthrough_fixture::PASSWORD,
+        )
+        .await?;
+    assert!(!login.pending);
+    let empty = HashMap::new();
+    let mut live = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "invoices",
+            scope: Some(&manager),
+            path: &empty,
+            query: &empty,
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .expect("invoices live state");
+    let _ = live
+        .update(bilibi_ui::page::LiveRequest {
+            db,
+            scope: &manager,
+            credential: &login.token,
+            input: bilibi_ui::page::LiveInput::Refresh,
+        })
+        .await?;
+    let opened = live
+        .update(bilibi_ui::page::LiveRequest {
+            db,
+            scope: &manager,
+            credential: &login.token,
+            input: bilibi_ui::page::LiveInput::Event(&json!({
+                "type": bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT,
+                "key": format!("{COMPANY}:{next_year}-01-01"),
+            })),
+        })
+        .await?;
+    assert!(
+        opened.html.contains(&format!(
+            "Fiscal year January to December {next_year} is open."
+        )),
+        "expected success flash after one-click open"
+    );
+    assert!(
+        !opened
+            .html
+            .contains("id=\"receivables-invoices-next-year\""),
+        "notice clears after opening next year"
+    );
+    let after_open = read_contract(
+        db,
+        &contracts,
+        &manager,
+        COMPANY,
+        Some(&format!("{}-12-15", today.year())),
+    )
+    .await?;
+    assert!(
+        after_open.next_fiscal_year.is_none(),
+        "next_fiscal_year clears once {next_year} is open"
+    );
+    println!("PASS: year-end notice, who-to-ask and one-click open verified");
+
     Ok(())
 }

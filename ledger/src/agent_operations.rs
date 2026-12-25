@@ -1232,6 +1232,7 @@ enum Read {
     Entry,
     Entries,
     Years,
+    YearReadiness,
     TrialBalance,
     ChartBalances,
     ChartTemplates,
@@ -1492,6 +1493,21 @@ impl ReadHandler for Read {
                         .and_then(|_| page.last().map(|y| y.start_date.to_string()));
                     json!({"records":page,"next_after_start_date":next})
                 }
+                Self::YearReadiness => {
+                    let as_of = optional_date(input, "as_of").map_err(invalid)?;
+                    let require_period = input["require_period"].as_bool().unwrap_or(false);
+                    let notice = crate::year_notice::compute(
+                        client,
+                        scope,
+                        company,
+                        as_of,
+                        require_period,
+                        VIEW,
+                    )
+                    .await
+                    .map_err(invalid)?;
+                    json!({"company_id": company, "next_fiscal_year": notice})
+                }
             };
             Ok(result.into())
         })
@@ -1563,6 +1579,7 @@ inventory::submit! { Contribution::new(DEFINITIONS,"finance/ledger.operations",P
         Operation {key:"finance.ledger.journals.list",title:"List postings and journals",summary:"Read a bounded, combined list of postings and unposted manual journals. number is the book's entry number, null until posted; request is the manual journal's request number, null for other sources; search matches either number exactly or part of the description or reference, ignoring case.",keywords:&[],capability:VIEW,input:journal_list_schema,output,handler:Handler::Read(&Read::JournalList),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.entry.list",title:"List entries",summary:"Read entries by date and identifier with date, account and pinned-entry bounds.",keywords:&[],capability:VIEW,input:entries_schema,output,handler:Handler::Read(&Read::Entries),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.fiscal_year.list",title:"List fiscal years and periods",summary:"Read years in date order with periods, statuses and closing entry identifiers.",keywords:&[],capability:VIEW,input:years_schema,output,handler:Handler::Read(&Read::Years),channels:Channels::Every,step_up:&[]},
+        Operation {key:crate::YEAR_READINESS_CONTRACT,title:"Check next fiscal year readiness",summary:"Read whether the follow-on fiscal year needs to be opened for upcoming postings, whether the actor may open it, and who to ask otherwise.",keywords:&["year end","fiscal year","readiness"],capability:VIEW,input:year_readiness_schema,output,handler:Handler::Read(&Read::YearReadiness),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.trial_balance.get",title:"Read the trial balance",summary:"Read every account with a posting on or before a date, with debit and credit totals and its balance on one side, counted through a pinned entry number that reproduces the figures later.",keywords:&[],capability:VIEW,input:trial_balance_schema,output,handler:Handler::Read(&Read::TrialBalance),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.book.open",title:"Open the book",summary:"Permanently choose currency and minor units; enable controlled bookkeeping.",keywords:&[],capability:MANAGE_ACCOUNTS,input:book_schema,output,handler:Handler::SafeWrite(&Write::OpenBook),channels:Channels::Every,step_up:&[]},
         Operation {key:"finance.ledger.account.create",title:"Create an account",summary:"Create an account that takes postings, optionally inside an account group of the same type or designated for retained earnings. Use it when no existing account fits what the person is recording; propose it in its own review before the write that uses its ID.",keywords:&[],capability:MANAGE_ACCOUNTS,input:account_schema,output,handler:Handler::SafeWrite(&Write::CreateAccount),channels:Channels::Every,step_up:&[]},

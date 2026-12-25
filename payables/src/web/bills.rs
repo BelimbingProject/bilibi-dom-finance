@@ -79,6 +79,8 @@ pub(super) struct Bills {
     open_opening: bool,
     can_open: bool,
     success: bool,
+    flash: Option<(StatusKind, String)>,
+    next_year: Option<bilibi_finance_ledger::NextYearNotice>,
     total: u64,
     units: Option<MinorUnits>,
     units_map: super::fx::UnitsMap,
@@ -131,6 +133,8 @@ impl Bills {
             open_opening: query.get("opening").map(String::as_str) == Some("1"),
             can_open: false,
             success: false,
+            flash: None,
+            next_year: None,
             total: 0,
             units: None,
             units_map: super::fx::UnitsMap::new(),
@@ -162,6 +166,9 @@ impl Bills {
         self.total = 0;
         self.unavailable = true;
         self.summary = None;
+        self.next_year =
+            bilibi_finance_ledger::read_next_year_notice(&self.pages.contracts, db, scope, false)
+                .await;
         if let Some(company) = company(scope) {
             let today = self.pages.today(db, scope).await?.to_string();
             let mut input = json!({"company_id":company,"search":self.list.search,"page":self.list.page,"page_size":self.list.page_size,"as_of":today});
@@ -240,14 +247,26 @@ impl Bills {
             })?);
         }
         let mut content = Html::EMPTY;
-        if self.success {
+        if self.success || self.flash.is_some() {
             let mut flash = bilibi_ui::NO_FLASH;
-            flash.success =
-                "The opening bills were reconciled. Open a bill below to read its source evidence.";
+            if self.success {
+                flash.success = "The opening bills were reconciled. Open a bill below to read its source evidence.";
+            }
+            if let Some((kind, text)) = &self.flash {
+                match kind {
+                    StatusKind::Success => flash.success = text,
+                    StatusKind::Info => flash.info = text,
+                    StatusKind::Warning => flash.warning = text,
+                    StatusKind::Error => flash.error = text,
+                }
+            }
             content.push(&render(FlashGroup {
                 id: "payables-bills-flash",
                 flash,
             })?);
+        }
+        if let Some(notice) = &self.next_year {
+            content.push(&notice.render("payables-bills-next-year", None)?);
         }
         let mut toolbar = FilterToolbar::new(
             "payables-bills-filters",
@@ -648,6 +667,32 @@ impl LiveState<Scope, Error> for Bills {
                         if value["key"].as_str() == Some(StatusKind::Success.name()) {
                             self.success = false;
                         }
+                        if self
+                            .flash
+                            .as_ref()
+                            .is_some_and(|(kind, _)| value["key"].as_str() == Some(kind.name()))
+                        {
+                            self.flash = None;
+                        }
+                    }
+                    bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT => {
+                        let outcome = bilibi_finance_ledger::open_next_year(
+                            &self.pages.contracts,
+                            r.db,
+                            r.scope,
+                            r.credential,
+                            super::PAGES,
+                            value,
+                        )
+                        .await?;
+                        self.flash = Some(outcome.clone());
+                        self.reload(r.db, r.scope).await?;
+                        return Ok(LiveBody {
+                            html: self.body(r.db, r.scope).await?,
+                            query: self.list.to_params(),
+                            notice: Some(outcome),
+                            ..LiveBody::default()
+                        });
                     }
                     "preview_opening"
                     | "import_opening"

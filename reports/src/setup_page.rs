@@ -1,7 +1,8 @@
 //! The Finance setup page: what the current company has set up and what
 //! remains, each area linking to the page that sets it up. It reads the
 //! overview through `finance.reports.setup.get`, the contract an agent calls,
-//! and writes nothing. Setup is per company: the page acts on the session's
+//! and opens the follow-on fiscal year through `finance.ledger.fiscal_year.open`
+//! when year-end readiness warns. Setup is per company: the page acts on the session's
 //! current company and names it; the books of every company the person works
 //! in are on the ledger's Company books page.
 use crate::setup::SetupState;
@@ -19,7 +20,7 @@ use bilibi_ui::{
     },
     params, Badge, BadgeKind, BuiltinColumn, Button, Card, EmptyState, FlashGroup, FlexRow,
     FlexTable, Header, Html, ListColumns, PageVariant, SectionHeading, StatItem, StatStrip,
-    TableEmpty, NO_FLASH,
+    StatusKind, TableEmpty, NO_FLASH,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -68,6 +69,7 @@ struct Setup {
     pages: Pages,
     columns: HashMap<&'static str, ListColumns>,
     details: bool,
+    flash: Option<(StatusKind, String)>,
 }
 
 struct Line(String);
@@ -466,6 +468,15 @@ impl Setup {
                             serde_json::from_value(value["result"]["areas"].clone())
                                 .unwrap_or_default();
                         let result = &value["result"];
+                        if let Some(notice) =
+                            serde_json::from_value::<Option<bilibi_finance_ledger::NextYearNotice>>(
+                                result["next_fiscal_year"].clone(),
+                            )
+                            .ok()
+                            .flatten()
+                        {
+                            body.push(&notice.render("setup-next-year", None)?);
+                        }
                         complete = result["required_total"].as_u64().is_some_and(|total| {
                             total > 0 && result["required_set_up"].as_u64() == Some(total)
                         });
@@ -558,9 +569,18 @@ impl Setup {
             title_actions: bilibi_ui::Html::EMPTY,
         })?;
         page.push(&render(Stack { body })?);
+        let mut flash = NO_FLASH;
+        if let Some((kind, message)) = &self.flash {
+            match kind {
+                StatusKind::Success => flash.success = message,
+                StatusKind::Info => flash.info = message,
+                StatusKind::Warning => flash.warning = message,
+                StatusKind::Error => flash.error = message,
+            }
+        }
         let mut html = render(FlashGroup {
             id: "flash-group",
-            flash: NO_FLASH,
+            flash,
         })?;
         html.push(&render(bilibi_ui::Page {
             id: "setup",
@@ -578,6 +598,7 @@ impl Setup {
 impl LiveState<Scope, Error> for Setup {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let mut notice = None;
             if let LiveInput::Event(value) = r.input {
                 match value.get("type").and_then(Value::as_str) {
                     Some("grid") => {
@@ -588,11 +609,34 @@ impl LiveState<Scope, Error> for Setup {
                             );
                         }
                     }
-                    Some("clear-flash") => {}
+                    Some(bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT) => {
+                        let outcome = bilibi_finance_ledger::open_next_year(
+                            &self.pages.contracts,
+                            r.db,
+                            r.scope,
+                            r.credential,
+                            PAGES,
+                            value,
+                        )
+                        .await?;
+                        self.flash = Some(outcome.clone());
+                        notice = Some(outcome);
+                    }
+                    Some("clear-flash") => {
+                        if self
+                            .flash
+                            .as_ref()
+                            .is_some_and(|(kind, _)| value["key"].as_str() == Some(kind.name()))
+                        {
+                            self.flash = None;
+                        }
+                    }
                     _ => return Err(Error::Invalid),
                 }
             }
-            self.view(r.db, r.scope).await
+            let mut body = self.view(r.db, r.scope).await?;
+            body.notice = notice;
+            Ok(body)
         })
     }
 }
@@ -613,6 +657,7 @@ impl Page<Scope, Error> for Pages {
                 pages: self.clone(),
                 columns: HashMap::new(),
                 details: r.operation == "details",
+                flash: None,
             };
             let body = state
                 .update(LiveRequest {
@@ -636,6 +681,7 @@ impl Page<Scope, Error> for Pages {
                 pages: self.clone(),
                 columns: HashMap::new(),
                 details: r.operation == "details",
+                flash: None,
             }) as Box<dyn LiveState<Scope, Error>>))
         })
     }

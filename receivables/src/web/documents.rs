@@ -680,6 +680,19 @@ impl Documents {
                 );
             }
             "readiness_grid" => self.readiness.grid(v)?,
+            bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT => {
+                let (kind, msg) = bilibi_finance_ledger::open_next_year(
+                    &self.pages.contracts,
+                    db,
+                    scope,
+                    credential,
+                    super::PAGES,
+                    v,
+                )
+                .await?;
+                self.flash.set(kind, msg);
+                self.readiness.load(db, &self.pages, scope).await?;
+            }
             "grid" => {
                 if let ColumnsOutcome::Sort(column) = self.columns.handle(
                     &params::string_values_checked(v, params::FIELD_LIMIT)

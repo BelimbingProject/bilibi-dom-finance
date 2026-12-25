@@ -117,6 +117,7 @@ pub(crate) use support::{
 mod templates;
 mod totals;
 mod web;
+mod year_notice;
 
 pub use bank_links::{money_first, BankLinks, BankLinksDefinition, BankLinksFuture, BANK_LINKS};
 pub use chart_defaults::{
@@ -170,6 +171,10 @@ pub use opening_stages::{OpeningStage, OpeningStageBatch, OpeningStageState};
 pub use periods::PostingPeriodStatus;
 pub use saved_templates::NewChartTemplate;
 pub use totals::{ForeignAccountPosition, ForeignAccountPositions};
+pub use year_notice::{
+    open_next_year, read_next_year_notice, read_next_year_notice_in, NextYearNotice,
+    NEXT_YEAR_LEAD_DAYS, OPEN_NEXT_YEAR_EVENT, YEAR_READINESS_CONTRACT,
+};
 
 use bilibi_company::WriteError;
 use bilibi_database::{Change, Db, Error, MutationBoundary, MutationTransaction};
@@ -196,6 +201,7 @@ inventory::submit! {
             bank_links::bind()?; chart_defaults::bind()?; fiscal::bind()?; contra::bind()?;
             saved_templates::bind(services.get("base/settings.store")?)?;
             currency::bind(services.get("core/currency.currencies")?, services.get("base/settings.store")?)?;
+            year_notice::bind(services.get("base/tenancy.authentication")?, services.get(people::DIRECTORY)?)?;
             exchange_rates::feed_bind(services)?;
             let ledger = Arc::new(Ledger { mutations: services.get("base/database.mutations")?, postings: services.get(bilibi_database::NOTIFICATIONS)? });
             contra::operations::bind(ledger.clone())?;

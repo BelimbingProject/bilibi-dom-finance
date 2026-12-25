@@ -505,6 +505,7 @@ inventory::submit! { bilibi_module_registry::Contribution::new(bilibi_module_reg
         ("save_tax_code_new", "finance.payables.tax_code.create"),
         ("toggle_tax_code", "finance.payables.tax_code.update"),
         ("approve_exception", "finance.payables.match_exception.approve"),
+        (bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT, "finance.ledger.fiscal_year.open"),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

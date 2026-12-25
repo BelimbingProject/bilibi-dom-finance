@@ -66,6 +66,7 @@ pub(super) struct Index {
     new: Option<NewDocument>,
     /// Number of pending cash-discount settlement notes ready to stage.
     pending_settlement_notes: usize,
+    next_year: Option<bilibi_finance_ledger::NextYearNotice>,
     flash: Option<(StatusKind, String)>,
 }
 #[derive(Template)]
@@ -73,6 +74,7 @@ pub(super) struct Index {
 struct View<'a> {
     title_actions: Html,
     actions: Html,
+    next_year_banner: Html,
     toolbar: Html,
     settlement_banner: Html,
     table: Html,
@@ -143,6 +145,7 @@ impl Index {
             requested: FiscalStart::read(query),
             new: None,
             pending_settlement_notes: 0,
+            next_year: None,
             flash: None,
         })
     }
@@ -211,6 +214,9 @@ impl Index {
             } else {
                 0
             };
+        self.next_year =
+            bilibi_finance_ledger::read_next_year_notice(&self.pages.contracts, db, scope, false)
+                .await;
         self.columns.load(
             self.documents
                 .as_ref()
@@ -431,6 +437,10 @@ impl Index {
         } else {
             Html::EMPTY
         };
+        let next_year_banner = match &self.next_year {
+            Some(notice) => notice.render("einvoice-documents-next-year", None)?,
+            None => Html::EMPTY,
+        };
         View {
             dialog: match &self.new {
                 Some(dialog) => dialog.dialog()?,
@@ -438,6 +448,7 @@ impl Index {
             },
             title_actions: bilibi_ui::Html::EMPTY,
             actions,
+            next_year_banner,
             toolbar: render(toolbar)?,
             settlement_banner,
             table: render(grid)?,
@@ -470,6 +481,20 @@ impl LiveState<Scope, Error> for Index {
                         Some("clear-flash") => {
                             messages::clear_flash(&mut self.flash, value);
                             false
+                        }
+                        Some(bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT) => {
+                            let outcome = bilibi_finance_ledger::open_next_year(
+                                &self.pages.contracts,
+                                request.db,
+                                request.scope,
+                                request.credential,
+                                PAGES,
+                                value,
+                            )
+                            .await?;
+                            self.flash = Some(outcome.clone());
+                            notice = Some(outcome);
+                            true
                         }
                         Some("stage_settlement_notes") => {
                             let call = Call {

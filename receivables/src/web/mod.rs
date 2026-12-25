@@ -255,6 +255,7 @@ inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, Provenance { module: 
         ("save_cash_discount", "finance.receivables.cash_discount.create"),
         ("save_cash_discount", "finance.receivables.cash_discount.update"),
         ("toggle_cash_discount", "finance.receivables.cash_discount.update"),
+        (bilibi_finance_ledger::OPEN_NEXT_YEAR_EVENT, "finance.ledger.fiscal_year.open"),
     ],
     pending: Pending::None,
 }) }
@@ -418,6 +419,26 @@ impl Pages {
             Ok(display) => aging::today(&display.timezone),
             Err(_) => String::new(),
         }
+    }
+
+    /// How the company's book writes an amount.
+    pub(super) async fn next_year_notice(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+    ) -> Option<bilibi_finance_ledger::NextYearNotice> {
+        let answer = self
+            .read(
+                db,
+                scope,
+                "finance.receivables.invoicing.readiness",
+                json!({}),
+            )
+            .await
+            .ok()?;
+        serde_json::from_value(answer["next_fiscal_year"].clone())
+            .ok()
+            .flatten()
     }
 
     /// How the company's book writes an amount.
