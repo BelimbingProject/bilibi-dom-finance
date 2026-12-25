@@ -73,6 +73,8 @@ pub struct DocumentLine {
     pub description: String,
     pub quantity: Decimal,
     pub unit_price: Decimal,
+    #[serde(default)]
+    pub price_includes_tax: bool,
     #[serde(deserialize_with = "money")]
     pub amount: Money,
     pub account_id: i64,

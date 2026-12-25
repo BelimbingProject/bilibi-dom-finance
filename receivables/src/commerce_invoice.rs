@@ -55,7 +55,7 @@ inventory::submit! {
         SUBSCRIBER,
         Provenance { module: MODULE, source: file!(), line: line!() },
         &Subscriber {
-            events: &[On { event: INVOICE_REQUESTED, versions: &[1] }],
+            events: &[On { event: INVOICE_REQUESTED, versions: &[1, 2] }],
             handler: &InvoiceRequests,
         },
     )
@@ -71,7 +71,7 @@ impl Subscribe for InvoiceRequests {
         event: &'a Event,
     ) -> SubscriberFuture<'a> {
         Box::pin(async move {
-            if event.version != 1 || event.tenant != scope.tenant() {
+            if !matches!(event.version, 1 | 2) || event.tenant != scope.tenant() {
                 return Err(Error::Invalid);
             }
             Ok(Vec::new())
@@ -79,13 +79,15 @@ impl Subscribe for InvoiceRequests {
     }
 
     fn handoff(&self, event: &Event, _changes: &[Change]) -> Option<Handoff> {
-        invoice_args(event.payload.clone())
-            .ok()
-            .map(|args| Handoff {
-                worker: WORKER,
-                principal: PRINCIPAL,
-                args,
-            })
+        let mut payload = event.payload.clone();
+        if event.version == 1 {
+            strip_v2_fields(&mut payload);
+        }
+        invoice_args(payload).ok().map(|args| Handoff {
+            worker: WORKER,
+            principal: PRINCIPAL,
+            args,
+        })
     }
 }
 inventory::submit! {
@@ -291,6 +293,7 @@ impl Receivables {
         let document = self
             .save_draft_on(tx, scope, company, None, &filled)
             .await?;
+        verify_requested_totals(args, &document)?;
         self.publish_invoice_draft(tx, company, &document).await
     }
 
@@ -352,6 +355,78 @@ fn source_kind(kind: &str) -> Option<&'static str> {
         "quotation" => Some("commerce/quotation"),
         _ => None,
     }
+}
+
+fn strip_v2_fields(payload: &mut Value) {
+    if let Some(obj) = payload.as_object_mut() {
+        for key in ["prices_include_tax", "subtotal", "tax_total", "total"] {
+            obj.remove(key);
+        }
+        if let Some(lines) = obj.get_mut("lines").and_then(Value::as_array_mut) {
+            for line in lines {
+                if let Some(line_obj) = line.as_object_mut() {
+                    for key in ["price_includes_tax", "subtotal", "tax_total", "total"] {
+                        line_obj.remove(key);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn verify_requested_totals(args: &Value, document: &Document) -> Result<()> {
+    let parse_dec = |v: &Value| -> Result<Option<rust_decimal::Decimal>> {
+        match v.as_str() {
+            Some(s) if !s.trim().is_empty() => s
+                .parse::<rust_decimal::Decimal>()
+                .map(Some)
+                .map_err(|_| crate::invalid("total", "is invalid")),
+            _ => Ok(None),
+        }
+    };
+    for (key, actual) in [
+        ("subtotal", document.subtotal.amount()),
+        ("tax_total", document.tax_total.amount()),
+        ("total", document.total.amount()),
+    ] {
+        if let Some(expected) = parse_dec(&args[key])? {
+            if actual != expected {
+                return Err(crate::invalid(
+                    key,
+                    "the source totals differ from the invoice totals; review currency precision and tax codes",
+                ));
+            }
+        }
+    }
+    if let Some(req_lines) = args["lines"].as_array() {
+        for (doc_line, req_line) in document.lines.iter().zip(req_lines) {
+            if let Some(expected) = parse_dec(&req_line["subtotal"])? {
+                if doc_line.amount.amount() != expected {
+                    return Err(crate::invalid(
+                        "lines",
+                        "a source line subtotal differs from the invoice line amount",
+                    ));
+                }
+            }
+            if let Some(expected) = parse_dec(&req_line["tax_total"])? {
+                if doc_line.tax_amount.amount() != expected {
+                    return Err(crate::invalid(
+                        "lines",
+                        "a source line tax total differs from the invoice line tax amount",
+                    ));
+                }
+            }
+            if let Some(expected) = parse_dec(&req_line["total"])? {
+                if doc_line.amount.amount() + doc_line.tax_amount.amount() != expected {
+                    return Err(crate::invalid(
+                        "lines",
+                        "a source line total differs from the invoice line total",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn invoice_args(args: Value) -> bilibi_database::Result<Value> {

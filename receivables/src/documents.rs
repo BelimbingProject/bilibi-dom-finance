@@ -638,21 +638,7 @@ impl Receivables {
             Some((lines, taxes))
         } else if !currency_unchanged {
             let prev = before.as_ref().expect("existing document");
-            let rebuilt_inputs: Vec<Value> = prev
-                .lines
-                .iter()
-                .map(|l| {
-                    json!({
-                        "description": l.description,
-                        "quantity": l.quantity.to_string(),
-                        "unit_price": l.unit_price.to_string(),
-                        "account_id": l.account_id,
-                        "tax_code_id": l.tax_code_id,
-                        "tariff_code": l.tariff_code,
-                        "dimensions": l.dimensions,
-                    })
-                })
-                .collect();
+            let rebuilt_inputs = calculation::rebuilt_inputs(&prev.lines);
             let tax_codes = store::list(client, TAX, tenant, company).await?;
             let (lines, mut taxes, subtotal, tax_total, total) = calculate(
                 &Value::Array(rebuilt_inputs),

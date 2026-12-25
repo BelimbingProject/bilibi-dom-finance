@@ -319,7 +319,13 @@ fn snapshot(payload: &Value) -> bilibi_database::Result<Snapshot> {
 }
 pub(super) fn header(payload: &Value) -> Value {
     let mut facts = payload.clone();
-    for key in ["lines", "part_index", "revision", "order_status"] {
+    for key in [
+        "lines",
+        "part_index",
+        "revision",
+        "order_status",
+        "prices_include_tax",
+    ] {
         facts.as_object_mut().expect("snapshot object").remove(key);
     }
     facts
@@ -341,7 +347,7 @@ pub(crate) async fn event_day(
         .get(0))
 }
 inventory::submit! { Contribution::new(SUBSCRIBERS, "finance/receivables.sales_orders", provenance!(), &Subscriber {
-    events: &[On { event: CONFIRMED, versions: &[1] }, On { event: STATUS, versions: &[1] }], handler: &Orders,
+    events: &[On { event: CONFIRMED, versions: &[1, 2] }, On { event: STATUS, versions: &[1, 2] }], handler: &Orders,
 }) }
 struct Orders;
 impl Subscribe for Orders {
@@ -356,11 +362,18 @@ impl Subscribe for Orders {
             // Core owns the party code. Keep its reference, not a copied
             // identity; customer reads resolve the current permitted facts.
             let mut payload = event.payload.clone();
-            payload
-                .as_object_mut()
-                .ok_or(Error::Invalid)?
-                .remove("customer_code");
-            if event.version != 1 || event.tenant != scope.tenant() {
+            let obj = payload.as_object_mut().ok_or(Error::Invalid)?;
+            obj.remove("customer_code");
+            if event.version == 1 {
+                if let Some(lines) = obj.get_mut("lines").and_then(Value::as_array_mut) {
+                    for l in lines {
+                        if let Some(lo) = l.as_object_mut() {
+                            lo.remove("price_includes_tax");
+                        }
+                    }
+                }
+            }
+            if !matches!(event.version, 1 | 2) || event.tenant != scope.tenant() {
                 return Err(Error::Invalid);
             }
             let tenant = scope.tenant();

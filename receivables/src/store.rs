@@ -116,6 +116,7 @@ pub(crate) const LINES: Table = Table {
         "description",
         "quantity",
         "unit_price",
+        "price_includes_tax",
         "amount",
         "account_id",
         "tax_code_id",

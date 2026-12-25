@@ -40,21 +40,22 @@ fn subscriber(services: &Services, id: &str) -> Outcome<&'static Subscriber> {
         .ok_or_else(|| format!("missing subscriber {id}"))?)
 }
 
-async fn deliver(
+async fn deliver_version(
     db: &mut bilibi_database::Db,
     sub: &'static Subscriber,
     sys: &SystemScope,
     seq: i64,
+    version: u16,
     name: &str,
     key: &str,
     payload: Value,
-) -> Outcome<usize> {
+) -> Outcome<(usize, Option<bilibi_base::events::Handoff>)> {
     let client = db.get_mut().await?;
     let event = Event {
         id: seq,
         tenant: 1,
         name: name.to_owned(),
-        version: 1,
+        version,
         subject: key.to_owned(),
         key: key.to_owned(),
         payload,
@@ -64,9 +65,24 @@ async fn deliver(
     };
     let tx = (**client).transaction().await?;
     let changes = sub.handler.handle(&tx, sys, &event).await?;
+    let handoff = sub.handler.handoff(&event, &changes);
     let count = changes.len();
     tx.commit().await?;
-    Ok(count)
+    Ok((count, handoff))
+}
+
+async fn deliver(
+    db: &mut bilibi_database::Db,
+    sub: &'static Subscriber,
+    sys: &SystemScope,
+    seq: i64,
+    name: &str,
+    key: &str,
+    payload: Value,
+) -> Outcome<usize> {
+    Ok(deliver_version(db, sub, sys, seq, 1, name, key, payload)
+        .await?
+        .0)
 }
 
 fn assert_tax_code_refused(err: ReceivableError, expected_fragment: &str, label: &str) {
@@ -1340,6 +1356,330 @@ async fn main() -> Outcome<()> {
         assert_eq!(draft.subtotal.shown(installed.book.minor_units), "10.00");
     }
 
-    println!("PASS Commerce v1 order/delivery/return events with nullable/NONE tax_code ingested, drafted, issued, and unsafe tax combinations refused");
+    // Version 2 tax-inclusive events: invoice_requested, order_confirmed +
+    // order_status_changed (order invoice + 3-part delivery split), and return_received.
+    let invoice_req_sub = subscriber(services, "finance/receivables.invoice_requests")?;
+    let (_, v1_handoff) = deliver_version(
+        db,
+        invoice_req_sub,
+        &sys,
+        40,
+        1,
+        "commerce/sales.invoice_requested",
+        "inv:quotation:9100:1",
+        json!({
+            "company_id": COMPANY,
+            "id": 9100,
+            "kind": "quotation",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "lines": [{
+                "description": "v1 net line ignores stray inclusive flag",
+                "quantity": "1",
+                "unit_price": "12.00",
+                "price_includes_tax": true,
+                "tax_code": "STANDARD",
+                "tax_rate": "6"
+            }]
+        }),
+    )
+    .await?;
+    assert!(
+        v1_handoff.expect("v1 handoff").args["lines"][0]
+            .get("price_includes_tax")
+            .is_none(),
+        "v1 invoice_requested must never pass price_includes_tax through"
+    );
+    let (_, v2_handoff) = deliver_version(
+        db,
+        invoice_req_sub,
+        &sys,
+        41,
+        2,
+        "commerce/sales.invoice_requested",
+        "inv:quotation:9101:1",
+        json!({
+            "company_id": COMPANY,
+            "id": 9101,
+            "kind": "quotation",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "subtotal": "11.32",
+            "tax_total": "0.68",
+            "total": "12.00",
+            "lines": [{
+                "description": "v2 shelf item",
+                "quantity": "1",
+                "unit_price": "12.00",
+                "price_includes_tax": true,
+                "tax_code": "STANDARD",
+                "tax_rate": "6",
+                "subtotal": "11.32",
+                "tax_total": "0.68",
+                "total": "12.00"
+            }]
+        }),
+    )
+    .await?;
+    let v2_args = v2_handoff.expect("v2 handoff").args;
+    assert_eq!(v2_args["lines"][0]["price_includes_tax"], json!(true));
+    let v2_req_draft = ar
+        .create_draft(
+            db,
+            &manager,
+            COMPANY,
+            &json!({
+                "kind": "invoice",
+                "source_kind": "commerce/quotation",
+                "source_id": v2_args["id"],
+                "customer_record_kind": v2_args["customer_kind"],
+                "customer_record_id": v2_args["customer_id"],
+                "currency_code": v2_args["currency_code"],
+                "lines": v2_args["lines"],
+            }),
+        )
+        .await?;
+    assert!(v2_req_draft.lines[0].price_includes_tax);
+    assert_eq!(
+        v2_req_draft.subtotal.shown(installed.book.minor_units),
+        "11.32"
+    );
+    assert_eq!(
+        v2_req_draft.tax_total.shown(installed.book.minor_units),
+        "0.68"
+    );
+    assert_eq!(
+        v2_req_draft.total.shown(installed.book.minor_units),
+        "12.00"
+    );
+
+    // v2 order_confirmed + order_status_changed -> order invoice + v2 return_received credit note.
+    let v2_order_payload = json!({
+        "company_id": COMPANY,
+        "order_id": 1020,
+        "order_number": "SO-V2-INCL-1",
+        "revision": 1,
+        "order_status": "confirmed",
+        "customer_kind": "company",
+        "customer_id": customer_party_id,
+        "currency_code": "MYR",
+        "subtotal": "11.32",
+        "tax_total": "0.68",
+        "total": "12.00",
+        "part_index": 1,
+        "part_count": 1,
+        "lines": [{
+            "line_number": 1,
+            "product_id": null,
+            "description": "Counter loaf",
+            "quantity": "1",
+            "unit_price": "12.00",
+            "price_includes_tax": true,
+            "tax_code": "STANDARD",
+            "tax_rate": "6",
+            "subtotal": "11.32",
+            "tax_total": "0.68",
+            "total": "12.00"
+        }]
+    });
+    deliver_version(
+        db,
+        orders_sub,
+        &sys,
+        42,
+        2,
+        "commerce/sales.order_status_changed",
+        "so:1020:r1:status:p1",
+        v2_order_payload.clone(),
+    )
+    .await?;
+    deliver_version(
+        db,
+        orders_sub,
+        &sys,
+        43,
+        2,
+        "commerce/sales.order_confirmed",
+        "so:1020:r1:confirmed:p1",
+        v2_order_payload,
+    )
+    .await?;
+    let v2_order = ar
+        .sales_orders(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|o| o.order_id == 1020)
+        .expect("copied v2 order");
+    let v2_order_draft = ar
+        .invoice_sales_order(db, &manager, COMPANY, v2_order.id, None)
+        .await?;
+    assert_eq!(
+        v2_order_draft.subtotal.shown(installed.book.minor_units),
+        "11.32"
+    );
+    assert_eq!(
+        v2_order_draft.tax_total.shown(installed.book.minor_units),
+        "0.68"
+    );
+    assert_eq!(
+        v2_order_draft.total.shown(installed.book.minor_units),
+        "12.00"
+    );
+    let v2_order_issued = ar
+        .issue_document(db, &manager, COMPANY, v2_order_draft.id)
+        .await?;
+    assert_eq!(v2_order_issued.status, "issued");
+
+    deliver_version(
+        db,
+        returns_sub,
+        &sys,
+        44,
+        2,
+        "commerce/sales.return_received",
+        "sr:3020:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "return_id": 3020,
+            "return_number": "SR-V2-INCL-1",
+            "revision": 1,
+            "status": "received",
+            "order_id": 1020,
+            "order_number": "SO-V2-INCL-1",
+            "order_revision": 1,
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "reason": "Counter sale undone",
+            "subtotal": "11.32",
+            "tax_total": "0.68",
+            "total": "12.00",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "order_line_number": 1,
+                "description": "Counter loaf",
+                "quantity": "1",
+                "unit_price": "12.00",
+                "price_includes_tax": true,
+                "tax_code": "STANDARD",
+                "tax_rate": "6",
+                "subtotal": "11.32",
+                "tax_total": "0.68",
+                "total": "12.00"
+            }]
+        }),
+    )
+    .await?;
+    let v2_return = ar
+        .sales_returns(db, &manager, COMPANY, 0, 100)
+        .await?
+        .into_iter()
+        .find(|r| r.return_id == 3020)
+        .expect("copied v2 return");
+    let v2_cn = ar
+        .credit_sales_return(db, &manager, COMPANY, v2_return.id, None, None)
+        .await?;
+    assert_eq!(v2_cn.credited_document_id, Some(v2_order_issued.id));
+    assert_eq!(v2_cn.subtotal.shown(installed.book.minor_units), "11.32");
+    assert_eq!(v2_cn.tax_total.shown(installed.book.minor_units), "0.68");
+    assert_eq!(v2_cn.total.shown(installed.book.minor_units), "12.00");
+    let v2_cn_issued = ar.issue_document(db, &manager, COMPANY, v2_cn.id).await?;
+    assert_eq!(v2_cn_issued.status, "issued");
+
+    // v2 order_confirmed + 3 partial deliveries of 3 x 10.00 @ 6% inclusive (28.30 + 1.70 = 30.00).
+    deliver_version(
+        db,
+        orders_sub,
+        &sys,
+        45,
+        2,
+        "commerce/sales.order_confirmed",
+        "so:1021:r1:p1",
+        json!({
+            "company_id": COMPANY,
+            "order_id": 1021,
+            "order_number": "SO-V2-SPLIT",
+            "revision": 1,
+            "order_status": "confirmed",
+            "customer_kind": "company",
+            "customer_id": customer_party_id,
+            "currency_code": "MYR",
+            "subtotal": "28.30",
+            "tax_total": "1.70",
+            "total": "30.00",
+            "part_index": 1,
+            "part_count": 1,
+            "lines": [{
+                "line_number": 1,
+                "product_id": null,
+                "description": "Pastry box",
+                "quantity": "3",
+                "unit_price": "10.00",
+                "price_includes_tax": true,
+                "tax_code": "STANDARD",
+                "tax_rate": "6",
+                "subtotal": "28.30",
+                "tax_total": "1.70",
+                "total": "30.00"
+            }]
+        }),
+    )
+    .await?;
+    let mut v2_nets = Vec::new();
+    let mut v2_taxes = Vec::new();
+    let mut v2_totals = Vec::new();
+    for part in 1..=3_i64 {
+        deliver(
+            db,
+            deliveries_sub,
+            &sys,
+            45 + part,
+            "commerce/sales.delivery_delivered",
+            &format!("do:{}:r1:p1", 2040 + part),
+            json!({
+                "company_id": COMPANY,
+                "delivery_id": 2040 + part,
+                "delivery_number": format!("DO-V2-SPLIT-{part}"),
+                "revision": 1,
+                "status": "delivered",
+                "order_id": 1021,
+                "order_number": "SO-V2-SPLIT",
+                "order_revision": 1,
+                "customer_kind": "company",
+                "customer_id": customer_party_id,
+                "part_index": 1,
+                "part_count": 1,
+                "lines": [{
+                    "line_number": 1,
+                    "order_line_number": 1,
+                    "product_id": null,
+                    "ordered_quantity": "3",
+                    "quantity": "1"
+                }]
+            }),
+        )
+        .await?;
+        let delivery = ar
+            .sales_deliveries(db, &manager, COMPANY, 0, 100)
+            .await?
+            .into_iter()
+            .find(|d| d.delivery_id == 2040 + part)
+            .expect("copied v2 split delivery");
+        let draft = ar
+            .invoice_sales_delivery(db, &manager, COMPANY, delivery.id, None)
+            .await?;
+        v2_nets.push(draft.subtotal.shown(installed.book.minor_units));
+        v2_taxes.push(draft.tax_total.shown(installed.book.minor_units));
+        v2_totals.push(draft.total.shown(installed.book.minor_units));
+    }
+    assert_eq!(v2_nets, ["9.43", "9.44", "9.43"]);
+    assert_eq!(v2_taxes, ["0.57", "0.56", "0.57"]);
+    assert_eq!(v2_totals, ["10.00", "10.00", "10.00"]);
+
+    println!("PASS Commerce v1 and v2 order/delivery/return/invoice_requested events ingested, drafted, issued, and tax-inclusive totals matched to the cent");
     Ok(())
 }

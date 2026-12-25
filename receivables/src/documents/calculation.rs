@@ -131,6 +131,7 @@ fn share(lines: &mut [Value], units: MinorUnits, whole: &Whole) -> Result<()> {
             Ok(Part {
                 description: line["description"].as_str().unwrap_or_default().to_owned(),
                 unit_price: store::decode(line["unit_price"].clone())?,
+                price_includes_tax: line["price_includes_tax"].as_bool().unwrap_or(false),
                 tax_code_id: line["tax_code_id"].as_i64(),
                 quantity: store::decode(line["quantity"].clone())?,
                 amount: stored_money(&line["amount"], units)?.amount(),
@@ -162,6 +163,7 @@ fn calculate_line(
             "description",
             "quantity",
             "unit_price",
+            "price_includes_tax",
             "account_id",
             "tax_code_id",
             "tariff_code",
@@ -171,6 +173,13 @@ fn calculate_line(
     v::text(&mut line, "tariff_code", false, 32)?;
     line["tariff_code"] =
         json!(bilibi_ui::params::blank_to_none(line["tariff_code"].as_str()).unwrap_or_default());
+    let price_includes_tax = match &line["price_includes_tax"] {
+        Value::Null => false,
+        Value::Bool(v) => *v,
+        Value::String(s) if s == "true" || s == "1" => true,
+        Value::String(s) if s == "false" || s == "0" || s.trim().is_empty() => false,
+        _ => return Err(invalid("price_includes_tax", "is invalid")),
+    };
     let limit = Decimal::from(10_000_000_000_000_000_i64);
     let quantity = v::decimal(&mut line, "quantity", true, limit, 4)?;
     let price = v::decimal(&mut line, "unit_price", false, limit, 4)?;
@@ -193,21 +202,39 @@ fn calculate_line(
         None
     };
     let places = units.places();
-    let amount = places
-        .line(quantity, price)
-        .ok_or_else(|| invalid("amount", "must be less than 1E+16"))?;
-    let amount = money(amount, units, "amount")?;
-    let tax = if let Some(rate) = rate {
-        let tax = places
-            .tax(amount.amount(), rate)
+    let (amount, tax) = if price_includes_tax {
+        let gross = places
+            .line(quantity, price)
+            .ok_or_else(|| invalid("amount", "must be less than 1E+16"))?;
+        let (net, tax_dec) = places
+            .tax_inclusive(gross, rate.unwrap_or(Decimal::ZERO))
             .ok_or_else(|| invalid("total", "must be less than 1E+16"))?;
-        money(tax, units, "total")?
+        let amount = money(net, units, "amount")?;
+        let tax = if rate.is_some() {
+            money(tax_dec, units, "total")?
+        } else {
+            Money::ZERO
+        };
+        (amount, tax)
     } else {
-        Money::ZERO
+        let amount = places
+            .line(quantity, price)
+            .ok_or_else(|| invalid("amount", "must be less than 1E+16"))?;
+        let amount = money(amount, units, "amount")?;
+        let tax = if let Some(rate) = rate {
+            let tax = places
+                .tax(amount.amount(), rate)
+                .ok_or_else(|| invalid("total", "must be less than 1E+16"))?;
+            money(tax, units, "total")?
+        } else {
+            Money::ZERO
+        };
+        (amount, tax)
     };
     let dimensions = bilibi_finance_ledger::parse_dimension_tags(input.get("dimensions"))
         .map_err(|message| invalid("dimensions", message))?;
     line["line_number"] = json!(number);
+    line["price_includes_tax"] = json!(price_includes_tax);
     line["amount"] = json!(amount);
     line["tax_rate"] = json!(rate);
     line["tax_amount"] = json!(tax);
@@ -221,6 +248,24 @@ fn money(value: Decimal, units: MinorUnits, field: &str) -> Result<Money> {
 
 pub(super) fn stored_money(value: &Value, units: MinorUnits) -> Result<Money> {
     Money::new(store::decode(value.clone())?, units).map_err(|_| R::Failed(Error::Internal))
+}
+
+pub(super) fn rebuilt_inputs(lines: &[crate::DocumentLine]) -> Vec<Value> {
+    lines
+        .iter()
+        .map(|l| {
+            json!({
+                "description": l.description,
+                "quantity": l.quantity.to_string(),
+                "unit_price": l.unit_price.to_string(),
+                "price_includes_tax": l.price_includes_tax,
+                "account_id": l.account_id,
+                "tax_code_id": l.tax_code_id,
+                "tariff_code": l.tariff_code,
+                "dimensions": l.dimensions,
+            })
+        })
+        .collect()
 }
 
 fn add(left: Money, right: Money, units: MinorUnits) -> Result<Money> {
