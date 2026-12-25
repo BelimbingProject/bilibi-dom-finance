@@ -29,6 +29,7 @@ use crate::documents::{
 };
 use crate::draft::ValidDraft;
 use crate::myinvois::TAX_PLACES;
+use crate::source_links;
 use crate::{authorize, supplier_profile, Einvoice, EinvoiceError, Result, ISSUE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Db, Error, MutationTransaction};
@@ -559,7 +560,7 @@ impl Einvoice {
         )
         .await?;
         for link in prepared.source_links {
-            documents::record_source_link(tx, scope, company_id, document_id, link).await?;
+            source_links::record_source_link(tx, scope, company_id, document_id, link).await?;
         }
         crate::clearance::action(
             tx,

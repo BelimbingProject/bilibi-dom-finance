@@ -23,7 +23,8 @@ use self::draft::{is_concrete_record, validated_originals, Evaluated, PreparedNo
 use crate::authority::Authority;
 use crate::code_lists::{self, Codes};
 use crate::documents;
-use crate::fiscal::{ledger_error, may, newest, replaceable, standing, START};
+use crate::fiscal::{ledger_error, may, newest, production_first, replaceable, standing, START};
+use crate::source_links;
 use crate::{authorize, Einvoice, EinvoiceError, FieldError, Result, ISSUE, VIEW};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Db, Error, MutationTransaction};
@@ -155,13 +156,14 @@ impl Einvoice {
         let mut staged_in_batch = BTreeSet::new();
         let mut reserved_codes = BTreeSet::new();
         let mut previews = Vec::with_capacity(adjustments.len());
-        let known = known_notes(client, scope, company_id, adjustments).await?;
+        let known =
+            known_notes(client, scope, company_id, &environment, adjustments, false).await?;
         let originals = if can_issue {
             validated_originals(
                 client,
                 scope.tenant(),
                 company_id,
-                authority.source_document_type(false),
+                &environment,
                 adjustments,
                 &known,
                 false,
@@ -331,12 +333,20 @@ impl Einvoice {
         let now = Timestamp::now();
         let mut staged_in_batch = BTreeSet::new();
         let reserved_codes = BTreeSet::new();
-        let known = known_notes(tx.sql(), scope, company_id, adjustments).await?;
+        let known = known_notes(
+            tx.sql(),
+            scope,
+            company_id,
+            &environment,
+            adjustments,
+            false,
+        )
+        .await?;
         let originals = validated_originals(
             tx.sql(),
             scope.tenant(),
             company_id,
-            authority.source_document_type(false),
+            &environment,
             adjustments,
             &known,
             true,
@@ -415,7 +425,7 @@ impl Einvoice {
                         source.record.clone(),
                         source.ledger_entry_id,
                     );
-                    documents::record_source_link(tx, scope, company_id, document_id, source)
+                    source_links::record_source_link(tx, scope, company_id, document_id, source)
                         .await?;
                     crate::clearance::action(
                         tx,
@@ -551,9 +561,21 @@ impl Einvoice {
         let previews = self
             .preview_adjustments_on(client, scope, company_id, &adjustments)
             .await?;
+        let environment = self.environment(client, scope, company_id).await?;
+        let existing =
+            known_notes(client, scope, company_id, &environment, &adjustments, true).await?;
         let mut items = Vec::new();
         for (adj, preview) in adjustments.into_iter().zip(previews) {
-            if pending_only && preview.already_staged.is_some() {
+            let document = existing
+                .get(&adj.record)
+                .filter(|(_, _, status)| !replaceable(status))
+                .map(|(id, number, status)| {
+                    standing(adj.record.clone(), *id, number.clone(), status.clone())
+                });
+            if pending_only
+                && !preview.will_stage
+                && (preview.already_staged.is_some() || document.is_some())
+            {
                 continue;
             }
             items.push(SettlementNoteStatus {
@@ -569,9 +591,9 @@ impl Einvoice {
                 original_document_id: preview.original_document_id,
                 original_code_number: preview.original_code_number,
                 document_type: preview.document_type,
-                document: preview.already_staged,
                 ready: preview.will_stage,
-                skip_reason: preview.skip_reason,
+                skip_reason: preview.skip_reason.filter(|_| document.is_none()),
+                document,
             });
         }
         Ok(items)
@@ -666,7 +688,9 @@ async fn known_notes(
     client: &dyn OperationClient,
     scope: &Scope,
     company_id: i64,
+    environment: &str,
     adjustments: &[FiscalAdjustment],
+    reading: bool,
 ) -> std::result::Result<BTreeMap<String, (i64, String, String)>, Error> {
     let mut grouped: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for adj in adjustments {
@@ -684,9 +708,13 @@ async fn known_notes(
     for (module, records) in grouped {
         let records: Vec<String> = records.into_iter().collect();
         for chunk in records.chunks(FISCAL_ADJUSTMENT_PAGE as usize) {
-            for (record, id, number, status) in
-                newest(client, scope.tenant(), company_id, module, chunk).await?
-            {
+            let tenant = scope.tenant();
+            let found = if reading {
+                production_first(client, tenant, company_id, environment, module, chunk).await?
+            } else {
+                newest(client, tenant, company_id, environment, module, chunk).await?
+            };
+            for (record, id, number, status) in found {
                 known.insert(record, (id, number, status));
             }
         }
@@ -694,7 +722,7 @@ async fn known_notes(
     Ok(known)
 }
 
-fn einvoice_to_db(error: EinvoiceError) -> Error {
+pub(crate) fn einvoice_to_db(error: EinvoiceError) -> Error {
     match error {
         EinvoiceError::Failed(err) => err,
         EinvoiceError::Unauthorized => Error::Forbidden,

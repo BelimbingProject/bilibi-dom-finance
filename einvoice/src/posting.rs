@@ -2,7 +2,7 @@
 //! `Bilimbi.Finance.Einvoice.Posting` and `Clearance.retry_posting/3`,
 //! `retry_reversal/4`).
 //!
-//! A document the authority validated posts one balanced entry through the
+//! A validated production document posts one balanced entry through the
 //! ledger's `post_entry_in`, as the person the work runs for, dated the
 //! document's issue date (a consolidated document's, the last day of the month
 //! it reports, so the month's revenue stays in that month), with the
@@ -17,7 +17,7 @@
 //! The entry names the document as its owner (`finance/einvoice`,
 //! `document:<id>`), so the ledger refuses a second entry for it and a
 //! reversal from anywhere but here. Its ID is recorded on a `posted` status
-//! event, and a cancelled document's entry is reversed with
+//! event. A cancelled or previously posted sandbox entry is reversed with
 //! `reverse_owned_entry` and recorded on a `posting_reversed` event, so an
 //! auditor walks document to UUID to entry. A document issued with a source
 //! (another module already recognised its transaction) never posts and never
@@ -102,6 +102,21 @@ pub(crate) enum Bridge {
 }
 
 impl Bridge {
+    /// Automatic clearance, reviewed retry and direct retry must agree.
+    /// Use the recorded environment even after the company goes live.
+    fn unchanged(self, current: &Recorded) -> bool {
+        current.recognised_by_source()
+            || match self {
+                Self::Post => {
+                    current.document.environment != "production"
+                        || current.ledger_entry_id().is_some()
+                }
+                Self::Reverse => {
+                    current.ledger_entry_id().is_none() || current.reversal_entry_id().is_some()
+                }
+            }
+    }
+
     fn failure_event(self) -> &'static str {
         match self {
             Bridge::Post => "posting_failed",
@@ -111,8 +126,8 @@ impl Bridge {
 }
 
 impl Einvoice {
-    /// Posts a validated document's entry, or reverses a cancelled one's, and
-    /// records the outcome as an event. The document is read again under the
+    /// Posts a validated production document's entry, or reverses a cancelled
+    /// or sandbox one's, and records the outcome as an event. The document is read again under the
     /// company's lock, so one that already has its entry (or reversal) is
     /// `Unchanged`, whatever view of it the caller held. Runs outside any
     /// transaction of the caller's: the ledger's refusal rolls back the one it
@@ -174,18 +189,9 @@ impl Einvoice {
         let current = documents::fetch(tx.sql(), scope.tenant(), company_id, document_id)
             .await
             .map_err(database)?;
-        let Some(current) = current.filter(|current| !current.recognised_by_source()) else {
+        let Some(current) = current.filter(|current| !bridge.unchanged(current)) else {
             return Ok(None);
         };
-        let done = match bridge {
-            Bridge::Post => current.ledger_entry_id().is_some(),
-            Bridge::Reverse => {
-                current.ledger_entry_id().is_none() || current.reversal_entry_id().is_some()
-            }
-        };
-        if done {
-            return Ok(None);
-        }
         let entry = match bridge {
             Bridge::Post => self
                 .post_entry(&mut tx, scope, company_id, &current)
@@ -464,7 +470,7 @@ impl Einvoice {
     /// The documents whose ledger side does not match their status
     /// (`finance.einvoice.view`), newest first: `unposted`, valid (or
     /// buyer-rejected) documents without their entry, with the reason the last
-    /// posting failed if one did, and `unreversed`, cancelled documents whose
+    /// posting failed if one did, and `unreversed`, cancelled or sandbox documents whose
     /// entry stands. A document linked to its source never posts, so it is
     /// never listed.
     pub async fn reconciliation(
@@ -502,13 +508,7 @@ impl Einvoice {
             .await?
             .ok_or(EinvoiceError::DocumentNotFound)?;
         let status = current.status();
-        let unchanged = current.recognised_by_source()
-            || match bridge {
-                Bridge::Post => current.ledger_entry_id().is_some(),
-                Bridge::Reverse => {
-                    current.ledger_entry_id().is_none() || current.reversal_entry_id().is_some()
-                }
-            };
+        let unchanged = bridge.unchanged(&current);
         if unchanged {
             if !can_read {
                 return Err(EinvoiceError::DocumentNotFound);
@@ -523,7 +523,7 @@ impl Einvoice {
                     EinvoiceError::DocumentNotFound
                 });
             }
-            Bridge::Reverse if status != "cancelled" => {
+            Bridge::Reverse if !current.reversible() => {
                 return Err(if can_read {
                     EinvoiceError::NotReversible
                 } else {
@@ -588,13 +588,7 @@ impl Einvoice {
             .await?
             .ok_or(EinvoiceError::DocumentNotFound)?;
         let status = current.status().to_owned();
-        let unchanged = current.recognised_by_source()
-            || match bridge {
-                Bridge::Post => current.ledger_entry_id().is_some(),
-                Bridge::Reverse => {
-                    current.ledger_entry_id().is_none() || current.reversal_entry_id().is_some()
-                }
-            };
+        let unchanged = bridge.unchanged(&current);
         let document = &current.document;
         let mut payload = Map::new();
         payload.insert("document_id".into(), json!(document.id));
@@ -633,7 +627,7 @@ impl Einvoice {
                     EinvoiceError::DocumentNotFound
                 });
             }
-            Bridge::Reverse if status != "cancelled" => {
+            Bridge::Reverse if !current.reversible() => {
                 return Err(if can_read {
                     EinvoiceError::NotReversible
                 } else {
@@ -677,8 +671,8 @@ impl Einvoice {
     /// Posts the ledger entry of a valid document whose posting failed or was
     /// never attempted, once its cause is fixed (`finance.einvoice.documents.submit`
     /// and the ledger's `finance.ledger.entries.post`, so a refused person
-    /// leaves no failed event behind). A document that already has its entry,
-    /// or is linked to its source, comes back unchanged; one that is neither
+    /// leaves no failed event behind). A sandbox document, one that already has
+    /// its entry or one linked to its source comes back unchanged; another neither
     /// valid nor rejected is `NotPostable`; a posting that fails again is
     /// recorded as `posting_failed` and is `LedgerFollowUpFailed(reason)`.
     /// Each try is the audit action `finance.einvoice.posting.retried`.
@@ -693,10 +687,10 @@ impl Einvoice {
             .await
     }
 
-    /// Reverses the ledger entry of a cancelled document whose reversal failed
-    /// or was never attempted, dated today where the company is. The same
+    /// Reverses an outstanding sandbox or cancelled document's entry,
+    /// dated today where the company is. The same
     /// grants, results and audit action as [`Einvoice::retry_posting`]; `NotReversible` for a
-    /// document that is not cancelled.
+    /// production document that is not cancelled.
     pub async fn retry_reversal(
         &self,
         db: &mut bilibi_database::Db,
@@ -723,13 +717,7 @@ impl Einvoice {
             .await?;
         let current = self.fetch(db, scope, company_id, document_id).await?;
         let status = current.status();
-        let unchanged = current.recognised_by_source()
-            || match bridge {
-                Bridge::Post => current.ledger_entry_id().is_some(),
-                Bridge::Reverse => {
-                    current.ledger_entry_id().is_none() || current.reversal_entry_id().is_some()
-                }
-            };
+        let unchanged = bridge.unchanged(&current);
         if unchanged {
             return self.view(db, scope, company_id, document_id).await;
         }
@@ -737,7 +725,7 @@ impl Einvoice {
             Bridge::Post if !VALID_STATUSES.contains(&status) => {
                 return Err(EinvoiceError::NotPostable);
             }
-            Bridge::Reverse if status != "cancelled" => return Err(EinvoiceError::NotReversible),
+            Bridge::Reverse if !current.reversible() => return Err(EinvoiceError::NotReversible),
             _ => {}
         }
         let settled = self

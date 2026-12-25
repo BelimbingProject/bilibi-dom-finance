@@ -8,7 +8,7 @@
 //! 2.1 JSON builder with its byte-exact writer, the JSON XAdES signer, and
 //! the authority's code lists with each company's overrides; clearance
 //! (issuing, submitting, refreshing and cancelling a document); and the
-//! ledger bridge: a validated document's one owned entry and a cancelled
+//! ledger bridge: a production document's entry and a cancelled or sandbox
 //! one's reversal, retried from the reconciliation read, source links to the
 //! entry another Finance module already posted, the monthly consolidated
 //! document, the printable PDF on Base Artifacts with the validation link's
@@ -49,6 +49,7 @@ mod print_layouts;
 mod print_values;
 mod readiness;
 mod settlement_notes;
+mod source_links;
 mod web;
 mod workers;
 
@@ -59,7 +60,9 @@ pub use authority::{
     PayloadOptions, PostingAccount, PostingRule, Progress, Search, Side, StatusRead, SubmitOutcome,
     Supplier, SupplierField, ValidationContext,
 };
-pub use certificate::{Certificate, CertificateError, PrivateKey};
+pub use certificate::{
+    Certificate, CertificateError, CertificateFacts, CertificateSetup, PrivateKey,
+};
 pub use clearance::{POLL_WORKER, SUBMIT_WORKER};
 pub use code_lists::Codes;
 pub use consolidation::{
@@ -126,6 +129,7 @@ inventory::submit! {
             ("finance-einvoice-002-consolidation", include_str!("../migrations/002-consolidation.sql")),
             ("finance-einvoice-003-source-links", include_str!("../migrations/003-source-links.sql")),
             ("finance-einvoice-004-currency-decimals", include_str!("../migrations/004-currency-decimals.sql")),
+            ("finance-einvoice-005-environment", include_str!("../migrations/005-environment.sql")),
         ],
         services: &[
             Service { id: SERVICE, factory: |services| {
@@ -250,7 +254,7 @@ pub enum EinvoiceError {
     /// A retry asked of a document that is neither valid nor rejected.
     #[error("The document is not validated")]
     NotPostable,
-    /// A reversal retry asked of a document that is not cancelled.
+    /// A reversal retry asked of a production document that is not cancelled.
     #[error("The document is not cancelled")]
     NotReversible,
     /// The ledger follow-up was tried and failed again; the reason is also
@@ -381,34 +385,6 @@ pub struct Setup {
     pub supplier: Supplier,
     /// The supplier fields every document carries that the profile leaves blank.
     pub supplier_missing: Vec<&'static str>,
-}
-
-/// The stored signing certificate as the setup reports it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub enum CertificateSetup {
-    /// No certificate is stored.
-    Missing,
-    /// One is stored but cannot be read now: it does not parse, or the
-    /// settings key is unavailable.
-    Unreadable,
-    Facts(CertificateFacts),
-}
-
-/// What the setup page shows of the signing certificate.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct CertificateFacts {
-    pub issuer_name: String,
-    pub subject_name: String,
-    pub serial_number: String,
-    /// The tax ID the certificate's subject carries, as the authority writes it.
-    pub tax_id: Option<String>,
-    pub registration_number: Option<String>,
-    pub not_before: Timestamp,
-    pub not_after: Timestamp,
-    /// Whole days until it expires; negative once expired.
-    pub days_until_expiry: i64,
-    /// Whether the stored private key belongs to it.
-    pub private_key_matches: bool,
 }
 
 /// The facade, resolved from the registry as [`SERVICE`].

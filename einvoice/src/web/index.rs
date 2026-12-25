@@ -86,7 +86,7 @@ struct View<'a> {
 /// The header's buttons to the two other document views.
 #[derive(Template)]
 #[template(
-    source = r#"{% import "components.html" as ui %}{% call ui::button(id="einvoice-documents-consolidation", href="/finance/einvoice/consolidation") %}Consolidation{% endcall %}{% call ui::button(id="einvoice-documents-reconciliation", href="/finance/einvoice/reconciliation") %}Not in the books{% endcall %}"#,
+    source = r#"{% import "components.html" as ui %}{% call ui::button(id="einvoice-documents-consolidation", href="/finance/einvoice/consolidation") %}Consolidation{% endcall %}{% call ui::button(id="einvoice-documents-reconciliation", href="/finance/einvoice/reconciliation") %}Reconciliation{% endcall %}"#,
     ext = "html"
 )]
 struct HeaderLinks;
@@ -114,8 +114,8 @@ impl Index {
         Ok(Self {
             pages: pages.clone(),
             list: ListState::parse(query, SPEC.clone()).map_err(|_| Error::Internal)?,
-            // Every row of a company is in the same environment; the column
-            // waits in the picker.
+            // The environment is available in the picker even when all rows
+            // share one. Distinguish test numbers on a mixed page below.
             columns: ListColumns::mount("einvoice-documents", columns)
                 .map_err(|_| Error::Internal)?
                 .with_record_fields([
@@ -294,7 +294,14 @@ impl Index {
         toolbar.event = "filter";
         let mut rows = Vec::new();
         if let Some(page) = &self.documents {
+            let mixed = page.entries.iter().any(|d| d.environment == "production")
+                && page.entries.iter().any(|d| d.environment == "sandbox");
             for d in &page.entries {
+                let number = if mixed && d.environment == "sandbox" {
+                    format!("{} · Sandbox", d.code_number)
+                } else {
+                    d.code_number.clone()
+                };
                 let key = d.id.to_string();
                 let address = format!("{ADDRESS}/{}", d.id);
                 let mut row = FlexRow::new(&key);
@@ -307,7 +314,7 @@ impl Index {
                             kind: "finance/einvoice",
                             record_id: &key,
                             href: &address,
-                            body: Html::text(&d.code_number),
+                            body: Html::text(&number),
                             class: "font-medium text-ink-strong hover:underline",
                         })?,
                     )

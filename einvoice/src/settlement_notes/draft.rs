@@ -43,7 +43,6 @@ pub(super) struct OriginalLine {
 
 pub(super) struct OriginalDocument {
     id: i64,
-    environment: String,
     document_type: String,
     code_number: String,
     currency_code: String,
@@ -305,7 +304,7 @@ async fn load_validated_original_chunk(
     company_id: i64,
     module: &str,
     records: &[String],
-    invoice_type: &str,
+    environment: &str,
     into: &mut BTreeMap<String, OriginalDocument>,
 ) -> std::result::Result<(), Error> {
     if records.is_empty() {
@@ -314,7 +313,7 @@ async fn load_validated_original_chunk(
     let rows = client
         .query(
             "SELECT DISTINCT ON (l.source_record) \
-                    l.source_record, d.id, d.environment, d.document_type, d.code_number, \
+                    l.source_record, d.id, d.document_type, d.code_number, \
                     d.currency_code, d.exchange_rate, d.buyer, \
                     (SELECT e.event FROM finance_einvoice_status_events e \
                      WHERE e.tenant_id = $1 AND e.company_id = $2 \
@@ -330,7 +329,7 @@ async fn load_validated_original_chunk(
              WHERE l.tenant_id = $1 AND l.company_id = $2 \
                AND l.source_module = $3 AND l.source_record = ANY($4) \
                AND d.tenant_id = $1 AND d.company_id = $2 \
-               AND d.document_type = $5 \
+               AND d.document_type = $5 AND d.environment = $8 \
                AND NOT (d.details ? 'consolidation_month') \
                AND (SELECT e.event FROM finance_einvoice_status_events e \
                     WHERE e.tenant_id = $1 AND e.company_id = $2 \
@@ -342,9 +341,10 @@ async fn load_validated_original_chunk(
                 &company_id,
                 &module,
                 &records,
-                &invoice_type,
+                &Einvoice::authority().source_document_type(false),
                 &&STATUS_EVENTS[..],
                 &&VALID_STATUSES[..],
+                &environment,
             ],
         )
         .await?;
@@ -369,7 +369,6 @@ async fn load_validated_original_chunk(
             row.get::<_, String>("source_record"),
             OriginalDocument {
                 id,
-                environment: row.get("environment"),
                 document_type: row.get("document_type"),
                 code_number: row.get("code_number"),
                 currency_code: row.get("currency_code"),
@@ -423,7 +422,7 @@ pub(super) async fn validated_originals(
     client: &dyn OperationClient,
     tenant: i64,
     company_id: i64,
-    invoice_type: &str,
+    environment: &str,
     adjustments: &[FiscalAdjustment],
     known: &BTreeMap<String, (i64, String, String)>,
     require_concrete: bool,
@@ -456,7 +455,7 @@ pub(super) async fn validated_originals(
                 company_id,
                 module,
                 chunk,
-                invoice_type,
+                environment,
                 by_record,
             )
             .await?;
@@ -570,13 +569,6 @@ impl Einvoice {
             });
         };
         let orig_pair = (original.id, original.code_number.clone());
-        if original.environment != environment {
-            return Ok(Evaluated::Skipped {
-                original: Some(orig_pair),
-                reason: "Original e-invoice is in a different environment".into(),
-            });
-        }
-
         // 3. Reversal debit note requires an active (non-replaceable) credit
         // note for the reversed cash discount.
         if debit {

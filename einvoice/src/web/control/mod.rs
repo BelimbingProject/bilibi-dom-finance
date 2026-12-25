@@ -164,7 +164,7 @@ impl State {
                         ("number", "Number"),
                         ("status", "Status"),
                         ("entry", "Entry"),
-                        ("reason", "Last failure"),
+                        ("reason", "Reason"),
                     ],
                 ),
             ],
@@ -304,7 +304,7 @@ impl State {
                 "Send one e-invoice for the sales in a month where the buyer did not ask for an e-invoice.",
             ),
             "reconciliation" => (
-                "E-invoices not in the books",
+                "E-invoice reconciliation",
                 // The two sections say what the page holds.
                 "",
             ),
@@ -533,7 +533,7 @@ impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "consolidation" => Some("E-invoice consolidation"),
-            "reconciliation" => Some("E-invoices not in the books"),
+            "reconciliation" => Some("E-invoice reconciliation"),
             "setup" => Some("E-invoice settings"),
             _ => None,
         }

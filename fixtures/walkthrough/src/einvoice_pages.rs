@@ -1,6 +1,8 @@
 //! NE6 running proof: real pages, facades, audited settings, ledger and HTTP
-//! client. The clearance walkthrough's local authority is the only stand-in.
-use crate::clearance::{certificate, draft, save, serve, StandIn, CLIENT_ID, CLIENT_SECRET};
+//! client. Sandbox uses the local authority. Production uses recorded responses.
+use crate::clearance::{
+    certificate, draft, production_status, save, serve, StandIn, CLIENT_ID, CLIENT_SECRET,
+};
 use crate::{install, sign_in, COMPANY};
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error};
@@ -131,12 +133,11 @@ async fn clear(
     scope: &Scope,
     id: i64,
 ) -> Outcome<()> {
-    einvoice
-        .run_submission(db, scope, COMPANY, id, Timestamp::now())
-        .await;
-    for _ in 0..3 {
-        einvoice.run_poll(db, scope, COMPANY, id).await;
-    }
+    production_status(db, id, "valid").await?;
+    assert!(matches!(
+        einvoice.retry_posting(db, scope, COMPANY, id).await,
+        Err(bilibi_finance_einvoice::EinvoiceError::LedgerFollowUpFailed(_))
+    ));
     assert_eq!(
         einvoice.get_document(db, scope, COMPANY, id).await?.status,
         "valid"
@@ -528,6 +529,15 @@ pub async fn run() -> Outcome<()> {
         has(&back, "value=\"Retained &#60;draft&#62;\"");
         has(&back, "einvoice-consolidation-issue");
     }
+    setting(
+        db,
+        services,
+        &manager,
+        target,
+        "finance.einvoice.environment",
+        json!("production"),
+    )
+    .await?;
     let mut reconciliation = mount(db, services, &manager, "reconciliation", month).await?;
     let id = issue(db, &einvoice, &manager, "NE6-RETRY-POST", None, false).await?;
     clear(db, &einvoice, &manager, id).await?;
@@ -627,9 +637,12 @@ pub async fn run() -> Outcome<()> {
             }
         }
     }
-    let cancelled = einvoice
-        .cancel_document(db, &manager, COMPANY, id, "NE6 reversal proof")
-        .await?;
+    production_status(db, id, "cancelled").await?;
+    assert!(matches!(
+        einvoice.retry_reversal(db, &manager, COMPANY, id).await,
+        Err(bilibi_finance_einvoice::EinvoiceError::LedgerFollowUpFailed(_))
+    ));
+    let cancelled = einvoice.get_document(db, &manager, COMPANY, id).await?;
     assert!(cancelled.reversal_entry_id.is_none());
     has(
         &event(

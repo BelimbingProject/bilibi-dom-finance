@@ -78,6 +78,7 @@ pub(crate) async fn newest(
     client: &dyn OperationClient,
     tenant: i64,
     company_id: i64,
+    environment: &str,
     module: &str,
     records: &[String],
 ) -> std::result::Result<Vec<(String, i64, String, String)>, bilibi_database::Error> {
@@ -93,7 +94,7 @@ pub(crate) async fn newest(
              FROM finance_einvoice_source_links l \
              JOIN finance_einvoice_documents d ON d.id = l.document_id AND d.company_id = l.company_id \
              WHERE l.tenant_id = $1 AND l.company_id = $2 AND l.source_module = $3 \
-               AND l.source_record = ANY($4) \
+               AND l.source_record = ANY($4) AND d.tenant_id = $1 AND d.environment = $6 \
              ORDER BY l.source_record, d.id DESC",
             &[
                 &tenant,
@@ -101,6 +102,7 @@ pub(crate) async fn newest(
                 &module,
                 &records,
                 &&documents::STATUS_EVENTS[..],
+                &environment,
             ],
         )
         .await?;
@@ -108,6 +110,28 @@ pub(crate) async fn newest(
         .iter()
         .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
         .collect())
+}
+
+/// Each record's production e-invoice, else the current environment's: what a
+/// read of the record shows. A choice uses `newest`.
+pub(crate) async fn production_first(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company_id: i64,
+    environment: &str,
+    module: &str,
+    records: &[String],
+) -> std::result::Result<Vec<(String, i64, String, String)>, bilibi_database::Error> {
+    let mut found = newest(client, tenant, company_id, "production", module, records).await?;
+    if environment != "production" {
+        let missing: Vec<String> = records
+            .iter()
+            .filter(|record| !found.iter().any(|(named, ..)| named == *record))
+            .cloned()
+            .collect();
+        found.extend(newest(client, tenant, company_id, environment, module, &missing).await?);
+    }
+    Ok(found)
 }
 
 pub(crate) fn standing(record: String, id: i64, number: String, status: String) -> FiscalStanding {
@@ -120,6 +144,18 @@ pub(crate) fn standing(record: String, id: i64, number: String, status: String) 
         number,
         href: format!("{START}/{id}"),
     }
+}
+
+async fn active_environment(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+) -> bilibi_database::Result<String> {
+    crate::settlement_notes::bound()
+        .ok_or(bilibi_database::Error::Internal)?
+        .environment(client, scope, company_id)
+        .await
+        .map_err(crate::settlement_notes::einvoice_to_db)
 }
 
 struct Issued;
@@ -144,13 +180,19 @@ impl FiscalDocuments for Issued {
             if !may(client, scope, company_id, VIEW).await? {
                 return Ok(None);
             }
+            let environment = active_environment(client, scope, company_id).await?;
             let records = vec![record.to_owned()];
-            let Some((_, id, _, status)) =
-                newest(client, scope.tenant(), company_id, module, &records)
-                    .await?
-                    .into_iter()
-                    .next()
-            else {
+            let Some((_, id, _, status)) = production_first(
+                client,
+                scope.tenant(),
+                company_id,
+                &environment,
+                module,
+                &records,
+            )
+            .await?
+            .into_iter()
+            .next() else {
                 return Ok(None);
             };
             if status != "valid" {
@@ -188,11 +230,19 @@ impl FiscalDocuments for Issued {
             if !may(client, scope, company_id, VIEW).await? {
                 return Ok(FiscalStandings::default());
             }
-            let documents = newest(client, scope.tenant(), company_id, module, records)
-                .await?
-                .into_iter()
-                .map(|(record, id, number, status)| standing(record, id, number, status))
-                .collect();
+            let environment = active_environment(client, scope, company_id).await?;
+            let documents = production_first(
+                client,
+                scope.tenant(),
+                company_id,
+                &environment,
+                module,
+                records,
+            )
+            .await?
+            .into_iter()
+            .map(|(record, id, number, status)| standing(record, id, number, status))
+            .collect();
             // Starting one records it against the record's journal entry
             // and sends it, so it takes all three grants.
             let start = may(client, scope, company_id, ISSUE).await?
@@ -352,6 +402,7 @@ impl Einvoice {
             .fiscal_sources_on(client, scope, company_id, SOURCES_READ)
             .await
             .map_err(ledger_error)?;
+        let environment = self.environment(client, scope, company_id).await?;
         let mut open = Vec::new();
         let mut complete = true;
         let mut modules: Vec<&str> = choices.iter().map(|(module, _)| *module).collect();
@@ -363,7 +414,15 @@ impl Einvoice {
                 .map(|(_, choice)| choice.record.clone())
                 .collect();
             complete &= records.len() < SOURCES_READ as usize;
-            let taken = newest(client, scope.tenant(), company_id, module, &records).await?;
+            let taken = newest(
+                client,
+                scope.tenant(),
+                company_id,
+                &environment,
+                module,
+                &records,
+            )
+            .await?;
             let mut shown = 0;
             for (_, choice) in choices.iter().filter(|(owner, _)| *owner == module) {
                 let stands = taken
@@ -412,16 +471,25 @@ impl Einvoice {
         let authority = Self::authority();
         let tenant = scope.tenant();
         let credit_note = source.kind == FiscalSourceKind::CreditNote;
-        let existing = newest(client, tenant, company_id, module, &[record.to_owned()])
-            .await?
-            .pop()
-            .map(|(record, id, number, status)| standing(record, id, number, status));
+        let environment = self.environment(client, scope, company_id).await?;
+        let existing = newest(
+            client,
+            tenant,
+            company_id,
+            &environment,
+            module,
+            &[record.to_owned()],
+        )
+        .await?
+        .pop()
+        .map(|(record, id, number, status)| standing(record, id, number, status));
         // A credit note's e-invoice refers to the e-invoice of its invoice.
         let original = match source.corrects.as_ref().filter(|_| credit_note) {
             Some(corrected) => newest(
                 client,
                 tenant,
                 company_id,
+                &environment,
                 module,
                 std::slice::from_ref(corrected),
             )
@@ -494,19 +562,11 @@ impl Einvoice {
                 item
             })
             .collect();
-        // A number this company already used, in either environment, cannot
-        // be issued again: propose the next free one.
+        // Numbering is independent in each environment.
         let mut code_number = source.number.clone();
         for attempt in 2..10 {
-            let taken: bool = client
-                .query_opt(
-                    "SELECT EXISTS (SELECT 1 FROM finance_einvoice_documents \
-                     WHERE tenant_id = $1 AND company_id = $2 AND code_number = $3)",
-                    &[&tenant, &company_id, &code_number],
-                )
-                .await?
-                .is_some_and(|row| row.get(0));
-            if !taken {
+            if !documents::code_number_taken(client, company_id, &environment, &code_number).await?
+            {
                 break;
             }
             code_number = format!("{}-{attempt}", source.number);
