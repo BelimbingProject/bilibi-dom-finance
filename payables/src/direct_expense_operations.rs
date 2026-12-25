@@ -384,7 +384,7 @@ inventory::submit! {
                 key: KEY,
                 title: "Record and pay a direct expense",
                 summary: "Record an already-paid supplier expense (company card, petty cash or director out-of-pocket) and settle it from a bank, cash, card or clearing account in one atomic step. Honors separation of duties; refused when a second approver is required.",
-                keywords: &["direct expense", "spend money", "card", "petty cash", "receipt", "paid", "director"],
+                keywords: &["direct expense", "spend money", "card", "petty cash", "receipt", "paid", "director", "paid by card or petty cash", "buy something small"],
                 capability: POST_PAYMENTS,
                 input: input_schema,
                 output: output_schema,
