@@ -50,6 +50,24 @@ pub(super) async fn run(
     write(db,services,manager,"finance.receivables.setup.configure",json!({"company_id":1,
         "counter_cash_account_id":cash,"counter_card_account_id":bank,"create_default_series":true})).await?;
     let lines = json!([{"description":"Counter item","unit":"piece","quantity":"1","unit_price":"106.00","tax_code":"STANDARD","tax_rate":"6"}]);
+    let replacement_income = ledger
+        .create_account(
+            db,
+            manager,
+            1,
+            &NewAccount::new("4001", "New sales income", AccountType::Income),
+        )
+        .await?
+        .id;
+    let replacement_tax = ledger
+        .create_account(
+            db,
+            manager,
+            1,
+            &NewAccount::new("2101", "New sales tax payable", AccountType::Liability),
+        )
+        .await?
+        .id;
     for auto in [false, true] {
         ar.configure(
             db,
@@ -64,21 +82,38 @@ pub(super) async fn run(
             "tenders":[{"method":"cash","amount":"60.00","tendered_amount":"70.00"},{"method":"card","amount":"46.00","reference":"terminal-1"}]
         })).await?;
         let order = sale["id"].as_i64().unwrap();
-        if !auto {
-            drain_events_and_jobs(pool, db, services, admin).await?;
-            let sale = ar
-                .sales_orders(db, manager, 1, 0, 100)
-                .await?
-                .into_iter()
-                .find(|s| s.order_id == order)
-                .unwrap();
-            assert_eq!(sale.invoice_ids.len(), 1, "{sale:?}");
-            let doc = ar.get_document(db, manager, 1, sale.invoice_ids[0]).await?;
-            assert_eq!(doc.status, "issued", "{sale:?}");
-            assert_eq!(doc.total.amount(), Decimal::from(106));
-            assert_eq!(doc.tax_total.amount(), Decimal::from(6));
-            assert!(doc.outstanding.unwrap().is_zero(), "{sale:?}");
-        }
+        drain_events_and_jobs(pool, db, services, admin).await?;
+        let posted = ar
+            .sales_orders(db, manager, 1, 0, 100)
+            .await?
+            .into_iter()
+            .find(|s| s.order_id == order)
+            .unwrap();
+        assert_eq!(posted.invoice_ids.len(), 1);
+        let original = ar
+            .get_document(db, manager, 1, posted.invoice_ids[0])
+            .await?;
+        assert_eq!(original.status, "issued");
+        assert_eq!(original.total.amount(), Decimal::from(106));
+        assert_eq!(original.tax_total.amount(), Decimal::from(6));
+        assert!(original.outstanding.unwrap().is_zero());
+        let income = original.lines[0].account_id;
+        let tax = &original.tax_lines[0];
+        ar.configure(
+            db,
+            manager,
+            1,
+            &json!({"income_account_id":replacement_income}),
+        )
+        .await?;
+        ar.update_tax_code(
+            db,
+            manager,
+            1,
+            tax.tax_code_id,
+            &json!({"account_id":replacement_tax}),
+        )
+        .await?;
         write(
             db,
             services,
@@ -101,16 +136,29 @@ pub(super) async fn run(
         let credit = ar
             .get_document(db, manager, 1, settlement["credit_id"].as_i64().unwrap())
             .await?;
+        assert_eq!(credit.lines[0].account_id, income);
+        assert_eq!(credit.tax_lines[0].account_id, tax.account_id);
+        ar.configure(db, manager, 1, &json!({"income_account_id":income}))
+            .await?;
+        ar.update_tax_code(
+            db,
+            manager,
+            1,
+            tax.tax_code_id,
+            &json!({"account_id":tax.account_id}),
+        )
+        .await?;
         assert_eq!(credit.credited_document_id, Some(id));
         assert_eq!(credit.status, "issued");
         assert_eq!(credit.total.amount(), Decimal::from(106));
         assert_eq!(credit.tax_total.amount(), Decimal::from(6));
-        assert!(ar
-            .get_document(db, manager, 1, id)
-            .await?
-            .outstanding
-            .unwrap()
-            .is_zero());
+        assert!(
+            ar.get_document(db, manager, 1, id)
+                .await?
+                .outstanding
+                .unwrap()
+                .is_zero()
+        );
         let payments = settlement["payment_ids"].as_array().unwrap();
         assert_eq!(payments.len(), 2);
         for (payment, (amount, account)) in payments.iter().zip([(60, cash), (46, bank)]) {
@@ -226,8 +274,6 @@ pub(super) async fn run(
         assert_eq!(linked["invoice"]["document_id"], doc.id);
         println!("PASS one invoice for quotation and delivery, quote first {first}");
         if first {
-            // Current Commerce refuses a second conversion. Simulate an older
-            // cancelled order copied before the live order for this quotation.
             let client = db.get().await?;
             client.execute(
                 "WITH prior AS (
@@ -253,10 +299,11 @@ pub(super) async fn run(
                 "lines":[{"description":"Counter item","quantity":"1","unit_price":"100.00",
                           "tax_code_id":doc.lines[0].tax_code_id}]
             })).await?;
-            assert!(ar
-                .invoice_sales_delivery(db, manager, 1, delivery, None)
-                .await
-                .is_err());
+            assert!(
+                ar.invoice_sales_delivery(db, manager, 1, delivery, None)
+                    .await
+                    .is_err()
+            );
             ar.issue_document(db, manager, 1, credit.id).await?;
             let request = json!({
                 "kind":"invoice", "customer_id":doc.customer_id,
@@ -264,30 +311,38 @@ pub(super) async fn run(
                 "lines":[{"description":"Counter item","quantity":"1","unit_price":"100.00",
                           "tax_code_id":doc.lines[0].tax_code_id}]
             });
-            let draft = ar.create_draft(db, manager, 1, &request).await?;
-            assert_eq!(draft.source_kind.as_deref(), Some("commerce/sales_order"));
-            assert_eq!(draft.source_id, Some(id));
-            assert!(ar
-                .invoice_sales_delivery(db, manager, 1, delivery, None)
-                .await
-                .is_err());
-            ar.discard_draft(db, manager, 1, draft.id).await?;
-            let replacement = ar
-                .invoice_sales_delivery(db, manager, 1, delivery, None)
+            assert!(ar.create_draft(db, manager, 1, &request).await.is_err());
+            assert!(
+                ar.invoice_sales_delivery(db, manager, 1, delivery, None)
+                    .await
+                    .is_err()
+            );
+            client
+                .execute(
+                    "UPDATE finance_receivables_sales_orders
+                 SET status=CASE WHEN order_id=$1 THEN 'cancelled' ELSE 'confirmed' END
+                 WHERE tenant_id=1 AND company_id=1 AND order_id IN ($1,90001)",
+                    &[&id],
+                )
                 .await?;
+            assert!(ar.create_draft(db, manager, 1, &request).await.is_err());
+            let mut replacement_request = request;
+            replacement_request["source_kind"] = json!("commerce/sales_order");
+            replacement_request["source_id"] = json!(90001);
+            let replacement = ar
+                .create_draft(db, manager, 1, &replacement_request)
+                .await?;
+            let replacement = ar.issue_document(db, manager, 1, replacement.id).await?;
             assert_ne!(replacement.id, doc.id);
-            assert_eq!(replacement.status, "issued");
             assert_eq!(replacement.total, doc.total);
             assert_eq!(replacement.tax_total, doc.tax_total);
-            assert_eq!(
-                ar.invoice_sales_delivery(db, manager, 1, delivery, None)
-                    .await?
-                    .id,
-                replacement.id
+            assert!(
+                ar.create_draft(db, manager, 1, &replacement_request)
+                    .await
+                    .is_err()
             );
-            assert!(ar.create_draft(db, manager, 1, &request).await.is_err());
             let history = ar.sales_orders(db, manager, 1, 0, 100).await?;
-            for (order, invoice) in [(90001, doc.id), (id, replacement.id)] {
+            for (order, invoice) in [(id, doc.id), (90001, replacement.id)] {
                 assert_eq!(
                     history
                         .iter()
@@ -297,7 +352,7 @@ pub(super) async fn run(
                     vec![invoice]
                 );
             }
-            println!("PASS full issued credit releases the replacement delivery exactly once");
+            println!("PASS full credit releases coverage only after the billed order is cancelled");
         }
     }
 
@@ -308,6 +363,10 @@ pub(super) async fn run(
         assert!(datasets.contains(&name));
         let page = ar.evidence_page(db, manager, 1, name, None, None).await?;
         assert_eq!(page.rows.len(), count);
+        if name == "counter_sale" {
+            assert!(!page.fields.contains(&"posted"));
+            assert!(!page.fields.contains(&"undone"));
+        }
         for row in page.rows {
             let field = |key: &str| &row[page.fields.iter().position(|&f| f == key).unwrap()];
             assert_eq!(field("tenant_id"), 1);

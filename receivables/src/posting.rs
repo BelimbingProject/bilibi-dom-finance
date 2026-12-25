@@ -571,7 +571,23 @@ impl Receivables {
                     )
                     .await?;
                 }
+                let quote = if data["source_kind"] == "commerce/quotation" {
+                    data["source_id"].as_i64()
+                } else {
+                    None
+                };
                 store::save(sql, ISSUED, tenant, company, Some(old), data, &mut changes).await?;
+                if let Some(quote) = quote {
+                    crate::billing::bind_issued_quote(
+                        sql,
+                        tenant,
+                        company,
+                        quote,
+                        id,
+                        &mut changes,
+                    )
+                    .await?;
+                }
                 Ok(((), changes))
             })
         })

@@ -552,7 +552,7 @@ impl Receivables {
                 company,
                 None,
                 &draft_attrs,
-                old["order_id"].as_i64(),
+                documents::DraftSource::Delivery(old["order_id"].as_i64().ok_or(Error::Internal)?),
             )
             .await?;
         let tenant = scope.tenant();

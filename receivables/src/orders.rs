@@ -60,8 +60,10 @@ pub(crate) async fn order_invoiced_actively(
         .get(0))
 }
 
-const DIRECT_INVOICE_SQL: &str = "SELECT document_id FROM finance_receivables_sale_invoices
-    WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND NOT partial ORDER BY document_id LIMIT 1";
+const DIRECT_INVOICE_SQL: &str =
+    "SELECT document_id, bool_or(matches_order) FROM finance_receivables_sale_invoices
+    WHERE tenant_id=$1 AND company_id=$2 AND order_id=$3 AND NOT partial
+    GROUP BY document_id LIMIT 2";
 
 /// The active invoice for this order: the Commerce source draft, or the
 /// invoice linked on the order copy. A discarded document is not returned.
@@ -71,11 +73,18 @@ pub(crate) async fn direct_invoice_id_on(
     tenant: i64,
     company: i64,
     order_id: i64,
-) -> bilibi_database::Result<Option<i64>> {
-    Ok(client
-        .query_opt(DIRECT_INVOICE_SQL, &[&tenant, &company, &order_id])
-        .await?
-        .map(|row| row.get(0)))
+) -> Result<Option<i64>> {
+    let rows = client
+        .query(DIRECT_INVOICE_SQL, &[&tenant, &company, &order_id])
+        .await?;
+    match rows.as_slice() {
+        [] => Ok(None),
+        [row] if row.get(1) => Ok(Some(row.get(0))),
+        _ => Err(invalid(
+            "invoice",
+            "Review the invoices already recorded for this sale.",
+        )),
+    }
 }
 
 /// Same check on the operation client a draft is prepared with.

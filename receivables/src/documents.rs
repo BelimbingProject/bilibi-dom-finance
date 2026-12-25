@@ -17,6 +17,13 @@ use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 
+#[derive(Clone, Copy)]
+pub(super) enum DraftSource<'a> {
+    Ordinary,
+    Delivery(i64),
+    CounterCredit(&'a Document),
+}
+
 pub(super) struct Prepared {
     pub before: Option<Value>,
     pub after: Value,
@@ -224,12 +231,10 @@ impl Receivables {
         id: Option<i64>,
         attrs: &Value,
     ) -> Result<Prepared> {
-        self.prepare_part(client, scope, company, id, attrs, None)
+        self.prepare_part(client, scope, company, id, attrs, DraftSource::Ordinary)
             .await
     }
 
-    /// Prepares a draft; `order` names the sales order whose delivery a new
-    /// invoice bills, so that it takes its share of that order.
     async fn prepare_part(
         &self,
         client: &dyn OperationClient,
@@ -237,7 +242,7 @@ impl Receivables {
         company: i64,
         id: Option<i64>,
         attrs: &Value,
-        order: Option<i64>,
+        source: DraftSource<'_>,
     ) -> Result<Prepared> {
         self.join(client, scope, company, MANAGE_DOCUMENTS).await?;
         let tenant = scope.tenant();
@@ -299,7 +304,7 @@ impl Receivables {
                 }
                 Some("commerce/quotation" | "commerce/sales_order") => {
                     v::integer(&mut data, "source_id", true)?;
-                    crate::billing::prepare_source(client, tenant, company, &mut data).await?;
+                    crate::billing::prepare_source(client, tenant, company, &data).await?;
                 }
                 Some(_) => return Err(invalid("source_kind", "is invalid")),
             }
@@ -574,20 +579,56 @@ impl Receivables {
             None
         };
         let credited = credited_doc.as_ref().and_then(|d| d["id"].as_i64());
-        let order = order.or_else(|| Some(before.as_ref()?.sales_delivery.as_ref()?.order_id));
-        let whole = match (credited, order) {
-            (Some(invoice), _) => {
+        let order = match source {
+            DraftSource::Delivery(order) => Some(order),
+            _ => before
+                .as_ref()
+                .and_then(|d| d.sales_delivery.as_ref())
+                .map(|d| d.order_id),
+        };
+        let whole = match (source, credited, order) {
+            (DraftSource::CounterCredit(_), _, _) => None,
+            (_, Some(invoice), _) => {
                 Some(parts::of_invoice(client, tenant, company, invoice, id).await?)
             }
-            (None, Some(order)) => {
+            (_, None, Some(order)) => {
                 Some(parts::of_order(client, tenant, company, order, id, txn_units.places()).await?)
             }
-            (None, None) => None,
+            (_, None, None) => None,
         };
         let mut tax_updates = Vec::new();
         let mut computed_func_tax = Money::ZERO;
         // None preserves the stored lines AND their frozen tax/account snapshots.
-        let replacement = if !attrs["lines"].is_null() || id.is_none() {
+        let replacement = if let DraftSource::CounterCredit(invoice) = source {
+            if id.is_some() || credited != Some(invoice.id) {
+                return Err(invalid(
+                    "credited_document_id",
+                    "Check the invoice for this counter credit.",
+                ));
+            }
+            let lines = invoice
+                .lines
+                .iter()
+                .map(|line| {
+                    let mut snapshot = json!(line);
+                    snapshot["dimensions"] = json!(line.dimensions);
+                    snapshot
+                })
+                .collect();
+            let mut taxes: Vec<_> = invoice.tax_lines.iter().map(|tax| json!(tax)).collect();
+            computed_func_tax = apply_functional_taxes(
+                &mut taxes,
+                &resolved_currency.code,
+                &book.currency_code,
+                resolved_rate.exchange_rate,
+                txn_units,
+                book.minor_units,
+            )?;
+            data["subtotal"] = json!(invoice.subtotal);
+            data["tax_total"] = json!(invoice.tax_total);
+            data["total"] = json!(invoice.total);
+            Some((lines, taxes))
+        } else if !attrs["lines"].is_null() || id.is_none() {
             let tax_codes = store::list(client, TAX, tenant, company).await?;
             let lines_in = map_tax(&attrs["lines"], &tax_codes)?;
             let (lines, mut taxes, subtotal, tax_total, total) = calculate(
@@ -723,10 +764,10 @@ impl Receivables {
         id: Option<i64>,
         attrs: &Value,
     ) -> Result<Document> {
-        self.save_part_on(tx, scope, company, id, attrs, None).await
+        self.save_part_on(tx, scope, company, id, attrs, DraftSource::Ordinary)
+            .await
     }
 
-    /// Saves a draft; `order` as for [`Self::prepare_part`].
     pub(super) async fn save_part_on(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -734,7 +775,7 @@ impl Receivables {
         company: i64,
         id: Option<i64>,
         attrs: &Value,
-        order: Option<i64>,
+        source: DraftSource<'_>,
     ) -> Result<Document> {
         let mut attrs = attrs.clone();
         if id.is_none() && attrs.get("customer_id").and_then(Value::as_i64).is_none() {
@@ -776,7 +817,7 @@ impl Receivables {
             tax_updates,
             ..
         } = self
-            .prepare_part(tx.sql(), scope, company, id, &attrs, order)
+            .prepare_part(tx.sql(), scope, company, id, &attrs, source)
             .await?;
         let currency_code = data["currency_code"].as_str().unwrap_or("").to_owned();
         let book_currency = data["functional_currency_code"]

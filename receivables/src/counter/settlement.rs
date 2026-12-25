@@ -123,6 +123,7 @@ impl Receivables {
                 "Check both invoices for this order before allocating payments.",
             ));
         }
+        let source_line_facts: Value = source.get(2);
         let mut invoice = match linked.or(direct) {
             Some(id) => documents::read(tx.sql(), tenant, company, id).await?,
             None => {
@@ -131,33 +132,10 @@ impl Receivables {
             }
         };
         let units = verify(&invoice, sale)?;
-        // A saved draft can have been edited after delivery. Equal header
-        // totals alone would allow a different basket to be auto-issued.
-        let lines: Value = source.get(2);
-        let lines = lines.as_array().ok_or(Error::Invalid)?;
-        if lines.len() != invoice.lines.len()
-            || lines.iter().zip(&invoice.lines).any(|(src, line)| {
-                src["quantity"].as_str().and_then(|s| s.parse().ok()) != Some(line.quantity)
-                    || src["unit_price"].as_str().and_then(|s| s.parse().ok())
-                        != Some(line.unit_price)
-                    || src["description"] != line.description
-                    || src["price_includes_tax"].as_bool().unwrap_or(false)
-                        != line.price_includes_tax
-            })
-        {
-            return Err(invalid(
-                "invoice",
-                "Compare the invoice lines with the counter sale.",
-            ));
-        }
-        crate::commerce_invoice::verify_requested_totals(&json!({"lines":lines}), &invoice)?;
-        if invoice.kind!="invoice" || tx.sql().query_opt(
-            "SELECT 1 FROM finance_receivables_customers WHERE tenant_id=$1 AND company_id=$2 AND id=$3
-             AND record_kind=$4 AND record_id=$5",
-            &[&tenant,&company,&invoice.customer_id,&sale["customer_kind"].as_str().ok_or(Error::Invalid)?,
-              &positive(sale,"customer_id")?.to_string()]).await.map_err(Error::from)?.is_none() {
-            return Err(invalid("customer","Check the customer on the counter invoice."))
-        }
+        let mut source = facts;
+        source["lines"] = source_line_facts;
+        crate::commerce_invoice::verify_invoice(tx.sql(), tenant, company, &source, &invoice)
+            .await?;
         if invoice.status == "draft" {
             invoice = self
                 .issue_document_on(tx, scope, company, invoice.id, &json!({}))
@@ -333,13 +311,22 @@ impl Receivables {
             )
             .await?;
         verify(&credit, undo)?;
-        if credit.lines.len() != invoice.lines.len()
-            || credit.lines.iter().zip(&invoice.lines).any(|(c, i)| {
-                c.quantity != i.quantity
-                    || c.amount != i.amount
-                    || c.tax_amount != i.tax_amount
-                    || c.tax_code_id != i.tax_code_id
-            })
+        if credit.lines != invoice.lines
+            || credit.tax_lines.len() != invoice.tax_lines.len()
+            || credit
+                .tax_lines
+                .iter()
+                .zip(&invoice.tax_lines)
+                .any(|(c, i)| {
+                    c.tax_code_id != i.tax_code_id
+                        || c.tax_code != i.tax_code
+                        || c.tax_rate != i.tax_rate
+                        || c.tariff_code != i.tariff_code
+                        || c.account_id != i.account_id
+                        || c.taxable_amount != i.taxable_amount
+                        || c.tax_amount != i.tax_amount
+                })
+            || credit.exchange_rate != invoice.exchange_rate
             || credit.credited_document_id != Some(invoice.id)
             || credit.customer_id != invoice.customer_id
             || credit.kind != "credit_note"
@@ -352,7 +339,13 @@ impl Receivables {
         if credit.status == "issued" {
             return Ok(credit);
         }
-        self.issue_document_on(tx, scope, company, credit.id, &json!({}))
-            .await
+        self.issue_document_on(
+            tx,
+            scope,
+            company,
+            credit.id,
+            &json!({"exchange_rate": invoice.exchange_rate.map(|rate| rate.to_string())}),
+        )
+        .await
     }
 }

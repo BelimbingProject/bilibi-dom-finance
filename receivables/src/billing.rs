@@ -1,9 +1,9 @@
 //! An invoice for the entire order and its deliveries compete under the same company
 //! lock. The view also covers invoices recorded before the conversion arrived.
-use crate::{invalid, Result};
+use crate::{Result, invalid};
 use bilibi_agent_api::OperationClient;
 use bilibi_database::{Change, Error};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio_postgres::Transaction;
 
 pub(super) async fn conversion(
@@ -41,15 +41,61 @@ pub(super) async fn conversion(
             Err(Error::Conflict)
         };
     }
-    let id = tx.query_one(
-        "INSERT INTO finance_receivables_conversions(tenant_id,company_id,order_id,quotation_id)
-         VALUES ($1,$2,$3,$4) RETURNING id",args).await?.get(0);
+    let row = tx.query_one(
+        "INSERT INTO finance_receivables_conversions(tenant_id,company_id,order_id,quotation_id,billed_document_id)
+         VALUES ($1,$2,$3,$4,(
+            SELECT d.id FROM finance_receivables_documents d
+            WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.source_kind='commerce/quotation'
+              AND d.source_id=$4 AND d.status='issued'
+              AND NOT EXISTS (
+                  SELECT 1 FROM finance_receivables_conversions c
+                  WHERE c.tenant_id=$1 AND c.company_id=$2 AND c.quotation_id=$4
+              )
+         )) RETURNING id,billed_document_id",args).await?;
+    let billed_document_id: Option<i64> = row.get(1);
     Ok(vec![Change {
         kind: "finance.receivables.conversion".into(),
-        id,
+        id: row.get(0),
         old: Value::Null,
-        new: json!({"company_id":company,"order_id":order,"quotation_id":quote}),
+        new: json!({"company_id":company,"order_id":order,"quotation_id":quote,
+                    "billed_document_id":billed_document_id}),
     }])
+}
+
+pub(super) async fn bind_issued_quote(
+    tx: &Transaction<'_>,
+    tenant: i64,
+    company: i64,
+    quote: i64,
+    document: i64,
+    changes: &mut Vec<Change>,
+) -> bilibi_database::Result<()> {
+    if let Some(row) = tx
+        .query_opt(
+            "UPDATE finance_receivables_conversions c SET billed_document_id=$4
+         WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3 AND billed_document_id IS NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM finance_receivables_conversions other
+               WHERE other.tenant_id=$1 AND other.company_id=$2 AND other.quotation_id=$3
+                 AND other.order_id<>c.order_id
+           )
+         RETURNING id,order_id",
+            &[&tenant, &company, &quote, &document],
+        )
+        .await?
+    {
+        let order: i64 = row.get(1);
+        let old = json!({"company_id":company,"order_id":order,"quotation_id":quote,"billed_document_id":null});
+        let mut new = old.clone();
+        new["billed_document_id"] = json!(document);
+        changes.push(Change {
+            kind: "finance.receivables.conversion".into(),
+            id: row.get(0),
+            old,
+            new,
+        });
+    }
+    Ok(())
 }
 
 async fn orders_for_quote(
@@ -70,42 +116,29 @@ async fn orders_for_quote(
         .collect())
 }
 
-/// Keep an issued invoice's original source intact. A fresh draft for a
-/// released quotation belongs to its replacement order, never the cancelled
-/// order. Do not guess when several orders could be the replacement.
 pub(super) async fn prepare_source(
     client: &dyn OperationClient,
     tenant: i64,
     company: i64,
-    data: &mut Value,
+    data: &Value,
 ) -> Result<()> {
     let id = data["source_id"]
         .as_i64()
         .filter(|id| *id > 0)
         .ok_or_else(|| invalid("source_id", "is invalid"))?;
     let orders = if data["source_kind"] == "commerce/quotation" {
-        let orders = orders_for_quote(client, tenant, company, id).await?;
-        if let Some(row) = client
+        if client
             .query_opt(
-                "SELECT released FROM finance_receivables_quotation_invoices
+                "SELECT 1 FROM finance_receivables_quotation_invoices
              WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3",
                 &[&tenant, &company, &id],
             )
             .await?
+            .is_some()
         {
-            if !row.get::<_, bool>(0) {
-                return Err(invalid("source_id", "has already been taken"));
-            }
-            let [replacement] = orders.as_slice() else {
-                return Err(invalid(
-                    "source_id",
-                    "Create the invoice from the replacement sales order.",
-                ));
-            };
-            data["source_kind"] = json!("commerce/sales_order");
-            data["source_id"] = json!(replacement);
+            return Err(invalid("source_id", "has already been taken"));
         }
-        orders
+        orders_for_quote(client, tenant, company, id).await?
     } else {
         vec![id]
     };
@@ -153,46 +186,53 @@ pub(super) async fn existing(
     kind: &str,
     id: i64,
 ) -> Result<Option<i64>> {
-    let orders = if kind == "commerce/quotation" {
-        if let Some(row) = client
-            .query_opt(
-                "SELECT document_id FROM finance_receivables_quotation_invoices
-                 WHERE tenant_id=$1 AND company_id=$2 AND quotation_id=$3 AND NOT released",
-                &[&tenant, &company, &id],
-            )
-            .await?
-        {
-            return Ok(Some(row.get(0)));
-        }
-        orders_for_quote(client, tenant, company, id).await?
-    } else {
-        vec![id]
-    };
-    for &order in &orders {
-        if let Some(doc) =
-            crate::orders::direct_invoice_id_on(client, tenant, company, order).await?
-        {
-            return Ok(Some(doc));
-        }
-    }
-    let rows=client.query(
-        "SELECT s.document_id, o.part_count=s.part_count AND
-                (SELECT count(DISTINCT p.payload->'lines'->0->>'order_line_number')
-                 FROM finance_receivables_sales_delivery_parts p
-                 WHERE p.tenant_id=s.tenant_id AND p.company_id=s.company_id AND p.sales_delivery_id=s.id
-                   AND (p.payload->'lines'->0->>'quantity')::numeric =
-                       (p.payload->'lines'->0->>'ordered_quantity')::numeric)=o.part_count
-         FROM finance_receivables_sales_deliveries s
-         JOIN finance_receivables_sales_orders o USING(tenant_id,company_id,order_id)
-         JOIN finance_receivables_documents d ON d.tenant_id=s.tenant_id AND d.company_id=s.company_id AND d.id=s.document_id
-         WHERE s.tenant_id=$1 AND s.company_id=$2 AND s.order_id=ANY($3) AND d.status<>'discarded' LIMIT 2",
-        &[&tenant,&company,&orders]).await?;
+    let quote = kind == "commerce/quotation";
+    let rows = client.query(
+        "WITH own_quote AS (
+            SELECT document_id, released FROM finance_receivables_quotation_invoices
+            WHERE $4 AND tenant_id=$1 AND company_id=$2 AND quotation_id=$3
+         ), orders AS (
+            SELECT $3::bigint AS order_id WHERE NOT $4
+            UNION ALL
+            SELECT order_id FROM finance_receivables_quotation_orders
+            WHERE $4 AND tenant_id=$1 AND company_id=$2 AND quotation_id=$3 AND NOT cancelled
+              AND NOT EXISTS (SELECT 1 FROM own_quote WHERE released)
+         ), candidates AS (
+            SELECT document_id, true AS whole, false AS partial FROM own_quote
+            UNION ALL
+            SELECT i.document_id, CASE WHEN NOT i.partial THEN
+                i.matches_order
+            ELSE EXISTS (
+                SELECT 1 FROM finance_receivables_sales_deliveries s
+                JOIN finance_receivables_sales_orders o USING (tenant_id,company_id,order_id)
+                WHERE s.tenant_id=$1 AND s.company_id=$2 AND s.order_id=i.order_id
+                  AND s.document_id=i.document_id AND o.part_count=s.part_count
+                  AND (SELECT count(DISTINCT p.payload->'lines'->0->>'order_line_number')
+                       FROM finance_receivables_sales_delivery_parts p
+                       WHERE p.tenant_id=s.tenant_id AND p.company_id=s.company_id AND p.sales_delivery_id=s.id
+                         AND (p.payload->'lines'->0->>'quantity')::numeric =
+                             (p.payload->'lines'->0->>'ordered_quantity')::numeric)=o.part_count
+            ) END, i.partial
+            FROM finance_receivables_sale_invoices i JOIN orders USING (order_id)
+            WHERE i.tenant_id=$1 AND i.company_id=$2
+         )
+         SELECT document_id, bool_or(whole), bool_and(partial) FROM candidates GROUP BY document_id LIMIT 2",
+        &[&tenant,&company,&id,&quote],
+    ).await?;
     match rows.as_slice() {
         [] => Ok(None),
         [row] if row.get(1) => Ok(Some(row.get(0))),
+        [row] => Err(invalid(
+            if row.get::<_, bool>(2) {
+                "deliveries"
+            } else {
+                "invoice"
+            },
+            "Review the invoice already recorded for this sale.",
+        )),
         _ => Err(invalid(
-            "deliveries",
-            "Invoice the remaining deliveries separately.",
+            "invoice",
+            "Review the invoices already recorded for this sale.",
         )),
     }
 }

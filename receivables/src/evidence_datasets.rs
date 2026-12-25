@@ -128,7 +128,14 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
     (
         "conversion",
         "finance_receivables_conversions",
-        &["id", "tenant_id", "company_id", "order_id", "quotation_id"],
+        &[
+            "id",
+            "tenant_id",
+            "company_id",
+            "order_id",
+            "quotation_id",
+            "billed_document_id",
+        ],
     ),
     (
         "counter_sale",
@@ -139,9 +146,7 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "company_id",
             "order_id",
             "delivery_id",
-            "posted",
             "sale_date",
-            "undone",
             "undo_date",
             "invoice_id",
             "payment_ids",

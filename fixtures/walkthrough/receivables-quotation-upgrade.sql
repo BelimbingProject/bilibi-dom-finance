@@ -43,16 +43,29 @@ BEGIN
             FROM finance_receivables_sale_invoices WHERE document_id=1),
         'a draft or partial credit cannot release the replacement';
     UPDATE finance_receivables_documents SET status='issued' WHERE id=4;
-    ASSERT (SELECT array_agg(order_id)=ARRAY[8]::bigint[]
-            FROM finance_receivables_sale_invoices WHERE document_id=1),
-        'retain cancelled history and release the replacement after full credit';
-    ASSERT (SELECT document_id=2 FROM finance_receivables_sale_invoices WHERE tenant_id=2);
-    INSERT INTO finance_receivables_documents VALUES (1,1,5,'issued',NULL,NULL,106,NULL);
-    INSERT INTO finance_receivables_sales_deliveries VALUES (1,1,9,5);
-    ASSERT (SELECT array_agg(document_id)=ARRAY[5]::bigint[]
-            FROM finance_receivables_sale_invoices WHERE tenant_id=1 AND order_id=9);
+    ASSERT (SELECT billed_order_id IS NULL AND NOT released
+            FROM finance_receivables_quotation_invoices WHERE document_id=1),
+        'an unrelated cancellation cannot release ambiguous installed history';
+    ASSERT (SELECT array_agg(order_id ORDER BY order_id)=ARRAY[8,9]::bigint[]
+            FROM finance_receivables_sale_invoices WHERE document_id=1);
+
     INSERT INTO finance_receivables_documents VALUES (2,2,6,'issued',NULL,NULL,106,2);
-    ASSERT (SELECT document_id=2 FROM finance_receivables_sale_invoices WHERE tenant_id=2),
-        'full credit without cancellation must not re-bill the same order';
+    INSERT INTO finance_receivables_sales_orders VALUES
+        (2,2,10,'confirmed','{"quotation_id":7}',NULL),
+        (2,2,11,'cancelled','{"quotation_id":7}',NULL);
+    INSERT INTO finance_receivables_conversions(tenant_id,company_id,order_id,quotation_id)
+    VALUES (2,2,10,7),(2,2,11,7);
+    ASSERT (SELECT billed_order_id=9 AND NOT released
+            FROM finance_receivables_quotation_invoices WHERE document_id=2),
+        'the known billed order still covers the sale after an unrelated cancellation';
+    UPDATE finance_receivables_sales_orders SET status='cancelled'
+    WHERE tenant_id=2 AND order_id=9;
+    ASSERT (SELECT array_agg(order_id)=ARRAY[9]::bigint[]
+            FROM finance_receivables_sale_invoices WHERE document_id=2),
+        'release replacement coverage and retain only the known billed order';
+    INSERT INTO finance_receivables_documents VALUES (2,2,5,'issued',NULL,NULL,106,NULL);
+    INSERT INTO finance_receivables_sales_deliveries VALUES (2,2,10,5);
+    ASSERT (SELECT array_agg(document_id)=ARRAY[5]::bigint[]
+            FROM finance_receivables_sale_invoices WHERE tenant_id=2 AND order_id=10);
 END $$;
 ROLLBACK;

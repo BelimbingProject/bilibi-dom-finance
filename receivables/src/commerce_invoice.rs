@@ -5,6 +5,7 @@ use crate::{
     orders::PRINCIPAL, Document, ReceivableError as R, Receivables, Result, MANAGE_DOCUMENTS,
     MODULE,
 };
+use bilibi_agent_api::OperationClient;
 use bilibi_authz::SystemScope;
 use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_events::{
@@ -17,6 +18,7 @@ use bilibi_queue::{
     Outcome, Worker, ENDINGS, HANDLERS, WORKERS,
 };
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio_postgres::Transaction;
@@ -230,56 +232,34 @@ impl CommerceInvoice {
         execution.fence(tx.sql()).await?;
         let kind = source_kind(args["kind"].as_str().unwrap_or("")).ok_or(R::InvalidOption)?;
         let source = args["id"].as_i64().ok_or(R::InvalidOption)?;
-        if let Some(id) =
+        let document = if let Some(id) =
             crate::billing::existing(tx.sql(), scope.tenant(), company, kind, source).await?
         {
-            owner
-                .publish_source_invoice(&mut tx, company, kind, source, id)
-                .await?;
+            crate::documents::read(tx.sql(), scope.tenant(), company, id).await?
         } else {
-            owner.create_requested_on(&mut tx, scope, &args).await?;
-        }
+            let filled = json!({
+                "kind": "invoice",
+                "company_id": company,
+                "source_kind": kind,
+                "source_id": source,
+                "customer_record_kind": args["customer_kind"],
+                "customer_record_id": args["customer_id"],
+                "currency_code": args["currency_code"],
+                "lines": args["lines"],
+            });
+            owner
+                .save_draft_on(&mut tx, scope, company, None, &filled)
+                .await?
+        };
+        verify_invoice(tx.sql(), scope.tenant(), company, &args, &document).await?;
+        owner
+            .publish_source_invoice(&mut tx, company, kind, source, document.id)
+            .await?;
         tx.commit().await.map_err(R::from)
     }
 }
 
 impl Receivables {
-    /// The `draft.create` commit for a Commerce invoice request: customer,
-    /// draft, then `invoice_draft_created`. The worker checks for an existing
-    /// invoice under the company lock before calling this path.
-    pub(crate) async fn create_requested_on(
-        &self,
-        tx: &mut MutationTransaction<'_>,
-        scope: &Scope,
-        args: &Value,
-    ) -> Result<()> {
-        let company = args["company_id"].as_i64().ok_or(R::InvalidOption)?;
-        let filled = json!({
-            "kind": "invoice",
-            "company_id": company,
-            "source_kind": source_kind(args["kind"].as_str().unwrap_or("")).ok_or(R::InvalidOption)?,
-            "source_id": args["id"],
-            "customer_record_kind": args["customer_kind"],
-            "customer_record_id": args["customer_id"],
-            "currency_code": args["currency_code"],
-            "lines": args["lines"],
-        });
-        let document = self
-            .save_draft_on(tx, scope, company, None, &filled)
-            .await?;
-        verify_requested_totals(args, &document)?;
-        // A replacement draft can belong to the new order. Reply to the
-        // original request even when its source was the quotation.
-        self.publish_source_invoice(
-            tx,
-            company,
-            filled["source_kind"].as_str().ok_or(Error::Invalid)?,
-            filled["source_id"].as_i64().ok_or(Error::Invalid)?,
-            document.id,
-        )
-        .await
-    }
-
     pub(crate) async fn publish_invoice_draft(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -357,57 +337,140 @@ fn strip_v2_fields(payload: &mut Value) {
     }
 }
 
-pub(super) fn verify_requested_totals(args: &Value, document: &Document) -> Result<()> {
-    let parse_dec = |v: &Value| -> Result<Option<rust_decimal::Decimal>> {
-        match v.as_str() {
-            Some(s) if !s.trim().is_empty() => s
-                .parse::<rust_decimal::Decimal>()
-                .map(Some)
-                .map_err(|_| crate::invalid("total", "is invalid")),
-            _ => Ok(None),
-        }
-    };
+pub(super) async fn verify_invoice(
+    client: &dyn OperationClient,
+    tenant: i64,
+    company: i64,
+    args: &Value,
+    document: &Document,
+) -> Result<()> {
+    let customer_kind = args["customer_kind"].as_str().ok_or(R::InvalidOption)?;
+    let customer_id = args["customer_id"]
+        .as_i64()
+        .ok_or(R::InvalidOption)?
+        .to_string();
+    if document.kind != "invoice"
+        || !matches!(document.status.as_str(), "draft" | "issued")
+        || !args["currency_code"]
+            .as_str()
+            .is_some_and(|code| code.trim().eq_ignore_ascii_case(&document.currency_code))
+        || client
+            .query_opt(
+                "SELECT 1 FROM finance_receivables_customers
+             WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND record_kind=$4 AND record_id=$5",
+                &[
+                    &tenant,
+                    &company,
+                    &document.customer_id,
+                    &customer_kind,
+                    &customer_id,
+                ],
+            )
+            .await?
+            .is_none()
+    {
+        return Err(crate::invalid(
+            "invoice",
+            "Compare the invoice customer and currency with the sale.",
+        ));
+    }
     for (key, actual) in [
         ("subtotal", document.subtotal.amount()),
         ("tax_total", document.tax_total.amount()),
         ("total", document.total.amount()),
     ] {
-        if let Some(expected) = parse_dec(&args[key])? {
-            if actual != expected {
-                return Err(crate::invalid(
-                    key,
-                    "the source totals differ from the invoice totals; review currency precision and tax codes",
-                ));
-            }
-        }
+        verify_amount(&args[key], actual, key)?;
     }
-    if let Some(req_lines) = args["lines"].as_array() {
-        for (doc_line, req_line) in document.lines.iter().zip(req_lines) {
-            if let Some(expected) = parse_dec(&req_line["subtotal"])? {
-                if doc_line.amount.amount() != expected {
-                    return Err(crate::invalid(
-                        "lines",
-                        "a source line subtotal differs from the invoice line amount",
-                    ));
-                }
+    verify_lines(&args["lines"], document)
+}
+
+fn source_decimal(value: &Value) -> Result<Option<Decimal>> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text) if text.trim().is_empty() => Ok(None),
+        Value::String(text) => bilibi_finance_ledger::Money::ungrouped(text.trim())
+            .and_then(|plain| plain.parse().ok())
+            .map(Some)
+            .ok_or_else(|| crate::invalid("lines", "Check the amounts on the sale.")),
+        Value::Number(number) => number
+            .to_string()
+            .parse()
+            .map(Some)
+            .map_err(|_| crate::invalid("lines", "Check the amounts on the sale.")),
+        _ => Err(crate::invalid("lines", "Check the amounts on the sale.")),
+    }
+}
+
+fn verify_amount(value: &Value, actual: Decimal, field: &str) -> Result<()> {
+    if source_decimal(value)?.is_some_and(|expected| actual != expected) {
+        return Err(crate::invalid(
+            field,
+            "The invoice amounts differ from the sale.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn verify_lines(source: &Value, document: &Document) -> Result<()> {
+    let source = source.as_array().ok_or(R::InvalidOption)?;
+    let mismatch = || {
+        crate::invalid(
+            "lines",
+            "Compare the invoice lines and taxes with the sale.",
+        )
+    };
+    if source.len() != document.lines.len() {
+        return Err(mismatch());
+    }
+    for (src, line) in source.iter().zip(&document.lines) {
+        let tax = line.tax_code_id.and_then(|id| {
+            document
+                .tax_lines
+                .iter()
+                .find(|row| row.tax_code_id == id && row.tariff_code == line.tariff_code)
+        });
+        let code = src["tax_code"]
+            .as_str()
+            .map(str::trim)
+            .filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("NONE"));
+        let code_matches = if let Some(id) = src["tax_code_id"].as_i64() {
+            Some(id) == line.tax_code_id
+                && tax.is_some()
+                && code.is_none_or(|code| tax.is_some_and(|row| row.tax_code == code))
+        } else {
+            tax.map(|row| row.tax_code.as_str()) == code
+                && tax.is_some() == line.tax_code_id.is_some()
+        };
+        let tax_rate = source_decimal(&src["tax_rate"])?;
+        let inclusive = match src["price_includes_tax"] {
+            Value::Bool(value) => value,
+            Value::Null => false,
+            Value::String(ref text) if text == "true" || text == "1" => true,
+            Value::String(ref text) if text == "false" || text == "0" || text.trim().is_empty() => {
+                false
             }
-            if let Some(expected) = parse_dec(&req_line["tax_total"])? {
-                if doc_line.tax_amount.amount() != expected {
-                    return Err(crate::invalid(
-                        "lines",
-                        "a source line tax total differs from the invoice line tax amount",
-                    ));
-                }
-            }
-            if let Some(expected) = parse_dec(&req_line["total"])? {
-                if doc_line.amount.amount() + doc_line.tax_amount.amount() != expected {
-                    return Err(crate::invalid(
-                        "lines",
-                        "a source line total differs from the invoice line total",
-                    ));
-                }
-            }
+            _ => return Err(mismatch()),
+        };
+        if src["description"].as_str().map(str::trim) != Some(line.description.as_str())
+            || source_decimal(&src["quantity"])? != Some(line.quantity)
+            || source_decimal(&src["unit_price"])? != Some(line.unit_price)
+            || inclusive != line.price_includes_tax
+            || !code_matches
+            || tax_rate.is_some_and(|rate| rate != line.tax_rate.unwrap_or_default())
+            || tax.is_some_and(|row| Some(row.tax_rate) != line.tax_rate)
+            || src["tariff_code"]
+                .as_str()
+                .is_some_and(|code| code.trim() != line.tariff_code)
+        {
+            return Err(mismatch());
         }
+        verify_amount(&src["subtotal"], line.amount.amount(), "lines")?;
+        verify_amount(&src["tax_total"], line.tax_amount.amount(), "lines")?;
+        verify_amount(
+            &src["total"],
+            line.amount.amount() + line.tax_amount.amount(),
+            "lines",
+        )?;
     }
     Ok(())
 }
