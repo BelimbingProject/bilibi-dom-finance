@@ -15,6 +15,7 @@ use bilibi_finance_payables::{
 use bilibi_finance_reports::Reports;
 use bilibi_finance_walkthrough_fixture::{
     attachments::configure_storage,
+    bank_rejection::{verify_bank_rejection, RejectionContext},
     install,
     payment_batches::{
         post_supplier_bill, raw_refusal, sha256_hex, submit_and_approve_payment,
@@ -886,10 +887,29 @@ async fn main() -> Outcome<()> {
     )
     .await?;
 
+    let waiting_id = verify_bank_rejection(
+        db,
+        RejectionContext {
+            pool: &pool,
+            plans: &plans,
+            browser: &browser,
+            live: &live,
+            payables: &payables,
+            manager: &manager,
+            admin: &admin,
+            viewer: &viewer,
+            cash,
+            expense,
+            vendors: [vendor_a, vendor_b],
+            units,
+        },
+    )
+    .await?;
+
     if std::env::args().any(|a| a == "--serve") {
         let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:4329".into());
         println!(
-            "Payment batches UI listening at {origin} (draft={draft_id} exported={exported_id} confirmed={batch2_id}; accounts: admin@example.test, manager@example.test, viewer@example.test)"
+            "Payment batches UI listening at {origin} (draft={draft_id} exported={exported_id} waiting={waiting_id} confirmed={batch2_id}; accounts: admin@example.test, manager@example.test, viewer@example.test)"
         );
         let listener = tokio::net::TcpListener::bind(&bind).await?;
         axum::serve(listener, bilibi_web::staff_router(app)).await?;

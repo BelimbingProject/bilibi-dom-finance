@@ -601,6 +601,7 @@ pub(super) const DATASETS: &[(&str, &str, &[&str])] = &[
             "imported_by_user_id",
             "imported_by_impersonator_id",
             "imported_at",
+            "rejected_item_id",
         ],
     ),
     (

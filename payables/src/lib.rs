@@ -133,6 +133,7 @@ inventory::submit! { Module {
             ("finance-payables-020-document-sort-indexes", include_str!("../migrations/020-document-sort-indexes.sql")),
             ("finance-payables-021-already-billed-quantity", include_str!("../migrations/021-already-billed-quantity.sql")),
             ("finance-payables-022-order-line-supplier", include_str!("../migrations/022-order-line-supplier.sql")),
+            ("finance-payables-023-bank-rejections", include_str!("../migrations/023-bank-rejections.sql")),
     ],
     services: &[Service { id: SERVICE, factory: |s| { let catalog = bilibi_module_registry::Catalog::discover(&bilibi_module_registry::discover()?)?; let payables = Arc::new(Payables {
         ledger: s.get(bilibi_finance_ledger::SERVICE)?,
@@ -220,6 +221,18 @@ pub enum PayablesError {
     PaymentBatchConfirmed,
     #[error("The payment batch already has confirmed items and cannot be cancelled")]
     PaymentBatchPartiallyConfirmed,
+    #[error("The bank already accepted this payment")]
+    PaymentAcceptedByBank,
+    #[error("The bank already rejected this payment")]
+    PaymentRejectedByBank,
+    #[error("This payment is not marked as rejected")]
+    PaymentNotRejected,
+    #[error("A bank file recorded this rejection, so it cannot be undone")]
+    RejectionFromBankFile,
+    #[error("{0}")]
+    RejectionUndoBlocked(String),
+    #[error("The payment batch is already confirmed. If your bank says it paid a payment that was marked as rejected, choose Undo rejection on that line, then import the file")]
+    PaymentBatchConfirmedByHand,
     #[error("The payment batch is cancelled")]
     PaymentBatchCancelled,
     #[error("The payment file format is not installed")]

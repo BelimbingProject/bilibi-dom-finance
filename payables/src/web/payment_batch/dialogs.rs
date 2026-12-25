@@ -1,4 +1,5 @@
-//! Export, confirmation upload and cancellation dialogs for `BatchPage`.
+//! Export, confirmation upload, bank rejection, its undo and cancellation
+//! dialogs for `BatchPage`.
 use super::super::{company, format as f, render, Pages, Written};
 use crate::{
     BatchConfirmationInput, BatchConfirmationOutcome, BatchConfirmationPreview, BatchExportPreview,
@@ -23,6 +24,10 @@ enum Dialog {
     Export,
     Confirm,
     Cancel,
+    /// One payment the bank rejected, by payment ID.
+    Reject(i64),
+    /// Taking that back, by payment ID.
+    UndoReject(i64),
 }
 
 struct HeldConfirmation {
@@ -36,7 +41,8 @@ pub(super) struct BatchDialogs {
     dialog: Option<Dialog>,
     export_preview: Option<BatchExportPreview>,
     held_confirmation: Option<HeldConfirmation>,
-    cancel_reason: String,
+    /// The reason being typed in the cancel or the rejection dialog.
+    reason: String,
     dialog_error: Option<String>,
     uploads: Uploads,
 }
@@ -53,7 +59,7 @@ impl BatchDialogs {
             dialog: None,
             export_preview: None,
             held_confirmation: None,
-            cancel_reason: String::new(),
+            reason: String::new(),
             dialog_error: None,
             uploads: Uploads::new([UploadSpec::new(CONFIRM_UPLOAD, MAX_CONFIRM_BYTES).accept([
                 ".csv",
@@ -82,7 +88,7 @@ impl BatchDialogs {
         self.export_preview = None;
         self.held_confirmation = None;
         self.dialog_error = None;
-        self.cancel_reason.clear();
+        self.reason.clear();
         self.uploads.clear(CONFIRM_UPLOAD);
     }
 
@@ -107,6 +113,10 @@ impl BatchDialogs {
             Dialog::Export => self.render_export(alert, units)?,
             Dialog::Confirm => self.render_confirm(b, alert, units)?,
             Dialog::Cancel => self.render_cancel(alert)?,
+            Dialog::Reject(payment_id) => self.render_reject(b, payment_id, alert, units)?,
+            Dialog::UndoReject(payment_id) => {
+                self.render_undo_reject(b, payment_id, alert, units)?
+            }
         };
         Ok(Some(modal))
     }
@@ -268,8 +278,7 @@ impl BatchDialogs {
                     .hint(format!(
                         "Upload the {} return file for {} unconfirmed payment(s) (unlisted lines stay pending).",
                         b.format_display_name, pending_in_batch
-                    ))
-                    .wrapper_class("mb-0"),
+                    )),
             )?;
             let mut buttons = render(Button {
                 id: "batch-confirm-cancel",
@@ -310,9 +319,8 @@ impl BatchDialogs {
                 .id("batch-cancel-reason")
                 .kind(InputKind::Textarea)
                 .label("Reason (1 to 500 characters)")
-                .value(self.cancel_reason.clone())
+                .value(self.reason.clone())
                 .attr("maxlength", "500")
-                .wrapper_class("mb-0")
                 .required(),
         )?;
         let mut buttons = render(Button {
@@ -336,9 +344,167 @@ impl BatchDialogs {
             description: "Cancels this batch and releases payments to reverse or re-batch (cannot be undone).",
             cancel_event: "close_dialog",
             width: ModalWidth::Narrow,
-            body: render(CancelForm {
+            body: render(ReasonForm {
+                id: "batch-cancel-form",
+                change: "cancel_edit",
+                submit: "cancel_payment_batch",
                 alert,
                 reason,
+                actions: f::actions(buttons)?,
+            })?,
+            ..Modal::default()
+        })
+    }
+
+    fn render_reject(
+        &self,
+        b: &PaymentBatch,
+        payment_id: i64,
+        alert: Html,
+        units: Option<MinorUnits>,
+    ) -> Result<Html> {
+        let item = b.items.iter().find(|i| i.payment_id == payment_id);
+        let title = item.map_or_else(
+            || "Payment".to_owned(),
+            |i| format!("Payment #{} · {}", i.payment_number, i.party_name),
+        );
+        // Someone else, or a bank file, settled it since this page was drawn.
+        let settled = match item.map(|i| i.status.as_str()) {
+            Some("exported") => None,
+            Some("accepted") => Some(PayablesError::PaymentAcceptedByBank),
+            Some("rejected") => Some(PayablesError::PaymentRejectedByBank),
+            Some("cancelled") => Some(PayablesError::PaymentBatchCancelled),
+            _ => Some(PayablesError::PaymentBatchNotExportedYet),
+        };
+        let (description, body) = match (item, settled) {
+            (Some(i), None) => {
+                let reason = render(
+                    Field::in_form("reject", "reason")
+                        .id("batch-reject-reason")
+                        .kind(InputKind::Textarea)
+                        .label("Reason")
+                        .value(self.reason.clone())
+                        .attr("maxlength", "500")
+                        .attr("autofocus", "")
+                        .required(),
+                )?;
+                let mut buttons = render(Button {
+                    id: "batch-reject-close",
+                    button_type: "button",
+                    event: "close_dialog",
+                    body: Html::text("Cancel"),
+                    ..Button::default()
+                })?;
+                buttons.push(&render(Button {
+                    id: "batch-reject-submit",
+                    button_type: "submit",
+                    variant: ButtonVariant::Danger,
+                    working: "Saving…",
+                    body: Html::text("Mark as rejected"),
+                    ..Button::default()
+                })?);
+                (
+                    format!("{title} · {} {}", i.amount.display(units), i.currency_code),
+                    render(ReasonForm {
+                        id: "batch-reject-form",
+                        change: "reject_edit",
+                        submit: "reject_batch_payment",
+                        alert,
+                        reason,
+                        actions: f::actions(buttons)?,
+                    })?,
+                )
+            }
+            (_, settled) => {
+                let text = settled.map(|e| format!("{e}.")).unwrap_or_default();
+                (
+                    title,
+                    render(DialogStack {
+                        alert: render(Alert {
+                            kind: StatusKind::Info,
+                            id: "batch-dialog-alert",
+                            class: "",
+                            body: Html::text(&text),
+                        })?,
+                        content: Html::EMPTY,
+                        actions: f::actions(render(Button {
+                            id: "batch-reject-close",
+                            button_type: "button",
+                            event: "close_dialog",
+                            body: Html::text("Close"),
+                            ..Button::default()
+                        })?)?,
+                    })?,
+                )
+            }
+        };
+        render(Modal {
+            id: "batch-reject-modal",
+            title: "Rejected by the bank",
+            description: &description,
+            cancel_event: "close_dialog",
+            width: ModalWidth::Narrow,
+            body,
+            ..Modal::default()
+        })
+    }
+
+    fn render_undo_reject(
+        &self,
+        b: &PaymentBatch,
+        payment_id: i64,
+        alert: Html,
+        units: Option<MinorUnits>,
+    ) -> Result<Html> {
+        let item = b.items.iter().find(|i| i.payment_id == payment_id);
+        let description = item.map_or_else(
+            || "Payment".to_owned(),
+            |i| {
+                format!(
+                    "Payment #{} · {} · {} {}",
+                    i.payment_number,
+                    i.party_name,
+                    i.amount.display(units),
+                    i.currency_code
+                )
+            },
+        );
+        let marked = item.is_some_and(|i| i.rejected_by_user_id.is_some());
+        let mut buttons = render(Button {
+            id: "batch-undo-reject-close",
+            button_type: "button",
+            event: "close_dialog",
+            body: Html::text(if marked { "Cancel" } else { "Close" }),
+            ..Button::default()
+        })?;
+        let text = if marked {
+            buttons.push(&render(Button {
+                id: "batch-undo-reject-submit",
+                button_type: "button",
+                event: "undo_batch_rejection",
+                variant: ButtonVariant::Primary,
+                working: "Saving…",
+                body: Html::text("Undo rejection"),
+                ..Button::default()
+            })?);
+            "The payment goes back to waiting for the bank. The rejection and its reason stay in the audit history."
+        } else {
+            "This payment is not marked as rejected."
+        };
+        render(Modal {
+            id: "batch-undo-reject-modal",
+            title: "Undo rejection",
+            description: &description,
+            cancel_event: "close_dialog",
+            width: ModalWidth::Narrow,
+            body: render(DialogStack {
+                alert,
+                content: render(Alert {
+                    kind: StatusKind::Info,
+                    id: "batch-undo-reject-note",
+                    class: "",
+                    body: Html::text(text),
+                })?,
                 actions: f::actions(buttons)?,
             })?,
             ..Modal::default()
@@ -371,8 +537,31 @@ impl BatchDialogs {
                 let values = params::form_values_checked(v, "cancel", params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?;
                 if let Some(reason) = values.get("reason") {
-                    self.cancel_reason = reason.clone();
+                    self.reason = reason.clone();
                 }
+                return Ok(DialogOutcome::Stay);
+            }
+            "reject_edit" => {
+                let values = params::form_values_checked(v, "reject", params::FIELD_LIMIT)
+                    .map_err(bilibi_database::Error::refused)?;
+                if let Some(reason) = values.get("reason") {
+                    self.reason = reason.clone();
+                }
+                return Ok(DialogOutcome::Stay);
+            }
+            "open_reject" | "open_undo_reject" => {
+                let Some(payment_id) = params::positive_id(v["payment_id"].as_str()) else {
+                    return Err(Error::Invalid);
+                };
+                if !can_batch {
+                    return Ok(DialogOutcome::Stay);
+                }
+                self.reset();
+                self.dialog = Some(if event == "open_reject" {
+                    Dialog::Reject(payment_id)
+                } else {
+                    Dialog::UndoReject(payment_id)
+                });
                 return Ok(DialogOutcome::Stay);
             }
             "open_export" => {
@@ -458,7 +647,11 @@ impl BatchDialogs {
                 }
                 return Ok(DialogOutcome::Stay);
             }
-            "export_payment_batch" | "confirm_payment_batch" | "cancel_payment_batch" => {}
+            "export_payment_batch"
+            | "confirm_payment_batch"
+            | "cancel_payment_batch"
+            | "reject_batch_payment"
+            | "undo_batch_rejection" => {}
             _ => return Err(Error::Invalid),
         }
 
@@ -491,18 +684,54 @@ impl BatchDialogs {
                     "Bank confirmation recorded.",
                 )
             }
+            "reject_batch_payment" => {
+                let Some(Dialog::Reject(payment_id)) = self.dialog else {
+                    return Err(Error::Invalid);
+                };
+                let values = params::form_values_checked(v, "reject", params::FIELD_LIMIT)
+                    .map_err(bilibi_database::Error::refused)?;
+                if let Some(reason) = values.get("reason") {
+                    self.reason = reason.clone();
+                }
+                (
+                    "finance.payables.payment_batch.reject_payment",
+                    json!({
+                        "company_id": company,
+                        "batch_id": batch_id,
+                        "payment_id": payment_id,
+                        "reason": self.reason.trim(),
+                    }),
+                    "Marking it as rejected",
+                    "Payment marked as rejected. You can add it to a new batch.",
+                )
+            }
+            "undo_batch_rejection" => {
+                let Some(Dialog::UndoReject(payment_id)) = self.dialog else {
+                    return Err(Error::Invalid);
+                };
+                (
+                    "finance.payables.payment_batch.undo_rejection",
+                    json!({
+                        "company_id": company,
+                        "batch_id": batch_id,
+                        "payment_id": payment_id,
+                    }),
+                    "Undoing the rejection",
+                    "Rejection undone. The payment is waiting for the bank again.",
+                )
+            }
             _ => {
                 let values = params::form_values_checked(v, "cancel", params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?;
                 if let Some(reason) = values.get("reason") {
-                    self.cancel_reason = reason.clone();
+                    self.reason = reason.clone();
                 }
                 (
                     "finance.payables.payment_batch.cancel",
                     json!({
                         "company_id": company,
                         "batch_id": batch_id,
-                        "reason": self.cancel_reason.trim(),
+                        "reason": self.reason.trim(),
                     }),
                     "Cancelling the batch",
                     "Payment batch cancelled.",
@@ -528,6 +757,9 @@ impl BatchDialogs {
             }
             Written::Fields(fields) => {
                 self.dialog_error = Some(f::refused(doing, &fields));
+                if matches!(event, "reject_batch_payment" | "undo_batch_rejection") {
+                    return Ok(DialogOutcome::Changed);
+                }
                 Ok(DialogOutcome::Stay)
             }
         }
@@ -613,10 +845,13 @@ struct ConfirmReviewStep {
 
 #[derive(Template)]
 #[template(
-    source = r#"<form id="batch-cancel-form" data-event="cancel_edit" data-change data-submit-event="cancel_payment_batch" class="mt-4 space-y-4">{{ alert|safe }}{{ reason|safe }}{{ actions|safe }}</form>"#,
+    source = r#"<form id="{{ id }}" data-event="{{ change }}" data-change data-submit-event="{{ submit }}" class="mt-4 space-y-4">{{ alert|safe }}{{ reason|safe }}{{ actions|safe }}</form>"#,
     ext = "html"
 )]
-struct CancelForm {
+struct ReasonForm {
+    id: &'static str,
+    change: &'static str,
+    submit: &'static str,
     alert: Html,
     reason: Html,
     actions: Html,
