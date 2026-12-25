@@ -22,6 +22,7 @@ use tokio_postgres::Row;
 pub(crate) struct Part {
     pub description: String,
     pub unit_price: Decimal,
+    pub price_includes_tax: bool,
     pub tax_code_id: Option<i64>,
     pub quantity: Decimal,
     pub amount: Decimal,
@@ -31,6 +32,7 @@ impl Part {
     fn same(&self, other: &Self) -> bool {
         self.description.trim() == other.description.trim()
             && self.unit_price == other.unit_price
+            && self.price_includes_tax == other.price_includes_tax
             && self.tax_code_id == other.tax_code_id
     }
     fn of(row: &Row) -> Self {
@@ -41,6 +43,7 @@ impl Part {
             quantity: row.get(3),
             amount: row.get(4),
             tax: row.get(5),
+            price_includes_tax: row.get(6),
         }
     }
 }
@@ -50,6 +53,8 @@ impl Part {
 pub struct WholeLine {
     pub description: String,
     pub unit_price: Decimal,
+    #[serde(default)]
+    pub price_includes_tax: bool,
     pub tax_code_id: Option<i64>,
     pub quantity: Decimal,
     pub amount: Decimal,
@@ -62,6 +67,7 @@ impl WholeLine {
     fn is(&self, part: &Part) -> bool {
         self.description.trim() == part.description.trim()
             && self.unit_price == part.unit_price
+            && self.price_includes_tax == part.price_includes_tax
             && self.tax_code_id == part.tax_code_id
     }
 }
@@ -115,6 +121,7 @@ impl Whole {
             let mut line = WholeLine {
                 description: part.description.clone(),
                 unit_price: part.unit_price,
+                price_includes_tax: part.price_includes_tax,
                 tax_code_id: part.tax_code_id,
                 quantity: Decimal::ZERO,
                 amount: Decimal::ZERO,
@@ -214,7 +221,8 @@ impl Whole {
     }
 }
 
-const PART: &str = "l.description,l.unit_price,l.tax_code_id,l.quantity,l.amount,l.tax_amount";
+const PART: &str =
+    "l.description,l.unit_price,l.tax_code_id,l.quantity,l.amount,l.tax_amount,l.price_includes_tax";
 
 /// The issued invoice `invoice` with what its credit notes took, drafts
 /// included and `except` left out.
@@ -290,20 +298,49 @@ fn ordered(line: &Value, codes: &[Value], places: Places) -> Option<Part> {
         decimal("unit_price")?,
         decimal("tax_rate")?,
     );
-    let amount = places.line(quantity, unit_price)?;
+    let price_includes_tax = line["price_includes_tax"].as_bool().unwrap_or(false);
+    let tax_code_id = orders::resolve_event_tax_code(
+        codes,
+        line["tax_code"].as_str(),
+        line["tax_rate"].as_str()?,
+        "order",
+    )
+    .ok()?;
+    let (amount, tax) = if price_includes_tax {
+        let effective_rate = if tax_code_id.is_some() {
+            rate
+        } else {
+            Decimal::ZERO
+        };
+        let gross = places.line(quantity, unit_price)?;
+        let (net, tax_dec) = places.tax_inclusive(gross, effective_rate)?;
+        (
+            net,
+            if tax_code_id.is_some() {
+                tax_dec
+            } else {
+                Decimal::ZERO
+            },
+        )
+    } else {
+        let amount = places.line(quantity, unit_price)?;
+        (
+            amount,
+            if tax_code_id.is_some() {
+                places.tax(amount, rate)?
+            } else {
+                Decimal::ZERO
+            },
+        )
+    };
     Some(Part {
         description: line["description"].as_str()?.to_owned(),
         unit_price,
-        tax_code_id: orders::resolve_event_tax_code(
-            codes,
-            line["tax_code"].as_str(),
-            line["tax_rate"].as_str()?,
-            "order",
-        )
-        .ok()?,
+        price_includes_tax,
+        tax_code_id,
         quantity,
         amount,
-        tax: places.tax(amount, rate)?,
+        tax,
     })
 }
 

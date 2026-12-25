@@ -76,6 +76,7 @@ struct Row {
     description: String,
     quantity: String,
     unit_price: String,
+    price_includes_tax: bool,
     account: String,
     tax: String,
     tariff: String,
@@ -142,6 +143,7 @@ impl Lines {
                 row.description = line.description.clone();
                 row.quantity = f::decimal(line.quantity);
                 row.unit_price = f::price(line.unit_price);
+                row.price_includes_tax = line.price_includes_tax;
                 row.account = line.account_id.to_string();
                 row.tax = line
                     .tax_code_id
@@ -264,6 +266,9 @@ impl Lines {
                 "quantity": row.quantity.trim(),
                 "unit_price": row.unit_price.trim(),
             });
+            if row.price_includes_tax {
+                line["price_includes_tax"] = json!(true);
+            }
             if let Ok(id) = row.account.parse::<i64>() {
                 line["account_id"] = json!(id);
             }
@@ -461,22 +466,39 @@ impl Lines {
     /// One row on its own, before it is read as a part of the whole.
     fn part(row: &Row, taxes: &[TaxCode], places: Places) -> Option<Part> {
         let (quantity, unit_price) = (typed(&row.quantity)?, typed(&row.unit_price)?);
-        let amount = places.line(quantity, unit_price)?;
         let code = row
             .tax
             .parse::<i64>()
             .ok()
             .and_then(|id| taxes.iter().find(|t| t.id == id));
+        let (amount, tax) = if row.price_includes_tax {
+            let rate = code.map_or(Decimal::ZERO, |c| c.rate);
+            let gross = places.line(quantity, unit_price)?;
+            let (net, tax_dec) = places.tax_inclusive(gross, rate)?;
+            (
+                net,
+                if code.is_some() {
+                    tax_dec
+                } else {
+                    Decimal::ZERO
+                },
+            )
+        } else {
+            let amount = places.line(quantity, unit_price)?;
+            let tax = match code {
+                Some(code) => places.tax(amount, code.rate)?,
+                None => Decimal::ZERO,
+            };
+            (amount, tax)
+        };
         Some(Part {
             description: row.description.trim().to_owned(),
             unit_price,
+            price_includes_tax: row.price_includes_tax,
             tax_code_id: code.map(|code| code.id),
             quantity,
             amount,
-            tax: match code {
-                Some(code) => places.tax(amount, code.rate)?,
-                None => Decimal::ZERO,
-            },
+            tax,
         })
     }
 

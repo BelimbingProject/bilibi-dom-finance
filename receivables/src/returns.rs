@@ -109,6 +109,8 @@ pub(super) struct ReturnLine {
     pub(super) quantity: String,
     pub(super) unit_price: String,
     #[serde(default)]
+    pub(super) price_includes_tax: bool,
+    #[serde(default)]
     pub(super) tax_code: Option<String>,
     pub(super) tax_rate: String,
 }
@@ -141,7 +143,13 @@ pub(super) fn return_snapshot(payload: &Value) -> bilibi_database::Result<Return
 
 pub(super) fn header(payload: &Value) -> Value {
     let mut facts = payload.clone();
-    for key in ["lines", "part_index", "revision", "status"] {
+    for key in [
+        "lines",
+        "part_index",
+        "revision",
+        "status",
+        "prices_include_tax",
+    ] {
         facts
             .as_object_mut()
             .expect("return snapshot object")
@@ -156,7 +164,7 @@ inventory::submit! {
         "finance/receivables.sales_returns",
         provenance!(),
         &Subscriber {
-            events: &[On { event: RETURN_RECEIVED, versions: &[1] }],
+            events: &[On { event: RETURN_RECEIVED, versions: &[1, 2] }],
             handler: &Returns,
         },
     )
@@ -173,15 +181,22 @@ impl Subscribe for Returns {
     ) -> SubscriberFuture<'a> {
         Box::pin(async move {
             let s = return_snapshot(&event.payload)?;
-            if event.version != 1 || event.tenant != scope.tenant() {
+            if !matches!(event.version, 1 | 2) || event.tenant != scope.tenant() {
                 return Err(Error::Invalid);
             }
             // Core owns the party code; strip customer_code from the stored copy.
             let mut payload = event.payload.clone();
-            payload
-                .as_object_mut()
-                .ok_or(Error::Invalid)?
-                .remove("customer_code");
+            let obj = payload.as_object_mut().ok_or(Error::Invalid)?;
+            obj.remove("customer_code");
+            if event.version == 1 {
+                if let Some(lines) = obj.get_mut("lines").and_then(Value::as_array_mut) {
+                    for l in lines {
+                        if let Some(lo) = l.as_object_mut() {
+                            lo.remove("price_includes_tax");
+                        }
+                    }
+                }
+            }
             let tenant = scope.tenant();
             tx.query_opt(
                 "SELECT id FROM companies WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
@@ -416,14 +431,14 @@ impl Receivables {
             client
                 .query(
                     "SELECT DISTINCT d.id, d.document_reference, d.issue_date::text, d.currency_code, d.currency_minor_units, d.total::text, \
-                            COALESCE(sd.order_id, so.order_id) AS order_id, sd.delivery_number \
+                            COALESCE(sd.order_id, so.order_id, CASE WHEN d.source_kind='commerce/sales_order' THEN d.source_id END) AS order_id, sd.delivery_number \
                      FROM finance_receivables_documents d \
                      LEFT JOIN finance_receivables_sales_deliveries sd \
                        ON sd.tenant_id=d.tenant_id AND sd.company_id=d.company_id AND sd.document_id=d.id \
                      LEFT JOIN finance_receivables_sales_orders so \
                        ON so.tenant_id=d.tenant_id AND so.company_id=d.company_id AND so.document_id=d.id \
                      WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.kind='invoice' AND d.status='issued' \
-                       AND COALESCE(sd.order_id, so.order_id) = ANY($3) \
+                       AND COALESCE(sd.order_id, so.order_id, CASE WHEN d.source_kind='commerce/sales_order' THEN d.source_id END) = ANY($3) \
                      ORDER BY d.id DESC",
                     &[&tenant, &company, &order_ids],
                 )

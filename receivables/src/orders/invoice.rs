@@ -40,6 +40,8 @@ struct OrderLineSnapshot {
     quantity: String,
     unit_price: String,
     #[serde(default)]
+    price_includes_tax: bool,
+    #[serde(default)]
     tax_code: Option<String>,
     tax_rate: String,
     #[serde(default)]
@@ -335,6 +337,7 @@ impl Receivables {
                 "description": l.description,
                 "quantity": l.quantity,
                 "unit_price": l.unit_price,
+                "price_includes_tax": l.price_includes_tax,
             });
             if let Some(tax_code_id) = tax_code_id {
                 line["tax_code_id"] = json!(tax_code_id);

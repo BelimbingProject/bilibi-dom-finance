@@ -184,6 +184,7 @@ fn draft_fields() -> Value {
                 "description": string(500),
                 "quantity": string(40),
                 "unit_price": string(40),
+                "price_includes_tax": boolean(),
                 "account_id": identifier(),
                 "tax_code_id": identifier(),
                 "tariff_code": string(32),
