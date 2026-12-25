@@ -20,6 +20,7 @@ use serde_json::json;
 use std::{sync::Arc, time::Instant};
 
 const REJECT: &str = "finance.payables.payment_batch.reject_payment";
+const UNDO: &str = "finance.payables.payment_batch.undo_rejection";
 const RACES: usize = 8;
 
 pub struct RejectionContext<'a, 'b> {
@@ -126,6 +127,199 @@ async fn create(
             },
         )
         .await?)
+}
+
+fn why(result: Result<PaymentBatch, PayablesError>) -> Outcome<String> {
+    match result {
+        Err(PayablesError::Invalid(fields)) => Ok(fields[0].message.clone()),
+        Err(other) => Ok(other.to_string()),
+        Ok(_) => Err("the write was not refused".into()),
+    }
+}
+
+async fn verify_undo(db: &mut Db, ctx: &RejectionContext<'_, '_>) -> Outcome<()> {
+    let payables = ctx.payables;
+    let (batch, payments) = exported(db, ctx, "UNDO", 2).await?;
+    let (first, second) = (payments[0].id, payments[1].id);
+    let reject = |id| (batch.id, id);
+
+    // Undo, then the bank's file that says it paid the line imports.
+    let (batch_id, payment_id) = reject(first);
+    payables
+        .reject_batch_payment(db, ctx.admin, COMPANY, batch_id, payment_id, "Wrong line")
+        .await?;
+    assert!(why(payables
+        .confirm_payment_batch(db, ctx.admin, COMPANY, batch_id, &file(&[(1, "accepted")]))
+        .await)?
+    .contains("Undo rejection"));
+    assert!(matches!(
+        payables
+            .undo_batch_rejection(db, ctx.viewer, COMPANY, batch_id, first)
+            .await,
+        Err(PayablesError::Unauthorized)
+    ));
+    let op = vec![PlannedOperation {
+        key: UNDO.into(),
+        input: json!({"batch_id": batch_id, "payment_id": first, "company_id": COMPANY}),
+    }];
+    assert_eq!(
+        ctx.plans.preview(db, ctx.browser, &op).await?["valid"],
+        true
+    );
+    ctx.plans.commit(db, ctx.live, ctx.browser, &op).await?;
+    let open = payables
+        .get_payment_batch(db, ctx.viewer, COMPANY, batch_id)
+        .await?;
+    assert_eq!(statuses(&open), ["exported", "exported"]);
+    assert_eq!((open.accepted_count, open.rejected_count), (None, None));
+    assert_eq!(open.items[0].rejected_by_user_id, None);
+    assert_eq!(open.items[0].confirmation_detail, None);
+    let audited: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT count(*) FROM base_audit_mutations \
+             WHERE auditable_type='finance.payables.payment_batch_item' AND auditable_id=$1 \
+               AND old_values::text LIKE '%Wrong line%'",
+            &[&open.items[0].id.to_string()],
+        )
+        .await?
+        .get(0);
+    assert_eq!(audited, 1);
+    assert!(matches!(
+        payables
+            .undo_batch_rejection(db, ctx.admin, COMPANY, batch_id, first)
+            .await,
+        Err(PayablesError::PaymentNotRejected)
+    ));
+    payables
+        .confirm_payment_batch(db, ctx.admin, COMPANY, batch_id, &file(&[(1, "accepted")]))
+        .await?;
+
+    // The last line marked by hand confirms the batch; undo opens it again,
+    // and the line can be rejected again.
+    let closed = payables
+        .reject_batch_payment(db, ctx.admin, COMPANY, batch_id, second, "Closed")
+        .await?;
+    assert_eq!(closed.status, "confirmed");
+    assert!(matches!(
+        payables
+            .confirm_payment_batch(db, ctx.admin, COMPANY, batch_id, &file(&[(2, "accepted")]))
+            .await,
+        Err(PayablesError::PaymentBatchConfirmedByHand)
+    ));
+    let open = payables
+        .undo_batch_rejection(db, ctx.admin, COMPANY, batch_id, second)
+        .await?;
+    assert_eq!(open.status, "exported");
+    assert_eq!(open.confirmed_at, None);
+    assert_eq!(
+        (open.accepted_count, open.rejected_count),
+        (Some(1), Some(0))
+    );
+    payables
+        .reject_batch_payment(db, ctx.admin, COMPANY, batch_id, second, "Closed again")
+        .await?;
+
+    // A newer draft batch blocks the undo until it is cancelled.
+    let draft = create(db, ctx, "UNDO-AGAIN", vec![second]).await?;
+    assert!(why(payables
+        .undo_batch_rejection(db, ctx.admin, COMPANY, batch_id, second)
+        .await)?
+    .contains("Cancel that batch first"));
+    assert!(why(payables
+        .confirm_payment_batch(db, ctx.admin, COMPANY, batch_id, &file(&[(2, "accepted")]))
+        .await)?
+    .contains("Undo rejection"));
+    payables
+        .cancel_payment_batch(db, ctx.admin, COMPANY, draft.id, "Marked by mistake")
+        .await?;
+    payables
+        .undo_batch_rejection(db, ctx.admin, COMPANY, batch_id, second)
+        .await?;
+
+    // A bank file's own rejection stays, and so does one whose payment was
+    // reversed.
+    let (settled, others) = exported(db, ctx, "UNDO-FILE", 2).await?;
+    payables
+        .confirm_payment_batch(
+            db,
+            ctx.admin,
+            COMPANY,
+            settled.id,
+            &file(&[(1, "rejected")]),
+        )
+        .await?;
+    assert!(matches!(
+        payables
+            .undo_batch_rejection(db, ctx.admin, COMPANY, settled.id, others[0].id)
+            .await,
+        Err(PayablesError::RejectionFromBankFile)
+    ));
+    payables
+        .reject_batch_payment(db, ctx.admin, COMPANY, settled.id, others[1].id, "Closed")
+        .await?;
+    payables
+        .reverse_payment(
+            db,
+            ctx.admin,
+            COMPANY,
+            others[1].id,
+            date(2026, 11, 25),
+            None,
+        )
+        .await?;
+    assert!(why(payables
+        .undo_batch_rejection(db, ctx.admin, COMPANY, settled.id, others[1].id)
+        .await)?
+    .contains("has been reversed"));
+    println!("PASS: undo reopens a hand rejection, and is refused for a file's, a newer batch's and a reversed payment's");
+
+    // Undo and a new batch for the same payment at once: one of them wins.
+    let (race, racing) = exported(db, ctx, "UNDO-RACE", RACES).await?;
+    for payment in &racing {
+        payables
+            .reject_batch_payment(db, ctx.admin, COMPANY, race.id, payment.id, "Bounced")
+            .await?;
+    }
+    for (n, payment) in racing.iter().enumerate() {
+        let (batch_id, payment_id) = (race.id, payment.id);
+        let undo = tokio::spawn({
+            let (mut db, payables, admin) =
+                (ctx.pool.open(), Arc::clone(payables), ctx.admin.clone());
+            async move {
+                payables
+                    .undo_batch_rejection(&mut db, &admin, COMPANY, batch_id, payment_id)
+                    .await
+            }
+        });
+        let batched = tokio::spawn({
+            let (mut db, payables, manager) =
+                (ctx.pool.open(), Arc::clone(payables), ctx.manager.clone());
+            let input = NewPaymentBatch {
+                payment_date: date(2026, 11, 20),
+                paid_from_account_id: ctx.cash,
+                format_key: GENERIC_CSV_FORMAT.into(),
+                payment_ids: vec![payment_id],
+                reference: Some(format!("UNDO-RACE-{n}")),
+                description: None,
+            };
+            async move {
+                payables
+                    .create_payment_batch(&mut db, &manager, COMPANY, &input)
+                    .await
+            }
+        });
+        let (undo, batched) = (undo.await?, batched.await?);
+        assert!(
+            undo.is_ok() != batched.is_ok(),
+            "undo {:?}, batch {:?}",
+            undo.err(),
+            batched.err()
+        );
+    }
+    println!("PASS: an undo and a new batch never both take one payment");
+    Ok(())
 }
 
 /// Returns an exported batch left waiting for the bank, for `--serve`.
@@ -358,6 +552,8 @@ pub async fn verify_bank_rejection(db: &mut Db, ctx: RejectionContext<'_, '_>) -
         "each side should win some: {by_hand}"
     );
     println!("PASS: {} races between a rejection and an import: {by_hand} rejected, the rest accepted, never both", RACES - 1);
+
+    verify_undo(db, &ctx).await?;
 
     let last = payables
         .reject_batch_payment(db, ctx.admin, COMPANY, batch.id, third.id, "Name mismatch")

@@ -755,6 +755,99 @@ impl WriteHandler for RejectPaymentWrite {
     }
 }
 
+/// What the review shows for one rejection being undone.
+async fn undo_rejection_review(
+    c: &dyn OperationClient,
+    s: &Scope,
+    input: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    let company = company(s, input).map_err(failure)?;
+    let (batch, item) = owner()
+        .map_err(failure)?
+        .prepare_undo_batch_rejection(
+            c,
+            s,
+            company,
+            id_field(input, "batch_id").map_err(failure)?,
+            id_field(input, "payment_id").map_err(failure)?,
+        )
+        .await
+        .map_err(failure)?;
+    Ok(json!({
+        "batch_id": batch.id,
+        "batch_number": batch.batch_number,
+        "previous_batch_status": batch.status,
+        "batch_status": "exported",
+        "line_number": item.line_number,
+        "payment_id": item.payment_id,
+        "payment_number": item.payment_number,
+        "party_code": item.party_code,
+        "party_name": item.party_name,
+        "amount": item.amount,
+        "currency_code": item.currency_code,
+        "previous_status": item.status,
+        "status": "exported",
+        "rejection_reason": item.confirmation_detail,
+    }))
+}
+
+struct UndoRejectionWrite;
+impl WriteHandler for UndoRejectionWrite {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn preview<'a>(
+        &'a self,
+        c: &'a dyn OperationClient,
+        s: &'a bilibi_tenancy::Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = company(s, input).map_err(failure)?;
+            crate::agent_operations::authorize_on(c, s, company, POST_PAYMENTS)
+                .await
+                .map_err(failure)?;
+            let review = undo_rejection_review(c, s, input).await?;
+            fence(
+                c,
+                &json!({ "op": "batch.undo_rejection", "review": review }),
+                false,
+            )
+            .await?;
+            Ok(json!({ "changes": review }).into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        s: &'a bilibi_tenancy::Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company = company(s, input).map_err(failure)?;
+            let review = undo_rejection_review(tx.sql(), s, input).await?;
+            fence(
+                tx.sql(),
+                &json!({ "op": "batch.undo_rejection", "review": review }),
+                true,
+            )
+            .await?;
+            let batch = owner()
+                .map_err(failure)?
+                .undo_batch_rejection_on(
+                    tx,
+                    s,
+                    company,
+                    id_field(input, "batch_id").map_err(failure)?,
+                    id_field(input, "payment_id").map_err(failure)?,
+                )
+                .await
+                .map_err(failure)?;
+            Ok(json!({ "record": batch }).into())
+        })
+    }
+}
+
 struct CancelWrite;
 impl WriteHandler for CancelWrite {
     fn owner(&self) -> &'static str {
@@ -855,6 +948,9 @@ fn cancel_schema() -> Value {
 fn reject_payment_schema() -> Value {
     json!({"type":"object","required": ["batch_id","payment_id","reason"],"properties":{"company_id":{"type":"integer","minimum":1},"batch_id":{"type":"integer","minimum":1},"payment_id":{"type":"integer","minimum":1},"reason":{"type":"string","maxLength":500}}})
 }
+fn undo_rejection_schema() -> Value {
+    json!({"type":"object","required": ["batch_id","payment_id"],"properties":{"company_id":{"type":"integer","minimum":1},"batch_id":{"type":"integer","minimum":1},"payment_id":{"type":"integer","minimum":1}}})
+}
 fn output_schema() -> Value {
     json!({"type":"object"})
 }
@@ -870,6 +966,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "finance/payables.payment-ba
         Operation { key: "finance.payables.payment_batch.export", title: "Export a payment batch file", summary: "Generate the batch's payment file using its chosen format adapter and retain it in storage.", keywords: &["payment", "batch", "export", "bank", "file"], capability: POST_PAYMENTS, input: batch_target_schema, output: output_schema, handler: Handler::SafeWrite(&ExportWrite), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.payables.payment_batch.confirm", title: "Import bank confirmation for a payment batch", summary: "Parse and reconcile the bank's return file against an exported payment batch, recording accepted and rejected items immutably.", keywords: &["payment", "batch", "confirm", "reconcile", "return"], capability: POST_PAYMENTS, input: confirm_schema, output: output_schema, handler: Handler::SafeWrite(&ConfirmWrite), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.payables.payment_batch.reject_payment", title: "Mark a batch payment rejected by the bank", summary: "Record that the bank rejected one payment of an exported batch, with the reason, without a return file, so the payment can be paid again.", keywords: &["payment", "batch", "bank", "rejected", "bounced", "failed", "release"], capability: POST_PAYMENTS, input: reject_payment_schema, output: output_schema, handler: Handler::SafeWrite(&RejectPaymentWrite), channels: Channels::Every, step_up: &[] },
+        Operation { key: "finance.payables.payment_batch.undo_rejection", title: "Undo a payment's rejection", summary: "Take back a rejection a person marked on a batch payment, so it waits for the bank again. Refused for a rejection from a bank file, or once the payment is in a newer batch or reversed.", keywords: &["payment", "batch", "bank", "rejected", "undo", "mistake"], capability: POST_PAYMENTS, input: undo_rejection_schema, output: output_schema, handler: Handler::SafeWrite(&UndoRejectionWrite), channels: Channels::Every, step_up: &[] },
         Operation { key: "finance.payables.payment_batch.cancel", title: "Cancel a payment batch", summary: "Cancel a draft or unconfirmed exported payment batch with a reason, releasing its payments.", keywords: &["payment", "batch", "cancel"], capability: POST_PAYMENTS, input: cancel_schema, output: output_schema, handler: Handler::SafeWrite(&CancelWrite), channels: Channels::Every, step_up: &[] },
     ],
     guides: &[bilibi_agent_api::Guide {

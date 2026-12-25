@@ -225,6 +225,14 @@ pub enum PayablesError {
     PaymentAcceptedByBank,
     #[error("The bank already rejected this payment")]
     PaymentRejectedByBank,
+    #[error("This payment is not marked as rejected")]
+    PaymentNotRejected,
+    #[error("A bank file recorded this rejection, so it cannot be undone")]
+    RejectionFromBankFile,
+    #[error("{0}")]
+    RejectionUndoBlocked(String),
+    #[error("The payment batch is already confirmed. If your bank says it paid a payment that was marked as rejected, choose Undo rejection on that line, then import the file")]
+    PaymentBatchConfirmedByHand,
     #[error("The payment batch is cancelled")]
     PaymentBatchCancelled,
     #[error("The payment file format is not installed")]

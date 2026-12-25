@@ -1,7 +1,7 @@
 //! One payment batch run (`/finance/payables/payment-batches/{id}`): the
 //! grouped supplier payments, the exported payment file stored in Base
 //! Artifacts, bank confirmation import, "Rejected by the bank" on one payment
-//! and cancellation.
+//! and its undo, and cancellation.
 mod dialogs;
 
 use super::{company, format as f, render, Pages};
@@ -9,14 +9,14 @@ use crate::{PaymentBatch, POST_PAYMENTS};
 use askama::Template;
 use bilibi_database::{Error, Result};
 use bilibi_finance_ledger::{
-    dates, Account, AccountName, DocumentLayout, MinorUnits, RecordAction, RecordActions,
+    dates, Account, AccountName, DocumentLayout, MinorUnits, RecordAction, RecordActions, RECORD_DO,
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
     params, BackLink, BuiltinColumn, Button, ButtonVariant, Cell, EmptyState, Facts, FlashMap,
-    FlexRow, FlexTable, Html, IconButton, IconKind, ListColumns, RecordField, RecordFieldType,
-    StatusKind, Uploads, NO_FLASH,
+    FlexRow, FlexTable, Html, ListColumns, RecordField, RecordFieldType, StatusKind, Uploads,
+    NO_FLASH,
 };
 use dialogs::{BatchDialogs, DialogOutcome};
 use serde_json::{json, Value};
@@ -35,7 +35,8 @@ pub(super) struct BatchPage {
     can_batch: bool,
     dialogs: BatchDialogs,
     flash: Option<(StatusKind, String)>,
-    requested: Option<String>,
+    /// The dialog an address asked for (`?do=`), and the payment it is about.
+    requested: Option<(String, Option<i64>)>,
     items: ListColumns,
 }
 
@@ -75,7 +76,7 @@ impl BatchPage {
             can_batch: false,
             dialogs: BatchDialogs::new(),
             flash: None,
-            requested: RecordActions::requested(query),
+            requested: requested(query),
             items: ListColumns::mount("payables-batch-items-table", columns)
                 .map_err(|_| Error::Internal)?
                 .with_record_fields([RecordField::new(
@@ -133,17 +134,26 @@ impl BatchPage {
         db: &mut bilibi_database::Db,
         scope: &Scope,
     ) -> Result<()> {
-        let Some(action) = self.requested.take() else {
+        let Some((action, payment_id)) = self.requested.take() else {
             return Ok(());
         };
         let event = match action.as_str() {
             "export" => "open_export",
             "confirm" => "open_confirm",
             "cancel" => "open_cancel",
+            "reject" if payment_id.is_some() => "open_reject",
+            "undo_reject" if payment_id.is_some() => "open_undo_reject",
             _ => return Ok(()),
         };
         if self.batch.is_some() {
-            self.event(db, scope, "", &json!({"type": event})).await?;
+            let payment_id = payment_id.map(|id| id.to_string());
+            self.event(
+                db,
+                scope,
+                "",
+                &json!({"type": event, "payment_id": payment_id}),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -376,6 +386,8 @@ impl BatchPage {
             summary.push(f::fact("Reason", f::optional(&b.cancel_reason)));
         }
 
+        let here = format!("/finance/payables/payment-batches/{}", b.id);
+        let mut has_actions = false;
         let mut rows = Vec::with_capacity(b.items.len());
         for item in &b.items {
             let bank_info = match (&item.bank_reference, &item.confirmation_detail) {
@@ -396,18 +408,25 @@ impl BatchPage {
                 }
             }
             let mut row = FlexRow::new(item.line_number.to_string());
-            if self.can_batch && item.status == "exported" {
-                row.actions = render(IconButton {
-                    id: &format!("payables-batch-item-{}-reject", item.line_number),
-                    aria_label: &format!("Rejected by the bank: payment #{}", item.payment_number),
-                    title: "Rejected by the bank",
-                    kind: IconKind::Danger,
-                    class: "ui-named-action",
-                    event: "open_reject",
-                    name: "payment_id",
-                    value: &item.payment_id.to_string(),
-                    ..IconButton::new("x-circle", "Rejected by the bank")
-                })?;
+            let action = if !self.can_batch {
+                None
+            } else if item.status == "exported" {
+                Some(("Rejected by the bank", "reject"))
+            } else if item.rejected_by_user_id.is_some() {
+                Some(("Undo rejection", "undo_reject"))
+            } else {
+                None
+            };
+            if let Some((label, action)) = action {
+                has_actions = true;
+                row.actions = RecordActions::row(
+                    &format!("payables-batch-item-{}-actions", item.line_number),
+                    &format!("Payment #{}", item.payment_number),
+                    vec![RecordAction::link(
+                        label,
+                        format!("{here}?{RECORD_DO}={action}&payment={}", item.payment_id),
+                    )],
+                )?;
             }
             row.dom_id = Some(format!("payables-batch-item-{}", item.line_number));
             rows.push(
@@ -464,7 +483,7 @@ impl BatchPage {
             FlexTable::new(&self.items.id, self.items.flex_columns(), rows).phone_columns(phone);
         table.event = "items_grid";
         table.caption = "Supplier payments in batch";
-        table.actions = self.can_batch && b.items.iter().any(|i| i.status == "exported");
+        table.actions = has_actions;
         table.framed = false;
         table.zoom = self.items.zoom;
         table.suggestions = self.items.flex_suggestions();
@@ -590,7 +609,11 @@ impl BatchPage {
             _ => {
                 if matches!(
                     event,
-                    "open_export" | "open_confirm" | "open_cancel" | "open_reject"
+                    "open_export"
+                        | "open_confirm"
+                        | "open_cancel"
+                        | "open_reject"
+                        | "open_undo_reject"
                 ) {
                     self.flash = None;
                 }
@@ -625,18 +648,16 @@ impl LiveState<Scope, Error> for BatchPage {
         Box::pin(async move {
             let mut notice = None;
             let reload = match r.input {
-                LiveInput::Refresh | LiveInput::Params(_) => true,
+                LiveInput::Refresh => true,
+                LiveInput::Params(query) => {
+                    self.requested = requested(query);
+                    true
+                }
                 LiveInput::Event(v) => {
                     let event = v["type"].as_str();
                     if matches!(
                         event,
-                        Some(
-                            "clear-flash"
-                                | "open_export"
-                                | "open_confirm"
-                                | "open_cancel"
-                                | "open_reject"
-                        )
+                        Some("clear-flash" | "open_export" | "open_confirm" | "open_cancel")
                     ) {
                         self.event(r.db, r.scope, r.credential, v).await?
                     } else {
@@ -656,6 +677,7 @@ impl LiveState<Scope, Error> for BatchPage {
                                                 | "confirm_payment_batch"
                                                 | "cancel_payment_batch"
                                                 | "reject_batch_payment"
+                                                | "undo_batch_rejection"
                                         )
                                     )))
                             .then(|| (StatusKind::Error, cur.unwrap_or_default().to_owned()))
@@ -680,6 +702,11 @@ impl LiveState<Scope, Error> for BatchPage {
     fn uploads(&mut self) -> Option<&mut Uploads> {
         Some(self.dialogs.uploads_mut())
     }
+}
+
+fn requested(query: &HashMap<String, String>) -> Option<(String, Option<i64>)> {
+    let payment_id = params::positive_id(query.get("payment").map(String::as_str));
+    RecordActions::requested(query).map(|action| (action, payment_id))
 }
 
 #[derive(Template)]

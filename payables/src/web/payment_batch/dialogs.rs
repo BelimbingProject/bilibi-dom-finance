@@ -1,5 +1,5 @@
-//! Export, confirmation upload, bank rejection and cancellation dialogs for
-//! `BatchPage`.
+//! Export, confirmation upload, bank rejection, its undo and cancellation
+//! dialogs for `BatchPage`.
 use super::super::{company, format as f, render, Pages, Written};
 use crate::{
     BatchConfirmationInput, BatchConfirmationOutcome, BatchConfirmationPreview, BatchExportPreview,
@@ -26,6 +26,8 @@ enum Dialog {
     Cancel,
     /// One payment the bank rejected, by payment ID.
     Reject(i64),
+    /// Taking that back, by payment ID.
+    UndoReject(i64),
 }
 
 struct HeldConfirmation {
@@ -112,6 +114,9 @@ impl BatchDialogs {
             Dialog::Confirm => self.render_confirm(b, alert, units)?,
             Dialog::Cancel => self.render_cancel(alert)?,
             Dialog::Reject(payment_id) => self.render_reject(b, payment_id, alert, units)?,
+            Dialog::UndoReject(payment_id) => {
+                self.render_undo_reject(b, payment_id, alert, units)?
+            }
         };
         Ok(Some(modal))
     }
@@ -444,6 +449,68 @@ impl BatchDialogs {
         })
     }
 
+    fn render_undo_reject(
+        &self,
+        b: &PaymentBatch,
+        payment_id: i64,
+        alert: Html,
+        units: Option<MinorUnits>,
+    ) -> Result<Html> {
+        let item = b.items.iter().find(|i| i.payment_id == payment_id);
+        let description = item.map_or_else(
+            || "Payment".to_owned(),
+            |i| {
+                format!(
+                    "Payment #{} · {} · {} {}",
+                    i.payment_number,
+                    i.party_name,
+                    i.amount.display(units),
+                    i.currency_code
+                )
+            },
+        );
+        let marked = item.is_some_and(|i| i.rejected_by_user_id.is_some());
+        let mut buttons = render(Button {
+            id: "batch-undo-reject-close",
+            button_type: "button",
+            event: "close_dialog",
+            body: Html::text(if marked { "Cancel" } else { "Close" }),
+            ..Button::default()
+        })?;
+        let text = if marked {
+            buttons.push(&render(Button {
+                id: "batch-undo-reject-submit",
+                button_type: "button",
+                event: "undo_batch_rejection",
+                variant: ButtonVariant::Primary,
+                working: "Saving…",
+                body: Html::text("Undo rejection"),
+                ..Button::default()
+            })?);
+            "The payment goes back to waiting for the bank. The rejection and its reason stay in the audit history."
+        } else {
+            "This payment is not marked as rejected."
+        };
+        render(Modal {
+            id: "batch-undo-reject-modal",
+            title: "Undo rejection",
+            description: &description,
+            cancel_event: "close_dialog",
+            width: ModalWidth::Narrow,
+            body: render(DialogStack {
+                alert,
+                content: render(Alert {
+                    kind: StatusKind::Info,
+                    id: "batch-undo-reject-note",
+                    class: "",
+                    body: Html::text(text),
+                })?,
+                actions: f::actions(buttons)?,
+            })?,
+            ..Modal::default()
+        })
+    }
+
     pub(super) async fn handle_event(
         &mut self,
         pages: &Pages,
@@ -482,7 +549,7 @@ impl BatchDialogs {
                 }
                 return Ok(DialogOutcome::Stay);
             }
-            "open_reject" => {
+            "open_reject" | "open_undo_reject" => {
                 let Some(payment_id) = params::positive_id(v["payment_id"].as_str()) else {
                     return Err(Error::Invalid);
                 };
@@ -490,9 +557,12 @@ impl BatchDialogs {
                     return Ok(DialogOutcome::Stay);
                 }
                 self.reset();
-                self.dialog = Some(Dialog::Reject(payment_id));
-                // Read the batch again: the bank's file may have settled it.
-                return Ok(DialogOutcome::Changed);
+                self.dialog = Some(if event == "open_reject" {
+                    Dialog::Reject(payment_id)
+                } else {
+                    Dialog::UndoReject(payment_id)
+                });
+                return Ok(DialogOutcome::Stay);
             }
             "open_export" => {
                 if !can_batch {
@@ -580,7 +650,8 @@ impl BatchDialogs {
             "export_payment_batch"
             | "confirm_payment_batch"
             | "cancel_payment_batch"
-            | "reject_batch_payment" => {}
+            | "reject_batch_payment"
+            | "undo_batch_rejection" => {}
             _ => return Err(Error::Invalid),
         }
 
@@ -634,6 +705,21 @@ impl BatchDialogs {
                     "Payment marked as rejected. You can add it to a new batch.",
                 )
             }
+            "undo_batch_rejection" => {
+                let Some(Dialog::UndoReject(payment_id)) = self.dialog else {
+                    return Err(Error::Invalid);
+                };
+                (
+                    "finance.payables.payment_batch.undo_rejection",
+                    json!({
+                        "company_id": company,
+                        "batch_id": batch_id,
+                        "payment_id": payment_id,
+                    }),
+                    "Undoing the rejection",
+                    "Rejection undone. The payment is waiting for the bank again.",
+                )
+            }
             _ => {
                 let values = params::form_values_checked(v, "cancel", params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?;
@@ -671,7 +757,7 @@ impl BatchDialogs {
             }
             Written::Fields(fields) => {
                 self.dialog_error = Some(f::refused(doing, &fields));
-                if event == "reject_batch_payment" {
+                if matches!(event, "reject_batch_payment" | "undo_batch_rejection") {
                     return Ok(DialogOutcome::Changed);
                 }
                 Ok(DialogOutcome::Stay)

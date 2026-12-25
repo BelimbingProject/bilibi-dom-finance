@@ -61,6 +61,9 @@ impl Payables {
         let batch = bstore::fetch_batch(c, &self.formats, s.tenant(), company, batch_id).await?;
         if batch.status != "exported" {
             return Err(match batch.status.as_str() {
+                "confirmed" if batch.items.iter().any(|i| i.rejected_by_user_id.is_some()) => {
+                    PayablesError::PaymentBatchConfirmedByHand
+                }
                 "confirmed" => PayablesError::PaymentBatchConfirmed,
                 "cancelled" => PayablesError::PaymentBatchCancelled,
                 _ => PayablesError::PaymentBatchNotExported,
@@ -161,8 +164,19 @@ impl Payables {
             .parse_confirmation(&reader, &confirm_context, &input.bytes)
             .await
             .map_err(|e| invalid("content", e.message))?;
+        let mut undo_blockers = BTreeMap::new();
+        for item in batch
+            .items
+            .iter()
+            .filter(|i| i.rejected_by_user_id.is_some())
+        {
+            if let Some(why) = bstore::rejection_undo_blocker(c, s.tenant(), company, item).await? {
+                undo_blockers.insert(item.id, why);
+            }
+        }
         let preview = match_confirmation_rows(
             &batch,
+            &undo_blockers,
             format.display_name(),
             file_name,
             content_type,
@@ -358,6 +372,78 @@ impl Payables {
         Ok((batch, item, reason))
     }
 
+    /// The batch and its item of one rejection marked by hand that can still
+    /// be undone.
+    pub(crate) async fn prepare_undo_batch_rejection(
+        &self,
+        c: &dyn OperationClient,
+        s: &Scope,
+        company: i64,
+        batch_id: i64,
+        payment_id: i64,
+    ) -> Result<(PaymentBatch, PaymentBatchItem)> {
+        let batch = bstore::fetch_batch(c, &self.formats, s.tenant(), company, batch_id).await?;
+        let item = batch
+            .items
+            .iter()
+            .find(|i| i.payment_id == payment_id)
+            .cloned()
+            .ok_or_else(|| invalid("payment_id", "is not in this payment batch"))?;
+        if item.status != "rejected" {
+            return Err(PayablesError::PaymentNotRejected);
+        }
+        if item.rejected_by_user_id.is_none() {
+            return Err(PayablesError::RejectionFromBankFile);
+        }
+        if let Some(why) = bstore::rejection_undo_blocker(c, s.tenant(), company, &item).await? {
+            return Err(PayablesError::RejectionUndoBlocked(why));
+        }
+        Ok((batch, item))
+    }
+
+    /// Takes back a rejection marked by hand: the payment waits for the bank
+    /// again, and a batch it had confirmed is exported again.
+    pub async fn undo_batch_rejection(
+        &self,
+        db: &mut Db,
+        s: &Scope,
+        company: i64,
+        batch_id: i64,
+        payment_id: i64,
+    ) -> Result<PaymentBatch> {
+        let c = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .write(
+                c,
+                s,
+                company,
+                POST_PAYMENTS,
+                "finance.payables.undo_batch_rejection",
+            )
+            .await?;
+        let batch = self
+            .undo_batch_rejection_on(&mut tx, s, company, batch_id, payment_id)
+            .await?;
+        tx.commit().await?;
+        Ok(batch)
+    }
+
+    pub(crate) async fn undo_batch_rejection_on(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        s: &Scope,
+        company: i64,
+        batch_id: i64,
+        payment_id: i64,
+    ) -> Result<PaymentBatch> {
+        join(tx, s, company, POST_PAYMENTS).await?;
+        let (batch, item) = self
+            .prepare_undo_batch_rejection(tx.sql(), s, company, batch_id, payment_id)
+            .await?;
+        remove_rejection(tx, s, company, &batch, item.id).await?;
+        bstore::fetch_batch(tx.sql(), &self.formats, s.tenant(), company, batch_id).await
+    }
+
     /// Records that the bank rejected one payment of an exported batch, as a
     /// return file would, and releases it for a new batch or a reversal.
     pub async fn reject_batch_payment(
@@ -530,6 +616,85 @@ async fn record_outcomes(
     Ok(())
 }
 
+/// Takes one rejection marked by hand out of the bank outcomes: its item
+/// waits for the bank again and the batch's counts and status follow.
+async fn remove_rejection(
+    tx: &mut MutationTransaction<'_>,
+    s: &Scope,
+    company: i64,
+    batch: &PaymentBatch,
+    item_id: i64,
+) -> Result<()> {
+    let tenant = s.tenant();
+    let batch_id = batch.id;
+    let accepted = batch.accepted_count.unwrap_or(0);
+    let rejected = batch.rejected_count.unwrap_or(0) - 1;
+    let settled = accepted + rejected > 0;
+    let accepted = settled.then_some(accepted);
+    let rejected = settled.then_some(rejected);
+
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let before_item =
+                store::raw(sql, Table::PaymentBatchItems, tenant, company, item_id).await?;
+            sql.execute(
+                "UPDATE finance_payables_payment_batch_items \
+                 SET status='exported', bank_reference=NULL, confirmation_detail=NULL \
+                 WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                &[&tenant, &company, &item_id],
+            )
+            .await?;
+            let after_item =
+                store::raw(sql, Table::PaymentBatchItems, tenant, company, item_id).await?;
+            let removed = sql
+                .query_one(
+                    "DELETE FROM finance_payables_payment_batch_confirmations c \
+                     WHERE tenant_id=$1 AND company_id=$2 AND rejected_item_id=$3 \
+                     RETURNING c.id, to_jsonb(c)",
+                    &[&tenant, &company, &item_id],
+                )
+                .await?;
+            let before_batch =
+                store::raw(sql, Table::PaymentBatches, tenant, company, batch_id).await?;
+            sql.execute(
+                "UPDATE finance_payables_payment_batches \
+                 SET status='exported', accepted_count=$4, rejected_count=$5, \
+                     confirmed_by_user_id=NULL, confirmed_by_impersonator_id=NULL \
+                 WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+                &[&tenant, &company, &batch_id, &accepted, &rejected],
+            )
+            .await?;
+            let after_batch =
+                store::raw(sql, Table::PaymentBatches, tenant, company, batch_id).await?;
+            Ok((
+                (),
+                vec![
+                    store::update_change(
+                        Table::PaymentBatchItems,
+                        item_id,
+                        before_item,
+                        after_item,
+                    ),
+                    store::update_change(
+                        Table::PaymentBatchConfirmations,
+                        removed.get(0),
+                        removed.get(1),
+                        Value::Null,
+                    ),
+                    store::update_change(
+                        Table::PaymentBatches,
+                        batch_id,
+                        before_batch,
+                        after_batch,
+                    ),
+                ],
+            ))
+        })
+    })
+    .await?;
+    Ok(())
+}
+
 fn find_item_for_row<'a>(
     batch: &'a PaymentBatch,
     row_label: usize,
@@ -598,6 +763,7 @@ fn find_item_for_row<'a>(
 
 fn match_confirmation_rows(
     batch: &PaymentBatch,
+    undo_blockers: &BTreeMap<i64, String>,
     format_display_name: &str,
     file_name: String,
     content_type: String,
@@ -643,10 +809,14 @@ fn match_confirmation_rows(
         // the file saying the same must still settle the other lines.
         let marked_rejected = item.rejected_by_user_id.is_some();
         if marked_rejected && row.outcome == BatchConfirmationOutcome::Accepted {
+            let next = undo_blockers.get(&item.id).map_or_else(
+                || "Choose Undo rejection on that line, then import the file again".to_owned(),
+                |why| format!("{why}. To import the other lines, remove this one from the file"),
+            );
             return Err(invalid(
                 "content",
                 format!(
-                    "batch line {} was marked as rejected, but this file says the bank paid it. Check with your bank before paying it again. To import the other lines, remove this one from the file",
+                    "batch line {} was marked as rejected, but this file says the bank paid it. {next}",
                     item.line_number
                 ),
             ));
